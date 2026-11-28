@@ -13223,6 +13223,47 @@
         }
       }
     },
+    "/api/update-check": {
+      "post": {
+        "tags": [
+          "internal"
+        ],
+        "description": "An administrator asks whether a newer release exists: one read of the release feed (`NOVA_UPDATE_FEED`, default `https://stardelt.io/releases.json`), compared with the running version. Nothing is fetched unless this is called; an answer is cached for 15 minutes. A feed that does not answer is a 502; the sentence never contains the URL or the upstream body.",
+        "operationId": "nova_update_check",
+        "responses": {
+          "200": {
+            "description": "The comparison",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateCheck"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token to sign in with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The feed did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/verified-queries/{id}": {
       "delete": {
         "tags": [
@@ -17225,6 +17266,26 @@
             "type": "string"
           },
           "user": {
+            "type": "string"
+          }
+        }
+      },
+      "LatestRelease": {
+        "type": "object",
+        "description": "One final release from the feed.",
+        "required": [
+          "version",
+          "released_at",
+          "notes_url"
+        ],
+        "properties": {
+          "notes_url": {
+            "type": "string"
+          },
+          "released_at": {
+            "type": "string"
+          },
+          "version": {
             "type": "string"
           }
         }
@@ -22268,6 +22329,50 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "UpdateCheck": {
+        "type": "object",
+        "description": "What the administrator card shows (`POST /api/update-check`).",
+        "required": [
+          "running",
+          "state",
+          "checked_at",
+          "cached",
+          "feed"
+        ],
+        "properties": {
+          "cached": {
+            "type": "boolean",
+            "description": "`true` when this answer came from the 15-minute cache instead of the feed."
+          },
+          "checked_at": {
+            "type": "string",
+            "description": "When the feed was read, RFC 3339 UTC."
+          },
+          "feed": {
+            "type": "string",
+            "description": "The feed URL that was consulted, so a mirror is visible."
+          },
+          "latest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LatestRelease",
+                "description": "The newest final release in the feed; `null` when the feed carries none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "type": "string",
+            "description": "The version of this running process (`GET /api/version`)."
+          },
+          "state": {
+            "type": "string",
+            "description": "`up-to-date`, `newer-available` or `no-releases`."
           }
         }
       },
