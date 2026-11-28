@@ -1229,11 +1229,19 @@ where
 }
 
 /// D1: whether one question is answered in agent mode. Absent means `agent` when the model
-/// can use tools and `sql` otherwise; an explicit `agent` on a model that cannot use tools
-/// is refused, because the question asked for something that model cannot do.
-fn ask_mode(requested: Option<&str>, can_use_tools: bool) -> Result<bool, &'static str> {
+/// can use tools and `sql` otherwise. An explicit `agent` is refused for two reasons, and the
+/// sentence names which: Nova's MCP endpoint is off on this install (named, with the switch
+/// that turns it on), or the model's probe found no tool calling.
+fn ask_mode(
+    requested: Option<&str>,
+    can_use_tools: bool,
+    mcp_off: bool,
+) -> Result<bool, &'static str> {
     match requested {
         Some("sql") => Ok(false),
+        Some("agent") if mcp_off => Err(
+            "agent mode needs Nova's MCP endpoint, and it is off on this install; set mcpEnabled=1 in the stardelt-identity ConfigMap and roll Nova",
+        ),
         Some("agent") if can_use_tools => Ok(true),
         Some("agent") => {
             Err("this model cannot use tools; send mode \"sql\" or choose another model")
@@ -1563,12 +1571,12 @@ fn draft_sql_of(text: &str) -> Option<String> {
     operation_id = "ask_answer",
     path = "/api/ask",
     tag = "public",
-    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In agent mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in agent mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `agent` or `sql`; absent is `agent` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In agent mode the model works with the platform's **read-only** MCP tools as the caller, holding the `stardelt:read` scope only: at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` result reaches the model whole or as its columns and row count. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. An explicit `agent` on a model that cannot use tools is a `400`. No row, no query result and no table data ever leaves the platform, whatever the endpoint's `sendRows` says; never the endpoint's URL or its key either. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
+    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In agent mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in agent mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `agent` or `sql`; absent is `agent` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In agent mode the model works with the platform's **read-only** MCP tools as the caller, holding the `stardelt:read` scope only: at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` result reaches the model whole or as its columns and row count. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. An explicit `agent` on a model that cannot use tools is a `400`; so is an explicit `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. No row, no query result and no table data ever leaves the platform, whatever the endpoint's `sendRows` says; never the endpoint's URL or its key either. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
     params(("catalog" = Option<String>, Query, description = "The catalog to search for tables; omitted, every catalog the caller may browse")),
     request_body = AskRequest,
     responses(
         (status = 200, description = "The statement, its sentence, the tables it was written for and the `EXPLAIN` result", body = AskAnswer),
-        (status = 400, description = "The question is empty or longer than 2000 characters, the previous turn's question, statement or table list breaks its limit, `endpoint` names a `ModelEndpoint` that cannot answer Ask now, `mode` is neither `agent` nor `sql`, or `mode` is `agent` and the model cannot use tools", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "The question is empty or longer than 2000 characters, the previous turn's question, statement or table list breaks its limit, `endpoint` names a `ModelEndpoint` that cannot answer Ask now, `mode` is neither `agent` nor `sql`, or `mode` is `agent` and Nova's MCP endpoint is off, or the model cannot use tools", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 429, description = "The person's or their group's model budget is spent", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The catalog, the cluster or the model endpoint did not answer", body = crate::openapi::ErrorResponse),
@@ -1689,9 +1697,10 @@ async fn answer_question(
     // D1: agent mode is the default when the endpoint that answers can use tools. Without
     // Nova's MCP endpoint there are no tools to run, so the model cannot use them here.
     let mcp_tools = state.mcp.as_ref().map(|_| crate::mcp::tools());
+    let mcp_off = mcp_tools.is_none();
     let can_use_tools =
-        mcp_tools.is_some() && crate::model_endpoints::row(first_object).tool_calling == Some(true);
-    let agent = match ask_mode(request.mode.as_deref(), can_use_tools) {
+        !mcp_off && crate::model_endpoints::row(first_object).tool_calling == Some(true);
+    let agent = match ask_mode(request.mode.as_deref(), can_use_tools, mcp_off) {
         Ok(agent) => agent,
         Err(message) => return refused(StatusCode::BAD_REQUEST, message),
     };
@@ -2434,17 +2443,43 @@ mod tests {
 
     #[test]
     fn agent_mode_is_the_default_only_when_the_model_can_use_tools() {
-        assert_eq!(ask_mode(None, true), Ok(true));
-        assert_eq!(ask_mode(None, false), Ok(false));
-        assert_eq!(ask_mode(Some("sql"), true), Ok(false), "`sql` is forced");
-        assert_eq!(ask_mode(Some("agent"), true), Ok(true));
+        assert_eq!(ask_mode(None, true, false), Ok(true));
+        assert_eq!(ask_mode(None, false, false), Ok(false));
+        assert_eq!(
+            ask_mode(Some("sql"), true, false),
+            Ok(false),
+            "`sql` is forced"
+        );
+        assert_eq!(ask_mode(Some("agent"), true, false), Ok(true));
         assert!(
-            ask_mode(Some("agent"), false).is_err(),
+            ask_mode(Some("agent"), false, false).is_err(),
             "no tools, no agent"
         );
         assert!(
-            ask_mode(Some("chat"), true).is_err(),
+            ask_mode(Some("chat"), true, false).is_err(),
             "an unknown mode is refused"
+        );
+        assert_eq!(
+            ask_mode(Some("agent"), false, true),
+            Err(
+                "agent mode needs Nova's MCP endpoint, and it is off on this install; set mcpEnabled=1 in the stardelt-identity ConfigMap and roll Nova"
+            )
+        );
+        assert_eq!(
+            ask_mode(Some("agent"), true, true),
+            Err(
+                "agent mode needs Nova's MCP endpoint, and it is off on this install; set mcpEnabled=1 in the stardelt-identity ConfigMap and roll Nova"
+            ),
+            "MCP off is named even when the model's probe says tools work"
+        );
+        assert_eq!(
+            ask_mode(Some("agent"), false, false),
+            Err("this model cannot use tools; send mode \"sql\" or choose another model")
+        );
+        assert_eq!(
+            ask_mode(None, false, true),
+            Ok(false),
+            "absent mode still falls back to `sql`, it does not error"
         );
     }
 

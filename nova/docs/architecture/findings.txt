@@ -3,7 +3,7 @@ B1 file-size budget (1500 production lines): 10 backend files over
   catalog_docs.rs 2702
   auth.rs 2544
   notebooks.rs 2277
-  ask.rs 2241
+  ask.rs 2250
   connection_routes.rs 1949
   mcp.rs 1853
   query_log_api.rs 1729
