@@ -67,6 +67,7 @@ pub struct ErrorResponse {
         crate::model_proxy::chat,
         crate::model_proxy::models,
         crate::ask::ask,
+        crate::ask::ask_stream,
         crate::ask::feedback,
         crate::ask::history,
         crate::ask::history_pin,

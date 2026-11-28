@@ -9,6 +9,7 @@ import { applyTheme, counterpart, themeLabel, useTheme } from '../theme'
 import { isAdmin } from '../roles'
 import { NAV_GROUPS } from '../nav'
 import AskPanel from './AskPanel'
+import { askEndpointsOf } from './AgentModelPicker'
 import CommandPalette from './CommandPalette'
 import ErrorBoundary from './ErrorBoundary'
 import StageBadge from './StageBadge'
@@ -18,6 +19,7 @@ import UserMenu from './UserMenu'
 const titles: Record<string, string> = {
   '/': 'Overview',
   '/catalog': 'Catalog',
+  '/agent': 'Agent',
   '/query': 'SQL editor',
   '/data': 'Load & transfer',
   '/connections': 'Connections',
@@ -176,11 +178,8 @@ export default function Shell() {
   // the panel's switcher offers every one that has it (#2342).
   const endpoints = useQuery({ queryKey: ['model-endpoints'], queryFn: api.modelEndpoints, staleTime: 60_000 })
   // The endpoint list is an array or nothing; an answer that is neither leaves Ask off
-  // rather than taking the shell down with it.
-  const endpointRows = Array.isArray(endpoints.data) ? endpoints.data : []
-  const askEndpoints = endpointRows
-    .filter(e => e.purposes.includes('ask') && e.reachable === true && e.jsonOutput === true)
-    .sort((a, b) => a.name.localeCompare(b.name))
+  // rather than taking the shell down with it. The filter is the page's own (#2418).
+  const askEndpoints = askEndpointsOf(endpoints.data)
   const askReady = askEndpoints.length > 0
   const [askOpen, setAskOpen] = useState(false)
   // A question handed to the panel by the ⌘K row; cleared once the panel has asked it.

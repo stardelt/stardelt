@@ -186,12 +186,15 @@ fn rows_of(result: &Value) -> Option<Value> {
 ///
 /// `model(messages, with_tools)` is one chat call; `tool(name, arguments)` runs one tool and
 /// answers its JSON result. Both are closures so the tests drive the loop without a network.
+/// `on_step` hears every step as it is pushed, before the model is asked again: the streaming
+/// route sends it on, and `/api/ask` passes a no-op (D2 of stardelt/stardelt#2418).
 pub(crate) async fn run<M, T, MF, TF>(
     mut model: M,
     mut tool: T,
     messages: Value,
     offered: &Value,
     send_rows: bool,
+    mut on_step: impl FnMut(&AskStep),
 ) -> Result<AgentOutcome, ChatError>
 where
     M: FnMut(Value, bool) -> MF,
@@ -251,12 +254,16 @@ where
                         .and_then(Value::as_str)
                         .map(str::to_string);
                 }
-                steps.push(AskStep {
+                // The person sees a step the moment the tool returned (D2 of #2418): it is
+                // pushed, then handed to the caller's callback, before the model goes on.
+                let step = AskStep {
                     summary: summary_of(&name, &arguments, &raw),
                     rows: (name == "sql_read").then(|| rows_of(&raw)).flatten(),
                     tool: name.clone(),
                     arguments: arguments.clone(),
-                });
+                };
+                steps.push(step.clone());
+                on_step(&step);
                 if name == "sql_read" && !send_rows {
                     without_rows(&raw)
                 } else {
@@ -494,6 +501,7 @@ mod tests {
             json!([{"role": "user", "content": "what is in trips?"}]),
             &offered,
             true,
+            |_| {},
         )
         .await;
         let outcome = outcome_of(outcome);
@@ -520,6 +528,62 @@ mod tests {
                 .expect("a string")
                 .contains("trips")
         );
+    }
+
+    /// D2 of stardelt/stardelt#2418: the streaming route shows each step as the tool returns,
+    /// so the callback hears every step once, in the order the model made the calls.
+    #[tokio::test]
+    async fn on_step_is_called_once_per_tool_call_in_order() {
+        let offered = openai_tools(&mcp_tools(), false);
+        let mut answers = vec![
+            tool_call("catalog_search", json!({"query": "trips"})),
+            tool_call("sql_read", json!({"sql": "SELECT id, name FROM bronze.t"})),
+            words("Two rows."),
+        ]
+        .into_iter();
+        let model = move |_messages: Value, _with_tools: bool| {
+            let answer = answers.next().expect("three prepared answers");
+            async move { Ok(answer) }
+        };
+        let tool = |name: String, _arguments: Value| async move {
+            if name == "sql_read" {
+                sql_result()
+            } else {
+                json!({"matches": []})
+            }
+        };
+        let heard: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&heard);
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                json!([{"role": "user", "content": "what is in trips?"}]),
+                &offered,
+                true,
+                |step: &AskStep| {
+                    log.lock()
+                        .expect("the log")
+                        .push((step.tool.clone(), step.summary.clone()))
+                },
+            )
+            .await,
+        );
+
+        assert_eq!(
+            *heard.lock().expect("the log"),
+            vec![
+                (
+                    "catalog_search".to_string(),
+                    "catalog_search: trips".to_string()
+                ),
+                ("sql_read".to_string(), "sql_read: 2 rows".to_string()),
+            ],
+            "one call per tool call, in order"
+        );
+        // The callback is a report, never a second source: the answer keeps the same steps.
+        assert_eq!(outcome.steps.len(), 2);
+        assert_eq!(outcome.steps[1].rows, Some(json!([[1, "a"], [2, "b"]])));
     }
 
     #[tokio::test]
@@ -556,6 +620,7 @@ mod tests {
             json!([{"role": "user", "content": "start the pipeline"}]),
             &offered,
             true,
+            |_| {},
         )
         .await;
         let outcome = outcome_of(outcome);
@@ -608,6 +673,7 @@ mod tests {
             json!([{"role": "user", "content": "find everything"}]),
             &offered,
             true,
+            |_| {},
         )
         .await;
         let outcome = outcome_of(outcome);
@@ -660,6 +726,7 @@ mod tests {
             json!([{"role": "user", "content": "what is in t?"}]),
             &offered,
             false,
+            |_| {},
         )
         .await;
         let outcome = outcome_of(outcome);
@@ -705,6 +772,7 @@ mod tests {
                 json!([{"role": "user", "content": "what is in t?"}]),
                 &offered,
                 true,
+                |_| {},
             )
             .await,
         );
