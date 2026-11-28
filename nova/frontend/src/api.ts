@@ -427,6 +427,11 @@ export type AskAnswer = {
   thinking?: string | null
   /** The tool calls an agent answer made, in order. */
   steps?: AskStep[]
+  /**
+   * The statement the agent drafted for a change it cannot run, ready to review and run in
+   * the SQL editor; absent when the answer carries none.
+   */
+  draftSql?: string | null
 }
 
 /**

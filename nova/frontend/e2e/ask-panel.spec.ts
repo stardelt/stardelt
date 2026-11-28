@@ -241,6 +241,27 @@ test('an agent answer shows its words, its steps and its statement', async ({ pa
   expect(new URL(page.url()).searchParams.get('sql')).toBe(AGENT_SQL)
 })
 
+test('a drafted insert shows Not run and opens in the SQL editor', async ({ page }) => {
+  const DRAFT = "INSERT INTO bronze.shop.customers VALUES (1,'a','DE','retail',DATE '2026-01-01')"
+  await stub(page, {
+    ask: (route) => json(route, {
+      ...AGENT,
+      sql: null,
+      draftSql: DRAFT,
+      text: 'I cannot change data, but here is the statement. It was not run; review it and run it in the SQL editor.',
+    }),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'Add 100 new customers to bronze.shop.customers')
+
+  const panel = page.locator('#ask-panel')
+  await expect(panel.getByText('Not run — review it, then run it yourself')).toBeVisible()
+  await expect(panel.getByTestId('ask-draft-sql')).toHaveText(DRAFT)
+  await panel.getByTestId('ask-draft-open').click()
+  await expect(page).toHaveURL(/\/query\?/)
+  expect(new URL(page.url()).searchParams.get('sql')).toBe(DRAFT)
+})
+
 test('a SQL-only answer says why it used no tools', async ({ page }) => {
   await stub(page, { ask: (route) => json(route, { ...PASSED, mode: 'sql' }) })
   await page.keyboard.press('Control+J')

@@ -47,7 +47,7 @@ const NO_ENDPOINT: &str =
 const SYSTEM_PROMPT: &str = "You write one Trino SQL statement for a question about the tables you are given. Use only these tables, fully qualified as catalog.namespace.table, and only the columns their documentation lists; never invent a table or a column. You receive metadata only, never rows. When an entry carries a verifiedQueries list and one of its questions matches the question, copy that query's shape — its tables, joins and filters — instead of writing a new one from scratch. When an entry carries a guide, follow it: it says how the table's values join, which rows to leave out and what its numbers mean. Answer with one JSON object with exactly two fields: \"sql\" — one SELECT or WITH statement, no trailing semicolon — and \"sentence\" — one sentence of at most 200 characters saying what the statement answers. Never write DDL or DML, and never write EXPLAIN.";
 
 /// The agent's system prompt: the model works with the read-only tools and answers in words.
-const AGENT_SYSTEM_PROMPT: &str = "You answer questions about the data the person may read, using the tools. Use the catalog and documentation tools to find tables, sql_read to look at data (read-only), and answer in words, naming the tables and numbers you used. Never invent a table, a column or a number.";
+const AGENT_SYSTEM_PROMPT: &str = "You answer questions about the data the person may read, using the tools. Use the catalog and documentation tools to find tables, sql_read to look at data (read-only), and answer in words, naming the tables and numbers you used. Never invent a table, a column or a number. When the person asks to change data or tables (insert, update, delete, merge, create), you cannot run it. Look up the table's columns first, then write the complete Trino statement, ready to run, in one ```sql code block, and say in one sentence that it was not run and that the person can review and run it in the SQL editor. Never claim it was run.";
 
 /// How many of a table's verified queries the model receives (newest first).
 const VERIFIED_QUERIES_IN_CONTEXT: usize = 5;
@@ -134,6 +134,10 @@ pub(crate) struct AskAnswer {
     pub thinking: Option<String>,
     /// The tool calls an agent answer made, in order; empty for a `sql` answer.
     pub steps: Vec<crate::ask_agent::AskStep>,
+    /// The statement the agent drafted for a change it cannot run, ready to review and run
+    /// in the SQL editor; absent when the answer carries none (#2436).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_sql: Option<String>,
 }
 
 /// One conversation from a person's History.
@@ -986,6 +990,8 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Response {
         Ok(answer) => answer,
         Err(response) => return response,
     };
+    // D2 of #2436: the statement the model drafted for a change it cannot run.
+    let draft_sql = answered.text.as_deref().and_then(draft_sql_of);
     let body = AskAnswer {
         endpoint: answered.endpoint,
         model: answered.model,
@@ -1002,6 +1008,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Response {
         // the answer's fields it has named and never this one.
         thinking: answered.thinking,
         steps: answered.steps,
+        draft_sql,
     };
     record_conversation(plan.pool, plan.sub, plan.question, &body).await;
     answer(body)
@@ -1418,7 +1425,46 @@ fn no_table_answer(endpoint: String, model: String, tried: Vec<String>) -> AskAn
         text: None,
         thinking: None,
         steps: Vec::new(),
+        draft_sql: None,
     }
+}
+
+/// The draft statement an agent answer carries (D2 of #2436): the last ```` ```sql ````
+/// fenced block in its words, trimmed, and only when that block's first keyword is not a
+/// read — a query the model merely quoted is not a draft. Nova never checks or runs it.
+fn draft_sql_of(text: &str) -> Option<String> {
+    let mut last: Option<String> = None;
+    let mut block: Option<Vec<&str>> = None;
+    for line in text.lines() {
+        if let Some(language) = line.trim().strip_prefix("```") {
+            if let Some(body) = block.take() {
+                last = Some(body.join("\n"));
+            } else if language.trim().eq_ignore_ascii_case("sql") {
+                block = Some(Vec::new());
+            }
+            continue;
+        }
+        if let Some(body) = block.as_mut() {
+            body.push(line);
+        }
+    }
+    if let Some(body) = block {
+        last = Some(body.join("\n"));
+    }
+    let statement = last?.trim().to_string();
+    let first = statement
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("--"))?;
+    let keyword = first
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    const READ: [&str; 7] = [
+        "SELECT", "WITH", "SHOW", "DESCRIBE", "EXPLAIN", "VALUES", "TABLE",
+    ];
+    (!READ.contains(&keyword.as_str())).then_some(statement)
 }
 
 /// `POST /api/ask` — a question in, checked SQL out.
@@ -1703,6 +1749,7 @@ pub(crate) async fn ask(
         // the answer's fields it has named and never this one.
         thinking: answered.thinking,
         steps: answered.steps,
+        draft_sql: None,
     };
     record_conversation(pool, &sub, &question, &body).await;
     answer(body)
@@ -2329,6 +2376,7 @@ mod tests {
             text: None,
             thinking: None,
             steps: Vec::new(),
+            draft_sql: None,
         };
         let value = serde_json::to_value(&answer).unwrap();
         assert_eq!(value["explain"], json!("not_run"));
@@ -2361,6 +2409,7 @@ mod tests {
             text: None,
             thinking: None,
             steps: Vec::new(),
+            draft_sql: None,
         };
         let value = serde_json::to_value(&answer).unwrap();
         assert_eq!(value["callId"], Value::Null);
@@ -2851,6 +2900,7 @@ mod tests {
             text: None,
             thinking: None,
             steps: Vec::new(),
+            draft_sql: None,
         };
         // Twenty-one of alice's, then one of bob's.
         for number in 0..21 {
@@ -2915,6 +2965,7 @@ mod tests {
             text: None,
             thinking: None,
             steps: Vec::new(),
+            draft_sql: None,
         }
     }
 
@@ -3140,5 +3191,45 @@ mod tests {
     #[test]
     fn characters_not_bytes_count() {
         assert!(every_word_search(&"ä".repeat(100)));
+    }
+
+    // --- the drafted statement (#2436) -------------------------------------------------
+
+    #[test]
+    fn draft_sql_of_takes_the_last_insert_block() {
+        let text = "I cannot run it, but here is the statement:\n\
+                    ```sql\nINSERT INTO bronze.shop.customers VALUES (1, 'a')\n```\n\
+                    Or, all at once:\n\
+                    ```SQL\nINSERT INTO bronze.shop.customers VALUES (2, 'b')\n```\n\
+                    Review it and run it in the SQL editor.";
+        assert_eq!(
+            draft_sql_of(text).as_deref(),
+            Some("INSERT INTO bronze.shop.customers VALUES (2, 'b')")
+        );
+    }
+
+    #[test]
+    fn draft_sql_of_ignores_a_select_block() {
+        let text = "Here is how you would look:\n```sql\nSELECT * FROM bronze.shop.customers\n```";
+        assert_eq!(draft_sql_of(text), None);
+    }
+
+    #[test]
+    fn draft_sql_of_skips_leading_comments() {
+        let text = "```sql\n-- add the new customers\n-- one row each\nUPDATE bronze.shop.customers SET segment = 'retail' WHERE id = 1\n```";
+        assert_eq!(
+            draft_sql_of(text).as_deref(),
+            Some(
+                "-- add the new customers\n-- one row each\nUPDATE bronze.shop.customers SET segment = 'retail' WHERE id = 1"
+            )
+        );
+    }
+
+    #[test]
+    fn draft_sql_of_without_a_block_is_none() {
+        assert_eq!(
+            draft_sql_of("I cannot change data; my tools are read-only."),
+            None
+        );
     }
 }
