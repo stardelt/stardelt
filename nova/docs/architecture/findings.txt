@@ -3,20 +3,21 @@ B1 file-size budget (1500 production lines): 10 backend files over
   catalog_docs.rs 2702
   auth.rs 2544
   notebooks.rs 2277
-  ask.rs 2120
+  ask.rs 2180
   connection_routes.rs 1949
   mcp.rs 1855
   query_log_api.rs 1729
   superset.rs 1579
   main.rs 1543
-F-size frontend files over 800 lines: 7
-  api-schema.d.ts 17098
-  api.ts 1867
+F-size frontend files over 800 lines: 8
+  api-schema.d.ts 17111
+  api.ts 1880
   components/ScheduleDialog.tsx 1512
   routes/AdminCatalogs.tsx 1189
   components/ConnectionDialogs.tsx 1167
   routes/Query.tsx 1110
   routes/Catalog.tsx 1077
+  components/AskPanel.tsx 867
 Undeclared .rs files (dead): none
 OpenAPI: served /api operations not in nova.json: 0
 OpenAPI: nova.json operations not served by a scanned router: 0

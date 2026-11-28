@@ -269,8 +269,9 @@ kubectl -n "$NS" create configmap "$CM" \
 
 # --- step 4: the task pod, on the loader's shape -----------------------------------------
 # The pod's runner is the loader's (`demos/dags/stardelt_pipelines/spark_pipeline.py::RUNNER`):
-# copy the graph under its paths, write the keys stardelt owns and the eleven catalog keys,
-# mint the principal's token into the spec under /tmp, run the CLI on an empty `SPARK_CONF_DIR`.
+# copy the graph under its paths, write the keys stardelt owns and the catalog block the loader
+# computes (`catalog_properties.py`, passed in as JSON), mint the
+# principal's token into the spec under /tmp, run the CLI on an empty `SPARK_CONF_DIR`.
 # It prints the CLI's output redacted, then one fresh session's row count.
 cat > "$tmp/runner.py" <<'PY'
 import glob
@@ -306,26 +307,16 @@ document = yaml.safe_load(spec.read_text())
 document["catalog"] = CATALOG
 document["database"] = DATABASE
 document["storage"] = os.environ["SPARK_STORAGE"]
-configuration = {
-    "spark.remote": os.environ["SPARK_REMOTE"],
-    f"spark.sql.catalog.{CATALOG}": "org.apache.iceberg.spark.SparkCatalog",
-    f"spark.sql.catalog.{CATALOG}.type": "rest",
-    f"spark.sql.catalog.{CATALOG}.rest-catalog-purge": "true",
-    f"spark.sql.catalog.{CATALOG}.uri": os.environ["CATALOG_URI"],
-    f"spark.sql.catalog.{CATALOG}.warehouse": CATALOG,
-    f"spark.sql.catalog.{CATALOG}.io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
-    f"spark.sql.catalog.{CATALOG}.header.X-Iceberg-Access-Delegation": "vended-credentials",
-    f"spark.sql.catalog.{CATALOG}.s3.endpoint": os.environ["S3_ENDPOINT"],
-    f"spark.sql.catalog.{CATALOG}.s3.region": "us-east-1",
-    f"spark.sql.catalog.{CATALOG}.s3.path-style-access": "true",
-}
+configuration = {"spark.remote": os.environ["SPARK_REMOTE"]}
+configuration.update(json.loads(os.environ["SPARK_PROJECT_CONFIGURATION"]))
 
 # The engine's own CA variables would make urllib distrust the realm's certificate; the spike
 # dropped them the same way (measured #957).
 for name in ("REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"):
     os.environ.pop(name, None)
 token = Path("/var/run/secrets/stardelt-catalog/token").read_text().strip()
-configuration[f"spark.sql.catalog.{CATALOG}.token"] = token
+for name in json.loads(os.environ["SPARK_PROJECT_CATALOGS"]):
+    configuration[f"spark.sql.catalog.{name}.token"] = token
 document["configuration"] = configuration
 spec.write_text(yaml.safe_dump(document, sort_keys=False))
 s3_keys = sum(
@@ -403,6 +394,21 @@ PY
 
 runner_json="$(python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$tmp/runner.py")"
 
+# The catalog block comes from the loader, not from a copy: the gate must prove the product
+# path's own keys (#2360). `catalog_properties.py` imports nothing but `collections.abc`, so the
+# host can call it; a checkout without `../demos/dags` fails here and that is correct.
+catalog_configuration="$(PYTHONPATH=../demos/dags python3 - "$CATALOG" \
+  "http://lakekeeper.$NS.svc.cluster.local:8181/catalog" \
+  "http://seaweedfs-s3.$NS.svc.cluster.local:8333" <<'PY'
+import json, sys
+from stardelt_pipelines.catalog_properties import spark_catalog_configuration
+
+catalog, catalog_uri, s3_endpoint = sys.argv[1:4]
+print(json.dumps(spark_catalog_configuration((catalog,), catalog_uri, s3_endpoint), sort_keys=True))
+PY
+)"
+catalog_list="$(python3 -c 'import json,sys; print(json.dumps([sys.argv[1]]))' "$CATALOG")"
+
 # The two labels `spark-connect-ingress` selects: `app.kubernetes.io/name=pipeline-spark-pipeline`
 # and the owner group, with no `stardelt.io/group.visitors`. `component=singleuser-server` is the
 # notebook's pair and is not added. A visitors label is not admitted: the policy drops the packet
@@ -445,6 +451,10 @@ spec:
         - { name: SPARK_REMOTE, value: "$CONNECT_URL" }
         - { name: CATALOG_URI, value: "http://lakekeeper.$NS.svc.cluster.local:8181/catalog" }
         - { name: S3_ENDPOINT, value: "http://seaweedfs-s3.$NS.svc.cluster.local:8333" }
+        - name: SPARK_PROJECT_CONFIGURATION
+          value: '$catalog_configuration'
+        - name: SPARK_PROJECT_CATALOGS
+          value: '$catalog_list'
       securityContext:
         allowPrivilegeEscalation: false
         capabilities: { drop: ["ALL"] }

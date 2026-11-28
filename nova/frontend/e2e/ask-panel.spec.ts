@@ -275,14 +275,19 @@ const pendingAction = {
   id: '5c1f1a2e-0000-4000-8000-000000000001',
   statement: PROPOSED_SQL,
   reason: 'Two new customers, as asked.',
-  // Fifteen minutes from now, so the card says `expires in 15 min`.
-  expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
 }
-const PROPOSAL = { ...AGENT, sql: null, steps: [], text: 'I prepared the change; nothing ran.', pendingAction }
+/** The answer, with `expiresAt` fifteen minutes from the request — the card says `15 min`. */
+const proposal = () => ({
+  ...AGENT,
+  sql: null,
+  steps: [],
+  text: 'I prepared the change; nothing ran.',
+  pendingAction: { ...pendingAction, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
+})
 
 test('a proposed data change waits for the person, and Approve runs it as them', async ({ page }) => {
   await stub(page, {
-    ask: (route) => json(route, PROPOSAL),
+    ask: (route) => json(route, proposal()),
     action: (route) => json(route, { status: 'approved', result: { row_count: 1, rows: [[2]] } }),
   })
   await view(page, 'dark', 1440, 900)
@@ -304,7 +309,7 @@ test('a proposed data change waits for the person, and Approve runs it as them',
 test('a rejected proposal runs nothing', async ({ page }) => {
   let asked = ''
   await stub(page, {
-    ask: (route) => json(route, PROPOSAL),
+    ask: (route) => json(route, proposal()),
     action: (route) => {
       asked = new URL(route.request().url()).pathname
       return json(route, { status: 'rejected', result: null })
@@ -321,7 +326,7 @@ test('a rejected proposal runs nothing', async ({ page }) => {
 
 test('a proposal the engine refuses shows the engine\'s own sentence', async ({ page }) => {
   await stub(page, {
-    ask: (route) => json(route, PROPOSAL),
+    ask: (route) => json(route, proposal()),
     action: (route) => json(route, {
       status: 'failed',
       result: { error: 'Access Denied: Cannot insert into table bronze.shop.customers' },
@@ -339,7 +344,7 @@ test('a proposal the engine refuses shows the engine\'s own sentence', async ({ 
 
 test('an expired proposal cannot be decided, and the card says why', async ({ page }) => {
   await stub(page, {
-    ask: (route) => json(route, PROPOSAL),
+    ask: (route) => json(route, proposal()),
     action: (route) => json(route, { error: 'this proposal has expired; ask again' }, 410),
   })
   await view(page, 'dark', 1440, 900)
@@ -579,4 +584,53 @@ test('a javascript link is not a link', async ({ page }) => {
   await expect(panel.getByText('p', { exact: true })).toBeVisible()
   await expect(panel.getByText('q', { exact: true })).toBeVisible()
   await expect(panel.locator('a')).toHaveCount(0)
+})
+
+test('a follow-up sends the earlier agent answer as thread', async ({ page }) => {
+  // The lab's report (stardelt/stardelt#2434): an agent answer in words has `sql: null`, so
+  // `previous` never carried it; the thread is the conversation the model reads.
+  const bodies: Array<Record<string, unknown>> = []
+  const WORDS = 'Your shop data is in silver.shop.'
+  const WORDS_ANSWER = {
+    endpoint: 'lab', model: 'llama-3.3-70b', tried: ['lab'], callId: 45, sql: null,
+    sentence: WORDS, tables: [], explain: 'not_run', error: null, mode: 'agent',
+    text: WORDS, steps: [],
+  }
+  await stub(page, {
+    ask: (route) => {
+      bodies.push(route.request().postDataJSON())
+      return json(route, WORDS_ANSWER)
+    },
+  })
+  await page.keyboard.press('Control+J')
+  await ask(page, 'where is my shop data?')
+  const panel = page.locator('#ask-panel')
+  await expect(panel.getByText(WORDS)).toBeVisible()
+
+  await ask(page, 'and how many customers are in it?')
+  await expect.poll(() => bodies.length).toBe(2)
+  expect(bodies[0].thread).toBeUndefined()
+  expect(bodies[1].thread).toEqual([
+    { question: 'where is my shop data?', answer: WORDS },
+  ])
+})
+
+test('New question empties the thread', async ({ page }) => {
+  const bodies: Array<Record<string, unknown>> = []
+  await stub(page, {
+    ask: (route) => {
+      bodies.push(route.request().postDataJSON())
+      return json(route, PASSED)
+    },
+  })
+  await page.keyboard.press('Control+J')
+  await ask(page, 'How many customer rows did the shop read yesterday?')
+  const panel = page.locator('#ask-panel')
+  await expect(panel.getByRole('button', { name: 'New question' })).toBeVisible()
+  await panel.getByRole('button', { name: 'New question' }).click()
+
+  await ask(page, 'Which tables may I read?')
+  await expect.poll(() => bodies.length).toBe(2)
+  expect(bodies[1].thread).toBeUndefined()
+  expect(bodies[1].previous).toBeUndefined()
 })
