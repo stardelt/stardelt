@@ -1,6 +1,7 @@
 """The agent skill (stardelt.skill): the text ships, installs, and names only tools that exist."""
 
 import io
+import json
 import pathlib
 import re
 
@@ -87,3 +88,22 @@ def test_the_skill_size_classes_are_the_operator_presets():
     ):
         rows[match.group(1)] = tuple(int(value) for value in match.groups()[1:])
     assert rows == expected
+
+
+def test_write_installs_the_performance_reference(tmp_path):
+    target = skill.write(tmp_path)
+    reference = tmp_path / "stardelt" / "reference" / "performance.md"
+    assert target == tmp_path / "stardelt" / "SKILL.md"
+    text = reference.read_text(encoding="utf-8")
+    assert text.startswith("# Performance rules\n")
+    rules = json.loads(
+        (pathlib.Path(skill.__file__).with_name("performance_rules.json")).read_text(encoding="utf-8")
+    )["rules"]
+    assert text.count("\n## ") == len(rules) == 7
+    for rule in rules:
+        assert f"## {rule['id']}\n" in text
+        assert rule["good"] in text and rule["why"] in text
+
+
+def test_the_skill_points_at_the_performance_reference():
+    assert "reference/performance.md" in skill.text()
