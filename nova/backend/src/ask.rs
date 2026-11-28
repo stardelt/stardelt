@@ -2591,11 +2591,7 @@ mod tests {
                 answer: "12 in silver.shop.customers.".into(),
             },
         ];
-        let messages = agent_messages(
-            &thread,
-            Some(&previous_turn()),
-            "and last month?",
-        );
+        let messages = agent_messages(&thread, Some(&previous_turn()), "and last month?");
         let messages = messages.as_array().expect("an array of messages");
         assert_eq!(messages.len(), 6, "system, two pairs, the question");
         assert_eq!(messages[0].pointer("/role"), Some(&json!("system")));
@@ -2622,7 +2618,10 @@ mod tests {
             Some(&json!("12 in silver.shop.customers."))
         );
         assert_eq!(messages[5].pointer("/role"), Some(&json!("user")));
-        assert_eq!(messages[5].pointer("/content"), Some(&json!("and last month?")));
+        assert_eq!(
+            messages[5].pointer("/content"),
+            Some(&json!("and last month?"))
+        );
     }
 
     #[test]
@@ -2661,12 +2660,10 @@ mod tests {
         let messages = messages.as_array().expect("an array of messages");
         assert_eq!(messages.len(), 4, "system, the thread's pair, the question");
         assert!(
-            !messages
-                .iter()
-                .any(|message| message.pointer("/content")
-                    == Some(&json!(
-                        "SELECT id, display_name FROM bronze.public_db.rnacentral_databases"
-                    ))),
+            !messages.iter().any(|message| message.pointer("/content")
+                == Some(&json!(
+                    "SELECT id, display_name FROM bronze.public_db.rnacentral_databases"
+                ))),
             "the previous statement is not sent when a thread is there: {messages:?}"
         );
         assert_eq!(
@@ -2683,8 +2680,8 @@ mod tests {
         };
         assert_eq!(thread_refusal(&[]), None, "no thread is fine");
         assert_eq!(thread_refusal(&vec![turn(); MAX_THREAD_TURNS]), None);
-        let refusal = thread_refusal(&vec![turn(); MAX_THREAD_TURNS + 1])
-            .expect("eleven turns are refused");
+        let refusal =
+            thread_refusal(&vec![turn(); MAX_THREAD_TURNS + 1]).expect("eleven turns are refused");
         assert!(refusal.contains("10"), "{refusal}");
         let empty_answer = AskTurn {
             question: "and then?".into(),
@@ -2696,12 +2693,18 @@ mod tests {
             question: String::new(),
             answer: "It is in silver.shop.".into(),
         };
-        assert!(thread_refusal(&[empty_question]).is_some(), "an empty question is refused");
+        assert!(
+            thread_refusal(&[empty_question]).is_some(),
+            "an empty question is refused"
+        );
         let long_answer = AskTurn {
             question: "and then?".into(),
             answer: "x".repeat(MAX_TURN_ANSWER_CHARS + 1),
         };
-        assert!(thread_refusal(&[long_answer]).is_some(), "an 8001-character answer is refused");
+        assert!(
+            thread_refusal(&[long_answer]).is_some(),
+            "an 8001-character answer is refused"
+        );
     }
 
     #[test]
