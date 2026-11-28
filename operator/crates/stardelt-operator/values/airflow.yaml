@@ -401,7 +401,7 @@ extraEnv: |
   - name: PIPELINE_NOTEBOOK_TRINO_CA_SECRET
     value: trino-ca
   - name: PIPELINE_NOTEBOOK_IMAGE
-    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:bae883b58d0aadf0089fcdc07eabbc7bb4d0c9628d826f22541a3317a252fb1f
+    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:217fc4d57092f67dea955178d95f922923aa02b4c76290afe0d8fb211d97446b
   # dbt tasks (#11): the same two variables as the platform's helm-values/airflow.yaml. The image
   # runs the demo dbt project in a pod of its own; the digest is the release's pin.
   - name: PIPELINE_DBT_IMAGE
