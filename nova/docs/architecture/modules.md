@@ -63,9 +63,9 @@
 | `lineage_event.rs` | Lineage | 170 | 0 | 0 | - |
 | `embed.rs` | Core & identity | 153 | 181 | 0 | - |
 | `previews.rs` | Pipelines & delivery | 150 | 74 | 0 | Kubernetes API (CRDs) |
+| `shared_accounts.rs` | Core & identity | 135 | 153 | 0 | PostgreSQL state store |
 | `db.rs` | Core & identity | 134 | 72 | 0 | PostgreSQL state store |
 | `people.rs` | Core & identity | 124 | 129 | 0 | PostgreSQL state store |
-| `shared_accounts.rs` | Core & identity | 123 | 137 | 0 | PostgreSQL state store |
 | `query_log.rs` | SQL & query log | 111 | 155 | 0 | - |
 | `jobs.rs` | SQL & query log | 109 | 61 | 1 | - |
 | `session_store.rs` | Core & identity | 104 | 70 | 0 | PostgreSQL state store |
@@ -77,4 +77,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (76 files)** | | **56649** | **49066** | **182** | |
+| **total (76 files)** | | **56661** | **49082** | **182** | |
