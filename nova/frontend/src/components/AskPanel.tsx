@@ -16,7 +16,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { ApiError, api, errorMessage, type AskAnswer, type AskConversation, type AskPrevious, type ModelEndpoint } from '../api'
+import { ApiError, api, errorMessage, type AskAnswer, type AskActionResult, type AskConversation, type AskPendingAction, type AskPrevious, type ModelEndpoint } from '../api'
 import { formatTime } from '../format'
 import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
@@ -494,6 +494,8 @@ function TurnView({ turn, onVote }: { turn: Turn; onVote: (vote: 'up' | 'down') 
           )}
           {answer.mode === 'agent' && <Steps steps={answer.steps ?? []} />}
 
+          {answer.pendingAction && <PendingCard action={answer.pendingAction} />}
+
           {answer.draftSql && (
             <div className="space-y-2" data-testid="ask-draft">
               <p className="text-xs text-warn">Not run — review it, then run it yourself</p>
@@ -637,6 +639,93 @@ function TurnView({ turn, onVote }: { turn: Turn; onVote: (vote: 'up' | 'down') 
       )}
     </div>
   )
+}
+
+/**
+ * The Agent's proposed data change (D6 of stardelt/stardelt#2417): the statement, why, and
+ * two buttons. Nothing ran until Approve, which runs it **as the person** — the engine and
+ * the catalog decide whether they may write. After a decision the card keeps the outcome.
+ */
+function PendingCard({ action }: { action: AskPendingAction }) {
+  const [result, setResult] = useState<AskActionResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  // Whole minutes left, never negative: the API refuses an expired proposal with a 410.
+  const minutes = Math.max(0, Math.ceil((Date.parse(action.expiresAt) - Date.now()) / 60_000))
+
+  async function decide(decision: 'approve' | 'reject') {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const answer = decision === 'approve'
+        ? await api.askActionApprove(action.id)
+        : await api.askActionReject(action.id)
+      setResult(answer)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // `Approved · <n> rows`: an `INSERT` answers one row whose single cell is the count, a
+  // `SELECT`-shaped change answers its rows.
+  const changed = rowsSummary(result)
+
+  return (
+    <div className="space-y-2 rounded-[10px] border border-warn/40 bg-warn/5 p-3" data-testid="ask-proposal">
+      <p className="text-xs text-warn">Not run — you decide</p>
+      <pre
+        data-testid="ask-proposal-sql"
+        className="whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg-soft/60 p-3 font-mono text-xs"
+      >
+        {tokenizeSql(action.statement).map((token, i) => (
+          <span key={i} data-token={token.kind} className={TOKEN_CLASS[token.kind]}>{token.text}</span>
+        ))}
+      </pre>
+      <p className="text-xs text-text-dim">{action.reason}</p>
+
+      {result === null ? (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="btn-primary py-1.5 px-3 text-sm"
+            data-testid="ask-proposal-approve"
+            disabled={busy}
+            onClick={() => void decide('approve')}
+          >Approve</button>
+          <button
+            type="button"
+            className="btn-ghost py-1.5 px-3 text-sm"
+            data-testid="ask-proposal-reject"
+            disabled={busy}
+            onClick={() => void decide('reject')}
+          >Reject</button>
+          <span className="text-xs text-text-mute">expires in {minutes} min</span>
+        </div>
+      ) : result.status === 'rejected' ? (
+        <p className="text-xs text-text-dim" data-testid="ask-proposal-outcome">Rejected</p>
+      ) : result.status === 'approved' ? (
+        <p className="text-xs text-ok" data-testid="ask-proposal-outcome">Approved · {changed} rows</p>
+      ) : (
+        <p className="text-xs text-bad" data-testid="ask-proposal-outcome">
+          Failed: {result.result?.error ?? 'the engine did not run the statement'}
+        </p>
+      )}
+      {error !== null && <p className="text-xs text-bad" data-testid="ask-proposal-error">{error}</p>}
+    </div>
+  )
+}
+
+/** How many rows an approved change reports: the one cell of a single-row answer, or its count. */
+function rowsSummary(result: AskActionResult | null): number {
+  const count = result?.result?.row_count ?? 0
+  const only = result?.result?.rows?.[0]
+  if (count === 1 && Array.isArray(only) && only.length === 1 && typeof only[0] === 'number') {
+    return only[0]
+  }
+  return count
 }
 
 /** One tool call the agent made, as the step list draws it: a line, and its rows. */

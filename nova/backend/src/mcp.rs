@@ -1566,7 +1566,9 @@ pub(crate) async fn run_statement(
 const READ_KEYWORDS: [&str; 6] = ["select", "with", "values", "show", "describe", "table"];
 
 /// `sql` without comments (quoted text kept), and whether a second statement follows the first.
-fn strip_comments(sql: &str) -> (String, bool) {
+/// Shared with the Agent's data-change proposals (`agent_actions::data_change_kind`), so both
+/// see the same statements and the same `;` rule.
+pub(crate) fn strip_comments(sql: &str) -> (String, bool) {
     let chars: Vec<char> = sql.chars().collect();
     let mut out: Vec<char> = Vec::new();
     let mut semicolons: Vec<usize> = Vec::new();

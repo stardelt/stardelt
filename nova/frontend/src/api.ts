@@ -432,6 +432,32 @@ export type AskAnswer = {
    * the SQL editor; absent when the answer carries none.
    */
   draftSql?: string | null
+  /**
+   * The data change the agent proposed and only you can decide on (stardelt/stardelt#2417):
+   * nothing ran. Absent when the answer carries none.
+   */
+  pendingAction?: AskPendingAction | null
+}
+
+/** One data change the Agent proposed and only you can decide on (stardelt/stardelt#2417). */
+export type AskPendingAction = {
+  id: string
+  /** The statement exactly as the model wrote it; it runs only after Approve. */
+  statement: string
+  /** Why the model proposes it, in its words. */
+  reason: string
+  /** RFC 3339: after this the proposal is refused, and you ask again. */
+  expiresAt: string
+}
+
+/**
+ * How one proposal ended: `approved` with the engine's result, `failed` with the engine's
+ * sentence (a `200`, because the decision itself was taken), or `rejected`.
+ */
+export type AskActionResult = {
+  status: 'approved' | 'failed' | 'rejected'
+  /** The engine's result object for an approved change, `{ error }` for a failed one. */
+  result?: { row_count?: number; rows?: unknown[][]; error?: string } | null
 }
 
 /**
@@ -1748,6 +1774,15 @@ export const api = {
     jput<AskConversation>(`/api/ask/history/${id}/pin`, { pinned }),
   /** Remove one of the caller's own conversations; a foreign or missing id is a 404. */
   askHistoryDelete: (id: number) => jdel(`/api/ask/history/${id}`),
+  /**
+   * Approve one data change the Agent proposed (stardelt/stardelt#2417): it runs **as you**,
+   * and the engine and the catalog decide whether you may write. Nova adds no right.
+   */
+  askActionApprove: (id: string) =>
+    jpost<AskActionResult>(`/api/ask/actions/${seg(id)}/approve`, {}),
+  /** Reject one data change the Agent proposed: nothing runs. */
+  askActionReject: (id: string) =>
+    jpost<AskActionResult>(`/api/ask/actions/${seg(id)}/reject`, {}),
   /** 👍 or 👎 on one recorded call; the caller's own row only. */
   askFeedback:  (callId: number, vote: 'up' | 'down') =>
     jpostNoContent('/api/ask/feedback', { callId, vote }),

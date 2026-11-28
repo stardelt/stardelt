@@ -20,7 +20,7 @@
 //!   result reaches the model as its columns and row count only ([`without_rows`]); the
 //!   person still sees the rows in the step list.
 //!
-//! The loop is generic over the two calls it makes, so the tests drive it with closures and
+//! The loop is generic over the three calls it makes, so the tests drive it with closures and
 //! need no network and no cluster.
 
 use std::future::Future;
@@ -28,6 +28,7 @@ use std::future::Future;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::agent_actions::{PROPOSE_TOOL, PendingAction};
 use crate::model_chat::{Answer, ChatError};
 
 /// How many model calls one question may make (D3).
@@ -42,6 +43,25 @@ const STEP_ROWS: usize = 50;
 pub(crate) const ANSWER_NOW: &str = "Answer now with what you have, in words.";
 /// What the model hears when it calls a tool Ask does not offer (D2).
 pub(crate) const NOT_AVAILABLE: &str = "this tool is not available to Ask";
+/// How the model is told what `propose_data_change` does (D1 of #2417).
+const PROPOSE_DESCRIPTION: &str = "Propose one data change (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS). It is not run: the person sees it and approves or rejects it.";
+/// The parameters of `propose_data_change`.
+fn propose_parameters() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "statement": {
+                "type": "string",
+                "description": "One complete Trino statement. Look the table's columns up first.",
+            },
+            "reason": {
+                "type": "string",
+                "description": "Why this change, in one sentence, for the person who approves it.",
+            },
+        },
+        "required": ["statement", "reason"],
+    })
+}
 
 /// One tool call an agent answer made, for the panel (D5).
 #[derive(Clone, Debug, PartialEq, Serialize, utoipa::ToSchema)]
@@ -67,11 +87,16 @@ pub(crate) struct AgentOutcome {
     pub steps: Vec<AskStep>,
     /// The last `sql_read` statement it ran, for "Open in SQL editor".
     pub last_sql: Option<String>,
+    /// The data change the model proposed and the person has not decided on (D3 of #2417);
+    /// the turn ended there and nothing ran.
+    pub pending: Option<PendingAction>,
 }
 
 /// The MCP tool list as an OpenAI `tools` array: the read-only tools, plus — with `writes`
 /// — the tools that change state without destroying any (`readOnlyHint: false` and not
-/// `destructiveHint: true`). A destructive tool is never offered (D2).
+/// `destructiveHint: true`). A destructive tool is never offered (D2). `propose_data_change`
+/// is always offered, in every stage: it runs nothing, and the person's approval is the gate
+/// (D1 of #2417).
 pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool) -> Value {
     let tools: Vec<Value> = mcp_tools
         .as_array()
@@ -101,6 +126,15 @@ pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool) -> Value {
             }))
         })
         .collect();
+    let mut tools = tools;
+    tools.push(json!({
+        "type": "function",
+        "function": {
+            "name": PROPOSE_TOOL,
+            "description": PROPOSE_DESCRIPTION,
+            "parameters": propose_parameters(),
+        },
+    }));
     Value::Array(tools)
 }
 
@@ -185,10 +219,13 @@ fn rows_of(result: &Value) -> Option<Value> {
 /// cap is reached (D2, D3).
 ///
 /// `model(messages, with_tools)` is one chat call; `tool(name, arguments)` runs one tool and
-/// answers its JSON result. Both are closures so the tests drive the loop without a network.
-pub(crate) async fn run<M, T, MF, TF>(
+/// answers its JSON result; `propose(statement, reason)` classifies, `EXPLAIN`s and stores one
+/// data change and answers it, or the sentence the model hears (D1–D3 of #2417). All three are
+/// closures so the tests drive the loop without a network.
+pub(crate) async fn run<M, T, P, MF, TF, PF>(
     mut model: M,
     mut tool: T,
+    mut propose: P,
     messages: Value,
     offered: &Value,
     send_rows: bool,
@@ -198,16 +235,19 @@ where
     MF: Future<Output = Result<Answer, ChatError>>,
     T: FnMut(String, Value) -> TF,
     TF: Future<Output = Value>,
+    P: FnMut(String, String) -> PF,
+    PF: Future<Output = Result<PendingAction, String>>,
 {
     let mut messages: Vec<Value> = messages.as_array().cloned().unwrap_or_default();
     let mut steps: Vec<AskStep> = Vec::new();
     let mut last_sql: Option<String> = None;
+    let mut pending: Option<PendingAction> = None;
     let mut tool_calls = 0usize;
     let mut model_calls = 0usize;
     let mut asked_final = false;
     let mut text: Option<String> = None;
 
-    while model_calls < MAX_MODEL_CALLS {
+    'turn: while model_calls < MAX_MODEL_CALLS {
         let with_tools = tool_calls < MAX_TOOL_CALLS;
         let answer = model(Value::Array(messages.clone()), with_tools).await?;
         model_calls += 1;
@@ -240,6 +280,35 @@ where
                 .and_then(|text| serde_json::from_str::<Value>(text).ok())
                 .unwrap_or(Value::Null);
             let id = call.get("id").cloned().unwrap_or(Value::Null);
+            // A proposal never goes through a tool: Ask classifies and `EXPLAIN`s it, stores it
+            // and ends the turn, and nothing runs (D1–D3 of #2417).
+            if name == PROPOSE_TOOL && allowed(&name, offered) {
+                let part = |key: &str| {
+                    arguments
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                };
+                match propose(part("statement"), part("reason")).await {
+                    Ok(action) => {
+                        let words = answer.content.trim();
+                        text = (!words.is_empty()).then(|| words.to_string());
+                        pending = Some(action);
+                        break 'turn;
+                    }
+                    Err(sentence) => {
+                        let heard = json!({ "error": sentence });
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": id,
+                            "content": cut(heard, MAX_TOOL_RESULT_CHARS).to_string(),
+                        }));
+                        continue;
+                    }
+                }
+            }
             let result = if name.is_empty() || !allowed(&name, offered) {
                 json!({ "error": NOT_AVAILABLE })
             } else {
@@ -278,6 +347,7 @@ where
         text,
         steps,
         last_sql,
+        pending,
     })
 }
 
@@ -370,6 +440,15 @@ mod tests {
         })
     }
 
+    /// A `propose` the tests that are not about proposals use: if the model ever reaches it,
+    /// the loop hears a sentence instead of storing anything.
+    fn refuse_proposals()
+    -> impl FnMut(String, String) -> std::future::Ready<Result<PendingAction, String>> {
+        move |_statement: String, _reason: String| {
+            std::future::ready(Err("a proposal was not expected here".to_string()))
+        }
+    }
+
     #[test]
     fn openai_tools_offers_only_read_only_tools() {
         let offered = openai_tools(&mcp_tools(), false);
@@ -381,8 +460,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["catalog_search", "sql_read", "table_documentation"],
-            "the write tool must not be offered"
+            vec![
+                "catalog_search",
+                "sql_read",
+                "table_documentation",
+                "propose_data_change"
+            ],
+            "the write tool must not be offered; the proposal tool always is"
         );
         // The shape is OpenAI's: the schema moves under `function.parameters`.
         let search = &offered[0];
@@ -491,6 +575,7 @@ mod tests {
         let outcome = run(
             model,
             tool,
+            refuse_proposals(),
             json!([{"role": "user", "content": "what is in trips?"}]),
             &offered,
             true,
@@ -553,6 +638,7 @@ mod tests {
         let outcome = run(
             model,
             tool,
+            refuse_proposals(),
             json!([{"role": "user", "content": "start the pipeline"}]),
             &offered,
             true,
@@ -605,6 +691,7 @@ mod tests {
         let outcome = run(
             model,
             tool,
+            refuse_proposals(),
             json!([{"role": "user", "content": "find everything"}]),
             &offered,
             true,
@@ -657,6 +744,7 @@ mod tests {
         let outcome = run(
             model,
             tool(),
+            refuse_proposals(),
             json!([{"role": "user", "content": "what is in t?"}]),
             &offered,
             false,
@@ -702,6 +790,7 @@ mod tests {
             run(
                 model,
                 tool(),
+                refuse_proposals(),
                 json!([{"role": "user", "content": "what is in t?"}]),
                 &offered,
                 true,
@@ -732,5 +821,144 @@ mod tests {
         assert_eq!(kept.chars().count(), 20);
         // Under the limit nothing changes.
         assert_eq!(cut(json!({"ok": true}), 20), json!({"ok": true}));
+    }
+
+    /// What one proposal answers when it is stored: the row the person decides on.
+    fn stored_action(statement: &str) -> PendingAction {
+        PendingAction {
+            id: "5c1f1a2e-0000-4000-8000-000000000001".to_string(),
+            statement: statement.to_string(),
+            reason: "the person asked for 50 new customers".to_string(),
+            expires_at: "2026-11-28T21:00:00Z".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_proposal_ends_the_turn_and_runs_nothing() {
+        let offered = openai_tools(&mcp_tools(), false);
+        // The model proposes in its first call and never speaks again.
+        let mut answers = vec![tool_call(
+            "propose_data_change",
+            json!({"statement": "INSERT INTO bronze.shop.customers VALUES (1)", "reason": "one more"}),
+        )]
+        .into_iter();
+        let model = move |_messages: Value, _with_tools: bool| {
+            let answer = answers.next().expect("one prepared answer");
+            async move { Ok(answer) }
+        };
+        let ran: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+        let tool = {
+            let ran = Arc::clone(&ran);
+            move |_name: String, _arguments: Value| {
+                *ran.lock().expect("the log") += 1;
+                async { json!({"started": true}) }
+            }
+        };
+        let proposed: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let propose = {
+            let proposed = Arc::clone(&proposed);
+            move |statement: String, reason: String| {
+                proposed
+                    .lock()
+                    .expect("the log")
+                    .push((statement.clone(), reason));
+                let action = stored_action(&statement);
+                async move { Ok(action) }
+            }
+        };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                propose,
+                json!([{"role": "user", "content": "insert one customer"}]),
+                &offered,
+                true,
+            )
+            .await,
+        );
+
+        // Nothing ran, and the proposal ended the turn.
+        assert_eq!(
+            *ran.lock().expect("the log"),
+            0,
+            "a tool ran for a proposal"
+        );
+        assert!(outcome.steps.is_empty(), "{:?}", outcome.steps);
+        let seen = proposed.lock().expect("the log");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "INSERT INTO bronze.shop.customers VALUES (1)");
+        assert_eq!(seen[0].1, "one more");
+        let pending = outcome.pending.expect("the action is pending");
+        assert_eq!(
+            pending.statement,
+            "INSERT INTO bronze.shop.customers VALUES (1)"
+        );
+        assert_eq!(pending.id, "5c1f1a2e-0000-4000-8000-000000000001");
+    }
+
+    #[tokio::test]
+    async fn a_refused_proposal_goes_back_to_the_model() {
+        let offered = openai_tools(&mcp_tools(), false);
+        let mut answers = vec![
+            tool_call(
+                "propose_data_change",
+                json!({"statement": "DROP TABLE bronze.shop.customers", "reason": "cleanup"}),
+            ),
+            words("I cannot drop tables; I can only propose a data change."),
+        ]
+        .into_iter();
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = answers.next().expect("two prepared answers");
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
+        let propose = |_statement: String, _reason: String| async {
+            Err(
+                "only INSERT, UPDATE, DELETE, MERGE and CREATE TABLE AS can be proposed"
+                    .to_string(),
+            )
+        };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                propose,
+                json!([{"role": "user", "content": "drop the customers table"}]),
+                &offered,
+                true,
+            )
+            .await,
+        );
+
+        assert!(
+            outcome.pending.is_none(),
+            "a refused proposal is not pending"
+        );
+        assert_eq!(
+            outcome.text.as_deref(),
+            Some("I cannot drop tables; I can only propose a data change.")
+        );
+        // The model's second call carries the refusal as the proposal call's tool result.
+        let second = seen.lock().expect("the log")[1].clone();
+        let last = second
+            .as_array()
+            .expect("a list")
+            .last()
+            .expect("a message");
+        assert_eq!(last["role"], json!("tool"));
+        assert_eq!(last["tool_call_id"], json!("call-1"));
+        assert!(
+            last["content"]
+                .as_str()
+                .expect("a string")
+                .contains("only INSERT, UPDATE, DELETE, MERGE and CREATE TABLE AS"),
+            "{last}"
+        );
     }
 }

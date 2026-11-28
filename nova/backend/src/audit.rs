@@ -484,6 +484,24 @@ pub fn catalog_doc_event(who: &crate::auth::Identity, table: &str, changed: &[&s
     );
 }
 
+/// One data change the Agent proposed and a person decided on (D5 of stardelt/stardelt#2417):
+/// who, which `agent_action` row, how it ended, and the statement's first 200 characters on one
+/// line. The statement is the person's own proposal — the engine logs what it ran — and there is
+/// deliberately no field for a row it touched.
+pub fn agent_data_change_event(sub: &str, action_id: &str, status: &str, statement: &str) {
+    let one_line = statement.split_whitespace().collect::<Vec<_>>().join(" ");
+    let head: String = one_line.chars().take(200).collect();
+    tracing::info!(
+        target: "audit",
+        action = "agent data change",
+        sub = %sub,
+        action_id = %action_id,
+        status = %status,
+        statement = %head,
+        "agent data change"
+    );
+}
+
 /// One catalog-permission change: who, which catalog, the owner before and after, and the
 /// added and removed `(group, verb)` pairs with the number that stayed the same. Group names
 /// and verbs are permissions, not secrets; there is deliberately no field for the request
