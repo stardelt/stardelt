@@ -1208,6 +1208,14 @@ demo-cluster-off: _context ## Remove the demo's SparkCluster (lab only; the fina
 	@NAMESPACE=$(NAMESPACE) YES='$(YES)' bash scripts/demo-cluster.sh --off
 
 .PHONY: demo-sts demo-sts-check demo-sts-off
+.PHONY: demo-sts-visitors demo-sts-visitors-check demo-sts-visitors-off
+demo-sts-visitors: _context ## Flip the three visitor catalogs to vended credentials (lab only; needs YES=1)
+	@NAMESPACE=$(NAMESPACE) YES='$(YES)' bash scripts/demo-sts.sh --visitors-on
+demo-sts-visitors-check: _context ## Read-only: do bronze, silver and gold vend table-scoped credentials
+	@NAMESPACE=$(NAMESPACE) bash scripts/demo-sts.sh --visitors
+demo-sts-visitors-off: _context ## The rollback of demo-sts-visitors (lab only; needs YES=1)
+	@NAMESPACE=$(NAMESPACE) YES='$(YES)' bash scripts/demo-sts.sh --visitors-off
+
 demo-sts: _context ## Flip a warehouse to vend table-scoped storage credentials (lab only; needs YES=1, WAREHOUSE=gold)
 	@if [ '$(YES)' != 1 ]; then echo "would: set sts-enabled=true on warehouse $(or $(WAREHOUSE),gold)"; echo "nothing was changed — re-run with YES=1"; exit 1; fi
 	@NAMESPACE=$(NAMESPACE) YES=1 WAREHOUSE=$(or $(WAREHOUSE),gold) bash scripts/demo-sts.sh --on
