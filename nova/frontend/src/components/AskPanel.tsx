@@ -23,6 +23,7 @@ import { TOKEN_CLASS } from '../sqlTokens'
 import { AgentHistory } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { Markdown } from './Markdown'
+import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
 
 /** What one question left in the panel: a shared [`Turn`], plus the panel's own vote. */
 type PanelTurn = Turn & {
@@ -39,6 +40,39 @@ const STEP_MS = 900
 const EXAMPLES = 3
 const EMPTY =
   'Ask the agent about the tables you can see. stardelt writes SQL, checks it as you, and never runs it without you.'
+
+/** Where this browser keeps the panel's width (#2468, D3). */
+const WIDTH_KEY = 'stardelt.agent.width'
+/** Tailwind's `xl`: from here the panel is a column that can be widened, below it a sheet. */
+const WIDE = '(min-width: 80rem)'
+
+/** The widest the panel may be on this window: 960 px, or 60 % of it when that is less. */
+function allowedWidth(): number {
+  if (typeof window === 'undefined') return MAX_WIDTH
+  return Math.min(MAX_WIDTH, Math.round(window.innerWidth * 0.6))
+}
+
+/** Whether this viewport is `xl` and wider, where the panel is a column. */
+function wideViewport(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.matchMedia(WIDE).matches
+  } catch {
+    return false
+  }
+}
+
+/** The width this browser remembers, held inside what this window allows (#2468, D3). */
+function storedWidth(): number {
+  const max = allowedWidth()
+  try {
+    const raw = localStorage.getItem(WIDTH_KEY)
+    const width = raw === null ? NaN : Number(raw)
+    return Number.isFinite(width) ? clampWidth(width, MIN_WIDTH, max) : Math.min(DEFAULT_WIDTH, max)
+  } catch {
+    // A browser that refuses storage gets the panel's own width; widening still works.
+    return Math.min(DEFAULT_WIDTH, max)
+  }
+}
 export default function AskPanel({ endpoints, onClose, initialQuestion, onInitialQuestion }: {
   /** Every ready endpoint Shell found, in name order; the switcher offers them all. */
   endpoints: ModelEndpoint[]
@@ -60,6 +94,11 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState(0)
   const [showHistory, setShowHistory] = useState(false)
+  // The panel's width at `xl` (#2468): what this browser remembers, and the widest this
+  // window allows right now — both change together when the window is resized.
+  const [width, setWidth] = useState(storedWidth)
+  const [maxWidth, setMaxWidth] = useState(allowedWidth)
+  const [wide, setWide] = useState(wideViewport)
   const bodyRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   // Each turn's wrapper and its answer card, so the list can follow the conversation (#2434).
@@ -244,14 +283,48 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     return () => cancelAnimationFrame(frame)
   }, [turns.length, busy, lastAnswered, showHistory])
 
+  /** Take a width the handle or the header chose, hold it inside this window, and remember it. */
+  function changeWidth(next: number) {
+    const clamped = clampWidth(next, MIN_WIDTH, maxWidth)
+    setWidth(clamped)
+    try {
+      localStorage.setItem(WIDTH_KEY, String(clamped))
+    } catch {
+      // A browser with no storage keeps the width for this visit only.
+    }
+  }
+
+  // A window that grew or shrank changes the widest the panel may be, and whether it is a
+  // column at all (#2468, D1): the handle's range moves with the window.
+  useEffect(() => {
+    const sync = () => {
+      setMaxWidth(allowedWidth())
+      setWide(wideViewport())
+    }
+    window.addEventListener('resize', sync)
+    return () => window.removeEventListener('resize', sync)
+  }, [])
+  // Never draw the panel wider than this window allows: a window that shrank wins.
+  useEffect(() => {
+    setWidth(current => Math.min(current, maxWidth))
+  }, [maxWidth])
+
   return (
     <aside
       id="ask-panel"
       aria-label="Agent"
-      className="fixed inset-0 z-50 flex flex-col bg-bg border-border md:border-l xl:static xl:z-auto xl:w-[420px] xl:shrink-0"
+      style={wide ? { width } : undefined}
+      className="fixed inset-0 z-50 flex flex-col bg-bg border-border md:border-l xl:relative xl:z-auto xl:shrink-0"
     >
+      <PanelResizer width={width} onWidth={changeWidth} min={MIN_WIDTH} max={maxWidth} />
       <div className="h-14 shrink-0 border-b border-border px-4 flex items-center gap-2">
         <span className="text-sm font-medium mr-auto">Agent</span>
+        <button
+          type="button"
+          className="btn-ghost hidden px-2 py-1 text-xs xl:block"
+          title={width >= maxWidth ? 'Back to the panel’s usual width' : 'Widen the panel as far as this window allows'}
+          onClick={() => changeWidth(width >= maxWidth ? DEFAULT_WIDTH : maxWidth)}
+        >{width >= maxWidth ? 'Narrower' : 'Wider'}</button>
         <button
           type="button"
           className="btn-ghost px-2 py-1 text-xs"
