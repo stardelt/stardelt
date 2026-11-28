@@ -3,6 +3,7 @@
 // Auth is a same-origin HttpOnly session cookie (oidc mode) — no tokens in JS.
 
 import { redirectToLogin } from './auth'
+import { sseEvents } from './sse'
 import type { components } from './api-schema'
 
 type Schema<K extends keyof components['schemas']> = components['schemas'][K]
@@ -453,6 +454,34 @@ export type AskPrevious = {
 export type AskTurn = {
   question: string
   answer: string
+}
+
+/**
+ * The body of `POST /api/ask/stream` (stardelt/stardelt#2418): `/api/ask`'s body, sent as the
+ * stream's own request.
+ */
+export type AskStreamBody = {
+  question: string
+  /** The answered turn this question refines (`previous`, nova#2341). */
+  previous?: AskPrevious
+  /** The conversation so far (`thread`, stardelt/stardelt#2434). */
+  thread?: AskTurn[]
+  /** The `ModelEndpoint` that answers; omitted, Nova ranks the ready ones. */
+  endpoint?: string
+  /** `agent` or `sql`; omitted, Nova decides as `/api/ask` does. */
+  mode?: 'agent' | 'sql'
+}
+
+/** What a streamed answer reports: each step as it returns, then the answer or the refusal. */
+export type AskStreamHandlers = {
+  /** One tool call, the moment its tool returned. */
+  onStep?: (step: AskStep) => void
+  /** The answer, exactly what `POST /api/ask` would answer. */
+  onAnswer?: (answer: AskAnswer) => void
+  /** The refusal, with the status `/api/ask` would have answered with, in place of an answer. */
+  onError?: (error: ApiError) => void
+  /** Cancels the request and the stream. */
+  signal?: AbortSignal
 }
 
 /** One conversation from the person's Ask History (`GET /api/ask/history`, design #891 slice c). */
@@ -1490,6 +1519,64 @@ function queryUsageUrl(p: { scope: 'mine' | 'team' | 'all'; by: UsagePage['by'];
 /** One answer of `PUT /api/settings/{key}`: the value as the store now holds it. */
 export type SettingAnswer = { key: string; value: unknown }
 
+/**
+ * `POST /api/ask/stream`: the same question as `api.ask`, answered as it happens
+ * (stardelt/stardelt#2418). `fetch` reads the events, because `EventSource` cannot `POST`.
+ *
+ * Every `step` event is handed to `onStep` the moment it arrives; the `answer` event to
+ * `onAnswer`, or the `error` event to `onError` as an `ApiError`. A body that ends before
+ * either is an `ApiError` of its own: an answer that stopped is not an answer.
+ */
+async function askStream(body: AskStreamBody, handlers: AskStreamHandlers = {}): Promise<void> {
+  const path = '/api/ask/stream'
+  const r = await send(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+    signal: handlers.signal,
+  })
+  checkAuth(path, r)
+  if (!r.ok) {
+    console.debug('api', path, r.status)
+    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+  }
+  if (!r.body) throw new ApiError('Nova answered with something unexpected. Try again.', r.status)
+  const reader = r.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let settled = false
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const { events, rest } = sseEvents(buffer)
+    buffer = rest
+    for (const event of events) {
+      let payload: unknown
+      try {
+        payload = JSON.parse(event.data)
+      } catch {
+        // A line that is not JSON is not one of the route's events; the answer still comes.
+        continue
+      }
+      if (event.event === 'step') {
+        handlers.onStep?.(payload as AskStep)
+      } else if (event.event === 'answer') {
+        settled = true
+        handlers.onAnswer?.(payload as AskAnswer)
+      } else if (event.event === 'error') {
+        const refusal = payload as { error?: string; status?: number }
+        settled = true
+        handlers.onError?.(new ApiError(
+          typeof refusal.error === 'string' ? refusal.error : 'The question was not answered.',
+          typeof refusal.status === 'number' ? refusal.status : r.status,
+        ))
+      }
+    }
+  }
+  if (!settled) throw new ApiError('The answer stopped before it finished. Try again.', 0)
+}
+
 export const api = {
   me:           ()                            => jget<Me>('/api/me'),
   stagesCompare: (peer: string, keep401 = false) =>
@@ -1754,6 +1841,11 @@ export const api = {
       ...(thread && thread.length ? { thread } : {}),
     })
   },
+  /**
+   * The same question, answered as it happens (stardelt/stardelt#2418): each `step` as its
+   * tool returns, then the `answer` — or an `onError` with the status `/api/ask` would use.
+   */
+  askStream,
   /** The caller's own last 20 Ask conversations, newest first. The body is a bare array. */
   askHistory:   ()                                => jget<AskConversation[]>('/api/ask/history'),
   /** Keep one of the caller's own conversations for good, or let it fall off; the row back. */

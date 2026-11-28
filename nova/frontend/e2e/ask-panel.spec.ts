@@ -8,6 +8,14 @@ import { test, expect, type Page, type Route } from '@playwright/test'
 const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
+/** The same answer as the panel reads it (stardelt/stardelt#2418): one `answer` event. */
+const sse = (route: Route, body: unknown) =>
+  route.fulfill({
+    status: 200,
+    contentType: 'text/event-stream',
+    body: `event: answer\ndata: ${JSON.stringify(body)}\n\n`,
+  })
+
 const ME = {
   user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse',
   is_admin: false, groups: ['analytics'],
@@ -94,8 +102,12 @@ const HISTORY = [
 type Options = {
   /** What `/api/model-endpoints` answers; one ready row by default. */
   endpoints?: unknown[]
-  /** What `/api/ask` answers; the passed answer by default. */
-  ask?: (route: Route) => void
+  /** What `/api/ask/stream` answers; the passed answer by default. */
+  ask?: unknown
+  /** The status the stream's route answers with; `200` unless a refusal is under test. */
+  askStatus?: number
+  /** Every body the panel sent, in order, so a test can read the thread it carried. */
+  sent?: Array<Record<string, unknown>>
   /** What `/api/ask/feedback` answers; a 204 by default. */
   feedback?: (route: Route) => void
   /** What `/api/ask/history` answers; two stored conversations, newest first, by default. */
@@ -126,7 +138,15 @@ async function stub(page: Page, options: Options = {}) {
     if (pathname === '/api/catalog/metrics') return json(route, METRICS)
     if (pathname === '/api/model-endpoints') return json(route, options.endpoints ?? [ENDPOINT])
     if (pathname === '/api/lineage/read-tables') return json(route, READ_TABLES)
-    if (pathname === '/api/ask') return options.ask ? options.ask(route) : json(route, PASSED)
+    if (pathname === '/api/ask' || pathname === '/api/ask/stream') {
+      const sent = route.request().postDataJSON() as Record<string, unknown>
+      options.sent?.push(sent)
+      const status = options.askStatus ?? 200
+      if (status !== 200) return json(route, options.ask ?? PASSED, status)
+      // The panel reads the streaming route (#2418); the JSON route stays for the CLI.
+      if (pathname === '/api/ask') return json(route, options.ask ?? PASSED)
+      return sse(route, options.ask ?? PASSED)
+    }
     if (pathname === '/api/ask/history') return options.history ? options.history(route) : json(route, HISTORY)
     if (/^\/api\/ask\/history\/\d+\/pin$/.test(pathname)) {
       return options.pin ? options.pin(route) : json(route, { ...HISTORY[0], pinned: true })
@@ -218,7 +238,7 @@ test('an answer renders its statement, its check line and its sources', async ({
 })
 
 test('an agent answer shows its words, its steps and its statement', async ({ page }) => {
-  await stub(page, { ask: (route) => json(route, AGENT) })
+  await stub(page, { ask: AGENT })
   await view(page, 'dark', 1440, 900)
   await ask(page, 'What is in bronze.public_db.rnacentral_sequences?')
   const panel = page.locator('#ask-panel')
@@ -244,12 +264,12 @@ test('an agent answer shows its words, its steps and its statement', async ({ pa
 test('a drafted insert shows Not run and opens in the SQL editor', async ({ page }) => {
   const DRAFT = "INSERT INTO bronze.shop.customers VALUES (1,'a','DE','retail',DATE '2026-01-01')"
   await stub(page, {
-    ask: (route) => json(route, {
+    ask: {
       ...AGENT,
       sql: null,
       draftSql: DRAFT,
       text: 'I cannot change data, but here is the statement. It was not run; review it and run it in the SQL editor.',
-    }),
+    },
   })
   await view(page, 'dark', 1440, 900)
   await ask(page, 'Add 100 new customers to bronze.shop.customers')
@@ -263,7 +283,7 @@ test('a drafted insert shows Not run and opens in the SQL editor', async ({ page
 })
 
 test('a SQL-only answer says why it used no tools', async ({ page }) => {
-  await stub(page, { ask: (route) => json(route, { ...PASSED, mode: 'sql' }) })
+  await stub(page, { ask: { ...PASSED, mode: 'sql' } })
   await page.keyboard.press('Control+J')
   await ask(page, 'How many customer rows did the shop read yesterday?')
   const panel = page.locator('#ask-panel')
@@ -272,7 +292,7 @@ test('a SQL-only answer says why it used no tools', async ({ page }) => {
 })
 
 test('a failed check is honest, and the statement still opens in the editor', async ({ page }) => {
-  await stub(page, { ask: (route) => json(route, FAILED) })
+  await stub(page, { ask: FAILED })
   await view(page, 'dark', 1440, 900)
   await ask(page, 'How many customer rows did the shop read yesterday?')
   await expect(
@@ -303,7 +323,8 @@ test('a vote reaches the row the answer wrote', async ({ page }) => {
 
 test('a spent budget is a calm notice, not an error', async ({ page }) => {
   await stub(page, {
-    ask: (route) => json(route, { error: 'Your group used its 2 M tokens for November' }, 429),
+    ask: { error: 'Your group used its 2 M tokens for November' },
+    askStatus: 429,
   })
   await page.keyboard.press('Control+J')
   await ask(page, 'How many customer rows did the shop read yesterday?')
@@ -327,13 +348,8 @@ test('History lists the last conversations, newest first, with their check line'
 })
 
 test('opening a stored conversation shows it, and the model is not asked again', async ({ page }) => {
-  let asked = 0
-  await stub(page, {
-    ask: (route) => {
-      asked += 1
-      return json(route, PASSED)
-    },
-  })
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { ask: PASSED, sent })
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
   await panel.getByRole('button', { name: 'History' }).click()
@@ -342,7 +358,8 @@ test('opening a stored conversation shows it, and the model is not asked again',
   await expect(panel.getByTestId('ask-sql')).toHaveText(HISTORY_SQL)
   await expect(panel.getByText('Orders placed in the last seven days.')).toBeVisible()
   await expect(panel.getByText('✓ Checked: EXPLAIN passed as you')).toBeVisible()
-  expect(asked).toBe(0)
+  expect(sent).toHaveLength(0)
+  // Opening a stored conversation sends no question: the model is never asked again.
   await expect(panel.locator('#ask-history')).toHaveCount(0)
 })
 
@@ -442,7 +459,7 @@ const agentAnswer = (text: string) => ({
 
 test('an agent answer renders bold, lists and tables', async ({ page }) => {
   await stub(page, {
-    ask: (route) => json(route, agentAnswer('**shop-3-gold** failed\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n[the docs](https://example.com/guide)')),
+    ask: agentAnswer('**shop-3-gold** failed\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n[the docs](https://example.com/guide)'),
   })
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
@@ -461,9 +478,7 @@ test('an agent answer renders bold, lists and tables', async ({ page }) => {
 })
 
 test('model HTML is shown as text', async ({ page }) => {
-  await stub(page, {
-    ask: (route) => json(route, agentAnswer('<img src=x onerror=alert(1)> <b>hi</b>')),
-  })
+  await stub(page, { ask: agentAnswer('<img src=x onerror=alert(1)> <b>hi</b>') })
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
   await ask(page, 'Which shop pipelines failed?')
@@ -475,9 +490,7 @@ test('model HTML is shown as text', async ({ page }) => {
 
 test('a javascript link is not a link', async ({ page }) => {
   await stub(page, {
-    ask: (route) => json(route, agentAnswer(
-      '[x](javascript:alert(1))\n\n[p](//evil.example)\n\n[q](/\\evil.example)',
-    )),
+    ask: agentAnswer('[x](javascript:alert(1))\n\n[p](//evil.example)\n\n[q](/\\evil.example)'),
   })
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
@@ -500,12 +513,7 @@ test('a follow-up sends the earlier agent answer as thread', async ({ page }) =>
     sentence: WORDS, tables: [], explain: 'not_run', error: null, mode: 'agent',
     text: WORDS, steps: [],
   }
-  await stub(page, {
-    ask: (route) => {
-      bodies.push(route.request().postDataJSON())
-      return json(route, WORDS_ANSWER)
-    },
-  })
+  await stub(page, { ask: WORDS_ANSWER, sent: bodies })
   await page.keyboard.press('Control+J')
   await ask(page, 'where is my shop data?')
   const panel = page.locator('#ask-panel')
@@ -521,12 +529,7 @@ test('a follow-up sends the earlier agent answer as thread', async ({ page }) =>
 
 test('New question empties the thread', async ({ page }) => {
   const bodies: Array<Record<string, unknown>> = []
-  await stub(page, {
-    ask: (route) => {
-      bodies.push(route.request().postDataJSON())
-      return json(route, PASSED)
-    },
-  })
+  await stub(page, { ask: PASSED, sent: bodies })
   await page.keyboard.press('Control+J')
   await ask(page, 'How many customer rows did the shop read yesterday?')
   const panel = page.locator('#ask-panel')

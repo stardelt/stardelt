@@ -111,6 +111,7 @@ POST	/api/access-requests	access_requests	main	signed-in
 POST	/api/admin/teams	admin_catalogs	main	admin
 POST	/api/ask	ask	main	signed-in
 POST	/api/ask/feedback	ask	main	signed-in
+POST	/api/ask/stream	ask	main	signed-in
 POST	/api/auth/logout	auth	auth	sign-in
 POST	/api/catalog/evals	evals	main	signed-in
 POST	/api/catalog/metrics/refresh	catalog_metrics	main	admin
