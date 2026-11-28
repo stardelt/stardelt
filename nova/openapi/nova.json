@@ -14113,6 +14113,13 @@
             "format": "int64",
             "description": "The `model_call` row the answer's last call wrote; `null` when the store failed."
           },
+          "draftSql": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The statement the agent drafted for a change it cannot run, ready to review and run\nin the SQL editor; absent when the answer carries none (#2436)."
+          },
           "endpoint": {
             "type": "string",
             "description": "The `ModelEndpoint` that answered — never its URL."

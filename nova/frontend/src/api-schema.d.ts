@@ -2879,6 +2879,11 @@ export interface components {
              * @description The `model_call` row the answer's last call wrote; `null` when the store failed.
              */
             callId?: number | null;
+            /**
+             * @description The statement the agent drafted for a change it cannot run, ready to review and run
+             *     in the SQL editor; absent when the answer carries none (#2436).
+             */
+            draftSql?: string | null;
             /** @description The `ModelEndpoint` that answered — never its URL. */
             endpoint: string;
             /** @description Why the `EXPLAIN` check failed, when it did. */

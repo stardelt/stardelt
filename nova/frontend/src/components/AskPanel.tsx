@@ -493,6 +493,31 @@ function TurnView({ turn, onVote }: { turn: Turn; onVote: (vote: 'up' | 'down') 
           )}
           {answer.mode === 'agent' && <Steps steps={answer.steps ?? []} />}
 
+          {answer.draftSql && (
+            <div className="space-y-2" data-testid="ask-draft">
+              <p className="text-xs text-warn">Not run — review it, then run it yourself</p>
+              <pre
+                data-testid="ask-draft-sql"
+                className="whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg-soft/60 p-3 font-mono text-xs"
+              >
+                {tokenizeSql(answer.draftSql).map((token, i) => (
+                  <span key={i} data-token={token.kind} className={TOKEN_CLASS[token.kind]}>{token.text}</span>
+                ))}
+              </pre>
+              <div className="flex items-center gap-2">
+                <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => void copy(answer.draftSql ?? '')}>
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary py-1.5 text-sm"
+                  data-testid="ask-draft-open"
+                  onClick={() => navigate(`/query?sql=${encodeURIComponent(answer.draftSql ?? '')}`)}
+                >Open in SQL editor</button>
+              </div>
+            </div>
+          )}
+
           {answer.sql !== null && (
             <>
               <div className="flex items-center gap-2">
