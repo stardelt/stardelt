@@ -2559,6 +2559,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/update-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description An administrator asks whether a newer release exists: one read of the release feed (`NOVA_UPDATE_FEED`, default `https://stardelt.io/releases.json`), compared with the running version. Nothing is fetched unless this is called; an answer is cached for 15 minutes. A feed that does not answer is a 502; the sentence never contains the URL or the upstream body. */
+        post: operations["nova_update_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/verified-queries/{id}": {
         parameters: {
             query?: never;
@@ -4076,6 +4093,12 @@ export interface components {
             status: string;
             title: string;
             user?: string;
+        };
+        /** @description One final release from the feed. */
+        LatestRelease: {
+            notes_url: string;
+            released_at: string;
+            version: string;
         };
         LineageEdge: {
             eventTime: string;
@@ -5865,6 +5888,20 @@ export interface components {
         TriggerView: {
             mode: string;
             tablesUpdated: string[];
+        };
+        /** @description What the administrator card shows (`POST /api/update-check`). */
+        UpdateCheck: {
+            /** @description `true` when this answer came from the 15-minute cache instead of the feed. */
+            cached: boolean;
+            /** @description When the feed was read, RFC 3339 UTC. */
+            checked_at: string;
+            /** @description The feed URL that was consulted, so a mirror is visible. */
+            feed: string;
+            latest?: components["schemas"]["LatestRelease"] | null;
+            /** @description The version of this running process (`GET /api/version`). */
+            running: string;
+            /** @description `up-to-date`, `newer-available` or `no-releases`. */
+            state: string;
         };
         /** @description `PUT /api/evals/{id}` body: the two fields a supervisor corrects. */
         UpdateEval: {
@@ -16487,6 +16524,44 @@ export interface operations {
                 };
             };
             /** @description The engine could not be reached */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    nova_update_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The comparison */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheck"];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The feed did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
