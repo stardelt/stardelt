@@ -380,6 +380,13 @@ verify-cronjobs: _context ## The newest Job of every CronJob succeeded or is run
 verify-cron-schedule: _context ## Every CronJob fired at least once within its own schedule (a stop after a success)
 	@NAMESPACE=$(NAMESPACE) bash scripts/verify-cronjobs.sh --max-age
 
+.PHONY: verify-pod-leftovers clean-failed-pods
+verify-pod-leftovers: _context ## No Failed pod older than an hour and every CNPG cluster healthy (stardelt/stardelt#2446)
+	@NAMESPACE=$(NAMESPACE) bash scripts/verify-pod-leftovers.sh
+
+clean-failed-pods: _context ## Delete the Failed/Evicted pod objects an eviction left behind (stardelt/stardelt#2446)
+	@NAMESPACE=$(NAMESPACE) bash scripts/clean-failed-pods.sh $(if $(DRY_RUN),--dry-run,)
+
 verify-airflow-actions: _context ## Prove Nova's Airflow service user can run, pause and resume a pipeline
 	@bash scripts/verify-airflow-actions.sh
 
