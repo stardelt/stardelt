@@ -47,6 +47,15 @@ async function stubApi(page: import('@playwright/test').Page) {
     if (path === '/api/saved-queries') return json(route, [])
     if (path === '/api/model-endpoints') return json(route, [ENDPOINT])
     if (path === '/api/ask') return json(route, ANSWER)
+    // The panel reads the streaming route (stardelt/stardelt#2418): the same answer, as an
+    // `answer` event.
+    if (path === '/api/ask/stream') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `event: answer\ndata: ${JSON.stringify(ANSWER)}\n\n`,
+      })
+    }
     if (path === '/api/ask/history') return json(route, [])
     return json(route, {})
   })

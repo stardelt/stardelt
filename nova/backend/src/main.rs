@@ -796,6 +796,9 @@ fn api_router() -> Router<Arc<AppState>> {
         // A question in words, one checked SQL statement out (nova#891, Ask slice a): the
         // model receives the question and table documentation, never rows.
         .route("/ask", post(ask::ask))
+        // The same question as it happens (stardelt/stardelt#2418): each tool call of an
+        // agent answer arrives as a `step` event, then the answer, as `text/event-stream`.
+        .route("/ask/stream", post(ask::ask_stream))
         // One 👍 or 👎 on the row an answer wrote (stardelt-nova#1011, Ask slice b): the model
         // check's input; somebody else's call id is a 404.
         .route("/ask/feedback", post(ask::feedback))

@@ -1712,6 +1712,59 @@
         }
       }
     },
+    "/api/ask/stream": {
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "The same question as `/api/ask`, answered as it happens (D1 of stardelt/stardelt#2418):\nthe body is `/api/ask`'s, and the answer is `text/event-stream`:",
+        "description": "The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{\"error\": \"<sentence>\", \"status\": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.",
+        "operationId": "ask_stream",
+        "parameters": [
+          {
+            "name": "catalog",
+            "in": "query",
+            "description": "The catalog to search for tables; omitted, every catalog the caller may browse",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "`step` events as the tools return, then one `answer` event or one `error` event",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/config": {
       "get": {
         "tags": [

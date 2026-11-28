@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import RequireAdmin from './components/RequireAdmin'
 import Shell from './components/Shell'
 import Overview from './routes/Overview'
+import Agent from './routes/Agent'
 import Catalog from './routes/Catalog'
 import DataProducts from './routes/DataProducts'
 import Evals from './routes/Evals'
@@ -42,6 +43,7 @@ export default function App() {
       <Route element={<Shell />}>
         <Route path="/"           element={<Overview   />} />
         <Route path="/catalog"    element={<Catalog    />} />
+        <Route path="/agent"      element={<Agent      />} />
         <Route path="/products"    element={<DataProducts />} />
         <Route path="/evals"       element={<Evals       />} />
         <Route path="/query"      element={<Query      />} />

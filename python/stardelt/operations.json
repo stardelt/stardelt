@@ -92,6 +92,15 @@
       "query_params": [],
       "body": true
     },
+    "ask_stream": {
+      "method": "POST",
+      "path": "/api/ask/stream",
+      "path_params": [],
+      "query_params": [
+        "catalog"
+      ],
+      "body": true
+    },
     "auth_config": {
       "method": "GET",
       "path": "/api/auth/config",

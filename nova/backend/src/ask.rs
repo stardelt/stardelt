@@ -21,7 +21,10 @@ use axum::{
     Json,
     extract::{Path, Query, State},
     http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -365,6 +368,19 @@ fn fail(status: StatusCode, message: impl Into<String>) -> Response {
 fn answer(body: AskAnswer) -> Response {
     no_store((StatusCode::OK, Json(body)).into_response())
 }
+
+/// One refusal from the answering path, as the `Err` that `answer_question` answers with.
+// The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
+#[allow(clippy::result_large_err)]
+fn refused(status: StatusCode, message: impl Into<String>) -> Result<AskAnswer, Response> {
+    Err(fail(status, message))
+}
+
+/// Where a running answer reports each tool call as the tool returns (D2 of #2418). The
+/// answering path holds it behind a `Mutex` because the agent path only borrows itself
+/// shared while it asks the endpoints.
+type StepSink<'a> =
+    &'a std::sync::Mutex<Box<dyn FnMut(&crate::ask_agent::AskStep) + Send + 'static>>;
 
 /// Keep one conversation for the person's History, and keep at most 20 of them.
 ///
@@ -794,6 +810,8 @@ struct AgentAsk<'a> {
     mcp_tools: &'a Value,
     sub: &'a str,
     group: Option<&'a str>,
+    /// Where each tool call is reported as it returns (D2 of #2418); `/api/ask` is a no-op.
+    on_step: StepSink<'a>,
 }
 
 /// Everything one agent question needs that does not change between its endpoints.
@@ -812,6 +830,8 @@ struct AgentCall<'a> {
     writes: bool,
     /// What the rows store as the call's prompt.
     prompt: &'a str,
+    /// Where each tool call is reported as it returns (D2 of #2418).
+    on_step: StepSink<'a>,
 }
 
 impl AgentCall<'_> {
@@ -935,6 +955,15 @@ impl AgentCall<'_> {
                 })
             }
         };
+        // D2 of #2418: a step reaches the person the moment its tool returned, before the
+        // model is asked again. The sink is a `Mutex`, since the endpoint loop borrows
+        // itself shared; the guard never lives across an await.
+        let on_step = self.on_step;
+        let report = |step: &crate::ask_agent::AskStep| {
+            if let Ok(mut sink) = on_step.lock() {
+                sink(step);
+            }
+        };
         let outcome = match crate::ask_agent::run(
             model_call,
             tool_call,
@@ -942,6 +971,7 @@ impl AgentCall<'_> {
             self.messages.clone(),
             self.offered,
             send_rows,
+            report,
         )
         .await
         {
@@ -1029,9 +1059,11 @@ fn agent_messages(thread: &[AskTurn], previous: Option<&AskPrevious>, question: 
 }
 
 /// The agent path: the model works with the read-only tools and answers in words (D1–D6).
-async fn agent_ask(plan: AgentAsk<'_>) -> Response {
+// The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
+#[allow(clippy::result_large_err)]
+async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     let Some(client) = crate::model_probe::http_client() else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
+        return refused(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
     };
     // D2 of #2414: a development stage lets the Agent write without destroying anything; a
     // production stage keeps it read-only.
@@ -1057,6 +1089,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Response {
         offered: &offered,
         writes,
         prompt: plan.question,
+        on_step: plan.on_step,
     };
     let (answered, tried) = match ask_ranked(&endpoints, |index| {
         let (name, object) = &endpoints[index];
@@ -1066,7 +1099,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Response {
     .await
     {
         Ok(answer) => answer,
-        Err(response) => return response,
+        Err(response) => return Err(response),
     };
     // D2 of #2436: the statement the model drafted for a change it cannot run.
     let draft_sql = answered.text.as_deref().and_then(draft_sql_of);
@@ -1092,7 +1125,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Response {
         pending_action,
     };
     record_conversation(plan.pool, plan.sub, plan.question, &body).await;
-    answer(body)
+    Ok(body)
 }
 
 /// One question's attempt on one endpoint: the model call, `EXPLAIN` as the caller, and at
@@ -1618,27 +1651,53 @@ pub(crate) async fn ask(
     Query(params): Query<AskQuery>,
     Json(request): Json<AskRequest>,
 ) -> Response {
+    // One JSON answer at the end, as the CLI and the tests read it (D1 of #2418).
+    match answer_question(state, caller, params, request, |_| {}).await {
+        Ok(body) => answer(body),
+        Err(response) => response,
+    }
+}
+
+/// The answering path both routes share: validation, the endpoints, and the answer. `on_step`
+/// hears every tool call of an agent answer the moment its tool returned; `/api/ask` passes
+/// a no-op and `/api/ask/stream` sends each one on (D2 of #2418).
+// The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
+#[allow(clippy::result_large_err)]
+async fn answer_question(
+    state: Arc<AppState>,
+    caller: Option<axum::Extension<crate::auth::Principal>>,
+    params: AskQuery,
+    request: AskRequest,
+    on_step: impl FnMut(&crate::ask_agent::AskStep) + Send + 'static,
+) -> Result<AskAnswer, Response> {
+    // The sink is shared because the agent path holds itself shared while it asks the
+    // endpoints, and boxed because a question has one callback whatever it reports. The
+    // guard never lives across an await.
+    let sink = std::sync::Mutex::new(
+        Box::new(on_step) as Box<dyn FnMut(&crate::ask_agent::AskStep) + Send>
+    );
+    let on_step: StepSink<'_> = &sink;
     let question = request.question.trim().to_string();
     if question.is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
-        return fail(
+        return refused(
             StatusCode::BAD_REQUEST,
             "a question is required: 1 to 2000 characters",
         );
     }
     if let Some(refusal) = request.previous.as_ref().and_then(previous_refusal) {
-        return fail(StatusCode::BAD_REQUEST, refusal);
+        return refused(StatusCode::BAD_REQUEST, refusal);
     }
     if let Some(refusal) = thread_refusal(&request.thread) {
-        return fail(StatusCode::BAD_REQUEST, refusal);
+        return refused(StatusCode::BAD_REQUEST, refusal);
     }
     let Some(pool) = state.db.as_ref() else {
-        return fail(
+        return refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "Ask needs Nova's database, and this installation has none",
         );
     };
     let Some(kube) = state.kube.clone() else {
-        return fail(
+        return refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "no model endpoint is connected",
         );
@@ -1659,12 +1718,12 @@ pub(crate) async fn ask(
         }
         Err(e) => {
             tracing::warn!(error = %e, "ask: model endpoint list failed");
-            return fail(StatusCode::BAD_GATEWAY, "the cluster did not answer");
+            return refused(StatusCode::BAD_GATEWAY, "the cluster did not answer");
         }
     };
     let ready = ready_ask_endpoints(&objects);
     if ready.is_empty() {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
+        return refused(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
     }
     // Auto mode ranks the ready endpoints by this catalog's evals; a named endpoint is
     // taken as asked and refused when it cannot answer (D1).
@@ -1682,10 +1741,10 @@ pub(crate) async fn ask(
     };
     let endpoints = match choose_endpoints(ready, request.endpoint.as_deref(), &shares) {
         Ok(endpoints) => endpoints,
-        Err(response) => return response,
+        Err(response) => return Err(response),
     };
     let Some((first_name, first_object)) = endpoints.first() else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
+        return refused(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
     };
     // The same group is checked against the quota and written to the row, so spend and
     // limit agree.
@@ -1704,7 +1763,7 @@ pub(crate) async fn ask(
         mcp_tools.is_some() && crate::model_endpoints::row(first_object).tool_calling == Some(true);
     let agent = match ask_mode(request.mode.as_deref(), can_use_tools) {
         Ok(agent) => agent,
-        Err(message) => return fail(StatusCode::BAD_REQUEST, message),
+        Err(message) => return refused(StatusCode::BAD_REQUEST, message),
     };
     if agent {
         let tools = mcp_tools.expect("checked by can_use_tools");
@@ -1719,6 +1778,7 @@ pub(crate) async fn ask(
             mcp_tools: &tools,
             sub: &sub,
             group: group.as_deref(),
+            on_step,
         })
         .await;
     }
@@ -1739,7 +1799,7 @@ pub(crate) async fn ask(
                     .and_then(Value::as_str)
                     .unwrap_or("the catalog did not answer")
                     .to_string();
-                return fail(StatusCode::BAD_GATEWAY, sentence);
+                return refused(StatusCode::BAD_GATEWAY, sentence);
             }
             body.get("catalogs")
                 .and_then(Value::as_array)
@@ -1755,7 +1815,7 @@ pub(crate) async fn ask(
     };
     let searched = match search_in_catalogs(&state, &caller, &question, &catalogs).await {
         Ok(searched) => searched,
-        Err(response) => return response,
+        Err(response) => return Err(response),
     };
     // A follow-up keeps the previous turn's tables first, so a question that names no table
     // still has the statement it refines.
@@ -1768,7 +1828,7 @@ pub(crate) async fn ask(
             vec![first_name.clone()],
         );
         record_conversation(pool, &sub, &question, &body).await;
-        return answer(body);
+        return Ok(body);
     }
 
     let mut docs = Vec::with_capacity(candidates.len());
@@ -1801,7 +1861,7 @@ pub(crate) async fn ask(
             vec![first_name.clone()],
         );
         record_conversation(pool, &sub, &question, &body).await;
-        return answer(body);
+        return Ok(body);
     }
 
     let mut verified = Vec::with_capacity(candidates.len());
@@ -1844,7 +1904,7 @@ pub(crate) async fn ask(
     ]);
 
     let Some(client) = crate::model_probe::http_client() else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
+        return refused(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
     };
     let asking = Asking {
         state: &state,
@@ -1862,7 +1922,7 @@ pub(crate) async fn ask(
     .await
     {
         Ok(answer) => answer,
-        Err(response) => return response,
+        Err(response) => return Err(response),
     };
     let body = AskAnswer {
         endpoint: answered.endpoint,
@@ -1884,7 +1944,79 @@ pub(crate) async fn ask(
         pending_action: None,
     };
     record_conversation(pool, &sub, &question, &body).await;
-    answer(body)
+    Ok(body)
+}
+
+/// The same question as `/api/ask`, answered as it happens (D1 of stardelt/stardelt#2418):
+/// the body is `/api/ask`'s, and the answer is `text/event-stream`:
+///
+/// - `step`, one `AskStep` as JSON, sent the moment the tool returned;
+/// - `answer`, the final `AskAnswer`, exactly what `/api/ask` would answer;
+/// - `error`, `{"error": "<sentence>", "status": <code>}`, in place of an `answer`.
+///
+/// A keep-alive comment goes out every 15 s, so a minute-long agent question does not look
+/// like a connection that died.
+#[utoipa::path(
+    post,
+    operation_id = "ask_stream",
+    path = "/api/ask/stream",
+    tag = "public",
+    description = "The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{\"error\": \"<sentence>\", \"status\": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.",
+    params(("catalog" = Option<String>, Query, description = "The catalog to search for tables; omitted, every catalog the caller may browse")),
+    request_body = AskRequest,
+    responses(
+        (status = 200, description = "`step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn ask_stream(
+    State(state): State<Arc<AppState>>,
+    caller: Option<axum::Extension<crate::auth::Principal>>,
+    Query(params): Query<AskQuery>,
+    Json(request): Json<AskRequest>,
+) -> Response {
+    // The channel is what makes the steps live: the answering task sends, the response body
+    // reads. A question reports at most six tool calls, so 32 slots are never full before
+    // the answer unless the reader has gone.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Event>(32);
+    let steps = tx.clone();
+    tokio::spawn(async move {
+        let report = move |step: &crate::ask_agent::AskStep| {
+            if let Ok(event) = Event::default().event("step").json_data(step) {
+                let _ = steps.try_send(event);
+            }
+        };
+        let event = match answer_question(state, caller, params, request, report).await {
+            Ok(body) => Event::default().event("answer").json_data(body),
+            // A refusal before any answer is the stream's own error event: the person sees
+            // the sentence the JSON route would have answered with.
+            Err(response) => {
+                let (status, body) = body_of(response).await;
+                let sentence = body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the question was not answered");
+                Event::default().event("error").json_data(json!({
+                    "error": sentence,
+                    "status": status.as_u16(),
+                }))
+            }
+        };
+        if let Ok(event) = event {
+            let _ = tx.send(event).await;
+        }
+    });
+    // No `tokio-stream` here: the body is a stream over the receiver, built from `futures`.
+    let events = futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|event| (Ok::<_, std::convert::Infallible>(event), rx))
+    });
+    no_store(
+        Sse::new(events)
+            .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
+            .into_response(),
+    )
 }
 
 /// `POST /api/ask/feedback` body.

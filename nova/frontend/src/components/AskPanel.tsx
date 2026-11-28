@@ -15,43 +15,20 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { ApiError, api, errorMessage, type AskAnswer, type AskActionResult, type AskConversation, type AskPendingAction, type AskPrevious, type AskTurn, type ModelEndpoint } from '../api'
-import { formatTime } from '../format'
+import { useQuery } from '@tanstack/react-query'
+import { ApiError, api, errorMessage, type AskAnswer, type AskActionResult, type AskConversation, type AskPendingAction, type AskPrevious, type ModelEndpoint, type AskStep } from '../api'
+import { cellText, carryThread, turnsToThread, type Turn } from '../agentThread'
 import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
+import { AgentHistory } from './AgentHistory'
+import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { Markdown } from './Markdown'
 
-/** What one question left in the panel. */
-type Turn = {
-  question: string
-  answer?: AskAnswer
-  /** `budget` marks a spent quota: a notice, never a red error. */
-  error?: { message: string; budget: boolean }
+/** What one question left in the panel: a shared [`Turn`], plus the panel's own vote. */
+type PanelTurn = Turn & {
   vote?: 'up' | 'down'
   /** The sentence of a vote that did not reach its row. */
   voteError?: string
-}
-
-/** How many turns of the conversation one question carries (the API's limit). */
-const MAX_THREAD_TURNS = 10
-
-/**
- * The conversation as the Agent reads it (#2434, D4): each answered turn's question and the
- * words the person saw — an agent answer's `text` (and its SQL), a SQL answer's sentence and
- * statement. A turn that ended in an error or a budget notice is left out; the last 10 stay.
- */
-export function turnsToThread(turns: Turn[]): AskTurn[] {
-  const thread: AskTurn[] = []
-  for (const turn of turns) {
-    const answer = turn.answer
-    if (!answer || turn.error) continue
-    const text = answer.mode === 'agent' ? answer.text ?? answer.sentence : answer.sentence
-    const parts = [text, answer.mode === 'agent' ? (answer.sql ? `SQL: ${answer.sql}` : '') : answer.sql ?? '']
-      .filter(part => part !== '')
-    thread.push({ question: turn.question, answer: parts.join('\n\n') })
-  }
-  return thread.slice(-MAX_THREAD_TURNS)
 }
 
 /** The three stages one question goes through; the panel says which one it is in. */
@@ -62,17 +39,6 @@ const STEP_MS = 900
 const EXAMPLES = 3
 const EMPTY =
   'Ask the agent about the tables you can see. stardelt writes SQL, checks it as you, and never runs it without you.'
-/** Where this browser keeps the person's endpoint choice (`auto` when nothing is stored). */
-const ENDPOINT_KEY = 'stardelt.ask.endpoint'
-/** The stored choice; a browser that refuses storage keeps Auto. */
-function storedEndpoint(): string {
-  try {
-    return localStorage.getItem(ENDPOINT_KEY) ?? 'auto'
-  } catch {
-    return 'auto'
-  }
-}
-
 export default function AskPanel({ endpoints, onClose, initialQuestion, onInitialQuestion }: {
   /** Every ready endpoint Shell found, in name order; the switcher offers them all. */
   endpoints: ModelEndpoint[]
@@ -84,7 +50,9 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
 }) {
   const navigate = useNavigate()
   const [question, setQuestion] = useState('')
-  const [turns, setTurns] = useState<Turn[]>([])
+  const [turns, setTurns] = useState<PanelTurn[]>([])
+  // The steps the running answer reports as they happen (#2418); cleared with the answer.
+  const [liveSteps, setLiveSteps] = useState<AskStep[]>([])
   // The answered turn the next question refines (nova#2341); `null` after "New question".
   const [followUp, setFollowUp] = useState<AskPrevious | null>(null)
   // Where the conversation the Agent reads begins in `turns`: 0, or after "New question".
@@ -104,9 +72,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   // React runs an effect twice in development; the question from outside is asked once.
   const askedInitial = useRef(false)
 
-  const [choice, setChoice] = useState(storedEndpoint)
-  // A stored name that is no longer ready is Auto: a name that cannot answer is refused.
-  const selected = choice !== 'auto' && endpoints.some(e => e.name === choice) ? choice : 'auto'
+  const { selected, choose, promise } = useAgentModel(endpoints)
 
   const examples = useQuery({ queryKey: ['ask', 'examples'], queryFn: () => api.readTables() })
   const exampleTables = (examples.data?.tables ?? []).slice(0, EXAMPLES)
@@ -119,81 +85,9 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   })
   const conversations = history.data ?? []
 
-  // Pinning keeps a conversation for good; deleting removes one (maintainer, 2026-11-28).
-  // Both act on the caller's own rows only — the API answers a foreign id with a 404.
-  const queryClient = useQueryClient()
-  const [confirmId, setConfirmId] = useState<number | null>(null)
-  const [historyError, setHistoryError] = useState<string | null>(null)
-  const refreshHistory = () => {
-    void queryClient.invalidateQueries({ queryKey: ['ask', 'history'] })
-  }
-  const pin = useMutation({
-    mutationFn: ({ id, pinned }: { id: number; pinned: boolean }) => api.askHistoryPin(id, pinned),
-    onSuccess: () => {
-      setHistoryError(null)
-      refreshHistory()
-    },
-    onError: e => setHistoryError(errorMessage(e)),
-  })
-  const remove = useMutation({
-    mutationFn: (id: number) => api.askHistoryDelete(id),
-    onSuccess: () => {
-      setConfirmId(null)
-      setHistoryError(null)
-      refreshHistory()
-    },
-    onError: e => setHistoryError(errorMessage(e)),
-  })
-  const pinned = conversations.filter(c => c.pinned)
-  const unpinned = conversations.filter(c => !c.pinned)
-
-  /** One History row: opening it, pinning it and deleting it are siblings (#2396). */
-  function historyRow(c: AskConversation) {
-    return (
-      <div key={c.id} className="flex items-start gap-1">
-        <button
-          type="button"
-          className="btn-ghost min-w-0 flex-1 text-left"
-          data-testid="history-open"
-          onClick={() => openConversation(c)}
-        >
-          <span className="block truncate text-sm">{c.question}</span>
-          <span className="block text-xs text-text-mute">
-            {formatTime(c.createdAt)}
-            {c.explain === 'passed' && ' ✓ checked'}
-            {c.explain === 'failed' && ' ✕ not runnable'}
-          </span>
-        </button>
-        {confirmId === c.id ? (
-          <span className="flex items-center gap-1 py-1">
-            <span className="text-xs text-text-dim">Delete this conversation?</span>
-            <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => remove.mutate(c.id)}>Delete</button>
-            <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => setConfirmId(null)}>Cancel</button>
-          </span>
-        ) : (
-          <>
-            <button
-              type="button"
-              className={`btn-ghost px-2 py-1${c.pinned ? '' : ' opacity-40'}`}
-              aria-label={c.pinned ? 'Unpin' : 'Pin'}
-              aria-pressed={c.pinned}
-              onClick={() => pin.mutate({ id: c.id, pinned: !c.pinned })}
-            >📌</button>
-            <button
-              type="button"
-              className="btn-ghost px-2 py-1"
-              aria-label="Delete"
-              onClick={() => setConfirmId(c.id)}
-            >✕</button>
-          </>
-        )}
-      </div>
-    )
-  }
-
   const sqlOfLastTurn = turns.length > 0 ? turns[turns.length - 1].answer?.sql ?? null : null
 
-  function patchTurn(index: number, patch: Partial<Turn>) {
+  function patchTurn(index: number, patch: Partial<PanelTurn>) {
     setTurns(current => current.map((turn, i) => (i === index ? { ...turn, ...patch } : turn)))
   }
 
@@ -206,13 +100,32 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     setQuestion('')
     setBusy(true)
     setStep(0)
+    setLiveSteps([])
     const ticker = setInterval(() => setStep(s => Math.min(s + 1, STEPS.length - 1)), STEP_MS)
     try {
       const endpoint = selected === 'auto' ? undefined : selected
       // The conversation since "New question" (#2434): the Agent sees its own earlier
       // answers in words, not only a statement.
       const thread = turnsToThread(turns.slice(threadStart))
-      const answer = await api.ask(q, undefined, followUp ?? undefined, endpoint, undefined, thread)
+      // The same question as `api.ask`, read as it happens (#2418): each tool call shows the
+      // moment its tool returned, and the answer comes as the JSON route's would.
+      let answer: AskAnswer | undefined
+      let refusal: unknown
+      await api.askStream(
+        {
+          question: q,
+          ...(followUp ? { previous: followUp } : {}),
+          ...(endpoint ? { endpoint } : {}),
+          ...(thread.length ? { thread } : {}),
+        },
+        {
+          onStep: step => setLiveSteps(current => [...current, step]),
+          onAnswer: body => { answer = body },
+          onError: error => { refusal = error },
+        },
+      )
+      if (refusal) throw refusal
+      if (!answer) throw new ApiError('The answer stopped before it finished. Try again.', 0)
       patchTurn(index, { answer })
       // The next question refines this answer, unless "New question" is pressed first.
       if (answer.sql !== null) {
@@ -227,6 +140,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
       inFlight.current = false
       setBusy(false)
       setStep(0)
+      setLiveSteps([])
       inputRef.current?.focus()
     }
   }
@@ -269,28 +183,6 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [turns, sqlOfLastTurn, navigate, onClose])
-
-  function chooseEndpoint(name: string) {
-    setChoice(name)
-    try {
-      localStorage.setItem(ENDPOINT_KEY, name)
-    } catch {
-      // A browser with no storage keeps the choice for this panel only.
-    }
-  }
-
-  // Where the prompts of the next question go: the chosen endpoint's location, or, on
-  // Auto, the strongest promise the ready endpoints keep.
-  const chosen = endpoints.find(e => e.name === selected)
-  const cloud = chosen ? chosen.location === 'cloud' : endpoints.some(e => e.location === 'cloud')
-  const promise =
-    selected === 'auto'
-      ? cloud
-        ? 'may use a cloud model · prompts may leave your cluster'
-        : 'on-premise · prompts stay here'
-      : cloud
-        ? 'cloud · prompts leave your cluster'
-        : 'on-premise · prompts stay here'
 
   // A question handed in by the ⌘K row: ask it once, then tell the shell it was taken.
   useEffect(() => {
@@ -363,6 +255,18 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         <button
           type="button"
           className="btn-ghost px-2 py-1 text-xs"
+          title="Open this conversation on the full page"
+          onClick={() => {
+            // The thread the panel began goes on in the page (#2418, D4): same questions,
+            // same answers in words, and the page carries them as the model's context too.
+            carryThread(turnsToThread(turns.slice(threadStart)))
+            onClose()
+            navigate('/agent')
+          }}
+        >Open full screen</button>
+        <button
+          type="button"
+          className="btn-ghost px-2 py-1 text-xs"
           aria-expanded={showHistory}
           aria-controls="ask-history"
           onClick={() => setShowHistory(v => !v)}
@@ -379,22 +283,11 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         }}
       >
         {showHistory ? (
-          <div id="ask-history" className="space-y-1">
-            {conversations.length === 0 && history.error == null && (
-              <p className="text-sm text-text-dim">No questions yet.</p>
-            )}
-            {history.error != null && (
-              <p role="status" className="text-sm text-text-dim">{errorMessage(history.error)}</p>
-            )}
-            {historyError != null && (
-              <p role="status" className="text-sm text-text-dim">{historyError}</p>
-            )}
-            {pinned.length > 0 && (
-              <p className="px-1 pt-1 text-xs text-text-mute">Pinned</p>
-            )}
-            {pinned.map(historyRow)}
-            {unpinned.map(historyRow)}
-          </div>
+          <AgentHistory
+            conversations={conversations}
+            error={history.error}
+            onOpen={openConversation}
+          />
         ) : (
           <>
             {turns.map((turn, i) => (
@@ -417,7 +310,14 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
             ))}
 
             {busy && (
-              <span role="status" aria-live="polite" className="text-xs text-text-mute">{STEPS[step]}</span>
+              <div role="status" aria-live="polite" className="space-y-1" data-testid="ask-live">
+                {liveSteps.length === 0
+                  ? <span className="text-xs text-text-mute">{STEPS[step]}</span>
+                  : liveSteps.map((lived, i) => (
+                      <p key={i} className="font-mono text-xs text-text-dim break-words">{lived.summary}</p>
+                    ))}
+                <span className="text-xs text-text-mute">working…</span>
+              </div>
             )}
 
             {turns.length === 0 && !busy && (
@@ -472,22 +372,14 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         </div>
       )}
 
-      <div className="border-t border-border px-4 py-2 text-[11px] flex flex-wrap items-center gap-x-2 gap-y-1">
-        <label htmlFor="ask-endpoint" className="text-text-mute">Model</label>
-        <select
+      <div className="border-t border-border px-4 py-2">
+        <AgentModelPicker
+          endpoints={endpoints}
+          selected={selected}
+          onSelect={choose}
+          promise={promise}
           id="ask-endpoint"
-          className="input w-auto max-w-[260px] py-0.5 text-[11px]"
-          value={selected}
-          onChange={e => chooseEndpoint(e.target.value)}
-        >
-          <option value="auto">{endpoints.some(e => e.location === 'cloud') ? 'Auto · may use a cloud model' : 'Auto'}</option>
-          {endpoints.map(e => (
-            <option key={e.name} value={e.name} title={e.name}>
-              {e.model} · {e.location === 'cloud' ? 'cloud' : 'on-premise'}
-            </option>
-          ))}
-        </select>
-        <span className={cloud ? 'text-warn' : 'text-text-mute'}>{promise}</span>
+        />
       </div>
     </aside>
   )
@@ -495,7 +387,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
 
 /** One question and its answer: the sentence, the statement, the check, the sources, the vote. */
 function TurnView({ turn, onVote, answerRef }: {
-  turn: Turn
+  turn: PanelTurn
   onVote: (vote: 'up' | 'down') => void
   /** The answer card, so the list can open an answer at its first line (#2434). */
   answerRef?: (el: HTMLDivElement | null) => void
@@ -729,7 +621,7 @@ function TurnView({ turn, onVote, answerRef }: {
  * two buttons. Nothing ran until Approve, which runs it **as the person** — the engine and
  * the catalog decide whether they may write. After a decision the card keeps the outcome.
  */
-function PendingCard({ action }: { action: AskPendingAction }) {
+export function PendingCard({ action }: { action: AskPendingAction }) {
   const [result, setResult] = useState<AskActionResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -859,9 +751,3 @@ function Steps({ steps }: { steps: NonNullable<AskAnswer['steps']> }) {
   )
 }
 
-/** One cell of a `sql_read` row as text; `null` reads as an empty cell. */
-function cellText(value: unknown): string {
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'object') return JSON.stringify(value)
-  return String(value)
-}
