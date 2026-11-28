@@ -2791,7 +2791,7 @@ export interface components {
          */
         ActionAnswer: {
             /**
-             * @description The engine's result object (`columns`, `rows`, `rowCount`, …) for an approved change,
+             * @description The engine's result object (`columns`, `rows`, `row_count`, …) for an approved change,
              *     `{"error": "<the engine's sentence>"}` for a failed one, `null` for a rejection.
              */
             result?: Record<string, never> | null;

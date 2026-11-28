@@ -13950,7 +13950,7 @@
               "object",
               "null"
             ],
-            "description": "The engine's result object (`columns`, `rows`, `rowCount`, …) for an approved change,\n`{\"error\": \"<the engine's sentence>\"}` for a failed one, `null` for a rejection."
+            "description": "The engine's result object (`columns`, `rows`, `row_count`, …) for an approved change,\n`{\"error\": \"<the engine's sentence>\"}` for a failed one, `null` for a rejection."
           },
           "status": {
             "type": "string",

@@ -92,10 +92,22 @@ pub(crate) fn data_change_kind(sql: &str) -> Result<&'static str, &'static str> 
         "delete" => Ok("DELETE"),
         "merge" => Ok("MERGE"),
         "create" => {
-            // `CREATE TABLE <name> AS <query>`, with `IF NOT EXISTS` and `OR REPLACE` allowed.
-            let table = words.iter().position(|word| word == "table");
-            let as_query = words.iter().position(|word| word == "as");
-            match (table, as_query) {
+            // `CREATE [OR REPLACE] TABLE <name> AS <query>` and nothing else: a view, a schema
+            // and a bare `CREATE TABLE` (a table with no rows) are DDL, which is never proposed.
+            let table_at = match (words.get(1), words.get(2), words.get(3)) {
+                (Some(word), _, _) if word == "table" => Some(1),
+                (Some(or), Some(replace), Some(table))
+                    if or == "or" && replace == "replace" && table == "table" =>
+                {
+                    Some(3)
+                }
+                _ => None,
+            };
+            // `AS <query>` or, as Trino also writes it, `AS(<query>)`.
+            let as_at = words
+                .iter()
+                .position(|word| word == "as" || word.starts_with("as("));
+            match (table_at, as_at) {
                 (Some(table), Some(as_at)) if table < as_at => Ok("CREATE TABLE AS"),
                 _ => Err(ONLY_FIVE),
             }
@@ -149,7 +161,7 @@ pub(crate) fn size_refusal(statement: &str, reason: &str) -> Option<String> {
 pub(crate) struct ActionAnswer {
     /// `approved`, `failed` or `rejected`.
     pub status: String,
-    /// The engine's result object (`columns`, `rows`, `rowCount`, …) for an approved change,
+    /// The engine's result object (`columns`, `rows`, `row_count`, …) for an approved change,
     /// `{"error": "<the engine's sentence>"}` for a failed one, `null` for a rejection.
     #[schema(value_type = Option<Object>)]
     pub result: Option<Value>,
@@ -439,6 +451,15 @@ mod tests {
             Ok("CREATE TABLE AS")
         );
         assert_eq!(
+            data_change_kind("CREATE OR REPLACE TABLE gold.copy AS SELECT 1"),
+            Ok("CREATE TABLE AS")
+        );
+        // Trino writes the query in parentheses too.
+        assert_eq!(
+            data_change_kind("CREATE TABLE gold.copy AS(SELECT * FROM gold.orders)"),
+            Ok("CREATE TABLE AS")
+        );
+        assert_eq!(
             data_change_kind("  INSERT INTO t VALUES (1);  "),
             Ok("INSERT")
         );
@@ -456,6 +477,10 @@ mod tests {
             "SELECT * FROM gold.orders",
             // A bare `CREATE TABLE` writes no rows: it is not a data change.
             "CREATE TABLE gold.empty (id bigint)",
+            // Other DDL is never proposed, even with the word `table` before `AS`.
+            "CREATE VIEW gold.v AS SELECT 1",
+            "CREATE SCHEMA gold",
+            "CREATE VIEW gold.v COMMENT 'the table view' AS SELECT 1",
         ] {
             assert_eq!(data_change_kind(sql), Err(ONLY_FIVE), "{sql}");
         }
@@ -636,5 +661,49 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(status_of, "pending");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn an_already_decided_action_is_a_409() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM agent_action")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (id, _) = create(
+            &pool,
+            "alice",
+            "INSERT INTO bronze.shop.customers VALUES (1)",
+            "one more customer",
+        )
+        .await
+        .unwrap();
+        // A decision that was already taken: the claim's `status = 'pending'` is the guard.
+        sqlx::query(
+            "UPDATE agent_action SET status = 'rejected', decided_at = now() WHERE id = $1::uuid",
+        )
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+
+        for decision in ["approve", "reject"] {
+            let (status, body) =
+                action_call(&action_app(Arc::clone(&state), "alice"), decision, &id).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{decision}: {body}");
+            assert_eq!(body["error"], json!(DECIDED));
+        }
+        // Nothing ran and the stored decision stands.
+        let status_of: String =
+            sqlx::query_scalar("SELECT status FROM agent_action WHERE id = $1::uuid")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status_of, "rejected");
     }
 }

@@ -337,6 +337,22 @@ test('a proposal the engine refuses shows the engine\'s own sentence', async ({ 
   )
 })
 
+test('an expired proposal cannot be decided, and the card says why', async ({ page }) => {
+  await stub(page, {
+    ask: (route) => json(route, PROPOSAL),
+    action: (route) => json(route, { error: 'this proposal has expired; ask again' }, 410),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'insert two new customers into bronze.shop.customers')
+
+  const panel = page.locator('#ask-panel')
+  await panel.getByTestId('ask-proposal-approve').click()
+  await expect(panel.getByTestId('ask-proposal-error')).toHaveText('this proposal has expired; ask again')
+  // A refusal the API would repeat: neither button stays.
+  await expect(panel.getByTestId('ask-proposal-approve')).toHaveCount(0)
+  await expect(panel.getByTestId('ask-proposal-reject')).toHaveCount(0)
+})
+
 test('a SQL-only answer says why it used no tools', async ({ page }) => {
   await stub(page, { ask: (route) => json(route, { ...PASSED, mode: 'sql' }) })
   await page.keyboard.press('Control+J')

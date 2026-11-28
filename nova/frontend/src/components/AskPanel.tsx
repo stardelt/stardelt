@@ -650,6 +650,8 @@ function PendingCard({ action }: { action: AskPendingAction }) {
   const [result, setResult] = useState<AskActionResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // A refusal the API will repeat (gone, decided, not yours): the buttons go away.
+  const [closed, setClosed] = useState(false)
   // Whole minutes left, never negative: the API refuses an expired proposal with a 410.
   const minutes = Math.max(0, Math.ceil((Date.parse(action.expiresAt) - Date.now()) / 60_000))
 
@@ -664,6 +666,7 @@ function PendingCard({ action }: { action: AskPendingAction }) {
       setResult(answer)
     } catch (e) {
       setError(errorMessage(e))
+      if (e instanceof ApiError && [404, 409, 410].includes(e.status)) setClosed(true)
     } finally {
       setBusy(false)
     }
@@ -687,23 +690,25 @@ function PendingCard({ action }: { action: AskPendingAction }) {
       <p className="text-xs text-text-dim">{action.reason}</p>
 
       {result === null ? (
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className="btn-primary py-1.5 px-3 text-sm"
-            data-testid="ask-proposal-approve"
-            disabled={busy}
-            onClick={() => void decide('approve')}
-          >Approve</button>
-          <button
-            type="button"
-            className="btn-ghost py-1.5 px-3 text-sm"
-            data-testid="ask-proposal-reject"
-            disabled={busy}
-            onClick={() => void decide('reject')}
-          >Reject</button>
-          <span className="text-xs text-text-mute">expires in {minutes} min</span>
-        </div>
+        closed ? null : (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-primary py-1.5 px-3 text-sm"
+              data-testid="ask-proposal-approve"
+              disabled={busy}
+              onClick={() => void decide('approve')}
+            >Approve</button>
+            <button
+              type="button"
+              className="btn-ghost py-1.5 px-3 text-sm"
+              data-testid="ask-proposal-reject"
+              disabled={busy}
+              onClick={() => void decide('reject')}
+            >Reject</button>
+            <span className="text-xs text-text-mute">expires in {minutes} min</span>
+          </div>
+        )
       ) : result.status === 'rejected' ? (
         <p className="text-xs text-text-dim" data-testid="ask-proposal-outcome">Rejected</p>
       ) : result.status === 'approved' ? (
