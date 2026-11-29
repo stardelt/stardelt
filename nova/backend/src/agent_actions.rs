@@ -116,6 +116,50 @@ pub(crate) fn data_change_kind(sql: &str) -> Result<&'static str, &'static str> 
     }
 }
 
+/// The catalog a data change writes, when its target names one (#2553, D3): the first
+/// identifier after `INSERT INTO`, `UPDATE`, `DELETE FROM`, `MERGE INTO` or
+/// `CREATE [OR REPLACE] TABLE [IF NOT EXISTS]`, when that identifier has three dot-separated
+/// parts. Its first part, unquoted and lower-cased, is the catalog; anything else is `None`
+/// and the engine decides at approval.
+pub(crate) fn target_catalog(sql: &str) -> Option<String> {
+    let (text, _) = crate::mcp::strip_comments(sql);
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|word| word.to_lowercase())
+        .collect();
+    let keyword = |at: usize, word: &str| words.get(at).map(String::as_str) == Some(word);
+    let at = match words.first()?.trim_start_matches('(') {
+        "insert" if keyword(1, "into") => 2,
+        "update" => 1,
+        "delete" if keyword(1, "from") => 2,
+        "merge" if keyword(1, "into") => 2,
+        "create" => {
+            let mut at = 1;
+            if keyword(at, "or") && keyword(at + 1, "replace") {
+                at += 2;
+            }
+            if !keyword(at, "table") {
+                return None;
+            }
+            at += 1;
+            if keyword(at, "if") && keyword(at + 1, "not") && keyword(at + 2, "exists") {
+                at += 3;
+            }
+            at
+        }
+        _ => return None,
+    };
+    let target = words.get(at)?.trim_end_matches(';').trim_end_matches(',');
+    let parts: Vec<String> = target
+        .split('.')
+        .map(|part| part.trim_matches('"').to_string())
+        .collect();
+    if parts.len() != 3 || parts.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(parts[0].clone())
+}
+
 /// Store one passing proposal as a `pending` row (D3) and answer its id and `expires_at`
 /// as RFC 3339.
 pub(crate) async fn create(
@@ -462,6 +506,36 @@ mod tests {
         assert_eq!(
             data_change_kind("  INSERT INTO t VALUES (1);  "),
             Ok("INSERT")
+        );
+    }
+
+    #[test]
+    fn target_catalog_reads_the_five_kinds() {
+        assert_eq!(
+            target_catalog("INSERT INTO bronze.shop.customers VALUES (1)").as_deref(),
+            Some("bronze")
+        );
+        assert_eq!(
+            target_catalog("DELETE FROM \"Gold\".s.t WHERE 1=1").as_deref(),
+            Some("gold")
+        );
+        assert_eq!(
+            target_catalog("MERGE INTO silver.a.b USING src s ON 1=1").as_deref(),
+            Some("silver")
+        );
+        assert_eq!(
+            target_catalog("CREATE OR REPLACE TABLE playground.x.y AS SELECT 1").as_deref(),
+            Some("playground")
+        );
+        assert_eq!(
+            target_catalog("CREATE TABLE IF NOT EXISTS playground.x.y AS SELECT 1").as_deref(),
+            Some("playground")
+        );
+        // Two parts name no catalog: the engine decides at approval.
+        assert_eq!(target_catalog("UPDATE orders SET total = 0"), None);
+        assert_eq!(
+            target_catalog("-- note\nINSERT INTO bronze.a.b SELECT 1").as_deref(),
+            Some("bronze")
         );
     }
 

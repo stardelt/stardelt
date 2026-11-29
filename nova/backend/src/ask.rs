@@ -50,7 +50,7 @@ const NO_ENDPOINT: &str =
 const SYSTEM_PROMPT: &str = "You write one Trino SQL statement for a question about the tables you are given. Use only these tables, fully qualified as catalog.namespace.table, and only the columns their documentation lists; never invent a table or a column. You receive metadata only, never rows. When an entry carries a verifiedQueries list and one of its questions matches the question, copy that query's shape — its tables, joins and filters — instead of writing a new one from scratch. When an entry carries a guide, follow it: it says how the table's values join, which rows to leave out and what its numbers mean. Answer with one JSON object with exactly two fields: \"sql\" — one SELECT or WITH statement, no trailing semicolon — and \"sentence\" — one sentence of at most 200 characters saying what the statement answers. Never write DDL or DML, and never write EXPLAIN.";
 
 /// The agent's system prompt: the model works with the read-only tools and answers in words.
-const AGENT_SYSTEM_PROMPT: &str = "You answer questions about the data the person may read, using the tools. Use the catalog and documentation tools to find tables, sql_read to look at data (read-only), and answer in words, naming the tables and numbers you used. Never invent a table, a column or a number. When the person asks to change data (insert, update, delete, merge, create table as), you do not run it: look the table's columns up first, then call propose_data_change with one complete Trino statement and one sentence saying why. The person sees it and approves or rejects it, so never say it was run. DROP, ALTER, GRANT, REVOKE and TRUNCATE are never proposed: say that you cannot.";
+const AGENT_SYSTEM_PROMPT: &str = "You answer questions about the data the person may read, using the tools. Use the catalog and documentation tools to find tables, sql_read to look at data (read-only), and answer in words, naming the tables and numbers you used. Never invent a table, a column or a number. When the person asks to change data (insert, update, delete, merge, create table as), you do not run it: look the table's columns up first, then call propose_data_change with one complete Trino statement and one sentence saying why. The person sees it and approves or rejects it, so never say it was run. DROP, ALTER, GRANT, REVOKE and TRUNCATE are never proposed: say that you cannot. When the person asks what they may read or change, or why something was refused, call my_access and answer from it: name the groups that give or would give the right. Before you propose a data change, check with my_access that the person may write the target catalog. If they may not and are not an administrator, do not propose it: say which groups may write it and which catalogs the person may write instead.";
 
 /// How many of a table's verified queries the model receives (newest first).
 const VERIFIED_QUERIES_IN_CONTEXT: usize = 5;
@@ -1111,6 +1111,15 @@ impl AgentCall<'_> {
             let sub = proposing_sub.clone();
             async move {
                 crate::agent_actions::data_change_kind(&statement)?;
+                // #2553 D2: a catalog the person cannot write is refused before the card, so
+                // the model tells them instead of offering an Approve that the engine refuses.
+                if let Some(catalog) = crate::agent_actions::target_catalog(&statement)
+                    && !crate::catalog::catalog_can_write(&state, Some(&principal), &catalog).await
+                {
+                    return Err(format!(
+                        "you may not write {catalog}: none of your groups holds write or create on it; call my_access to see which groups may"
+                    ));
+                }
                 if let Some(refusal) = crate::agent_actions::size_refusal(&statement, &reason) {
                     return Err(refusal);
                 }

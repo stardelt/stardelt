@@ -31,6 +31,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
+use serde_json::Value;
 use tracing::warn;
 
 use crate::{
@@ -765,13 +766,75 @@ pub async fn catalog_can_write(
         let Some(group) = group else { return false };
         let Some(verb) = verb else { return false };
         let writes = matches!(verb, "write" | "create" | "manage");
-        let member = p
-            .identity
-            .groups
-            .iter()
-            .any(|pg| pg == group || pg.ends_with(&format!("/{group}")));
+        let member = p.identity.groups.iter().any(|pg| group_matches(pg, group));
         writes && member
     })
+}
+
+/// Whether a person's group is the group a grant names: the same string, or the last segment
+/// of a directory path (`/org/demo` holds `demo`, #2553).
+fn group_matches(person_group: &str, grant_group: &str) -> bool {
+    person_group == grant_group || person_group.ends_with(&format!("/{grant_group}"))
+}
+
+/// Whether a grant's verb gives `verb`, with the engine's implications (#2553, D1): `write`
+/// implies `select`, which implies `browse`; `create` implies `browse`; `manage` adds only
+/// `manage`.
+fn verb_gives(grant_verb: &str, verb: &str) -> bool {
+    grant_verb == verb
+        || match grant_verb {
+            "write" => matches!(verb, "select" | "browse"),
+            "select" => verb == "browse",
+            "create" => verb == "browse",
+            _ => false,
+        }
+}
+
+/// What one person may do in one catalog, from the catalog's grants and the person's groups
+/// (#2553, D1): `may` in the order browse, select, write, create, manage; `via`, each verb
+/// mapped to the groups that give it (directly or by implication); and `writeGrantedTo`, the
+/// groups holding `write` or `create`, whoever the person is.
+pub(crate) fn access_of(
+    groups: &[String],
+    grants: &[Value],
+) -> (Vec<String>, serde_json::Map<String, Value>, Vec<String>) {
+    let mut may: Vec<String> = Vec::new();
+    let mut via = serde_json::Map::new();
+    for verb in ["browse", "select", "write", "create", "manage"] {
+        let mut by: Vec<String> = Vec::new();
+        for grant in grants {
+            let (Some(group), Some(grant_verb)) = (
+                grant.get("group").and_then(Value::as_str),
+                grant.get("verb").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if !groups.iter().any(|pg| group_matches(pg, group)) {
+                continue;
+            }
+            if verb_gives(grant_verb, verb) && !by.iter().any(|g| g == group) {
+                by.push(group.to_string());
+            }
+        }
+        if !by.is_empty() {
+            may.push(verb.to_string());
+            via.insert(verb.to_string(), serde_json::json!(by));
+        }
+    }
+    let mut write_granted_to: Vec<String> = Vec::new();
+    for grant in grants {
+        let (Some(group), Some(grant_verb)) = (
+            grant.get("group").and_then(Value::as_str),
+            grant.get("verb").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if matches!(grant_verb, "write" | "create") && !write_granted_to.iter().any(|g| g == group)
+        {
+            write_granted_to.push(group.to_string());
+        }
+    }
+    (may, via, write_granted_to)
 }
 
 /// The caller's first writable catalog, never `warehouse` for a non-administrator
@@ -2367,6 +2430,31 @@ mod tests {
             .is_err(),
             "a non-numeric string must not become SQL"
         );
+    }
+
+    #[test]
+    fn access_of_applies_the_implications() {
+        let grants = vec![
+            json!({ "group": "demo", "verb": "browse" }),
+            json!({ "group": "demo", "verb": "select" }),
+            json!({ "group": "demo", "verb": "write" }),
+            json!({ "group": "demo", "verb": "create" }),
+            json!({ "group": "visitors", "verb": "browse" }),
+            json!({ "group": "visitors", "verb": "select" }),
+        ];
+        let groups = vec!["visitors".to_string()];
+        let (may, via, write_granted_to) = access_of(&groups, &grants);
+        assert_eq!(may, vec!["browse", "select"]);
+        assert_eq!(via["select"], json!(["visitors"]));
+        assert_eq!(write_granted_to, vec!["demo"]);
+    }
+
+    #[test]
+    fn access_of_matches_a_group_path() {
+        let grants = vec![json!({ "group": "demo", "verb": "write" })];
+        let groups = vec!["/org/demo".to_string()];
+        let (may, _, _) = access_of(&groups, &grants);
+        assert_eq!(may, vec!["browse", "select", "write"]);
     }
 
     #[test]
