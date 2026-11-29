@@ -335,6 +335,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ask/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/ask/conversations` — the caller's conversations (D3).
+         * @description The caller's own Ask conversations: the pinned ones first, then by their last turn, newest first. Each carries its id, its first question as `title` (cut at 120 characters), how many turns it holds, when its last turn came, and whether it is pinned. Nobody else's conversations are readable, and there is no way to ask for another person's. Every answer carries `Cache-Control: no-store`.
+         */
+        get: operations["ask_conversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ask/conversations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/ask/conversations/{id}` — one conversation with every turn (D3).
+         * @description One of the caller's own Ask conversations with every turn, oldest first. Each turn carries its question and the stored answer: the words (`text`), the steps (each with `rows: null` — History keeps no query result), the drafted statement, the statement and its `EXPLAIN` check. Only the caller's own conversations can be read: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.
+         */
+        get: operations["ask_conversation"];
+        put?: never;
+        post?: never;
+        /**
+         * `DELETE …/{id}` — remove one of the caller's own conversations, every turn of it.
+         * @description Removes one of the caller's own Ask conversations for good, every turn of it. Only the caller's own: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.
+         */
+        delete: operations["ask_conversation_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ask/conversations/{id}/pin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * `PUT …/{id}/pin` — keep a conversation, or let it go (D3).
+         * @description Keeps one of the caller's own conversations (`pinned: true`) or lets it fall off with the newest 20 unpinned (`pinned: false`), on every turn of it, and answers the conversation. A pinned conversation is never pruned. A person holds at most 20 pinned conversations; a 21st is a `409` `at most 20 conversations can be pinned; unpin one first`. Only the caller's own conversations can be pinned: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.
+         */
+        put: operations["ask_conversation_pin"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ask/feedback": {
         parameters: {
             query?: never;
@@ -2989,6 +3053,12 @@ export interface components {
              */
             callId?: number | null;
             /**
+             * Format: int64
+             * @description The conversation this answer belongs to, as `GET /api/ask/conversations` names it;
+             *     `null` when the answer was not stored (D2).
+             */
+            conversationId?: number | null;
+            /**
              * @description The statement the agent drafted for a change it cannot run, ready to review and run
              *     in the SQL editor; absent when the answer carries none (#2436).
              */
@@ -3038,6 +3108,36 @@ export interface components {
             sql?: string | null;
             tables: unknown;
         };
+        /** @description One stored conversation with every turn (`GET /api/ask/conversations/{id}`). */
+        AskConversationDetail: {
+            /** Format: int64 */
+            id: number;
+            pinned: boolean;
+            /** @description The turns, oldest first. */
+            turns: components["schemas"]["AskStoredTurn"][];
+        };
+        /**
+         * @description One conversation in History (`GET /api/ask/conversations`, D3): its first question, how
+         *     many turns it holds, and when its last turn came.
+         */
+        AskConversationSummary: {
+            /**
+             * Format: int64
+             * @description The conversation's id: its first row's `id`, what `POST /api/ask` takes as `conversation`.
+             */
+            id: number;
+            /** @description Kept: a pinned conversation is never pruned and is listed first. */
+            pinned: boolean;
+            /** @description The conversation's first question, cut at 120 characters. */
+            title: string;
+            /**
+             * Format: int64
+             * @description How many turns it holds.
+             */
+            turns: number;
+            /** @description When its last turn came, in UTC. */
+            updatedAt: string;
+        };
         /** @description `POST /api/ask/feedback` body. */
         AskFeedback: {
             /**
@@ -3062,6 +3162,12 @@ export interface components {
         };
         /** @description `POST /api/ask` body. */
         AskRequest: {
+            /**
+             * Format: int64
+             * @description The conversation this question continues (`GET /api/ask/conversations`): absent
+             *     starts a new one, and an id that is not one of the caller's is a `404` (D2).
+             */
+            conversation?: number | null;
             /**
              * @description The `ModelEndpoint` that answers. Absent or `auto` uses auto mode: the ready
              *     endpoints ranked by this catalog's eval results, falling back once. A name asks
@@ -3093,6 +3199,35 @@ export interface components {
             summary: string;
             /** @description The MCP tool the model called. */
             tool: string;
+        };
+        /**
+         * @description The answer History keeps: the words, the steps without their rows, the drafted statement
+         *     and the statement itself (D1, D3).
+         */
+        AskStoredAnswer: {
+            /** Format: int64 */
+            callId?: number | null;
+            draftSql?: string | null;
+            endpoint: string;
+            error?: string | null;
+            explain: string;
+            /** @description `agent` or `sql`; `null` for a row stored before the conversation had a mode. */
+            mode?: string | null;
+            model?: string | null;
+            sentence: string;
+            sql?: string | null;
+            /**
+             * @description The tool calls an agent answer made, in order, each with `rows: null`: History never
+             *     keeps a query result.
+             */
+            steps: components["schemas"]["AskStep"][];
+            /** @description The agent's answer in words; `null` for a `sql` answer. */
+            text?: string | null;
+        };
+        /** @description One turn of a stored conversation, as History restores it (D3). */
+        AskStoredTurn: {
+            answer: components["schemas"]["AskStoredAnswer"];
+            question: string;
         };
         /** @description One table the model was given. */
         AskTable: {
@@ -7465,6 +7600,241 @@ export interface operations {
                 };
             };
             /** @description The state store is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_conversations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversations, pinned first, then newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskConversationSummary"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The conversations were not read */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The conversation's id, from History */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversation, oldest turn first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskConversationDetail"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No conversation with that id belongs to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The conversation was not read */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_conversation_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The conversation's id, from History */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversation is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No conversation with that id belongs to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The conversation was not deleted */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_conversation_pin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The conversation's id, from History */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PinRequest"];
+            };
+        };
+        responses: {
+            /** @description The conversation, with every turn */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskConversationDetail"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No conversation with that id belongs to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller already holds 20 pinned conversations */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The conversation was not pinned */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No state store */
             503: {
                 headers: {
                     [name: string]: unknown;

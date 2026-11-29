@@ -82,22 +82,47 @@ const AGENT = {
 
 const HISTORY_SQL = "SELECT count(*) AS orders\nFROM lakehouse.staging.orders\nWHERE ordered_at >= current_date - INTERVAL '7' DAY"
 
-/** Two stored conversations, as `GET /api/ask/history` answers them: newest first. */
-const HISTORY = [
+/**
+ * Two stored conversations, as `GET /api/ask/conversations` answers them (stardelt/stardelt#2466):
+ * pinned first, then by their last turn, newest first.
+ */
+const CONVERSATIONS = [
   {
-    id: 2, question: 'How many orders came in this week?', endpoint: 'lab', model: 'llama-3.3-70b',
-    callId: 43, sql: HISTORY_SQL, sentence: 'Orders placed in the last seven days.',
-    tables: [{ catalog: 'lakehouse', namespace: 'staging', table: 'orders' }],
-    explain: 'passed', error: null, createdAt: '2026-11-15T10:00:00Z',
+    id: 2, title: 'How many orders came in this week?', turns: 2,
+    updatedAt: '2026-11-15T10:00:00Z', pinned: false,
   },
   {
-    id: 1, question: 'What did the shop read yesterday?', endpoint: 'lab', model: 'llama-3.3-70b',
-    callId: 41, sql: SQL, sentence: 'Customer rows the shop read yesterday.',
-    tables: [{ catalog: 'gold', namespace: 'shop', table: 'customer_ltv' }],
-    explain: 'failed', error: 'Table gold.shop.customer_ltv does not exist',
-    createdAt: '2026-11-14T10:00:00Z',
+    id: 1, title: 'What did the shop read yesterday?', turns: 1,
+    updatedAt: '2026-11-14T10:00:00Z', pinned: false,
   },
 ]
+
+/** One stored conversation with every turn, as `GET /api/ask/conversations/2` answers it. */
+const CONVERSATION = {
+  id: 2, pinned: false,
+  turns: [
+    {
+      question: 'How many orders came in this week?',
+      answer: {
+        endpoint: 'lab', model: 'llama-3.3-70b', callId: 43, sql: HISTORY_SQL,
+        sentence: 'Orders placed in the last seven days.',
+        explain: 'passed', error: null, mode: 'sql', text: null, steps: [], draftSql: null,
+      },
+    },
+    {
+      question: 'Which customer bought the most?',
+      answer: {
+        endpoint: 'lab', model: 'llama-3.3-70b', callId: 44, sql: null,
+        sentence: '', explain: 'not_run', error: null, mode: 'agent',
+        text: '**Marta Ruiz** bought the most: 12 orders.',
+        steps: [
+          { tool: 'sql_read', arguments: { sql: 'SELECT 1' }, summary: 'sql_read: 2 rows', rows: null },
+        ],
+        draftSql: null,
+      },
+    },
+  ],
+}
 
 type Options = {
   /** What `/api/model-endpoints` answers; one ready row by default. */
@@ -110,11 +135,13 @@ type Options = {
   sent?: Array<Record<string, unknown>>
   /** What `/api/ask/feedback` answers; a 204 by default. */
   feedback?: (route: Route) => void
-  /** What `/api/ask/history` answers; two stored conversations, newest first, by default. */
-  history?: (route: Route) => void
-  /** What `PUT /api/ask/history/{id}/pin` answers; the first row, pinned, by default. */
+  /** What `/api/ask/conversations` answers; two stored conversations, newest first, by default. */
+  conversations?: (route: Route) => void
+  /** What `GET /api/ask/conversations/{id}` answers; two turns, by default. */
+  opened?: (route: Route) => void
+  /** What `PUT /api/ask/conversations/{id}/pin` answers; the conversation, pinned, by default. */
   pin?: (route: Route) => void
-  /** What `DELETE /api/ask/history/{id}` answers; a 204 by default. */
+  /** What `DELETE /api/ask/conversations/{id}` answers; a 204 by default. */
   remove?: (route: Route) => void
   /** What `POST …/verified-queries` answers; a stored row by default. */
   verified?: (route: Route) => void
@@ -149,11 +176,16 @@ async function stub(page: Page, options: Options = {}) {
       if (pathname === '/api/ask') return json(route, options.ask ?? PASSED)
       return sse(route, options.ask ?? PASSED)
     }
-    if (pathname === '/api/ask/history') return options.history ? options.history(route) : json(route, HISTORY)
-    if (/^\/api\/ask\/history\/\d+\/pin$/.test(pathname)) {
-      return options.pin ? options.pin(route) : json(route, { ...HISTORY[0], pinned: true })
+    if (pathname === '/api/ask/conversations') {
+      return options.conversations ? options.conversations(route) : json(route, CONVERSATIONS)
     }
-    if (/^\/api\/ask\/history\/\d+$/.test(pathname)) {
+    if (/^\/api\/ask\/conversations\/\d+\/pin$/.test(pathname)) {
+      return options.pin ? options.pin(route) : json(route, { ...CONVERSATION, pinned: true })
+    }
+    if (/^\/api\/ask\/conversations\/\d+$/.test(pathname)) {
+      if (route.request().method() === 'GET') {
+        return options.opened ? options.opened(route) : json(route, CONVERSATION)
+      }
       return options.remove ? options.remove(route) : route.fulfill({ status: 204 })
     }
     if (pathname === '/api/ask/feedback') {
@@ -430,7 +462,7 @@ test('a spent budget is a calm notice, not an error', async ({ page }) => {
   await expect(panel.locator('[role="status"]')).toHaveCount(1)
 })
 
-test('History lists the last conversations, newest first, with their check line', async ({ page }) => {
+test('History lists conversations, pinned first, with their turn count', async ({ page }) => {
   await stub(page)
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
@@ -438,12 +470,14 @@ test('History lists the last conversations, newest first, with their check line'
   const rows = panel.locator('#ask-history [data-testid=history-open]')
   await expect(rows).toHaveCount(2)
   await expect(rows.nth(0)).toContainText('How many orders came in this week?')
-  await expect(rows.nth(0)).toContainText('✓ checked')
+  await expect(rows.nth(0)).toContainText('2 turns')
   await expect(rows.nth(1)).toContainText('What did the shop read yesterday?')
-  await expect(rows.nth(1)).toContainText('✕ not runnable')
+  await expect(rows.nth(1)).toContainText('1 turn')
+  // The line is the turn count and when it last changed, not a dropped check line (#2466).
+  await expect(rows.nth(0)).not.toContainText('—')
 })
 
-test('opening a stored conversation shows it, and the model is not asked again', async ({ page }) => {
+test('history lists conversations and opening one restores every turn', async ({ page }) => {
   const sent: Array<Record<string, unknown>> = []
   await stub(page, { ask: PASSED, sent })
   await page.keyboard.press('Control+J')
@@ -451,12 +485,64 @@ test('opening a stored conversation shows it, and the model is not asked again',
   await panel.getByRole('button', { name: 'History' }).click()
   await panel.locator('#ask-history [data-testid=history-open]').first().click()
 
+  // Every turn comes back, not only one question and one sentence.
+  await expect(panel.getByText('How many orders came in this week?').first()).toBeVisible()
+  await expect(panel.getByText('Which customer bought the most?')).toBeVisible()
+  // The second answer's Markdown is rendered.
+  await expect(panel.locator('strong', { hasText: 'Marta Ruiz' })).toHaveText('Marta Ruiz')
+  // The first turn's statement and sentence are restored, and its check line with them.
   await expect(panel.getByTestId('ask-sql')).toHaveText(HISTORY_SQL)
   await expect(panel.getByText('Orders placed in the last seven days.')).toBeVisible()
   await expect(panel.getByText('✓ Checked: EXPLAIN passed as you')).toBeVisible()
   expect(sent).toHaveLength(0)
   // Opening a stored conversation sends no question: the model is never asked again.
   await expect(panel.locator('#ask-history')).toHaveCount(0)
+
+  // The screenshots of #2466: History, then the restored conversation, at 1440 and 390 px.
+  await view(page, 'dark', 1440, 900)
+  const wide = page.locator('#ask-panel')
+  // As wide as the window allows, so a conversation's title reads whole (#2468).
+  await wide.getByRole('button', { name: 'Wider' }).click()
+  await wide.getByRole('button', { name: 'History' }).click()
+  await expect(wide.locator('#ask-history [data-testid=history-open]')).toHaveCount(2)
+  await page.screenshot({ path: '../docs/screenshots/2466/history-1440-dark.png' })
+  await wide.locator('#ask-history [data-testid=history-open]').first().click()
+  await expect(wide.locator('strong', { hasText: 'Marta Ruiz' })).toBeVisible()
+  await page.screenshot({ path: '../docs/screenshots/2466/conversation-1440-dark.png' })
+
+  await view(page, 'dark', 390, 900)
+  const phone = page.locator('#ask-panel')
+  await phone.getByRole('button', { name: 'History' }).click()
+  await expect(phone.locator('#ask-history [data-testid=history-open]')).toHaveCount(2)
+  await page.screenshot({ path: '../docs/screenshots/2466/history-390-dark.png' })
+  await phone.locator('#ask-history [data-testid=history-open]').first().click()
+  await expect(phone.locator('strong', { hasText: 'Marta Ruiz' })).toBeVisible()
+  await page.screenshot({ path: '../docs/screenshots/2466/conversation-390-dark.png' })
+})
+
+test('a question after opening a conversation sends its id', async ({ page }) => {
+  const bodies: Array<Record<string, unknown>> = []
+  await stub(page, { ask: PASSED, sent: bodies })
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await panel.getByRole('button', { name: 'History' }).click()
+  await panel.locator('#ask-history [data-testid=history-open]').first().click()
+  await expect(panel.getByTestId('ask-sql')).toHaveText(HISTORY_SQL)
+
+  await ask(page, 'and last month?')
+  await expect.poll(() => bodies.length).toBe(1)
+  expect(bodies[0].conversation).toBe(2)
+  // The restored turns are the thread the model reads.
+  expect(bodies[0].thread).toEqual([
+    {
+      question: 'How many orders came in this week?',
+      answer: `Orders placed in the last seven days.\n\n${HISTORY_SQL}`,
+    },
+    {
+      question: 'Which customer bought the most?',
+      answer: '**Marta Ruiz** bought the most: 12 orders.',
+    },
+  ])
 })
 
 test('a person pins a conversation and deletes one, after one inline question', async ({ page }) => {
@@ -466,7 +552,7 @@ test('a person pins a conversation and deletes one, after one inline question', 
     pin: (route) => {
       const url = new URL(route.request().url())
       pinned = { path: url.pathname, body: route.request().postDataJSON() }
-      return json(route, { ...HISTORY[0], pinned: true })
+      return json(route, { ...CONVERSATION, pinned: true })
     },
     remove: (route) => {
       deleted = new URL(route.request().url()).pathname
@@ -481,7 +567,7 @@ test('a person pins a conversation and deletes one, after one inline question', 
 
   // The pin is a sibling of the row's open button: it pins, it does not open the conversation.
   await rows.nth(0).getByRole('button', { name: 'Pin' }).click()
-  await expect.poll(() => pinned).toEqual({ path: '/api/ask/history/2/pin', body: { pinned: true } })
+  await expect.poll(() => pinned).toEqual({ path: '/api/ask/conversations/2/pin', body: { pinned: true } })
   await expect(panel.locator('#ask-history')).toBeVisible()
 
   // Delete asks once in the row; Cancel deletes nothing.
@@ -494,11 +580,11 @@ test('a person pins a conversation and deletes one, after one inline question', 
 
   await second.getByRole('button', { name: 'Delete', exact: true }).click()
   await second.getByRole('button', { name: 'Delete', exact: true }).click()
-  await expect.poll(() => deleted).toBe('/api/ask/history/1')
+  await expect.poll(() => deleted).toBe('/api/ask/conversations/1')
 })
 
 test('a person with no history is told so', async ({ page }) => {
-  await stub(page, { history: (route) => json(route, []) })
+  await stub(page, { conversations: (route) => json(route, []) })
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
   await panel.getByRole('button', { name: 'History' }).click()
@@ -506,7 +592,7 @@ test('a person with no history is told so', async ({ page }) => {
 })
 
 test('a history that cannot be read shows the API sentence, never an empty list', async ({ page }) => {
-  await stub(page, { history: (route) => json(route, { error: 'the history was not read' }, 503) })
+  await stub(page, { conversations: (route) => json(route, { error: 'the history was not read' }, 503) })
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
   await panel.getByRole('button', { name: 'History' }).click()

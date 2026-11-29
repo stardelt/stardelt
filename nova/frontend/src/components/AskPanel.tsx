@@ -16,11 +16,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ApiError, api, errorMessage, type AskAnswer, type AskActionResult, type AskConversation, type AskPendingAction, type AskPrevious, type ModelEndpoint, type AskStep } from '../api'
+import { ApiError, api, errorMessage, type AskAnswer, type AskActionResult, type AskConversationDetail, type AskConversationSummary, type AskPendingAction, type AskPrevious, type AskStoredAnswer, type ModelEndpoint, type AskStep } from '../api'
 import { cellText, carryThread, turnsToThread, type Turn } from '../agentThread'
 import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
-import { AgentHistory } from './AgentHistory'
+import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { Markdown } from './Markdown'
 import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
@@ -73,6 +73,26 @@ function storedWidth(): number {
     return Math.min(DEFAULT_WIDTH, max)
   }
 }
+
+/** A turn History kept as the panel's answer: the words, the steps, the statements (#2466). */
+function restoredAnswer(stored: AskStoredAnswer): AskAnswer {
+  return {
+    endpoint: stored.endpoint,
+    model: stored.model ?? '',
+    tried: [],
+    sql: stored.sql ?? null,
+    sentence: stored.sentence,
+    tables: [],
+    explain: stored.explain,
+    error: stored.error ?? null,
+    callId: stored.callId ?? null,
+    mode: stored.mode === 'agent' ? 'agent' : stored.mode === 'sql' ? 'sql' : undefined,
+    text: stored.text ?? null,
+    steps: stored.steps,
+    draftSql: stored.draftSql ?? null,
+  }
+}
+
 export default function AskPanel({ endpoints, onClose, initialQuestion, onInitialQuestion }: {
   /** Every ready endpoint Shell found, in name order; the switcher offers them all. */
   endpoints: ModelEndpoint[]
@@ -91,6 +111,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   const [followUp, setFollowUp] = useState<AskPrevious | null>(null)
   // Where the conversation the Agent reads begins in `turns`: 0, or after "New question".
   const [threadStart, setThreadStart] = useState(0)
+  // The stored conversation this panel continues (#2466): its id, or `null` for a new one.
+  const [conversation, setConversation] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState(0)
   const [showHistory, setShowHistory] = useState(false)
@@ -117,8 +139,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   const exampleTables = (examples.data?.tables ?? []).slice(0, EXAMPLES)
 
   const history = useQuery({
-    queryKey: ['ask', 'history'],
-    queryFn: api.askHistory,
+    queryKey: CONVERSATIONS_KEY,
+    queryFn: api.askConversations,
     enabled: showHistory,
     retry: false,
   })
@@ -156,6 +178,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           ...(followUp ? { previous: followUp } : {}),
           ...(endpoint ? { endpoint } : {}),
           ...(thread.length ? { thread } : {}),
+          ...(conversation != null ? { conversation } : {}),
         },
         {
           onStep: step => setLiveSteps(current => [...current, step]),
@@ -166,6 +189,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
       if (refusal) throw refusal
       if (!answer) throw new ApiError('The answer stopped before it finished. Try again.', 0)
       patchTurn(index, { answer })
+      // The answer names the conversation it joined; the next question continues it (#2466).
+      setConversation(answer.conversationId ?? conversation ?? null)
       // The next question refines this answer, unless "New question" is pressed first.
       if (answer.sql !== null) {
         setFollowUp({ question: q, sql: answer.sql, tables: answer.tables })
@@ -235,23 +260,18 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     onInitialQuestion?.()
   }, [initialQuestion, onInitialQuestion])
 
-  /** Show one stored conversation as it was; the model is never asked again. */
-  function openConversation(c: AskConversation) {
-    setTurns([{
-      question: c.question,
-      answer: {
-        endpoint: c.endpoint,
-        model: c.model ?? '',
-        tried: [],
-        sql: c.sql,
-        sentence: c.sentence,
-        tables: c.tables,
-        explain: c.explain,
-        error: c.error,
-        callId: c.callId ?? undefined,
-      },
-    }])
-    // A stored conversation is a new conversation: its first turn is where the thread starts.
+  /** Show one stored conversation with every turn; the model is never asked again (#2466). */
+  async function openConversation(c: AskConversationSummary) {
+    let detail: AskConversationDetail
+    try {
+      detail = await api.askConversation(c.id)
+    } catch {
+      // The list stays open with its own sentence; nothing is shown half-restored.
+      return
+    }
+    setTurns(detail.turns.map(turn => ({ question: turn.question, answer: restoredAnswer(turn.answer) })))
+    // The conversation is this one now, and its first turn is where the thread starts.
+    setConversation(detail.id)
     setThreadStart(0)
     setFollowUp(null)
     scrolledUp.current = false
@@ -431,15 +451,17 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         <button type="submit" className="btn-primary px-2.5 py-2" aria-label="Send the question" disabled={busy}>↵</button>
       </form>
 
-      {followUp !== null && (
+      {(followUp !== null || conversation !== null) && (
         <div className="shrink-0 px-4 pb-2">
           <button
             type="button"
             className="btn-ghost px-2 py-1 text-xs"
             onClick={() => {
               setFollowUp(null)
-              // A new conversation: the turns so far are not the Agent's context any more.
+              // A new conversation: the turns so far are not the Agent's context any more,
+              // and the next question starts a conversation of its own (#2466).
               setThreadStart(turns.length)
+              setConversation(null)
             }}
           >New question</button>
         </div>
