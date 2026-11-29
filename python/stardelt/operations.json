@@ -6,14 +6,22 @@
       "path": "/api/access-requests",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "access_requests_list": {
       "method": "GET",
       "path": "/api/access-requests",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "access_requests_read": {
       "method": "GET",
@@ -22,7 +30,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "access_requests_withdraw": {
       "method": "DELETE",
@@ -31,7 +43,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "agent_calls": {
       "method": "GET",
@@ -49,7 +65,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "data",
+        "exposed": false
+      }
     },
     "ask_action_reject": {
       "method": "POST",
@@ -58,7 +78,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
     },
     "ask_answer": {
       "method": "POST",
@@ -67,21 +91,33 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "execute",
+        "exposed": false
+      }
     },
     "ask_feedback": {
       "method": "POST",
       "path": "/api/ask/feedback",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
     },
     "ask_history": {
       "method": "GET",
       "path": "/api/ask/history",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "ask_history_delete": {
       "method": "DELETE",
@@ -90,7 +126,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
     },
     "ask_history_pin": {
       "method": "PUT",
@@ -99,7 +139,11 @@
         "id"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
     },
     "ask_stream": {
       "method": "POST",
@@ -108,14 +152,22 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "execute",
+        "exposed": false
+      }
     },
     "auth_config": {
       "method": "GET",
       "path": "/api/auth/config",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
     },
     "catalog_eval_create": {
       "method": "POST",
@@ -124,7 +176,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "catalog_eval_list": {
       "method": "GET",
@@ -133,7 +189,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "catalog_health_list": {
       "method": "GET",
@@ -142,21 +202,33 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "catalog_metrics_get": {
       "method": "GET",
       "path": "/api/catalog/metrics",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "catalog_metrics_refresh": {
       "method": "POST",
       "path": "/api/catalog/metrics/refresh",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "catalog_products": {
       "method": "GET",
@@ -166,7 +238,11 @@
         "catalog",
         "domain"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "catalog_search": {
       "method": "GET",
@@ -180,14 +256,22 @@
         "owner",
         "domain"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "catalogs_list": {
       "method": "GET",
       "path": "/api/catalog/catalogs",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "column_description_update": {
       "method": "PUT",
@@ -200,21 +284,33 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "compute_ensure": {
       "method": "POST",
       "path": "/api/compute/ensure",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "compute_list": {
       "method": "GET",
       "path": "/api/compute",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "compute_start": {
       "method": "POST",
@@ -223,7 +319,11 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "compute_stop": {
       "method": "POST",
@@ -232,21 +332,33 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "connections_break_glass_log": {
       "method": "GET",
       "path": "/api/connections/break-glass-log",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_create": {
       "method": "POST",
       "path": "/api/connections",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_group_break_glass": {
       "method": "POST",
@@ -256,7 +368,11 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_group_delete": {
       "method": "DELETE",
@@ -266,7 +382,11 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_group_rotate": {
       "method": "PUT",
@@ -276,14 +396,22 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_list": {
       "method": "GET",
       "path": "/api/connections",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "connections_managed_break_glass": {
       "method": "POST",
@@ -292,7 +420,11 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_managed_delete": {
       "method": "DELETE",
@@ -301,7 +433,11 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_managed_rotate": {
       "method": "PUT",
@@ -310,7 +446,11 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_personal_break_glass": {
       "method": "POST",
@@ -319,7 +459,11 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_personal_delete": {
       "method": "DELETE",
@@ -328,7 +472,11 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "connections_personal_rotate": {
       "method": "PUT",
@@ -337,7 +485,11 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "dashboards_delete": {
       "method": "DELETE",
@@ -349,7 +501,11 @@
         "bundle",
         "ownerGroup"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "destructive",
+        "exposed": true
+      }
     },
     "dashboards_export": {
       "method": "GET",
@@ -361,7 +517,11 @@
         "bundle",
         "ownerGroup"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "dashboards_import": {
       "method": "POST",
@@ -374,7 +534,11 @@
         "commit",
         "overwrite"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "dashboards_list": {
       "method": "GET",
@@ -384,7 +548,11 @@
         "bundle",
         "ownerGroup"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "deployments_get": {
       "method": "GET",
@@ -393,7 +561,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "deployments_list": {
       "method": "GET",
@@ -403,21 +575,33 @@
         "bundle",
         "target"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "deployments_plan": {
       "method": "POST",
       "path": "/api/deployments/plan",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "deployments_record": {
       "method": "POST",
       "path": "/api/deployments",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "deployments_rollback": {
       "method": "POST",
@@ -426,14 +610,22 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "destructive",
+        "exposed": true
+      }
     },
     "destinations_create": {
       "method": "POST",
       "path": "/api/destinations",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "destinations_list": {
       "method": "GET",
@@ -442,7 +634,11 @@
       "query_params": [
         "group"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "destinations_remove": {
       "method": "DELETE",
@@ -451,7 +647,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "destinations_test": {
       "method": "POST",
@@ -460,7 +660,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "eval_delete": {
       "method": "DELETE",
@@ -469,7 +673,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "eval_run_create": {
       "method": "POST",
@@ -478,7 +686,11 @@
         "id"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "eval_run_list": {
       "method": "GET",
@@ -489,7 +701,11 @@
       "query_params": [
         "limit"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "eval_update": {
       "method": "PUT",
@@ -498,14 +714,22 @@
         "id"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "health": {
       "method": "GET",
       "path": "/api/health",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "lineage_columns": {
       "method": "GET",
@@ -517,7 +741,11 @@
         "table",
         "days"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "lineage_graph": {
       "method": "GET",
@@ -530,7 +758,11 @@
         "depth",
         "days"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "lineage_read_tables": {
       "method": "GET",
@@ -540,7 +772,11 @@
         "days",
         "limit"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "lineage_run_detail": {
       "method": "GET",
@@ -549,14 +785,22 @@
         "run_id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "me": {
       "method": "GET",
       "path": "/api/me",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "metric_definitions_create": {
       "method": "POST",
@@ -568,7 +812,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "metric_definitions_delete": {
       "method": "DELETE",
@@ -577,7 +825,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "metric_definitions_list": {
       "method": "GET",
@@ -589,35 +841,55 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "migrations_apply": {
       "method": "POST",
       "path": "/api/migrations/apply",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "migrations_approve": {
       "method": "POST",
       "path": "/api/migrations/approve",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "migrations_plan": {
       "method": "POST",
       "path": "/api/migrations/plan",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "model_endpoints_list": {
       "method": "GET",
       "path": "/api/model-endpoints",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "model_proxy_chat": {
       "method": "POST",
@@ -626,7 +898,11 @@
         "endpoint"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": false
+      }
     },
     "model_proxy_models": {
       "method": "GET",
@@ -635,7 +911,11 @@
         "endpoint"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
     },
     "namespaces_list": {
       "method": "GET",
@@ -644,7 +924,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "notebooks_content": {
       "method": "GET",
@@ -656,7 +940,11 @@
       "query_params": [
         "version"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "notebooks_delete": {
       "method": "DELETE",
@@ -666,14 +954,22 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "destructive",
+        "exposed": false
+      }
     },
     "notebooks_list": {
       "method": "GET",
       "path": "/api/notebooks",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "notebooks_parameters": {
       "method": "GET",
@@ -685,7 +981,11 @@
       "query_params": [
         "version"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "notebooks_publish": {
       "method": "PUT",
@@ -697,7 +997,11 @@
       "query_params": [
         "dryRun"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
     },
     "notebooks_usage": {
       "method": "GET",
@@ -707,7 +1011,11 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "notebooks_versions": {
       "method": "GET",
@@ -717,21 +1025,33 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "nova_version": {
       "method": "GET",
       "path": "/api/version",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "openapi_document": {
       "method": "GET",
       "path": "/api/openapi.json",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
     },
     "pipelines_backfill_cancel": {
       "method": "DELETE",
@@ -742,7 +1062,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "pipelines_backfill_start": {
       "method": "POST",
@@ -752,7 +1076,11 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "pipelines_backfill_state": {
       "method": "GET",
@@ -763,21 +1091,33 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_check": {
       "method": "POST",
       "path": "/api/pipelines/check",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_create": {
       "method": "POST",
       "path": "/api/pipelines",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "pipelines_delete": {
       "method": "DELETE",
@@ -787,7 +1127,11 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "destructive",
+        "exposed": true
+      }
     },
     "pipelines_get": {
       "method": "GET",
@@ -797,14 +1141,22 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_list": {
       "method": "GET",
       "path": "/api/pipelines",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_pause": {
       "method": "POST",
@@ -814,21 +1166,33 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "pipelines_preview_schedule": {
       "method": "POST",
       "path": "/api/pipelines/preview-schedule",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_principals": {
       "method": "GET",
       "path": "/api/pipelines/principals",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_resume": {
       "method": "POST",
@@ -838,7 +1202,11 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "pipelines_run_checks": {
       "method": "GET",
@@ -849,7 +1217,11 @@
         "run_id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_run_get": {
       "method": "GET",
@@ -860,7 +1232,11 @@
         "run_id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_run_queries": {
       "method": "GET",
@@ -871,7 +1247,11 @@
         "run_id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_run_retry": {
       "method": "POST",
@@ -882,7 +1262,11 @@
         "run_id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "pipelines_run_stop": {
       "method": "POST",
@@ -893,7 +1277,11 @@
         "run_id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "pipelines_run_task_logs": {
       "method": "GET",
@@ -908,7 +1296,11 @@
         "try",
         "token"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_run_task_notebook": {
       "method": "GET",
@@ -922,7 +1314,11 @@
       "query_params": [
         "download"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_run_trigger": {
       "method": "POST",
@@ -932,7 +1328,11 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "pipelines_spec": {
       "method": "GET",
@@ -942,7 +1342,11 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "pipelines_update": {
       "method": "PUT",
@@ -952,14 +1356,22 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "pipelines_validate": {
       "method": "POST",
       "path": "/api/pipelines/validate",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "query_log_detail": {
       "method": "GET",
@@ -968,7 +1380,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "query_log_export": {
       "method": "GET",
@@ -979,7 +1395,11 @@
         "cursor",
         "limit"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
     },
     "query_log_history": {
       "method": "GET",
@@ -988,7 +1408,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "query_log_list": {
       "method": "GET",
@@ -1004,7 +1428,11 @@
         "limit",
         "cursor"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "query_log_profile": {
       "method": "GET",
@@ -1013,7 +1441,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "query_log_repeated": {
       "method": "GET",
@@ -1023,7 +1455,11 @@
         "scope",
         "limit"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "query_log_usage": {
       "method": "GET",
@@ -1036,14 +1472,22 @@
         "from",
         "to"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "query_run": {
       "method": "POST",
       "path": "/api/query",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "runs_list": {
       "method": "GET",
@@ -1057,7 +1501,11 @@
         "pipeline",
         "notebook"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "samples_load": {
       "method": "POST",
@@ -1068,21 +1516,33 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "saved_queries_create": {
       "method": "POST",
       "path": "/api/saved-queries",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "saved_queries_list": {
       "method": "GET",
       "path": "/api/saved-queries",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "saved_queries_remove": {
       "method": "DELETE",
@@ -1091,7 +1551,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "saved_queries_share": {
       "method": "POST",
@@ -1100,7 +1564,11 @@
         "id"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "saved_queries_unshare": {
       "method": "DELETE",
@@ -1110,14 +1578,22 @@
         "group"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "service_principals_list": {
       "method": "GET",
       "path": "/api/service-principals",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "stages_compare": {
       "method": "GET",
@@ -1126,7 +1602,11 @@
       "query_params": [
         "peer"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "statements_cancel": {
       "method": "DELETE",
@@ -1135,7 +1615,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "statements_chunk_get": {
       "method": "GET",
@@ -1145,7 +1629,11 @@
         "n"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "statements_get": {
       "method": "GET",
@@ -1156,21 +1644,33 @@
       "query_params": [
         "waitSeconds"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "statements_list": {
       "method": "GET",
       "path": "/api/statements",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "statements_submit": {
       "method": "POST",
       "path": "/api/statements",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "streams_delete": {
       "method": "DELETE",
@@ -1180,14 +1680,22 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "destructive",
+        "exposed": true
+      }
     },
     "streams_list": {
       "method": "GET",
       "path": "/api/streams",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "streams_patch": {
       "method": "PATCH",
@@ -1197,7 +1705,11 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "streams_put": {
       "method": "PUT",
@@ -1207,14 +1719,22 @@
         "name"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
     },
     "streams_validate": {
       "method": "POST",
       "path": "/api/streams/validate",
       "path_params": [],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "table_documentation_get": {
       "method": "GET",
@@ -1226,7 +1746,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "table_documentation_update": {
       "method": "PUT",
@@ -1238,7 +1762,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "table_freshness_get": {
       "method": "GET",
@@ -1250,7 +1778,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "table_freshness_update": {
       "method": "PUT",
@@ -1262,7 +1794,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "table_history": {
       "method": "GET",
@@ -1274,7 +1810,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "table_metadata": {
       "method": "GET",
@@ -1286,7 +1826,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "table_rollback": {
       "method": "POST",
@@ -1298,7 +1842,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "destructive",
+        "exposed": true
+      }
     },
     "tables_list": {
       "method": "GET",
@@ -1309,7 +1857,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "verified_queries_check": {
       "method": "POST",
@@ -1318,7 +1870,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "verified_queries_check_all": {
       "method": "POST",
@@ -1330,7 +1886,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "verified_queries_create": {
       "method": "POST",
@@ -1342,7 +1902,11 @@
       "query_params": [
         "catalog"
       ],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "verified_queries_delete": {
       "method": "DELETE",
@@ -1351,7 +1915,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
     },
     "verified_queries_list": {
       "method": "GET",
@@ -1363,21 +1931,33 @@
       "query_params": [
         "catalog"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "warehouse_info": {
       "method": "GET",
       "path": "/api/catalog/warehouse",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "warehouses_list": {
       "method": "GET",
       "path": "/api/warehouses",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "warehouses_start": {
       "method": "POST",
@@ -1386,28 +1966,44 @@
         "name"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "workspace_get": {
       "method": "GET",
       "path": "/api/workspace",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "workspace_start": {
       "method": "POST",
       "path": "/api/workspace/start",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     },
     "workspace_stop": {
       "method": "POST",
       "path": "/api/workspace/stop",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "execute",
+        "exposed": true
+      }
     }
   }
 }

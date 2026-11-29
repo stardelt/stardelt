@@ -294,3 +294,53 @@ def test_the_command_can_leave_the_sql_tools_out():
     assert code == 0 and "sql_read" in out
     code, out, _ = run_cli(["mcp", "serve", "--no-sql"], lines)
     assert code == 0 and "sql_read" not in out
+
+
+def test_the_command_refuses_an_unexposed_allow():
+    code, out, err = run_cli(["mcp", "serve", "--allow", "connections_create"])
+    assert (code, out) == (2, "")
+    assert "connections_create is not exposed to agents (stardelt/stardelt#2344)" in err
+
+
+def test_annotations_follow_the_class():
+    # The method says nothing about what an operation is to an agent: `pipelines_validate` is a
+    # POST that changes nothing, `pipelines_delete` a DELETE that removes definitions (#2344).
+    assert mcp.ANNOTATIONS == {
+        "read": (True, False),
+        "metadata": (False, False),
+        "data": (False, True),
+        "destructive": (False, True),
+        "execute": (False, False),
+    }
+    operations = api.operations()
+    validate = mcp.tool("pipelines_validate", operations["pipelines_validate"])
+    assert validate["annotations"] == {
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "openWorldHint": False,
+    }
+    delete = mcp.tool("pipelines_delete", operations["pipelines_delete"])
+    assert delete["annotations"] == {
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "openWorldHint": False,
+    }
+
+
+def test_an_unexposed_operation_cannot_be_allowed():
+    operations = api.operations()
+    assert operations["connections_create"]["agent"] == {"class": "admin", "exposed": False}
+    try:
+        server(allowed=("connections_create",))
+    except ValueError as err:
+        assert str(err) == "connections_create is not exposed to agents (stardelt/stardelt#2344)"
+    else:
+        raise AssertionError("connections_create was offered to an agent")
+
+
+def test_every_operation_has_a_class():
+    classes = {"read", "metadata", "data", "destructive", "execute", "admin"}
+    for name, op in api.operations().items():
+        assert op["agent"]["class"] in classes, name
+        assert isinstance(op["agent"]["exposed"], bool), name
+        assert op["agent"]["class"] != "admin" or op["agent"]["exposed"] is False, name

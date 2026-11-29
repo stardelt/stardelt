@@ -47,7 +47,11 @@ def test_the_shipped_operations_match_the_contract():
     contract = ROOT.parent / "nova" / "openapi" / "nova.json"
     if not contract.exists():
         pytest.skip("nova/openapi/nova.json is not in this checkout")
-    expected = sync_module().operations_of(json.loads(contract.read_text(encoding="utf-8")))
+    classes = ROOT.parent / "nova" / "openapi" / "agent-classes.json"
+    expected = sync_module().operations_of(
+        json.loads(contract.read_text(encoding="utf-8")),
+        json.loads(classes.read_text(encoding="utf-8")),
+    )
     shipped = json.loads((ROOT / "stardelt" / "operations.json").read_text(encoding="utf-8"))
     assert shipped == expected, (
         "operations.json is stale — run `python scripts/sync_contract.py` in python/ and commit the result"
@@ -56,31 +60,58 @@ def test_the_shipped_operations_match_the_contract():
 
 def test_the_sync_script_keeps_public_operations_only_and_sorts_them(tmp_path):
     out = tmp_path / "operations.json"
-    code = sync_module().main(["--contract", str(ROOT / "tests" / "data" / "contract-mini.json"), "--out", str(out)])
+    code = sync_module().main(
+        [
+            "--contract", str(ROOT / "tests" / "data" / "contract-mini.json"),
+            "--classes", str(ROOT / "tests" / "data" / "agent-classes-mini.json"),
+            "--out", str(out),
+        ]
+    )
     assert code == 0
     assert json.loads(out.read_text()) == {
         "contract_version": "9.9.9",
         "operations": {
             "things_get": {"method": "GET", "path": "/api/things/{id}", "path_params": ["id"],
-                           "query_params": ["verbose"], "body": False},
+                           "query_params": ["verbose"], "body": False,
+                           "agent": {"class": "read", "exposed": True}},
             "things_update": {"method": "PUT", "path": "/api/things/{id}", "path_params": ["id"],
-                              "query_params": [], "body": True},
+                              "query_params": [], "body": True,
+                              "agent": {"class": "data", "exposed": True}},
         },
     }
+
+
+def test_the_sync_script_names_an_operation_without_a_class(tmp_path):
+    # An operation added to the contract and not classified must stop the refresh, not ship as a guess (#2470).
+    contract = json.loads((ROOT / "tests" / "data" / "contract-mini.json").read_text())
+    contract["paths"]["/api/unclassified"] = {
+        "post": {"operationId": "unclassified_create", "tags": ["public"]}
+    }
+    local = tmp_path / "contract.json"
+    local.write_text(json.dumps(contract), encoding="utf-8")
+    with pytest.raises(SystemExit, match="unclassified_create has no agent class"):
+        sync_module().main(
+            [
+                "--contract", str(local),
+                "--classes", str(ROOT / "tests" / "data" / "agent-classes-mini.json"),
+                "--out", str(tmp_path / "operations.json"),
+            ]
+        )
 
 
 def test_the_compute_operations_are_in_the_contract():
     ops = api.operations()
     assert ops["compute_list"] == {
         "method": "GET", "path": "/api/compute", "path_params": [], "query_params": [], "body": False,
+        "agent": {"class": "read", "exposed": True},
     }
     assert ops["compute_start"] == {
         "method": "POST", "path": "/api/compute/{name}/start", "path_params": ["name"],
-        "query_params": [], "body": False,
+        "query_params": [], "body": False, "agent": {"class": "execute", "exposed": True},
     }
     assert ops["compute_stop"] == {
         "method": "POST", "path": "/api/compute/{name}/stop", "path_params": ["name"],
-        "query_params": [], "body": False,
+        "query_params": [], "body": False, "agent": {"class": "execute", "exposed": True},
     }
 
 
@@ -96,7 +127,7 @@ def test_the_query_history_operation_is_in_the_contract():
     op = api.operations()["query_log_history"]
     assert op == {
         "method": "GET", "path": "/api/query-log/{id}/history", "path_params": ["id"],
-        "query_params": [], "body": False,
+        "query_params": [], "body": False, "agent": {"class": "read", "exposed": True},
     }
 
 
@@ -108,6 +139,7 @@ def test_the_pipeline_run_queries_operation_is_in_the_contract():
         "path_params": ["namespace", "name", "run_id"],
         "query_params": [],
         "body": False,
+        "agent": {"class": "read", "exposed": True},
     }
 
 
@@ -119,6 +151,7 @@ def test_the_model_endpoints_operation_is_in_the_contract():
         "path_params": [],
         "query_params": [],
         "body": False,
+        "agent": {"class": "read", "exposed": True},
     }
 
 
@@ -323,11 +356,13 @@ def test_the_verified_queries_operations_are_in_the_contract():
         "path_params": ["ns", "tbl"],
         "query_params": ["catalog"],
         "body": False,
+        "agent": {"class": "read", "exposed": True},
     }
     assert ops["verified_queries_create"] == {
         **ops["verified_queries_list"],
         "method": "POST",
         "body": True,
+        "agent": {"class": "metadata", "exposed": True},
     }
     assert ops["verified_queries_delete"] == {
         "method": "DELETE",
@@ -335,6 +370,7 @@ def test_the_verified_queries_operations_are_in_the_contract():
         "path_params": ["id"],
         "query_params": [],
         "body": False,
+        "agent": {"class": "metadata", "exposed": True},
     }
 
 
@@ -345,4 +381,5 @@ def test_the_ask_feedback_operation_is_in_the_contract():
         "path_params": [],
         "query_params": [],
         "body": True,
+        "agent": {"class": "metadata", "exposed": False},
     }
