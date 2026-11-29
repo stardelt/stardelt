@@ -1,6 +1,7 @@
 //! The `AgentPod` envelope (#2384 slice 2): one `AgentPod` renders into a ServiceAccount with no
-//! RBAC, a Pod that carries a projected Kubernetes token whose audience is Nova's, and an
-//! egress-only NetworkPolicy that lets the pod reach Nova and nothing else. The controller also
+//! RBAC, a Pod that carries a projected Kubernetes token whose audience is Nova's and runs the
+//! harness's HTTP door, and a NetworkPolicy that lets the pod reach Nova and nothing else and lets
+//! only Nova reach the pod. The controller also
 //! owns the idle stop: a pod nobody used for `spec.idleStopMinutes` is deleted, and a stopped
 //! `AgentPod` stays stopped until Nova deletes and recreates it (slice 3).
 //!
@@ -12,13 +13,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{
-    Container, EmptyDirVolumeSource, EnvVar, Pod, PodSecurityContext, PodSpec,
-    ProjectedVolumeSource, SeccompProfile, SecurityContext, ServiceAccount,
+    Container, ContainerPort, EmptyDirVolumeSource, EnvVar, HTTPGetAction, Pod, PodSecurityContext,
+    PodSpec, Probe, ProjectedVolumeSource, SeccompProfile, SecurityContext, ServiceAccount,
     ServiceAccountTokenProjection, Volume, VolumeMount, VolumeProjection,
 };
 use k8s_openapi::api::networking::v1::{
-    IPBlock, NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyPeer, NetworkPolicyPort,
-    NetworkPolicySpec,
+    IPBlock, NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyIngressRule, NetworkPolicyPeer,
+    NetworkPolicyPort, NetworkPolicySpec,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, OwnerReference};
@@ -37,6 +38,8 @@ use crate::crd::AgentPod;
 pub const AGENT_TOKEN_AUDIENCE: &str = "nova-agent";
 /// Where the kubelet projects the token inside the container.
 pub const AGENT_TOKEN_MOUNT: &str = "/var/run/secrets/nova-agent";
+/// The port `stardelt agent serve` listens on in the pod, and the only ingress port.
+pub const AGENT_PORT: i32 = 8080;
 /// The label that ties the Pod, the ServiceAccount and the NetworkPolicy to their `AgentPod`.
 pub const AGENT_POD_LABEL: &str = "stardelt.io/agent-pod";
 /// The annotation that names the person the pod acts as. An annotation, not a label: a label
@@ -138,9 +141,10 @@ fn env(name: &str, value: &str) -> EnvVar {
 }
 
 /// The Pod one `AgentPod` runs: a non-root, read-only container with the `nova-agent` token
-/// projected into it and three writable scratch volumes. What it runs is a placeholder until the
-/// panel's worker mode lands (slice 4); `the_pod_carries_a_nova_agent_token` pins the command so
-/// the change is deliberate.
+/// projected into it and three writable scratch volumes. It runs the harness's HTTP door
+/// (`stardelt agent serve`), with the `nova-agent` token projected into it and
+/// `STARDELT_TOKEN_FILE` naming it; `the_pod_carries_a_nova_agent_token` pins the command so the
+/// change is deliberate.
 pub fn pod(pod: &AgentPod, namespace: &str) -> Pod {
     let mut object = meta(pod, namespace);
     object
@@ -167,7 +171,19 @@ pub fn pod(pod: &AgentPod, namespace: &str) -> Pod {
             containers: vec![Container {
                 name: "agent".to_string(),
                 image: Some(pod.spec.image.clone()),
-                command: Some(vec!["/bin/sleep".to_string(), "infinity".to_string()]),
+                ports: Some(vec![ContainerPort {
+                    container_port: AGENT_PORT,
+                    name: Some("agent".to_string()),
+                    protocol: Some("TCP".to_string()),
+                    ..ContainerPort::default()
+                }]),
+                command: Some(vec![
+                    "stardelt".to_string(),
+                    "agent".to_string(),
+                    "serve".to_string(),
+                    "--bind".to_string(),
+                    "0.0.0.0".to_string(),
+                ]),
                 security_context: Some(SecurityContext {
                     allow_privilege_escalation: Some(false),
                     read_only_root_filesystem: Some(true),
@@ -189,12 +205,22 @@ pub fn pod(pod: &AgentPod, namespace: &str) -> Pod {
                     ])),
                     ..k8s_openapi::api::core::v1::ResourceRequirements::default()
                 }),
+                readiness_probe: Some(Probe {
+                    http_get: Some(HTTPGetAction {
+                        path: Some("/healthz".to_string()),
+                        port: IntOrString::Int(AGENT_PORT),
+                        ..HTTPGetAction::default()
+                    }),
+                    period_seconds: Some(10),
+                    ..Probe::default()
+                }),
                 env: Some(vec![
                     env(
                         "STARDELT_NOVA_URL",
                         &format!("http://nova.{namespace}.svc.cluster.local:{NOVA_SERVICE_PORT}"),
                     ),
                     env("STARDELT_AGENT_ENDPOINT", &pod.spec.model_endpoint),
+                    env("STARDELT_TOKEN_FILE", &format!("{AGENT_TOKEN_MOUNT}/token")),
                 ]),
                 volume_mounts: Some(vec![
                     mount("work", "/work", false),
@@ -272,8 +298,9 @@ fn peer(labels: &[(&str, &str)]) -> NetworkPolicyPeer {
     }
 }
 
-/// Egress from the agent pod: DNS and Nova, nothing else. The pod reaches data through Nova, so
-/// there is no query engine, no object store and no internet rule.
+/// Egress from the agent pod: DNS and Nova, nothing else. Ingress: Nova calls the pod's door
+/// (`AGENT_PORT`) and no other peer may reach it. The pod reaches data through Nova, so there is
+/// no query engine, no object store and no internet rule.
 pub fn network_policy(pod: &AgentPod, namespace: &str) -> NetworkPolicy {
     NetworkPolicy {
         metadata: meta(pod, namespace),
@@ -285,8 +312,21 @@ pub fn network_policy(pod: &AgentPod, namespace: &str) -> NetworkPolicy {
                 )])),
                 match_expressions: None,
             }),
-            policy_types: Some(vec!["Egress".to_string()]),
-            ingress: None,
+            policy_types: Some(vec!["Ingress".to_string(), "Egress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                // Nova calls the door; no other peer in the cluster may reach it.
+                from: Some(vec![NetworkPolicyPeer {
+                    namespace_selector: Some(LabelSelector {
+                        match_labels: Some(BTreeMap::from([(
+                            "kubernetes.io/metadata.name".to_string(),
+                            namespace.to_string(),
+                        )])),
+                        match_expressions: None,
+                    }),
+                    ..peer(&[("app.kubernetes.io/name", "nova")])
+                }]),
+                ports: Some(vec![port(AGENT_PORT)]),
+            }]),
             egress: Some(vec![
                 // DNS: the cluster resolver in kube-system (the shape `pipeline_notebook_egress`
                 // writes).
@@ -862,8 +902,23 @@ mod tests {
         assert_eq!(token_mount.read_only, Some(true));
         assert_eq!(
             container.command.as_ref().expect("a command"),
-            &vec!["/bin/sleep".to_string(), "infinity".to_string()]
+            &vec![
+                "stardelt".to_string(),
+                "agent".to_string(),
+                "serve".to_string(),
+                "--bind".to_string(),
+                "0.0.0.0".to_string()
+            ]
         );
+        assert_eq!(
+            container.env.as_ref().expect("env").iter().find_map(|env| {
+                (env.name == "STARDELT_TOKEN_FILE").then(|| env.value.clone().unwrap())
+            }),
+            Some("/var/run/secrets/nova-agent/token".to_string())
+        );
+        let ports = container.ports.as_ref().expect("ports");
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].container_port, AGENT_PORT);
         // The three scratch directories are writable; only the token is read-only.
         for name in ["work", "home", "tmp"] {
             let scratch = container
@@ -912,9 +967,27 @@ mod tests {
         let spec = policy.spec.as_ref().expect("spec");
         assert_eq!(
             spec.policy_types.as_ref().unwrap(),
-            &vec!["Egress".to_string()]
+            &vec!["Ingress".to_string(), "Egress".to_string()]
         );
-        assert!(spec.ingress.is_none());
+        let ingress = spec.ingress.as_ref().expect("ingress");
+        assert_eq!(ingress.len(), 1, "{ingress:?}");
+        let peer = &ingress[0].from.as_ref().expect("from")[0];
+        assert_eq!(
+            peer.pod_selector
+                .as_ref()
+                .and_then(|selector| selector.match_labels.as_ref())
+                .and_then(|labels| labels.get("app.kubernetes.io/name"))
+                .map(String::as_str),
+            Some("nova")
+        );
+        assert_eq!(
+            ingress[0]
+                .ports
+                .as_ref()
+                .and_then(|ports| ports.first())
+                .and_then(|port| port.port.as_ref()),
+            Some(&IntOrString::Int(AGENT_PORT))
+        );
         let rules = spec.egress.as_ref().expect("egress");
         assert_eq!(rules.len(), 2, "{rules:?}");
         assert_eq!(
