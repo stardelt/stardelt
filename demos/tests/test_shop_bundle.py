@@ -157,8 +157,15 @@ def test_the_generated_lines_use_the_same_hashes_as_the_dbt_model():
 
     model = (DBT / "models" / "bronze" / "order_lines.sql").read_text(encoding="utf-8")
     statement = (BUNDLE / "sql" / "06_order_lines.sql").read_text(encoding="utf-8")
-    assert len(hashes(statement)) == 4
+    assert len(hashes(statement)) == 7
     assert hashes(statement) == hashes(model)
+
+
+def test_the_popularity_order_names_every_product_once():
+    statement = (BUNDLE / "sql" / "06_order_lines.sql").read_text(encoding="utf-8")
+    (literal,) = re.findall(r"array\[([0-9, ]+)\]", statement)
+    numbers = [int(number) for number in literal.split(",")]
+    assert sorted(numbers) == list(range(1, 31))
 
 
 def test_the_layers_are_the_catalogs_of_the_dbt_example():

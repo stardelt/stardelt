@@ -26,10 +26,12 @@ def test_the_seeds_are_small_and_have_the_ids_the_generator_draws_from():
 
 def test_the_generator_draws_customers_and_products_from_exactly_the_ids_that_exist():
     sql = (SHOP / "models" / "bronze" / "order_lines.sql").read_text()
-    found = re.findall(r"mod\(mod\(from_big_endian_64\(xxhash64\(to_utf8\('(\w)'[^)]*\)\)\)\), (\d+)\) \+ (\d+), (\d+)\)", sql)
-    by_letter = {letter: (int(a), int(b), int(c)) for letter, a, b, c in found}
-    assert by_letter["c"] == (200, 200, 200) and by_letter["p"] == (30, 30, 30)
-    assert by_letter["q"] == (5, 5, 5) and by_letter["d"] == (365, 365, 365)
+    assert re.search(r"1 \+ floor\(200 \* power\(u_c, 1\.8\)\)", sql), "customer ids stay in 1..200"
+    assert re.search(r"1 \+ floor\(30 \* power\(u_p, 2\.2\)\)", sql), "product index stays in 1..30"
+    (literal,) = re.findall(r"array\[([0-9, ]+)\]", sql)
+    assert sorted(int(number) for number in literal.split(",")) == list(range(1, 31))
+    assert re.search(r"4 \+ floor\(7 \* u_x\)", sql), "a bulk order is 4..10"
+    assert "date '2025-01-01'" in sql and "date '2025-12-31'" in sql, "every date is in 2025"
 
 
 def test_the_layers_are_the_catalogs_and_the_scale_is_a_multiple_of_a_thousand():

@@ -102,13 +102,15 @@ The data is built from hashes of the line number, so the numbers are the same on
 
 ```sql
 select count(*), sum(quantity), min(order_date), max(order_date) from silver.shop_dev.stg_order_lines;
--- 200000, 600224, 2025-01-01, 2025-12-31
+-- 200000 lines, every date in 2025
 select count(*), sum(units), sum(revenue) from gold.shop_dev.daily_revenue;
--- 365, 600224, 36536658.10   (the units equal those of the lines; no day has a negative revenue)
+-- 365 days; the units equal those of the lines; no day has a negative revenue
 select count(*) from gold.shop_dev.customer_ltv;      -- 200
 select count(*) from gold.shop_dev.product_mix;       -- 30
 select customer_name, lifetime_value from gold.shop_dev.customer_ltv where value_rank = 1;
 -- Customer 053, 202135.50
 ```
+
+Sales grow over the year, peak on Saturdays and from late November, and a few customers and products lead, so the dashboards have a shape.
 
 Any other number after a run with the default `scale` means a statement did not do what it should.
