@@ -77,6 +77,9 @@ pub(crate) struct AskStep {
     /// At most 50 rows of a `sql_read`, for the panel only; `null` for every other tool.
     #[schema(value_type = Option<Vec<Vec<Value>>>)]
     pub rows: Option<Value>,
+    /// The column names of a sql_read result, in order; null for every other tool.
+    #[schema(value_type = Option<Vec<String>>)]
+    pub columns: Option<Value>,
 }
 
 /// What the loop ended with.
@@ -209,6 +212,25 @@ fn summary_of(name: &str, arguments: &Value, result: &Value) -> String {
     }
 }
 
+/// The column names of a `sql_read` result, in order: each entry's `name`, or the entry
+/// itself when the engine answered a bare string (D1).
+fn columns_of(result: &Value) -> Option<Value> {
+    let columns = result.get("columns")?.as_array()?;
+    Some(Value::Array(
+        columns
+            .iter()
+            .map(|column| match column {
+                Value::String(name) => Value::String(name.clone()),
+                other => other
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|name| Value::String(name.to_string()))
+                    .unwrap_or(Value::Null),
+            })
+            .collect(),
+    ))
+}
+
 /// The rows of a `sql_read` the panel keeps, at most [`STEP_ROWS`].
 fn rows_of(result: &Value) -> Option<Value> {
     let rows = result.get("rows")?.as_array()?;
@@ -328,6 +350,7 @@ where
                 let step = AskStep {
                     summary: summary_of(&name, &arguments, &raw),
                     rows: (name == "sql_read").then(|| rows_of(&raw)).flatten(),
+                    columns: (name == "sql_read").then(|| columns_of(&raw)).flatten(),
                     tool: name.clone(),
                     arguments: arguments.clone(),
                 };
@@ -670,6 +693,52 @@ mod tests {
         // The callback is a report, never a second source: the answer keeps the same steps.
         assert_eq!(outcome.steps.len(), 2);
         assert_eq!(outcome.steps[1].rows, Some(json!([[1, "a"], [2, "b"]])));
+    }
+
+    #[tokio::test]
+    async fn a_sql_read_step_keeps_the_column_names() {
+        let offered = openai_tools(&mcp_tools(), false);
+        let mut answers = vec![
+            tool_call(
+                "sql_read",
+                json!({"sql": "SELECT country, count(*) n FROM t"}),
+            ),
+            words("Two countries."),
+        ]
+        .into_iter();
+        let model = move |_messages: Value, _with_tools: bool| {
+            let answer = answers.next().expect("two prepared answers");
+            async move { Ok(answer) }
+        };
+        let tool = |_name: String, _arguments: Value| async {
+            json!({
+                "columns": [{"name": "country", "type": "varchar"}, {"name": "n", "type": "bigint"}],
+                "rows": [["US", 412]],
+                "rowCount": 1,
+            })
+        };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "which countries?"}]),
+                &offered,
+                true,
+                |_| {},
+            )
+            .await,
+        );
+
+        assert_eq!(outcome.steps.len(), 1);
+        assert_eq!(outcome.steps[0].columns, Some(json!(["country", "n"])));
+        // The names come with the rows they name, and nothing else about the columns.
+        assert_eq!(outcome.steps[0].rows, Some(json!([["US", 412]])));
+        assert_eq!(
+            columns_of(&json!({"columns": ["country", "n"]})),
+            Some(json!(["country", "n"]))
+        );
+        assert_eq!(columns_of(&json!({"rowCount": 0})), None);
     }
 
     #[tokio::test]

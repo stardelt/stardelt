@@ -400,6 +400,8 @@ export type AskStep = {
   summary: string
   /** At most 50 rows of a `sql_read`, for this list only; absent or null for other tools. */
   rows?: unknown[] | null
+  /** The column names of a `sql_read` result, in order; absent or null for other tools (#2515). */
+  columns?: string[] | null
 }
 
 /** The answer of `POST /api/ask` (design #891 slice a). No rows ever, and the SQL is not run. */

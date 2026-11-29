@@ -15353,6 +15353,16 @@
             "type": "object",
             "description": "The arguments it passed, as sent."
           },
+          "columns": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The column names of a sql_read result, in order; null for every other tool."
+          },
           "rows": {
             "type": [
               "array",

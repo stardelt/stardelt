@@ -476,8 +476,9 @@ type StepSink<'a> =
 /// How many unpinned conversations one person keeps; older ones are pruned (D4).
 const KEPT_CONVERSATIONS: i64 = 20;
 
-/// A step as History stores it: the tool, its arguments and its line. A `sql_read` step's
-/// `rows` is never stored, so no query result is copied into Nova's database (D1).
+/// A step as History stores it: the tool, its arguments, its line and a `sql_read`'s column
+/// names. A `sql_read` step's `rows` is never stored, so no query result is copied into
+/// Nova's database (D1); names are not data (D2 of stardelt/stardelt#2515).
 fn steps_without_rows(steps: &[crate::ask_agent::AskStep]) -> Value {
     Value::Array(
         steps
@@ -487,6 +488,7 @@ fn steps_without_rows(steps: &[crate::ask_agent::AskStep]) -> Value {
                     "tool": step.tool,
                     "arguments": step.arguments,
                     "summary": step.summary,
+                    "columns": step.columns,
                 })
             })
             .collect(),
@@ -4305,6 +4307,7 @@ mod tests {
             arguments: json!({"sql": "SELECT 1"}),
             summary: "sql_read: 1 row".into(),
             rows: Some(json!([["a"]])),
+            columns: Some(json!(["a"])),
         }];
         let stored = steps_without_rows(&steps);
         assert_eq!(
@@ -4313,8 +4316,9 @@ mod tests {
                 "tool": "sql_read",
                 "arguments": {"sql": "SELECT 1"},
                 "summary": "sql_read: 1 row",
+                "columns": ["a"],
             }]),
-            "the tool, its arguments and its line; never the rows"
+            "the tool, its arguments, its line and its column names; never the rows"
         );
         assert_eq!(steps_without_rows(&[]), json!([]));
         // History serves the step with `rows: null`: no query result is ever stored.

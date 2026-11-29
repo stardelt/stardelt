@@ -33,12 +33,22 @@ const RESULT_ROWS = 10
 /** How many rows a step carries at most: **Show all** stops here. */
 const RESULT_MAX = 50
 
+/** The last `sql_read` step of an answer: the one the **Result** draws. */
+function lastRead(steps: AskStep[]): AskStep | undefined {
+  const reads = steps.filter(step => step.tool === 'sql_read')
+  return reads[reads.length - 1]
+}
+
 /** The rows the answer's last `sql_read` step read, or `null` when it read none. */
 function resultRows(steps: AskStep[]): unknown[] | null {
-  const reads = steps.filter(step => step.tool === 'sql_read')
-  const last = reads[reads.length - 1]
-  const rows = last && Array.isArray(last.rows) ? last.rows : []
-  return rows.length > 0 ? rows : null
+  const rows = lastRead(steps)?.rows
+  return Array.isArray(rows) && rows.length > 0 ? rows : null
+}
+
+/** The column names a step's result carried, or `undefined` for a step without them (D3). */
+function stepColumns(step: AskStep | undefined): string[] | null {
+  const columns = step?.columns
+  return Array.isArray(columns) && columns.length > 0 ? columns : null
 }
 
 /** A step's summary without the tool name it usually repeats (`sql_read: 2 rows`). */
@@ -62,6 +72,7 @@ function useElapsed(active: boolean): number {
 /** One tool call the agent made: the tool in mono, its summary, and its rows, folded. */
 function StepRow({ step }: { step: AskStep }) {
   const rows = Array.isArray(step.rows) ? step.rows : []
+  const columns = stepColumns(step)
   return (
     <li className="space-y-1" data-testid="agent-step" data-tool={step.tool}>
       <div className="flex flex-wrap items-baseline gap-x-2">
@@ -73,6 +84,15 @@ function StepRow({ step }: { step: AskStep }) {
           <summary className="w-fit cursor-pointer text-text-mute">{rows.length} row{rows.length === 1 ? '' : 's'}</summary>
           <div className="mt-1 overflow-x-auto">
             <table className="border-collapse text-[11px]">
+              {columns && (
+                <thead>
+                  <tr>
+                    {columns.map((name, index) => (
+                      <th key={index} className="border border-border px-2 py-1 text-left font-semibold">{name}</th>
+                    ))}
+                  </tr>
+                </thead>
+              )}
               <tbody>
                 {rows.slice(0, RESULT_ROWS).map((row, rowIndex) => (
                   <tr key={rowIndex}>
@@ -96,7 +116,7 @@ function StepRow({ step }: { step: AskStep }) {
 }
 
 /** The answers' rows as a table: the first ten, then all up to the fifty the step carries. */
-function ResultTable({ rows }: { rows: unknown[] }) {
+function ResultTable({ rows, columns }: { rows: unknown[]; columns?: string[] | null }) {
   const [shown, setShown] = useState(RESULT_ROWS)
   const visible = rows.slice(0, Math.min(shown, RESULT_MAX))
   return (
@@ -104,6 +124,15 @@ function ResultTable({ rows }: { rows: unknown[] }) {
       <p className="text-xs text-text-dim">Result</p>
       <div className="overflow-x-auto">
         <table className="border-collapse text-xs" data-testid="agent-result-table">
+          {columns && columns.length > 0 && (
+            <thead>
+              <tr>
+                {columns.map((name, index) => (
+                  <th key={index} className="border border-border px-2 py-1 text-left font-semibold">{name}</th>
+                ))}
+              </tr>
+            </thead>
+          )}
           <tbody>
             {visible.map((row, rowIndex) => (
               <tr key={rowIndex}>
@@ -200,6 +229,7 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
   }
 
   const steps = answer?.steps ?? live ?? []
+  const last = answer ? lastRead(steps) : undefined
   const rows = answer ? resultRows(steps) : null
   const sql = answer?.sql ?? null
 
@@ -252,7 +282,7 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
         </div>
       )}
 
-      {rows && <ResultTable rows={rows} />}
+      {rows && <ResultTable rows={rows} columns={stepColumns(last)} />}
 
       {sql !== null && (
         <details data-testid="ask-sql-details">
