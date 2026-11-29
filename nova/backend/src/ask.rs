@@ -884,6 +884,14 @@ impl AgentCall<'_> {
                 .expect("the handler checked Nova's MCP endpoint"),
         );
         let principal = tool_principal(self.principal, &state);
+        // The agent's context travels with every call (nova#2471, D1): the model endpoint that
+        // answered, and the conversation once Ask has one (nova#2466). The person stays the
+        // principal — the agent never acts as anybody else.
+        let endpoint = name.to_string();
+        let agent = crate::auth::AgentContext {
+            conversation_id: None,
+            endpoint,
+        };
         let scopes: Vec<String> = if self.writes {
             vec![
                 crate::mcp::READ_SCOPE.to_string(),
@@ -897,6 +905,7 @@ impl AgentCall<'_> {
             let cfg = std::sync::Arc::clone(&cfg);
             let principal = principal.clone();
             let scopes = scopes.clone();
+            let agent = agent.clone();
             async move {
                 let request = json!({
                     "jsonrpc": "2.0",
@@ -907,6 +916,7 @@ impl AgentCall<'_> {
                 let facts = crate::auth::BearerFacts {
                     scopes,
                     client_id: Some("nova-agent".to_string()),
+                    agent: Some(agent),
                 };
                 let response = crate::mcp::call_tool(
                     &state,
@@ -1335,6 +1345,7 @@ async fn explain_as_caller(
         1,
         ASK_QUERY_TIMEOUT,
         "ask",
+        None,
         None,
     )
     .await

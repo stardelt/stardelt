@@ -33,6 +33,15 @@
       "query_params": [],
       "body": false
     },
+    "agent_calls": {
+      "method": "GET",
+      "path": "/api/agent-calls",
+      "path_params": [],
+      "query_params": [
+        "limit"
+      ],
+      "body": false
+    },
     "ask_action_approve": {
       "method": "POST",
       "path": "/api/ask/actions/{id}/approve",

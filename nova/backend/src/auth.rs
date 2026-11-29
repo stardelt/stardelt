@@ -468,6 +468,17 @@ pub fn caller_identity(dev_user: &str, principal: Option<&Principal>) -> Identit
 pub struct BearerFacts {
     pub scopes: Vec<String>,
     pub client_id: Option<String>,
+    /// Set by the in-Nova Agent when it calls a tool on the person's behalf (nova#2471): the
+    /// conversation the call belongs to and the model endpoint that answered. A call from an
+    /// outside MCP client carries `None`.
+    pub agent: Option<AgentContext>,
+}
+
+/// The agent's context around one tool call: which conversation, and which model endpoint.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentContext {
+    pub conversation_id: Option<i64>,
+    pub endpoint: String,
 }
 
 fn claim_str(claims: &Value, key: &str) -> Option<String> {
@@ -1042,6 +1053,7 @@ pub trait BearerValidator: Send + Sync {
                 BearerFacts {
                     scopes,
                     client_id: None,
+                    agent: None,
                 },
             ))
         })
@@ -1060,6 +1072,7 @@ pub trait BearerValidator: Send + Sync {
                 BearerFacts {
                     scopes: Vec::new(),
                     client_id: None,
+                    agent: None,
                 },
             ))
         })
@@ -1154,6 +1167,7 @@ impl BearerValidator for OidcBearer {
                 BearerFacts {
                     scopes: claim_scopes(&claims),
                     client_id: claim_str(&claims, "azp"),
+                    agent: None,
                 },
             ))
         })
@@ -1171,6 +1185,7 @@ impl BearerValidator for OidcBearer {
                 BearerFacts {
                     scopes: claim_scopes(&claims),
                     client_id: claim_str(&claims, "azp"),
+                    agent: None,
                 },
             ))
         })
@@ -4797,6 +4812,7 @@ mod tests {
                         BearerFacts {
                             scopes: Vec::new(),
                             client_id: Some("stardelt-deploy-dev".into()),
+                            agent: None,
                         },
                     ))
                 })

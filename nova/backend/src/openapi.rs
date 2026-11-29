@@ -214,6 +214,7 @@ pub struct ErrorResponse {
         crate::superset::list_dashboards,
         crate::superset::export_dashboard_for_bundle,
         crate::mcp_audit::list,
+        crate::mcp_audit::mine,
         crate::model_usage::list,
         crate::admin_catalogs::update_access,
         crate::admin_catalogs::create_team,

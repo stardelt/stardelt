@@ -1031,6 +1031,59 @@
         }
       }
     },
+    "/api/agent-calls": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "description": "The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation and the model endpoint. Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+        "operationId": "agent_calls",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many calls, 1 to 500 (default 50)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's own calls, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpCalls"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/apps": {
       "get": {
         "tags": [
@@ -17862,7 +17915,7 @@
       },
       "McpCall": {
         "type": "object",
-        "description": "One recorded call. `atMs` is epoch milliseconds, like every other time in Nova's API.",
+        "description": "One recorded call. `atMs` is epoch milliseconds, like every other time in Nova's API.\n\nSince nova#2471 (D2) a row also says what kind of call it was (`class`), what it touched\n(`target`), and — for the in-Nova Agent — the conversation and the model endpoint. A row\nwritten before that change has `None` there. Arguments and results are still never stored.",
         "required": [
           "atMs",
           "sub",
@@ -17879,21 +17932,50 @@
             "type": "integer",
             "format": "int64"
           },
+          "class": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tool's kind: `read`, `metadata`, `data`, `destructive` or `execute`."
+          },
           "client": {
             "type": [
               "string",
               "null"
             ]
           },
+          "conversationId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The Agent conversation the call belongs to, when an agent made it."
+          },
           "durationMs": {
             "type": "integer",
             "format": "int64"
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model endpoint that asked, when an agent made the call."
           },
           "status": {
             "type": "string"
           },
           "sub": {
             "type": "string"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the call touched, in words: `bronze.shop.customers`, `pipeline demo/shop-1-bronze`."
           },
           "tool": {
             "type": "string"
