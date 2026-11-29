@@ -8,7 +8,7 @@
  * and is never fetched, and a link is only drawn for an `http(s)://` target or a path on
  * this site (not `//host`, which a browser reads as another site).
  */
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { marked, type Token, type Tokens } from 'marked'
 import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
@@ -70,8 +70,14 @@ function inline(tokens: Token[] | undefined): ReactNode {
   return tokens.map((token, i) => inlineToken(token, i))
 }
 
+/**
+ * What a caller may draw in place of a fenced block: `undefined` keeps the default code block,
+ * so only the languages the caller knows change (stardelt/stardelt#2469).
+ */
+export type RenderCode = (lang: string, code: string) => ReactNode | undefined
+
 /** One block token as its element. */
-function block(token: Token, key: number): ReactNode {
+function block(token: Token, key: number, renderCode?: RenderCode): ReactNode {
   switch (token.type) {
     case 'space':
     case 'def':
@@ -83,6 +89,9 @@ function block(token: Token, key: number): ReactNode {
       return <p key={key} className="text-base font-semibold">{inline(token.tokens)}</p>
     case 'code': {
       const code = token as Tokens.Code
+      // The caller's own block (a statement with **Run**, #2469), else today's `<pre>`.
+      const rendered = renderCode?.(code.lang ?? '', code.text)
+      if (rendered !== undefined) return <Fragment key={key}>{rendered}</Fragment>
       const cls = 'whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg-soft/60 p-3 font-mono text-xs'
       return (
         <pre key={key} className={cls}>
@@ -98,7 +107,7 @@ function block(token: Token, key: number): ReactNode {
       const quote = token as Tokens.Blockquote
       return (
         <blockquote key={key} className="border-l-2 border-border pl-3 text-text-dim">
-          {quote.tokens.map(block)}
+          {quote.tokens.map((inner, i) => block(inner, i, renderCode))}
         </blockquote>
       )
     }
@@ -106,7 +115,9 @@ function block(token: Token, key: number): ReactNode {
       return <hr key={key} className="border-border" />
     case 'list': {
       const list = token as Tokens.List
-      const items = list.items.map((item, i) => <li key={i}>{item.tokens.map(block)}</li>)
+      const items = list.items.map((item, i) => (
+        <li key={i}>{item.tokens.map((inner, j) => block(inner, j, renderCode))}</li>
+      ))
       return list.ordered
         ? <ol key={key} className="list-decimal pl-5 space-y-1" start={list.start === '' ? undefined : list.start}>{items}</ol>
         : <ul key={key} className="list-disc pl-5 space-y-1">{items}</ul>
@@ -148,6 +159,10 @@ function block(token: Token, key: number): ReactNode {
 }
 
 /** Untrusted Markdown as React elements; never HTML. */
-export function Markdown({ text }: { text: string }) {
-  return <div className="space-y-2 break-words">{marked.lexer(text, { gfm: true }).map(block)}</div>
+export function Markdown({ text, renderCode }: { text: string; renderCode?: RenderCode }) {
+  return (
+    <div className="space-y-2 break-words">
+      {marked.lexer(text, { gfm: true }).map((token, i) => block(token, i, renderCode))}
+    </div>
+  )
 }

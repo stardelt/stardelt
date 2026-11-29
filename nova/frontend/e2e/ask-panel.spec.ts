@@ -147,6 +147,8 @@ type Options = {
   verified?: (route: Route) => void
   /** What `POST /api/ask/actions/{id}/approve` and `/reject` answer; `approved` by default. */
   action?: (route: Route) => void
+  /** What `POST /api/query` answers — a statement run in place from an answer (#2469). */
+  query?: (route: Route) => void
   /** Whether the shell is expected to show the Agent button (it is, unless no endpoint is ready). */
   ready?: boolean
 }
@@ -187,6 +189,10 @@ async function stub(page: Page, options: Options = {}) {
         return options.opened ? options.opened(route) : json(route, CONVERSATION)
       }
       return options.remove ? options.remove(route) : route.fulfill({ status: 204 })
+    }
+    if (pathname === '/api/query') {
+      if (options.query) return options.query(route)
+      return json(route, { columns: [], rows: [], row_count: 0, truncated: false })
     }
     if (pathname === '/api/ask/feedback') {
       if (options.feedback) return options.feedback(route)
@@ -837,4 +843,127 @@ test('double click resets to 420', async ({ page }) => {
 
   await handle.dblclick()
   expect(await panelWidth(page)).toBe(420)
+})
+
+/*
+ * Running a reading statement in place (stardelt/stardelt#2469): a ```sql block in an answer
+ * gets **Run** beside **Copy**, the result appears under it, and a statement that changes
+ * data never gets the button.
+ */
+
+/** An agent answer whose words carry fences, and nothing it ran itself. */
+const withBlocks = (text: string) => ({
+  ...AGENT,
+  sql: null,
+  steps: [],
+  text,
+})
+
+const fenced = (...blocks: string[]) => blocks.map(body => '```sql\n' + body + '\n```').join('\n\n')
+
+const SELECTED = {
+  columns: [{ name: 'n', type: 'bigint' }],
+  rows: [[1], [2], [3]],
+  row_count: 3,
+  truncated: false,
+}
+
+test('Run shows the result under a select block', async ({ page }) => {
+  const bodies: Array<Record<string, unknown>> = []
+  await stub(page, {
+    ask: withBlocks(`Here is the statement.\n\n${fenced('select 1 as n')}`),
+    sent: bodies,
+    query: (route) => json(route, SELECTED),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'How many rows are there?')
+  const panel = page.locator('#ask-panel')
+  const block = panel.getByTestId('sql-run-block')
+
+  // The statement runs in place, as the person, through the existing route.
+  await expect(block.getByTestId('sql-run')).toHaveText('Run')
+  await block.getByTestId('sql-run').click()
+
+  const result = block.getByTestId('sql-run-result')
+  await expect(result).toBeVisible()
+  await expect(result.getByTestId('sql-run-table').locator('tbody tr')).toHaveCount(3)
+  await expect(result.getByTestId('sql-run-stats')).toContainText('3 rows')
+  await expect(result.getByTestId('sql-run-stats')).toContainText('ms')
+  // Run becomes Run again, and the block still opens in the editor.
+  await expect(block.getByTestId('sql-run')).toHaveText('Run again')
+  await expect(block.getByRole('button', { name: 'Open in SQL editor' })).toBeVisible()
+
+  // D4: the result stayed on the page — no second question was sent to the model.
+  expect(bodies.length).toBe(1)
+
+  await page.screenshot({ path: '../docs/screenshots/2469/ask-run-1440.png' })
+})
+
+test('an insert block has no Run', async ({ page }) => {
+  await stub(page, {
+    ask: withBlocks(fenced("insert into bronze.shop.customers values (1, 'Ada')")),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'Add a customer.')
+  const block = page.locator('#ask-panel').getByTestId('sql-run-block')
+
+  await expect(block).toBeVisible()
+  await expect(block.getByTestId('sql-run')).toHaveCount(0)
+  // Copy and the editor are still there: a person may run it in the editor and decide there.
+  await expect(block.getByRole('button', { name: 'Copy' })).toBeVisible()
+  await expect(block.getByRole('button', { name: 'Open in SQL editor' })).toBeVisible()
+})
+
+test('an engine error shows its sentence', async ({ page }) => {
+  const SENTENCE = 'Table bronze.public_db.gone does not exist'
+  await stub(page, {
+    ask: withBlocks(fenced('select * from bronze.public_db.gone')),
+    query: (route) => json(route, { error: SENTENCE }, 502),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'What is in that table?')
+  const block = page.locator('#ask-panel').getByTestId('sql-run-block')
+
+  await block.getByTestId('sql-run').click()
+  await expect(block.getByTestId('sql-run-error')).toHaveText(SENTENCE)
+  await expect(block.getByTestId('sql-run-result')).toHaveCount(0)
+  await expect(block.getByTestId('sql-run')).toHaveText('Run again')
+})
+
+test('only a reading statement gets Run', async ({ page }) => {
+  await stub(page, {
+    ask: withBlocks(fenced(
+      'select 1',
+      '-- c\nWITH x AS (SELECT 1 AS n) SELECT n FROM x',
+      'explain analyze select 1',
+      'select 1; drop table t',
+      'insert into t values (1)',
+    )),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'Show me the statements.')
+  const blocks = page.locator('#ask-panel').getByTestId('sql-run-block')
+  await expect(blocks).toHaveCount(5)
+
+  // A read, and a read behind a comment, get the button.
+  await expect(blocks.nth(0).getByTestId('sql-run')).toHaveCount(1)
+  await expect(blocks.nth(1).getByTestId('sql-run')).toHaveCount(1)
+  // EXPLAIN ANALYZE runs what it explains, a second statement rides behind the first, and
+  // an INSERT changes data: none of them is a read.
+  await expect(blocks.nth(2).getByTestId('sql-run')).toHaveCount(0)
+  await expect(blocks.nth(3).getByTestId('sql-run')).toHaveCount(0)
+  await expect(blocks.nth(4).getByTestId('sql-run')).toHaveCount(0)
+})
+
+test('the answer\'s SQL disclosure runs a read in place too', async ({ page }) => {
+  await stub(page, { ask: PASSED, query: (route) => json(route, SELECTED) })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'How many customer rows did the shop read yesterday?')
+  const panel = page.locator('#ask-panel')
+  await panel.getByTestId('ask-sql-toggle').click()
+
+  const disclosure = panel.getByTestId('ask-sql-details').getByTestId('sql-run-block')
+  await expect(panel.getByTestId('ask-sql')).toHaveText(SQL)
+  await disclosure.getByTestId('sql-run').click()
+  await expect(disclosure.getByTestId('sql-run-stats')).toContainText('3 rows')
 })

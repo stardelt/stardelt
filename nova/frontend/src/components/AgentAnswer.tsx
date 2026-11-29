@@ -26,6 +26,7 @@ import { cellText } from '../agentThread'
 import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
 import { Markdown } from './Markdown'
+import { SqlRunBlock } from './SqlRunBlock'
 
 /** How many result rows the card shows before **Show all**; a `sql_read` keeps at most 50. */
 const RESULT_ROWS = 10
@@ -206,7 +207,12 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
     <div className="card p-3 space-y-2 text-sm" data-testid="agent-answer">
       {answer && (answer.mode === 'sql'
         ? <p>{answer.sentence}</p>
-        : <Markdown text={answer.text ?? answer.sentence ?? ''} />)}
+        : (
+          <Markdown
+            text={answer.text ?? answer.sentence ?? ''}
+            renderCode={(lang, code) => (lang === 'sql' ? <SqlRunBlock sql={code} /> : undefined)}
+          />
+        ))}
 
       {answer?.mode === 'sql' && (
         <p className="text-xs text-text-mute">SQL only: this model cannot use tools.</p>
@@ -249,23 +255,9 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
       {sql !== null && (
         <details data-testid="ask-sql-details">
           <summary className="w-fit cursor-pointer text-xs text-text-dim" data-testid="ask-sql-toggle">SQL</summary>
-          <pre
-            data-testid="ask-sql"
-            className="mt-1 whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg-soft/60 p-3 font-mono text-xs"
-          >
-            {tokenizeSql(sql).map((token, i) => (
-              <span key={i} data-token={token.kind} className={TOKEN_CLASS[token.kind]}>{token.text}</span>
-            ))}
-          </pre>
-          <div className="flex items-center gap-2 pt-1">
-            <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => void copy(sql)}>
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-            <button
-              type="button"
-              className="btn-primary py-1.5 text-sm"
-              onClick={() => navigate(`/query?sql=${encodeURIComponent(sql)}`)}
-            >Open in SQL editor</button>
+          {/* The statement itself, with **Run** for a read: its result appears under it (#2469). */}
+          <div className="mt-1">
+            <SqlRunBlock sql={sql} statementTestId="ask-sql" />
           </div>
         </details>
       )}
