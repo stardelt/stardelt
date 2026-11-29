@@ -395,6 +395,17 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
 }
 
 /**
+ * The card's header follows the outcome (#2494, D1): a decision the person made must not sit
+ * under "Not run — you decide". The outcome line at the foot stays the detail.
+ */
+const HEADER: Record<'pending' | 'approved' | 'rejected' | 'failed', { text: string; text_class: string; box: string }> = {
+  pending: { text: 'Not run — you decide', text_class: 'text-warn', box: 'border-warn/40 bg-warn/5' },
+  approved: { text: 'Ran as you', text_class: 'text-ok', box: 'border-ok/40 bg-ok/5' },
+  rejected: { text: 'Rejected — nothing ran', text_class: 'text-text-dim', box: 'border-border' },
+  failed: { text: 'Failed — the engine refused it', text_class: 'text-bad', box: 'border-red-400/40 bg-red-400/5' },
+}
+
+/**
  * The Agent's proposed data change (D6 of stardelt/stardelt#2417): the statement, why, and
  * two buttons. Nothing ran until Approve, which runs it **as the person** — the engine and
  * the catalog decide whether they may write. After a decision the card keeps the outcome.
@@ -428,10 +439,16 @@ export function PendingCard({ action }: { action: AskPendingAction }) {
   // `Approved · <n> rows`: an `INSERT` answers one row whose single cell is the count, a
   // `SELECT`-shaped change answers its rows.
   const changed = rowsSummary(result)
+  const tone = result?.status ?? 'pending'
+  const header = HEADER[tone]
 
   return (
-    <div className="space-y-2 rounded-[10px] border border-warn/40 bg-warn/5 p-3" data-testid="ask-proposal">
-      <p className="text-xs text-warn">Not run — you decide</p>
+    <div
+      className={`space-y-2 rounded-[10px] border p-3 ${header.box}`}
+      data-testid="ask-proposal"
+      data-state={tone}
+    >
+      <p className={`text-xs ${header.text_class}`}>{header.text}</p>
       <pre
         data-testid="ask-proposal-sql"
         className="whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg-soft/60 p-3 font-mono text-xs"

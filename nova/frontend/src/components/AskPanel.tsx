@@ -111,6 +111,9 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   const answerRefs = useRef(new Map<number, HTMLElement>())
   // True while the person has scrolled up more than 120 px from the bottom.
   const scrolledUp = useRef(false)
+  // When this panel itself last moved the list: its own scroll event arrives a frame later and
+  // is not the person scrolling up (#2494, D2).
+  const selfScrollAt = useRef(0)
   // `busy` is state, so two fast Enters would both pass its check; the ref is the guard.
   const inFlight = useRef(false)
   // React runs an effect twice in development; the question from outside is asked once.
@@ -143,6 +146,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     const controller = new AbortController()
     abort.current = controller
     setTurns(current => [...current, { question: q, steps: [] }])
+    // Asking means the person is at the conversation's end (#2494, D2).
+    scrolledUp.current = false
     setQuestion('')
     setBusy(true)
     try {
@@ -270,12 +275,14 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     const newest = lastAnswered === turns.length - 1
     const frame = requestAnimationFrame(() => {
       if (!newest) {
+        selfScrollAt.current = performance.now()
         list.scrollTop = list.scrollHeight
         return
       }
       if (scrolledUp.current) return
       const answer = answerRefs.current.get(lastAnswered) ?? turnRefs.current.get(lastAnswered)
       if (!answer) return
+      selfScrollAt.current = performance.now()
       answer.scrollIntoView({ block: answer.offsetHeight > list.clientHeight ? 'start' : 'end' })
     })
     return () => cancelAnimationFrame(frame)
@@ -358,6 +365,9 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         ref={bodyRef}
         className="flex-1 overflow-y-auto px-4 py-3 space-y-4"
         onScroll={e => {
+          // The panel's own scroll (a new question, an answer opening) lands here a frame
+          // later; it is not the person scrolling up (#2494, D2).
+          if (performance.now() - selfScrollAt.current < 250) return
           const el = e.currentTarget
           scrolledUp.current = el.scrollHeight - el.scrollTop - el.clientHeight > 120
         }}
