@@ -25,9 +25,23 @@ from pathlib import Path
 
 import requests
 
-from stardelt import __version__, agent, api, apply, bundle, lineage, login, maintenance, mcp, runs, shortcuts, skill, statements
+from stardelt import __version__, agent, agent_serve, api, apply, bundle, lineage, login, maintenance, mcp, runs, shortcuts, skill, statements
 
 OK, ERROR, USAGE, AUTH = 0, 1, 2, 3
+
+
+def _token_reader(path):
+    """The bearer, read on every request: the managed pod's projected token rotates in place."""
+
+    def read():
+        try:
+            return Path(path).read_text(encoding="utf-8").strip()
+        except OSError as error:
+            raise login.LoginError(
+                f"cannot read the token file {path}: {error.strerror or error}"
+            ) from None
+
+    return read
 
 
 class _UsageError(Exception):
@@ -60,6 +74,12 @@ def _parser():
     assistant.add_argument("--once", metavar="QUESTION", help="answer one question and exit (0 on an answer, 1 on an error)")
     assistant.add_argument(
         "--max-steps", type=int, default=agent.MAX_STEPS, help=f"model calls per question (default {agent.MAX_STEPS})"
+    )
+    agent_commands = assistant.add_subparsers(dest="agent_command")
+    served = agent_commands.add_parser("serve", help="serve the agent over HTTP for the managed pod (no terminal)")
+    served.add_argument("--port", type=int, default=8080, help="the port to listen on (default 8080)")
+    served.add_argument(
+        "--bind", default="127.0.0.1", help="the address to bind (the pod passes 0.0.0.0; default 127.0.0.1)"
     )
     signin = commands.add_parser("login", help="sign in once with a code approved in a browser (device flow)")
     signin.add_argument(
@@ -690,6 +710,10 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
     http = session or requests.Session()
     token = environ.get("STARDELT_TOKEN", "").strip()
     if not token:
+        token_file = environ.get("STARDELT_TOKEN_FILE", "").strip()
+        if token_file:
+            token = _token_reader(token_file)
+    if not token:
         if stored is None:
             stderr.write("stardelt: authentication needed: run `stardelt login` or set STARDELT_TOKEN\n")
             return AUTH
@@ -998,6 +1022,29 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                 return ERROR
             return OK
         if args.command == "agent":
+            if args.agent_command == "serve":
+                if args.once is not None:
+                    stderr.write("stardelt: --once and serve are two modes: pick one\n")
+                    return USAGE
+                endpoint = args.endpoint or environ.get("STARDELT_AGENT_ENDPOINT", "").strip()
+                if not endpoint:
+                    try:
+                        endpoint = agent.pick_endpoint(nova.call("model_endpoints_list"))
+                    except ValueError as err:
+                        stderr.write(f"stardelt: {err}\n")
+                        return ERROR
+                try:
+                    return agent_serve.serve(
+                        nova,
+                        endpoint,
+                        bind=args.bind,
+                        port=args.port,
+                        max_steps=args.max_steps,
+                        log=lambda line: stderr.write(line + "\n"),
+                    )
+                except OSError as err:
+                    stderr.write(f"stardelt: cannot listen on {args.bind}:{args.port}: {err.strerror or err}\n")
+                    return ERROR
             try:
                 endpoint = agent.pick_endpoint(nova.call("model_endpoints_list"), args.endpoint)
             except ValueError as err:

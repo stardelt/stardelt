@@ -1,0 +1,155 @@
+"""``stardelt agent serve``: the harness behind an HTTP door, for the managed agent pod.
+
+The terminal REPL (``stardelt agent``) is for a person at a keyboard. The managed pod
+(stardelt/stardelt#2384) needs the same loop behind an HTTP door so Nova can hand it a
+question and stream the steps back:
+
+- ``GET /healthz`` answers ``{"status": "ok", "endpoint": "<name>"}``;
+- ``POST /v1/ask`` takes ``{"messages": [{"role": "user", "content": "..."}]}`` and answers
+  ``text/event-stream``: one ``step`` event (``{"text": "..."}``) per tool call as it returns,
+  then one ``answer`` event (``{"text": "..."}``), or one ``error`` event
+  (``{"error": "...", "status": <code>}``) in place of the answer.
+
+The pod holds no person's token: its Nova client reads the projected ``nova-agent`` token
+from ``STARDELT_TOKEN_FILE`` on every request (``stardelt.cli``), and Nova maps the pod to
+its person. The server binds loopback by default; the operator passes ``--bind 0.0.0.0``
+inside the pod, where the NetworkPolicy is the door.
+"""
+
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from stardelt import agent, mcp
+
+MAX_BODY = 1 << 20  # 1 MiB: a thread of questions, not a file.
+MAX_STEPS = agent.MAX_STEPS
+
+# One question at a time: the pod has one in-process MCP server and one person.
+ASK_LOCK = threading.Lock()
+
+
+def server(nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=MAX_STEPS, log=lambda line: None):
+    """The HTTP server, not yet serving: the caller starts ``serve_forever`` (tests use port 0)."""
+    handler = _handler(nova, mcp.Server(nova), endpoint, max_steps, log)
+    httpd = ThreadingHTTPServer((bind, port), handler)
+    httpd.daemon_threads = True
+    return httpd
+
+
+def serve(nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=MAX_STEPS, log=None):
+    """Answer questions until the process is stopped (SIGTERM from the pod's stop)."""
+    log = log or (lambda line: sys.stderr.write(line + "\n"))
+    httpd = server(nova, endpoint, bind=bind, port=port, max_steps=max_steps, log=log)
+    log(f"stardelt-agent: listening on {bind}:{httpd.server_address[1]}, endpoint {endpoint}")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0
+
+
+def _handler(nova, tools, endpoint, max_steps, log):
+    class Handler(BaseHTTPRequestHandler):
+        # The answer is a stream that ends with the connection; HTTP/1.0 says that without
+        # chunking it by hand.
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, format, *args):
+            log("stardelt-agent: " + format % args)
+
+        def do_GET(self):
+            if self.path == "/healthz":
+                self._json(200, {"status": "ok", "endpoint": endpoint})
+            else:
+                self._json(404, {"error": f"no route {self.path}"})
+
+        def do_POST(self):
+            if self.path != "/v1/ask":
+                self._json(404, {"error": f"no route {self.path}"})
+                return
+            body = self._body()
+            if body is None:
+                return
+            messages = body.get("messages") if isinstance(body, dict) else None
+            problem = _check(messages)
+            if problem:
+                self._json(400, {"error": problem})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            with ASK_LOCK:
+                try:
+                    text = agent.ask(
+                        nova,
+                        tools,
+                        endpoint,
+                        messages,
+                        max_steps=max_steps,
+                        say=lambda line: self._event("step", {"text": line}),
+                    )
+                except Exception as error:  # the door answers a sentence, never a traceback
+                    self._event("error", {"error": _sentence(error), "status": _status(error)})
+                else:
+                    self._event("answer", {"text": text})
+
+        def _body(self):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._json(400, {"error": "Content-Length is not a number"})
+                return None
+            if length > MAX_BODY:
+                self._json(413, {"error": f"the body is larger than {MAX_BODY} bytes"})
+                return None
+            raw = self.rfile.read(length) if length else b""
+            try:
+                return json.loads(raw or b"null")
+            except ValueError:
+                self._json(400, {"error": "the body is not JSON"})
+                return None
+
+        def _event(self, name, payload):
+            data = json.dumps(payload, ensure_ascii=False)
+            self.wfile.write(f"event: {name}\ndata: {data}\n\n".encode())
+            self.wfile.flush()
+
+        def _json(self, status, payload):
+            data = json.dumps(payload, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return Handler
+
+
+def _check(messages):
+    """None for a well-shaped thread, else the sentence the door answers with."""
+    if not isinstance(messages, list) or not messages:
+        return "messages must be a non-empty list"
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            return f"messages[{index}] is not an object"
+        if not isinstance(message.get("role"), str) or not message["role"]:
+            return f"messages[{index}].role is missing"
+        if not isinstance(message.get("content"), str):
+            return f"messages[{index}].content is missing"
+    return None
+
+
+def _sentence(error):
+    message = getattr(error, "message", None) or str(error) or "the agent did not answer"
+    return " ".join(str(message).split())
+
+
+def _status(error):
+    status = getattr(error, "status", None)
+    return status if isinstance(status, int) else 500
