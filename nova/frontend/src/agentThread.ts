@@ -9,7 +9,7 @@
  * (stardelt/stardelt#2467, D6), so the page continues the conversation the panel began
  * rather than starting a second one.
  */
-import type { AskAnswer, AskConversationDetail, AskStoredAnswer, AskTurn } from './api'
+import type { AskAnswer, AskActionResult, AskConversationDetail, AskStoredAnswer, AskTurn } from './api'
 
 /** What one question left: its answer, or why it has none. */
 export type Turn = {
@@ -96,10 +96,19 @@ export function carriedThread(): CarriedThread {
 }
 
 /**
- * A stored turn's answer as the answer card reads it (#2466): the words, the steps, the
- * statements. History keeps no rows, no thinking and no conversation id.
+ * A stored turn's answer as the answer card reads it (#2466, #2511): the words, the steps,
+ * the statements, and the proposal the turn made with the decision since taken on it.
+ * History keeps no rows, no thinking and no conversation id.
  */
 export function restoredAnswer(stored: AskStoredAnswer): AskAnswer {
+  const action = stored.action
+  // The decision already taken, so the card opens on its outcome (#2511, D3).
+  const decided: AskActionResult | null = action && action.status !== 'pending'
+    ? {
+        status: action.status as AskActionResult['status'],
+        result: (action.result ?? null) as AskActionResult['result'],
+      }
+    : null
   return {
     endpoint: stored.endpoint,
     model: stored.model ?? '',
@@ -114,6 +123,15 @@ export function restoredAnswer(stored: AskStoredAnswer): AskAnswer {
     text: stored.text ?? null,
     steps: stored.steps,
     draftSql: stored.draftSql ?? null,
+    pendingAction: action
+      ? {
+          id: action.id,
+          statement: action.statement,
+          reason: action.reason,
+          expiresAt: action.expiresAt,
+        }
+      : null,
+    actionOutcome: decided,
   }
 }
 

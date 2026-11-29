@@ -3295,10 +3295,32 @@ export interface components {
             tool: string;
         };
         /**
+         * @description The proposal one stored turn carried, as it stands now (D2 of stardelt/stardelt#2511).
+         *
+         *     Read through a `LEFT JOIN` on the turn's `action_id` and its own `sub`, so another
+         *     person's proposal never shows; a missing row is `null`. `status` is `pending`,
+         *     `approved`, `rejected` or `failed`; `result` is the engine's object for an approved
+         *     change and `{ error }` for a failed one.
+         */
+        AskStoredAction: {
+            /** @description RFC 3339: the proposal is refused after this. */
+            expiresAt: string;
+            id: string;
+            /** @description Why the model proposed it, in its words. */
+            reason: string;
+            /** @description The engine's result object, once a person decided. */
+            result?: Record<string, never> | null;
+            /** @description The statement exactly as the model proposed it. */
+            statement: string;
+            /** @description `pending`, `approved`, `rejected` or `failed`. */
+            status: string;
+        };
+        /**
          * @description The answer History keeps: the words, the steps without their rows, the drafted statement
          *     and the statement itself (D1, D3).
          */
         AskStoredAnswer: {
+            action?: components["schemas"]["AskStoredAction"] | null;
             /** Format: int64 */
             callId?: number | null;
             draftSql?: string | null;

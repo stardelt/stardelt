@@ -269,6 +269,7 @@ pub struct ErrorResponse {
         crate::ask::AskConversationDetail,
         crate::ask::AskStoredTurn,
         crate::ask::AskStoredAnswer,
+        crate::ask::AskStoredAction,
         crate::compute::ComputeOwner,
         crate::compute::ComputeCluster,
         crate::compute::ComputeResponse,

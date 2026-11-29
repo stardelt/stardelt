@@ -223,7 +223,9 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
         <p className="text-xs text-bad">✕ Not runnable: {answer.error}. The model tried twice.</p>
       )}
 
-      {answer?.pendingAction && <PendingCard action={answer.pendingAction} />}
+      {answer?.pendingAction && (
+        <PendingCard action={answer.pendingAction} initial={answer.actionOutcome} />
+      )}
 
       {answer?.draftSql && (
         <div className="space-y-2" data-testid="ask-draft">
@@ -410,14 +412,17 @@ const HEADER: Record<'pending' | 'approved' | 'rejected' | 'failed', { text: str
  * two buttons. Nothing ran until Approve, which runs it **as the person** — the engine and
  * the catalog decide whether they may write. After a decision the card keeps the outcome.
  */
-export function PendingCard({ action }: { action: AskPendingAction }) {
-  const [result, setResult] = useState<AskActionResult | null>(null)
+export function PendingCard({ action, initial }: { action: AskPendingAction; initial?: AskActionResult | null }) {
+  // Restored from History, the card opens on the decision already taken (#2511, D3).
+  const [result, setResult] = useState<AskActionResult | null>(initial ?? null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   // A refusal the API will repeat (gone, decided, not yours): the buttons go away.
   const [closed, setClosed] = useState(false)
   // Whole minutes left, never negative: the API refuses an expired proposal with a 410.
   const minutes = Math.max(0, Math.ceil((Date.parse(action.expiresAt) - Date.now()) / 60_000))
+  // A proposal whose window passed cannot be decided: the card says so instead of the buttons.
+  const expired = Date.parse(action.expiresAt) <= Date.now()
 
   async function decide(decision: 'approve' | 'reject') {
     if (busy) return
@@ -460,7 +465,9 @@ export function PendingCard({ action }: { action: AskPendingAction }) {
       <p className="text-xs text-text-dim">{action.reason}</p>
 
       {result === null ? (
-        closed ? null : (
+        closed ? null : expired ? (
+          <p className="text-xs text-text-dim" data-testid="ask-proposal-outcome">Expired — nothing ran</p>
+        ) : (
           <div className="flex items-center gap-2">
             <button
               type="button"
