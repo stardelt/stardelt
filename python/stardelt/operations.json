@@ -108,7 +108,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "ask_conversation_delete": {
       "method": "DELETE",
@@ -117,7 +121,11 @@
         "id"
       ],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
     },
     "ask_conversation_pin": {
       "method": "PUT",
@@ -126,14 +134,22 @@
         "id"
       ],
       "query_params": [],
-      "body": true
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
     },
     "ask_conversations": {
       "method": "GET",
       "path": "/api/ask/conversations",
       "path_params": [],
       "query_params": [],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "ask_feedback": {
       "method": "POST",
