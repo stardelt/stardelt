@@ -199,6 +199,39 @@ subjects:
     namespace: {{ .Release.Namespace }}
 {{- end }}
 ---
+# Nova creates, stops and heartbeats one `AgentPod` per person (stardelt/stardelt#2384 slice 3b).
+# Granted on both install paths, like every other Role here: the permission alone turns nothing on
+# (an empty `nova.agentImage` leaves Nova's env without the image and the routes answering 503), and
+# scripts/check-nova-rbac-parity.sh requires the two paths to grant the same set.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nova-agentpods
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+rules:
+  - apiGroups: ["stardelt.io"]
+    resources: ["agentpods"]
+    verbs: ["get", "list", "create", "delete", "patch"]
+  - apiGroups: ["stardelt.io"]
+    resources: ["agentpods/status"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nova-agentpods
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nova-agentpods
+subjects:
+  - kind: ServiceAccount
+    name: nova
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -256,6 +289,10 @@ spec:
               value: {{ .Values.nova.warehouseName | quote }}
             - name: NOVA_DEV_USER
               value: {{ .Values.nova.devUser | quote }}
+{{- with .Values.nova.agentImage }}
+            - name: NOVA_AGENT_IMAGE
+              value: {{ . | quote }}
+{{- end }}
 {{- $theme := .Values.nova.defaultTheme | default "graphite" }}
 {{- if not (has $theme (list "dark" "light" "graphite" "silver")) }}
 {{- fail (printf "nova.defaultTheme must be dark, light, graphite or silver, got %q" $theme) }}

@@ -49,6 +49,22 @@
       "class": "read",
       "exposed": true
     },
+    "agent_pods_create": {
+      "class": "execute",
+      "exposed": true
+    },
+    "agent_pods_heartbeat": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "agent_pods_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "agent_pods_stop": {
+      "class": "execute",
+      "exposed": true
+    },
     "apps_detail": {
       "class": "read",
       "exposed": true

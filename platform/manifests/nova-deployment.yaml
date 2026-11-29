@@ -43,6 +43,39 @@ subjects:
     name: nova
     namespace: stardelt
 ---
+# Nova creates, stops and heartbeats one `AgentPod` per person (stardelt/stardelt#2384 slice 3b).
+# Nothing else: the operator owns the Pod, the ServiceAccount and the NetworkPolicy; `patch` on
+# `agentpods` moves the model endpoint of a running pod, and `agentpods/status` carries only the
+# idle heartbeat Nova writes (slice 3b-i).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nova-agentpods
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+rules:
+  - apiGroups: ["stardelt.io"]
+    resources: ["agentpods"]
+    verbs: ["get", "list", "create", "delete", "patch"]
+  - apiGroups: ["stardelt.io"]
+    resources: ["agentpods/status"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nova-agentpods
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nova-agentpods
+subjects:
+  - kind: ServiceAccount
+    name: nova
+    namespace: stardelt
+---
 # The agent feature (#2384): read the `AgentPod` that records whose a pod is. Nova never
 # writes one here and never touches a Pod.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -207,7 +240,7 @@ spec:
         - name: ghcr-creds
       containers:
         - name: nova
-          image: ghcr.io/stardelt/nova:dev@sha256:ed04f635a82122638260a8d5f32004efe9878a462346e85d09b8e50e576afaad
+          image: ghcr.io/stardelt/nova:dev@sha256:62fc9328f592d6b0e585588f7f56527f4feaab86f05836d590e7a8b2294eac49
           # The reference is pinned by digest, so its content never changes and
           # IfNotPresent keeps a cached image usable when GHCR is unreachable or
           # the pull credential has expired — an `Always` policy turned both into
@@ -246,6 +279,13 @@ spec:
               value: warehouse
             - name: NOVA_DEV_USER
               value: stardelt-dev
+            # The managed agent pods' image (stardelt/stardelt#2384 slice 3b-ii): a pinned
+            # `ghcr.io/stardelt/agent:dev@sha256:…`. It lives in the identity ConfigMap for the same
+            # reason as the MCP switch above: re-applying this manifest must not prune it. Absent =
+            # the feature is off and Nova's agent-pod routes answer 503.
+            - name: NOVA_AGENT_IMAGE
+              valueFrom:
+                configMapKeyRef: { name: stardelt-identity, key: agentImage, optional: true }
             # The hosted MCP endpoint (stardelt-nova#112). The switch lives in the identity
             # ConfigMap for the same reason `authMode` does: re-applying this manifest must not
             # turn a live feature off (`kubectl apply` prunes a hand-patched env entry).
