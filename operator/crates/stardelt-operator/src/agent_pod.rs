@@ -59,6 +59,25 @@ fn owned_by(object: &mut ObjectMeta, pod: &AgentPod) {
     }]);
 }
 
+/// The Pod was created by this `AgentPod`: its owner reference names the object (and its UID,
+/// when the object has one). The operator never adopts a pod it did not create — the recorded
+/// `status.podUid` is an identity binding for Nova (#2488): a squatter's pod that took the name
+/// would otherwise become that person's agent.
+fn created_by(pod: &Pod, agent: &AgentPod) -> bool {
+    let uid = agent.metadata.uid.clone().unwrap_or_default();
+    pod.metadata
+        .owner_references
+        .as_ref()
+        .is_some_and(|owners| {
+            owners.iter().any(|owner| {
+                owner.kind == "AgentPod"
+                    && owner.controller == Some(true)
+                    && owner.name == agent.name_any()
+                    && (uid.is_empty() || owner.uid == uid)
+            })
+        })
+}
+
 /// The labels every rendered object carries.
 fn labels(pod: &AgentPod) -> BTreeMap<String, String> {
     BTreeMap::from([
@@ -432,6 +451,29 @@ pub async fn reconcile_agent_pod(
     let rendered = self::pod(&pod, &namespace);
     let policy = network_policy(&pod, &namespace);
     let pod_name = rendered.name_any();
+
+    // A forced server-side apply takes over the fields of an existing object, so a pod somebody
+    // else created under this name would be adopted — and `status.podUid` would name it. Refuse
+    // and say why; the person's agent pod comes back once the squatter is gone.
+    let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
+    if let Ok(existing) = pods.get(&pod_name).await
+        && !created_by(&existing, &pod)
+    {
+        let message =
+            format!("a Pod named {pod_name} exists that this operator did not create; delete it");
+        patch_status(
+            &agent_pods,
+            &pod,
+            json!({
+                "phase": "Failed",
+                "message": message,
+                "observedGeneration": generation,
+            }),
+        )
+        .await?;
+        tracing::info!(agent_pod = %name, %namespace, %message, "agent pod not adopted");
+        return Ok(Action::requeue(Duration::from_secs(30)));
+    }
     let applied = async {
         Api::<ServiceAccount>::namespaced(ctx.client.clone(), &namespace)
             .patch(&account.name_any(), &apply, &Patch::Apply(&account))
@@ -460,7 +502,6 @@ pub async fn reconcile_agent_pod(
         return Ok(Action::requeue(Duration::from_secs(30)));
     }
 
-    let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
     let live = match pods.get(&pod_name).await {
         Ok(live) => Some(live),
         Err(error) if is_not_found(&error) => None,
@@ -578,6 +619,32 @@ mod tests {
             assert_eq!(owner.uid, "u-1");
             assert_eq!(owner.controller, Some(true));
         }
+    }
+
+    /// `status.podUid` is an identity binding (#2488): the operator may only record a pod it
+    /// created, never one that took the rendered name.
+    #[test]
+    fn only_the_agent_pods_own_pod_is_recognised() {
+        let agent = agent_pod();
+        let own = self::pod(&agent, "stardelt");
+        assert!(created_by(&own, &agent));
+
+        // A squatter: the name and the spec, no owner reference to this AgentPod.
+        let mut squatter = own.clone();
+        squatter.metadata.owner_references = None;
+        assert!(!created_by(&squatter, &agent));
+
+        // A pod of another AgentPod in the same namespace.
+        let mut other = own.clone();
+        if let Some(owners) = other.metadata.owner_references.as_mut() {
+            owners[0].uid = "u-2".into();
+        }
+        assert!(!created_by(&other, &agent));
+
+        // Without a UID on the object, the name and kind still decide.
+        let mut unnamed = agent.clone();
+        unnamed.metadata.uid = None;
+        assert!(created_by(&other, &unnamed));
     }
 
     #[test]
