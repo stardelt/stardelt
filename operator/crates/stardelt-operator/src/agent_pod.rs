@@ -102,11 +102,12 @@ fn empty_dir(size: &str) -> Volume {
     }
 }
 
-fn mount(name: &str, path: &str) -> VolumeMount {
+/// A mount of a scratch volume (`read_only` false) or of the token (`read_only` true).
+fn mount(name: &str, path: &str, read_only: bool) -> VolumeMount {
     VolumeMount {
         name: name.to_string(),
         mount_path: path.to_string(),
-        read_only: Some(true),
+        read_only: Some(read_only),
         ..VolumeMount::default()
     }
 }
@@ -179,10 +180,10 @@ pub fn pod(pod: &AgentPod, namespace: &str) -> Pod {
                     env("STARDELT_AGENT_ENDPOINT", &pod.spec.model_endpoint),
                 ]),
                 volume_mounts: Some(vec![
-                    mount("work", "/work"),
-                    mount("home", "/home/agent"),
-                    mount("tmp", "/tmp"),
-                    mount("nova-agent-token", AGENT_TOKEN_MOUNT),
+                    mount("work", "/work", false),
+                    mount("home", "/home/agent", false),
+                    mount("tmp", "/tmp", false),
+                    mount("nova-agent-token", AGENT_TOKEN_MOUNT, true),
                 ]),
                 ..Container::default()
             }],
@@ -359,6 +360,13 @@ fn phase_of(live: Option<&Pod>) -> &'static str {
     }
 }
 
+/// Whether the idle stop already ended this pod.
+fn already_stopped(pod: &AgentPod) -> bool {
+    pod.status
+        .as_ref()
+        .is_some_and(|status| status.phase == "Stopped")
+}
+
 /// One status write, skipped when the pod already carries it: a 60-second requeue must not
 /// hammer the API server.
 async fn patch_status(
@@ -391,6 +399,12 @@ pub async fn reconcile_agent_pod(
     // Nothing to clean up: the Pod, the ServiceAccount and the NetworkPolicy carry the owner
     // reference, so the API server's garbage collector removes them.
     if pod.metadata.deletion_timestamp.is_some() {
+        return Ok(Action::await_change());
+    }
+    // A stopped `AgentPod` stays stopped: Nova starts the pod again by deleting and recreating
+    // the resource (slice 3), so the controller never resurrects one the idle stop deleted. Its
+    // own status patch wakes the watch, so this gate is what ends the loop.
+    if already_stopped(&pod) {
         return Ok(Action::await_change());
     }
     let name = pod.name_any();
@@ -493,6 +507,9 @@ pub async fn reconcile_agent_pod(
         "phase": phase,
         "podName": pod_name,
         "lastUsedAt": last_used_at.unwrap_or_else(|| now.to_string()),
+        // A merge patch deletes `message` with a null, which clears a `Failed` message once the
+        // pod runs again; `status_is_current` treats a null as a no-op on an absent key.
+        "message": null,
         "observedGeneration": generation,
     });
     patch_status(&agent_pods, &pod, status).await?;
@@ -608,6 +625,17 @@ mod tests {
             container.command.as_ref().expect("a command"),
             &vec!["/bin/sleep".to_string(), "infinity".to_string()]
         );
+        // The three scratch directories are writable; only the token is read-only.
+        for name in ["work", "home", "tmp"] {
+            let scratch = container
+                .volume_mounts
+                .as_ref()
+                .expect("mounts")
+                .iter()
+                .find(|mount| mount.name == name)
+                .expect("a scratch mount");
+            assert_eq!(scratch.read_only, Some(false), "{name}");
+        }
     }
 
     #[test]
@@ -714,5 +742,22 @@ mod tests {
     fn an_unparsable_heartbeat_never_stops() {
         assert!(!agent_idle_stop(Some("yesterday"), "Running", 60, at(0)));
         assert!(!agent_idle_stop(None, "Running", 60, at(0)));
+    }
+
+    #[test]
+    fn a_stopped_agent_pod_stays_stopped() {
+        let mut pod = agent_pod();
+        assert!(!already_stopped(&pod), "a fresh AgentPod has no status");
+        pod.status = Some(crate::crd::AgentPodStatus {
+            phase: "Running".into(),
+            ..Default::default()
+        });
+        assert!(!already_stopped(&pod));
+        pod.status = Some(crate::crd::AgentPodStatus {
+            phase: "Stopped".into(),
+            pod_name: None,
+            ..Default::default()
+        });
+        assert!(already_stopped(&pod));
     }
 }
