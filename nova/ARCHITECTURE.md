@@ -82,10 +82,9 @@ flowchart LR
   fe_build -->|23| be_pipelines_delivery
   fe_build -->|1| be_platform_view
   fe_build -->|3| be_sql_query_log
-  fe_detail_pages -->|7| be_ai_ask_mcp_models
+  fe_detail_pages -->|8| be_ai_ask_mcp_models
   fe_detail_pages -->|2| be_catalog
   fe_detail_pages -->|2| be_core_identity
-  fe_detail_pages -->|1| be_lineage
   fe_detail_pages -->|7| be_notebooks_compute
   fe_detail_pages -->|39| be_pipelines_delivery
   fe_detail_pages -->|2| be_platform_view

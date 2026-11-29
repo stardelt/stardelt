@@ -271,6 +271,7 @@ test('an answer renders its statement, its check line and its sources', async ({
   await page.screenshot({ path: '../docs/screenshots/1012/ask-panel-390-dark.png' })
 
   // The statement is the person's to run, in the editor, with the editor's own Run.
+  await page.getByTestId('ask-sql-toggle').click()
   await page.getByRole('button', { name: 'Open in SQL editor' }).click()
   await expect(page).toHaveURL(/\/query\?/)
   expect(new URL(page.url()).searchParams.get('sql')).toBe(SQL)
@@ -284,20 +285,63 @@ test('an agent answer shows its words, its steps and its statement', async ({ pa
 
   await expect(panel.getByText('It held 12 rows when I looked.')).toBeVisible()
   await expect(panel.getByText('SQL only: this model cannot use tools.')).toHaveCount(0)
-  // The steps start folded; opening one shows the tool, its line and the rows it read.
-  const steps = panel.getByTestId('ask-steps')
-  await expect(steps).toHaveText('Steps (2)')
-  await expect(panel.getByText('sql_read: 2 rows')).toHaveCount(0)
-  await steps.click()
-  await expect(panel.getByText('table_documentation: bronze.public_db.rnacentral_sequences')).toBeVisible()
-  await expect(panel.getByText('sql_read: 2 rows')).toBeVisible()
-  await expect(panel.getByText('URS00002')).toBeVisible()
+  // The steps are one muted count; opening it shows the tool, its line without the tool
+  // name repeated, and its rows as a closed table of their own (#2467, D1 and D2).
+  const worked = panel.getByTestId('agent-worked')
+  const workedToggle = panel.getByTestId('agent-worked-toggle')
+  await expect(workedToggle).toHaveText('Worked · 2 steps')
+  await expect(panel.getByText('2 rows', { exact: true })).toBeHidden()
+  await workedToggle.click()
+  await expect(panel.getByTestId('agent-worked').getByText('bronze.public_db.rnacentral_sequences')).toBeVisible()
+  await expect(panel.getByText('2 rows', { exact: true })).toBeVisible()
+  const stepRows = panel.getByTestId('agent-step-rows')
+  await expect(stepRows.locator('table')).toBeHidden()
+  await stepRows.locator('summary').click()
+  await expect(stepRows.locator('table')).toBeVisible()
+  await expect(stepRows.getByText('URS00002')).toBeVisible()
 
   // The last statement the agent ran still opens in the editor.
   await expect(page.getByTestId('ask-sql')).toHaveText(AGENT_SQL)
+  await panel.getByTestId('ask-sql-toggle').click()
   await panel.getByRole('button', { name: 'Open in SQL editor' }).click()
   await expect(page).toHaveURL(/\/query\?/)
   expect(new URL(page.url()).searchParams.get('sql')).toBe(AGENT_SQL)
+})
+
+test('the result table shows the last sql_read rows under Result', async ({ page }) => {
+  const EARLIER = {
+    tool: 'sql_read',
+    arguments: { sql: 'SELECT 1' },
+    summary: 'sql_read: 1 row',
+    rows: [['old-value']],
+  }
+  await stub(page, { ask: { ...AGENT, steps: [EARLIER, AGENT.steps[1]] } })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'What is in bronze.public_db.rnacentral_sequences?')
+  const panel = page.locator('#ask-panel')
+
+  const result = panel.getByTestId('agent-result')
+  await expect(result).toBeVisible()
+  // The last `sql_read` step's rows, not the earlier one's.
+  await expect(result).toContainText('URS00002')
+  await expect(result).not.toContainText('old-value')
+  await expect(result.getByTestId('agent-result-table').locator('tr')).toHaveCount(3)
+  await expect(result).toContainText('3 rows')
+
+  // The screenshots of #2467: the panel's answer with its Result, at 1440 and 390 px.
+  await page.screenshot({ path: '../docs/screenshots/2467/ask-panel-1440.png' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(result).toBeVisible()
+  await page.screenshot({ path: '../docs/screenshots/2467/ask-panel-390.png' })
+})
+
+test('Sources is hidden without tables', async ({ page }) => {
+  await stub(page, { ask: AGENT })
+  await page.keyboard.press('Control+J')
+  await ask(page, 'What is in bronze.public_db.rnacentral_sequences?')
+  const panel = page.locator('#ask-panel')
+  await expect(panel.getByTestId('agent-answer')).toBeVisible()
+  await expect(panel.getByText('Sources', { exact: true })).toHaveCount(0)
 })
 
 test('a drafted insert shows Not run and opens in the SQL editor', async ({ page }) => {
@@ -427,6 +471,7 @@ test('a failed check is honest, and the statement still opens in the editor', as
     page.getByText('✕ Not runnable: Table gold.shop.customer_ltv does not exist. The model tried twice.'),
   ).toBeVisible()
   await expect(page.getByText('✓ Checked: EXPLAIN passed as you')).toHaveCount(0)
+  await page.getByTestId('ask-sql-toggle').click()
   await expect(page.getByRole('button', { name: 'Open in SQL editor' })).toBeVisible()
   await page.screenshot({ path: '../docs/screenshots/1012/ask-panel-not-runnable-1440-dark.png' })
 })
@@ -442,7 +487,7 @@ test('a vote reaches the row the answer wrote', async ({ page }) => {
   })
   await page.keyboard.press('Control+J')
   await ask(page, 'How many customer rows did the shop read yesterday?')
-  await expect(page.getByTestId('ask-sql')).toBeVisible()
+  await expect(page.getByTestId('agent-answer')).toBeVisible()
   await page.getByRole('button', { name: 'This answer helped' }).click()
   expect(await voted).toEqual({ callId: 42, vote: 'up' })
   await expect(page.getByRole('button', { name: 'This answer helped' })).toBeDisabled()
