@@ -548,6 +548,73 @@ mod tests {
         );
     }
 
+    /// Every operation says what it is to an agent, in one file
+    /// (`nova/openapi/agent-classes.json`, stardelt/stardelt#2470, epic #2344):
+    /// `read`, `metadata`, `data`, `destructive`, `execute` or `admin`, and
+    /// whether agents may reach it. A class drives the tools, the approvals and
+    /// the audit everywhere, so an operation without one is a hole.
+    #[test]
+    fn every_operation_has_an_agent_class() {
+        const CLASSES: &[&str] = &[
+            "read",
+            "metadata",
+            "data",
+            "destructive",
+            "execute",
+            "admin",
+        ];
+        let classes: serde_json::Value =
+            serde_json::from_str(include_str!("../../openapi/agent-classes.json"))
+                .expect("nova/openapi/agent-classes.json is valid JSON");
+        let entries = classes["operations"]
+            .as_object()
+            .expect("agent-classes.json has an operations object");
+        let doc = serde_json::to_value(document()).expect("the document serializes");
+        let mut ids = Vec::new();
+        for (_, item) in doc["paths"].as_object().expect("paths") {
+            for (method, op) in item.as_object().expect("a path item") {
+                if !["get", "post", "put", "patch", "delete"].contains(&method.as_str()) {
+                    continue;
+                }
+                if let Some(id) = op["operationId"].as_str() {
+                    ids.push(id.to_string());
+                } else {
+                    panic!("{method} has no operationId");
+                }
+            }
+        }
+        let mut unclassified: Vec<&String> =
+            ids.iter().filter(|id| !entries.contains_key(*id)).collect();
+        let mut stray: Vec<&String> = entries.keys().filter(|id| !ids.contains(id)).collect();
+        let mut bad_class = Vec::new();
+        let mut exposed_admin = Vec::new();
+        for (id, entry) in entries {
+            match entry["class"].as_str() {
+                Some(class) if CLASSES.contains(&class) => match entry["exposed"].as_bool() {
+                    // `exposed` is a JSON boolean, never a string that reads as one.
+                    Some(true) if class == "admin" => exposed_admin.push(id.clone()),
+                    Some(_) => {}
+                    None => bad_class.push(id.clone()),
+                },
+                _ => bad_class.push(id.clone()),
+            }
+        }
+        unclassified.sort();
+        stray.sort();
+        bad_class.sort();
+        exposed_admin.sort();
+        assert!(
+            unclassified.is_empty()
+                && stray.is_empty()
+                && bad_class.is_empty()
+                && exposed_admin.is_empty(),
+            "agent classes are incomplete — classify it in nova/openapi/agent-classes.json \
+             (stardelt/stardelt#2344): no class for {unclassified:?}; no such operation \
+             {stray:?}; not one of {CLASSES:?} (or no boolean `exposed`) {bad_class:?}; \
+             class admin but exposed {exposed_admin:?}"
+        );
+    }
+
     /// The CI check: the committed document must equal what the annotations
     /// generate. Regenerate with `UPDATE_OPENAPI=1 cargo test -p
     /// stardelt-nova-backend openapi` and commit the result alongside the

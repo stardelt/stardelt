@@ -1,0 +1,697 @@
+{
+  "version": 1,
+  "operations": {
+    "access_requests_create": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "access_requests_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "access_requests_read": {
+      "class": "read",
+      "exposed": true
+    },
+    "access_requests_withdraw": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "admin_catalogs_access_update": {
+      "class": "admin",
+      "exposed": false
+    },
+    "admin_catalogs_list": {
+      "class": "admin",
+      "exposed": false
+    },
+    "admin_compute_delete": {
+      "class": "admin",
+      "exposed": false
+    },
+    "admin_compute_upsert": {
+      "class": "admin",
+      "exposed": false
+    },
+    "admin_mcp_audit": {
+      "class": "admin",
+      "exposed": false
+    },
+    "admin_model_usage": {
+      "class": "admin",
+      "exposed": false
+    },
+    "admin_teams_create": {
+      "class": "admin",
+      "exposed": false
+    },
+    "agent_calls": {
+      "class": "read",
+      "exposed": true
+    },
+    "apps_detail": {
+      "class": "read",
+      "exposed": true
+    },
+    "apps_embeds": {
+      "class": "read",
+      "exposed": true
+    },
+    "apps_links": {
+      "class": "read",
+      "exposed": true
+    },
+    "apps_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "ask_action_approve": {
+      "class": "data",
+      "exposed": false
+    },
+    "ask_action_reject": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "ask_answer": {
+      "class": "execute",
+      "exposed": false
+    },
+    "ask_feedback": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "ask_history": {
+      "class": "read",
+      "exposed": true
+    },
+    "ask_history_delete": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "ask_history_pin": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "ask_stream": {
+      "class": "execute",
+      "exposed": false
+    },
+    "auth_config": {
+      "class": "read",
+      "exposed": false
+    },
+    "catalog_eval_create": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "catalog_eval_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "catalog_health_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "catalog_metrics_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "catalog_metrics_refresh": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "catalog_products": {
+      "class": "read",
+      "exposed": true
+    },
+    "catalog_search": {
+      "class": "read",
+      "exposed": true
+    },
+    "catalogs_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "column_description_update": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "compute_ensure": {
+      "class": "execute",
+      "exposed": true
+    },
+    "compute_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "compute_start": {
+      "class": "execute",
+      "exposed": true
+    },
+    "compute_stop": {
+      "class": "execute",
+      "exposed": true
+    },
+    "connections_break_glass_log": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_create": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_group_break_glass": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_group_delete": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_group_rotate": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "connections_managed_break_glass": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_managed_delete": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_managed_rotate": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_personal_break_glass": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_personal_delete": {
+      "class": "admin",
+      "exposed": false
+    },
+    "connections_personal_rotate": {
+      "class": "admin",
+      "exposed": false
+    },
+    "dashboards_delete": {
+      "class": "destructive",
+      "exposed": true
+    },
+    "dashboards_export": {
+      "class": "read",
+      "exposed": true
+    },
+    "dashboards_import": {
+      "class": "data",
+      "exposed": true
+    },
+    "dashboards_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "deployments_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "deployments_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "deployments_plan": {
+      "class": "read",
+      "exposed": true
+    },
+    "deployments_record": {
+      "class": "data",
+      "exposed": true
+    },
+    "deployments_rollback": {
+      "class": "destructive",
+      "exposed": true
+    },
+    "destinations_create": {
+      "class": "admin",
+      "exposed": false
+    },
+    "destinations_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "destinations_remove": {
+      "class": "admin",
+      "exposed": false
+    },
+    "destinations_test": {
+      "class": "execute",
+      "exposed": true
+    },
+    "eval_delete": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "eval_run_create": {
+      "class": "execute",
+      "exposed": true
+    },
+    "eval_run_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "eval_update": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "export_dashboard": {
+      "class": "admin",
+      "exposed": false
+    },
+    "health": {
+      "class": "read",
+      "exposed": true
+    },
+    "ingest_upload": {
+      "class": "data",
+      "exposed": true
+    },
+    "jobs_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "lineage_columns": {
+      "class": "read",
+      "exposed": true
+    },
+    "lineage_graph": {
+      "class": "read",
+      "exposed": true
+    },
+    "lineage_read_tables": {
+      "class": "read",
+      "exposed": true
+    },
+    "lineage_run_detail": {
+      "class": "read",
+      "exposed": true
+    },
+    "me": {
+      "class": "read",
+      "exposed": true
+    },
+    "metric_definitions_create": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "metric_definitions_delete": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "metric_definitions_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "migrations_apply": {
+      "class": "data",
+      "exposed": true
+    },
+    "migrations_approve": {
+      "class": "admin",
+      "exposed": false
+    },
+    "migrations_plan": {
+      "class": "read",
+      "exposed": true
+    },
+    "model_endpoint_probe": {
+      "class": "admin",
+      "exposed": false
+    },
+    "model_endpoints_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "model_proxy_chat": {
+      "class": "execute",
+      "exposed": false
+    },
+    "model_proxy_models": {
+      "class": "read",
+      "exposed": false
+    },
+    "namespaces_create": {
+      "class": "data",
+      "exposed": true
+    },
+    "namespaces_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "notebooks_content": {
+      "class": "read",
+      "exposed": true
+    },
+    "notebooks_delete": {
+      "class": "destructive",
+      "exposed": false
+    },
+    "notebooks_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "notebooks_parameters": {
+      "class": "read",
+      "exposed": true
+    },
+    "notebooks_publish": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "notebooks_usage": {
+      "class": "read",
+      "exposed": true
+    },
+    "notebooks_versions": {
+      "class": "read",
+      "exposed": true
+    },
+    "nova_update_check": {
+      "class": "admin",
+      "exposed": false
+    },
+    "nova_version": {
+      "class": "read",
+      "exposed": true
+    },
+    "openapi_document": {
+      "class": "read",
+      "exposed": false
+    },
+    "pipelines_backfill_cancel": {
+      "class": "execute",
+      "exposed": true
+    },
+    "pipelines_backfill_start": {
+      "class": "data",
+      "exposed": true
+    },
+    "pipelines_backfill_state": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_check": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_create": {
+      "class": "data",
+      "exposed": true
+    },
+    "pipelines_delete": {
+      "class": "destructive",
+      "exposed": true
+    },
+    "pipelines_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_pause": {
+      "class": "data",
+      "exposed": true
+    },
+    "pipelines_preview_schedule": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_principals": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_resume": {
+      "class": "data",
+      "exposed": true
+    },
+    "pipelines_run_checks": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_run_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_run_queries": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_run_retry": {
+      "class": "data",
+      "exposed": true
+    },
+    "pipelines_run_stop": {
+      "class": "execute",
+      "exposed": true
+    },
+    "pipelines_run_task_logs": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_run_task_notebook": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_run_trigger": {
+      "class": "data",
+      "exposed": true
+    },
+    "pipelines_spec": {
+      "class": "read",
+      "exposed": true
+    },
+    "pipelines_update": {
+      "class": "data",
+      "exposed": true
+    },
+    "pipelines_validate": {
+      "class": "read",
+      "exposed": true
+    },
+    "query_log_detail": {
+      "class": "read",
+      "exposed": true
+    },
+    "query_log_export": {
+      "class": "admin",
+      "exposed": false
+    },
+    "query_log_history": {
+      "class": "read",
+      "exposed": true
+    },
+    "query_log_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "query_log_profile": {
+      "class": "read",
+      "exposed": true
+    },
+    "query_log_repeated": {
+      "class": "read",
+      "exposed": true
+    },
+    "query_log_usage": {
+      "class": "read",
+      "exposed": true
+    },
+    "query_run": {
+      "class": "data",
+      "exposed": true
+    },
+    "runs_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "samples_load": {
+      "class": "data",
+      "exposed": true
+    },
+    "saved_queries_create": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "saved_queries_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "saved_queries_remove": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "saved_queries_share": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "saved_queries_unshare": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "service_principals_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "settings_list": {
+      "class": "admin",
+      "exposed": false
+    },
+    "settings_put": {
+      "class": "admin",
+      "exposed": false
+    },
+    "settings_remove": {
+      "class": "admin",
+      "exposed": false
+    },
+    "stages_compare": {
+      "class": "read",
+      "exposed": true
+    },
+    "statements_cancel": {
+      "class": "execute",
+      "exposed": true
+    },
+    "statements_chunk_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "statements_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "statements_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "statements_submit": {
+      "class": "data",
+      "exposed": true
+    },
+    "streams_delete": {
+      "class": "destructive",
+      "exposed": true
+    },
+    "streams_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "streams_patch": {
+      "class": "data",
+      "exposed": true
+    },
+    "streams_put": {
+      "class": "data",
+      "exposed": true
+    },
+    "streams_validate": {
+      "class": "read",
+      "exposed": true
+    },
+    "table_documentation_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "table_documentation_update": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "table_freshness_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "table_freshness_update": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "table_history": {
+      "class": "read",
+      "exposed": true
+    },
+    "table_metadata": {
+      "class": "read",
+      "exposed": true
+    },
+    "table_rollback": {
+      "class": "destructive",
+      "exposed": true
+    },
+    "tables_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "tables_transfer": {
+      "class": "data",
+      "exposed": true
+    },
+    "trino_cluster": {
+      "class": "read",
+      "exposed": true
+    },
+    "verified_queries_check": {
+      "class": "read",
+      "exposed": true
+    },
+    "verified_queries_check_all": {
+      "class": "read",
+      "exposed": true
+    },
+    "verified_queries_create": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "verified_queries_delete": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "verified_queries_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "warehouse_info": {
+      "class": "read",
+      "exposed": true
+    },
+    "warehouses_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "warehouses_start": {
+      "class": "execute",
+      "exposed": true
+    },
+    "workloads_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "workspace_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "workspace_start": {
+      "class": "execute",
+      "exposed": true
+    },
+    "workspace_stop": {
+      "class": "execute",
+      "exposed": true
+    }
+  }
+}

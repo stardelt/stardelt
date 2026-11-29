@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "operations": {
+    "things_get": {"class": "read", "exposed": true},
+    "things_update": {"class": "data", "exposed": true}
+  }
+}

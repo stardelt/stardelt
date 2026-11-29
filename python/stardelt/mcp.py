@@ -58,6 +58,17 @@ DEFAULT_TOOLS = (
 )
 
 
+# What a class means to an MCP client: ``(readOnlyHint, destructiveHint)``
+# (stardelt/stardelt#2470). ``openWorldHint`` is always False: every call is one on the platform.
+ANNOTATIONS = {
+    "read": (True, False),
+    "metadata": (False, False),
+    "data": (False, True),
+    "destructive": (False, True),
+    "execute": (False, False),
+}
+
+
 SQL_TOOLS = {
     "sql_read": {
         "name": "sql_read",
@@ -145,7 +156,7 @@ def tool(op_id, op):
     if op["body"]:
         properties["body"] = {"type": "object", "description": "the JSON request body"}
         required.append("body")
-    read = op["method"] == "GET"
+    read, destructive = ANNOTATIONS[op["agent"]["class"]]
     return {
         "name": op_id,
         "description": f"{op['method']} {op['path']}: the Stardelt API operation {op_id}",
@@ -155,7 +166,7 @@ def tool(op_id, op):
             "required": required,
             "additionalProperties": False,
         },
-        "annotations": {"readOnlyHint": read, "destructiveHint": not read, "openWorldHint": False},
+        "annotations": {"readOnlyHint": read, "destructiveHint": destructive, "openWorldHint": False},
     }
 
 
@@ -173,6 +184,11 @@ class Server:
         unknown = [name for name in allowed if name not in operations]
         if unknown:
             raise ValueError(f"unknown operation(s): {', '.join(unknown)}; `stardelt api --list` shows them")
+        hidden = [name for name in allowed if not operations[name]["agent"]["exposed"]]
+        if hidden:
+            raise ValueError(
+                f"{', '.join(hidden)} is not exposed to agents (stardelt/stardelt#2344)"
+            )
         self.nova = nova
         self.tools = {name: operations[name] for name in allowed}
         self.sql_tools = dict(SQL_TOOLS) if sql else {}
