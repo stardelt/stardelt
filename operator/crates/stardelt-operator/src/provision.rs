@@ -5070,10 +5070,12 @@ mod tests {
                 format!("{rbac}/roles/nova-connections"),
                 format!("{rbac}/roles/nova-pipelines"),
                 format!("{rbac}/roles/nova-agent"),
+                format!("{rbac}/roles/nova-agentpods"),
                 format!("{rbac}/rolebindings/nova-workload-reader"),
                 format!("{rbac}/rolebindings/nova-connections"),
                 format!("{rbac}/rolebindings/nova-pipelines"),
                 format!("{rbac}/rolebindings/nova-agent"),
+                format!("{rbac}/rolebindings/nova-agentpods"),
                 "/apis/rbac.authorization.k8s.io/v1/clusterroles/nova-agent-token-reviewer-stardelt"
                     .to_string(),
                 "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/nova-agent-token-reviewer-stardelt"
@@ -6179,7 +6181,7 @@ mod tests {
             .await
             .expect("a status");
         assert!(status.ready, "{status:?}");
-        assert_eq!(applied_paths(&requests).len(), 13);
+        assert_eq!(applied_paths(&requests).len(), 15);
     }
 
     #[tokio::test]
