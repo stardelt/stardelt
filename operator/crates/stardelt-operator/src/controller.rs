@@ -40,9 +40,9 @@ use serde_json::json;
 use crate::connection::reconcile_connection;
 use crate::crd::Profile;
 use crate::crd::{
-    Catalog, ComponentStatus, ComponentValues, Condition, Connection, DeletionPolicy, DeployStage,
-    IdentityMode, Lakehouse, LakehouseStatus, Pipeline, PlatformInstance, PlatformInstanceStatus,
-    ServicePrincipal, SparkCluster, StorageImpl, StreamApp, ValuesSource,
+    AgentPod, Catalog, ComponentStatus, ComponentValues, Condition, Connection, DeletionPolicy,
+    DeployStage, IdentityMode, Lakehouse, LakehouseStatus, Pipeline, PlatformInstance,
+    PlatformInstanceStatus, ServicePrincipal, SparkCluster, StorageImpl, StreamApp, ValuesSource,
 };
 use crate::helm::{
     CommandHelmRunner, HelmRelease, HelmRunner, is_deployed, is_owned, last_deployed_revision,
@@ -264,6 +264,18 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
         ctx.clone(),
     );
 
+    let agent_pods = Controller::new(
+        Api::<AgentPod>::all(client.clone()),
+        watcher::Config::default(),
+    )
+    .run(
+        |obj, ctx| {
+            crate::metrics::timed("agent_pod", crate::agent_pod::reconcile_agent_pod(obj, ctx))
+        },
+        error_policy,
+        ctx.clone(),
+    );
+
     let spark_projects = Controller::new(
         Api::<Pipeline>::all(client.clone()),
         watcher::Config::default(),
@@ -349,7 +361,7 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
     );
 
     tracing::info!(
-        "stardelt-operator watching PlatformInstance, Lakehouse, Connection, ServicePrincipal, DeployStage, Pipeline, StreamApp, SparkCluster and Catalog"
+        "stardelt-operator watching PlatformInstance, Lakehouse, Connection, ServicePrincipal, DeployStage, AgentPod, Pipeline, StreamApp, SparkCluster and Catalog"
     );
     futures::pin_mut!(
         lakehouses,
@@ -357,6 +369,7 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
         connections,
         principals,
         deploy_stages,
+        agent_pods,
         spark_projects,
         streams,
         spark_clusters,
@@ -372,6 +385,7 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
             _ = connections.next() => {}
             _ = principals.next() => {}
             _ = deploy_stages.next() => {}
+            _ = agent_pods.next() => {}
             _ = spark_projects.next() => {}
             _ = streams.next() => {}
             _ = spark_clusters.next() => {}

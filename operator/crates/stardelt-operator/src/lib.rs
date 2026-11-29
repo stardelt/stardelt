@@ -6,6 +6,7 @@
 //! releases. See the master spec §3 and §5.
 
 pub mod access_sync;
+pub mod agent_pod;
 pub mod airflow;
 pub mod conditions;
 pub mod connection;
