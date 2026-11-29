@@ -2619,8 +2619,9 @@ pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:ed04f635a82122638
 /// session key ([`ensure_nova_session`]). The workload waits for them instead of applying.
 pub const NOVA_SECRETS: [&str; 3] = ["nova-pg-app", S3_SECRET, nova::SESSION_SECRET];
 
-/// Nova: the ServiceAccount, the three Roles with their bindings, the Service and the
-/// Deployment. `None` without the `lakehouse` pillar. Nothing is applied until every Secret in
+/// Nova: the ServiceAccount, the four Roles with their bindings, the token reviewer's
+/// ClusterRole with its binding, the Service and the Deployment. `None` without the `lakehouse`
+/// pillar. Nothing is applied until every Secret in
 /// [`NOVA_SECRETS`] exists; the identity contract, the OIDC client and the Trino CA are optional
 /// for Nova, so the workload does not wait for them.
 pub async fn ensure_nova(
@@ -2678,6 +2679,12 @@ pub async fn ensure_nova(
         {
             return Some(status(NAME, false, e.to_string()));
         }
+    }
+    if let Err(e) = apply_cluster(client, &nova::token_reviewer(namespace), dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if let Err(e) = apply_cluster(client, &nova::token_reviewer_binding(namespace), dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
     }
     if let Err(e) =
         apply_owned::<Service>(client, namespace, owner, &nova::service(namespace), dry_run).await
@@ -5062,9 +5069,15 @@ mod tests {
                 format!("{rbac}/roles/nova-workload-reader"),
                 format!("{rbac}/roles/nova-connections"),
                 format!("{rbac}/roles/nova-pipelines"),
+                format!("{rbac}/roles/nova-agent"),
                 format!("{rbac}/rolebindings/nova-workload-reader"),
                 format!("{rbac}/rolebindings/nova-connections"),
                 format!("{rbac}/rolebindings/nova-pipelines"),
+                format!("{rbac}/rolebindings/nova-agent"),
+                "/apis/rbac.authorization.k8s.io/v1/clusterroles/nova-agent-token-reviewer-stardelt"
+                    .to_string(),
+                "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/nova-agent-token-reviewer-stardelt"
+                    .to_string(),
                 "/api/v1/namespaces/stardelt/services/nova".to_string(),
                 "/apis/apps/v1/namespaces/stardelt/deployments/nova".to_string(),
             ]
@@ -6166,7 +6179,7 @@ mod tests {
             .await
             .expect("a status");
         assert!(status.ready, "{status:?}");
-        assert_eq!(applied_paths(&requests).len(), 9);
+        assert_eq!(applied_paths(&requests).len(), 13);
     }
 
     #[tokio::test]
