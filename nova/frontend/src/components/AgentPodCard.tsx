@@ -3,14 +3,17 @@
  * the model the picker chose, and Stop. The routes are Nova's (`/api/agent-pods`); the pod, its
  * ServiceAccount and its NetworkPolicy are the operator's.
  *
- * An install without `NOVA_AGENT_IMAGE` answers 503 with its own sentence: the card shows it and
- * offers no button.
+ * An install without `NOVA_AGENT_IMAGE` answers 503 with its own sentence: an admin sees it — it
+ * names the setting to change — and everyone else sees nothing, because they cannot set it.
  */
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, errorMessage } from '../api'
+import { useMe } from '../hooks'
+import { isAdmin } from '../roles'
 
 export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
+  const me = useMe()
   const pods = useQuery({
     queryKey: ['agent-pods'],
     queryFn: api.agentPods,
@@ -36,6 +39,8 @@ export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
   }
 
   if (pods.error) {
+    // The 503 names a setting only an admin can change (D1): the rest see nothing.
+    if (!isAdmin(me.data)) return null
     return (
       <p className="text-[11px] text-text-mute" data-testid="agent-pod-note">
         {errorMessage(pods.error)}
@@ -48,7 +53,11 @@ export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
   const canStart = !pod || phase === 'Stopped' || phase === 'Failed'
   return (
     <div className="flex flex-wrap items-center gap-2 text-[11px]" data-testid="agent-pod">
-      <span className="text-text-mute">Managed pod</span>
+      <span
+        className="text-text-mute"
+        title="Your own agent pod for longer tasks. It runs as you and stops on its own after a while without a call."
+      >Managed pod</span>
+
       <span className="text-text-dim" data-testid="agent-pod-phase">
         {pod ? phase || 'Starting' : 'not running'}
       </span>
