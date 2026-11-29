@@ -1525,8 +1525,9 @@ fn client_tags(tool: &str, client: Option<&str>, agent: Option<&AgentContext>) -
         if let Some(conversation) = agent.conversation_id {
             tags.push(format!("conversation={conversation}"));
         }
-        if !agent.endpoint.trim().is_empty() {
-            tags.push(format!("endpoint={}", tag_value(&agent.endpoint)));
+        let endpoint = agent.endpoint.trim();
+        if !endpoint.is_empty() {
+            tags.push(format!("endpoint={}", tag_value(endpoint)));
         }
     }
     format!("nova,{}", tags.join(","))
