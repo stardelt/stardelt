@@ -24,7 +24,7 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, OwnerReference};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::api::ObjectMeta;
-use kube::api::{DeleteParams, Patch, PatchParams};
+use kube::api::{DeleteParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::runtime::controller::Action;
 use kube::{Api, ResourceExt};
 use serde_json::json;
@@ -59,23 +59,21 @@ fn owned_by(object: &mut ObjectMeta, pod: &AgentPod) {
     }]);
 }
 
-/// The Pod was created by this `AgentPod`: its owner reference names the object (and its UID,
-/// when the object has one). The operator never adopts a pod it did not create — the recorded
-/// `status.podUid` is an identity binding for Nova (#2488): a squatter's pod that took the name
-/// would otherwise become that person's agent.
-fn created_by(pod: &Pod, agent: &AgentPod) -> bool {
-    let uid = agent.metadata.uid.clone().unwrap_or_default();
-    pod.metadata
-        .owner_references
-        .as_ref()
-        .is_some_and(|owners| {
-            owners.iter().any(|owner| {
-                owner.kind == "AgentPod"
-                    && owner.controller == Some(true)
-                    && owner.name == agent.name_any()
-                    && (uid.is_empty() || owner.uid == uid)
-            })
-        })
+/// Whether the Pod found under the rendered name is the one this `AgentPod` may use: the UID the
+/// operator recorded when it created that Pod. `ownerReferences` cannot prove creation — whoever
+/// creates the Pod writes them, so a pod planted under the name carries any owner it likes. A UID
+/// is minted by the API server, so `status.podUid` is the anchor: Nova binds the person's identity
+/// to it (#2488), and a pod that merely took the name has another one and is refused.
+fn recorded_pod(recorded_uid: Option<&str>, live: &Pod) -> bool {
+    match (recorded_uid, live.metadata.uid.as_deref()) {
+        (Some(recorded), Some(uid)) => !recorded.is_empty() && recorded == uid,
+        _ => false,
+    }
+}
+
+/// The container image a Pod runs: the one field of a Pod that changes in place.
+fn image_of(pod: &Pod) -> Option<&str> {
+    pod.spec.as_ref()?.containers.first()?.image.as_deref()
 }
 
 /// The labels every rendered object carries.
@@ -411,6 +409,37 @@ fn is_not_found(error: &kube::Error) -> bool {
     matches!(error, kube::Error::Api(response) if response.code == 404)
 }
 
+fn is_already_exists(error: &kube::Error) -> bool {
+    matches!(error, kube::Error::Api(response) if response.code == 409)
+}
+
+/// A Pod somebody else created sits under the rendered name. Never adopt it: report why and come
+/// back, so the person's agent pod appears once the squatter is gone (#2488).
+async fn refuse_foreign_pod(
+    agent_pods: &Api<AgentPod>,
+    pod: &AgentPod,
+    pod_name: &str,
+    generation: Option<i64>,
+) -> Result<Action, kube::Error> {
+    let message =
+        format!("a Pod named {pod_name} exists that this operator did not create; delete it");
+    patch_status(
+        agent_pods,
+        pod,
+        json!({
+            "phase": "Failed",
+            "message": message,
+            // Nothing of ours is bound any more: Nova refuses a token whose pod-uid is unrecorded.
+            "podName": null,
+            "podUid": null,
+            "observedGeneration": generation,
+        }),
+    )
+    .await?;
+    tracing::info!(agent_pod = %pod.name_any(), %message, "agent pod not adopted");
+    Ok(Action::requeue(Duration::from_secs(30)))
+}
+
 pub async fn reconcile_agent_pod(
     pod: Arc<AgentPod>,
     ctx: Arc<Context>,
@@ -452,34 +481,97 @@ pub async fn reconcile_agent_pod(
     let policy = network_policy(&pod, &namespace);
     let pod_name = rendered.name_any();
 
-    // A forced server-side apply takes over the fields of an existing object, so a pod somebody
-    // else created under this name would be adopted — and `status.podUid` would name it. Refuse
-    // and say why; the person's agent pod comes back once the squatter is gone.
+    // Only a Pod this operator created may carry an agent token, and the API server's UID is what
+    // says so: the operator records `status.podUid` when it creates the Pod and never takes over
+    // a Pod that exists under the rendered name (#2488). Nova binds the person's identity to that
+    // UID, so an adopted Pod of a squatter would become that person's agent. Nothing below applies
+    // the Pod: an apply takes over whatever holds the name.
     let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
-    if let Ok(existing) = pods.get(&pod_name).await
-        && !created_by(&existing, &pod)
-    {
-        let message =
-            format!("a Pod named {pod_name} exists that this operator did not create; delete it");
-        patch_status(
+    let recorded_uid = pod
+        .status
+        .as_ref()
+        .and_then(|status| status.pod_uid.clone())
+        .filter(|uid| !uid.is_empty());
+    let observed = pod
+        .status
+        .as_ref()
+        .and_then(|status| status.observed_generation);
+    let existing = match pods.get(&pod_name).await {
+        Ok(existing) => Some(existing),
+        Err(error) if is_not_found(&error) => None,
+        // A read that failed is not an absent Pod: let the retry decide.
+        Err(error) => return Err(error),
+    };
+    let mut replace = existing.is_none();
+    if let Some(existing) = &existing {
+        if !recorded_pod(recorded_uid.as_deref(), existing) {
+            return refuse_foreign_pod(&agent_pods, &pod, &pod_name, generation).await;
+        }
+        // The Pod's spec is immutable apart from the container image, and re-applying it would
+        // adopt whatever holds the name. A spec change replaces the Pod instead; the delete names
+        // the UID we recorded, so it can never remove a Pod that only took the name.
+        let spec_changed = matches!((generation, observed), (Some(generation), Some(observed)) if generation > observed);
+        if spec_changed || image_of(existing) != image_of(&rendered) {
+            let params = DeleteParams {
+                preconditions: Some(Preconditions {
+                    uid: recorded_uid.clone(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            match pods.delete(&pod_name, &params).await {
+                Ok(_) => {}
+                Err(error) if is_not_found(&error) => {}
+                Err(error) => return Err(error),
+            }
+            replace = true;
+        }
+    }
+    let mut created_uid = None;
+    if replace {
+        let created = match pods.create(&PostParams::default(), &rendered).await {
+            Ok(created) => created,
+            // The name is still taken, by our own Pod on its way out or by somebody else's.
+            Err(error) if is_already_exists(&error) => {
+                let ours = matches!(
+                    pods.get(&pod_name).await,
+                    Ok(live) if recorded_pod(recorded_uid.as_deref(), &live)
+                );
+                if ours {
+                    return Ok(Action::requeue(Duration::from_secs(5)));
+                }
+                return refuse_foreign_pod(&agent_pods, &pod, &pod_name, generation).await;
+            }
+            Err(error) => return Err(error),
+        };
+        created_uid = created.metadata.uid.clone().filter(|uid| !uid.is_empty());
+        // Record the binding before anything else: a Pod nobody recorded is a Pod nobody may use,
+        // so if this write fails the Pod goes away again and the next pass recreates it.
+        if let Err(error) = patch_status(
             &agent_pods,
             &pod,
-            json!({
-                "phase": "Failed",
-                "message": message,
-                "observedGeneration": generation,
-            }),
+            json!({ "podUid": created_uid, "observedGeneration": generation }),
         )
-        .await?;
-        tracing::info!(agent_pod = %name, %namespace, %message, "agent pod not adopted");
-        return Ok(Action::requeue(Duration::from_secs(30)));
+        .await
+        {
+            let _ = pods
+                .delete(
+                    &pod_name,
+                    &DeleteParams {
+                        preconditions: Some(Preconditions {
+                            uid: created_uid.clone(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            return Err(error);
+        }
     }
     let applied = async {
         Api::<ServiceAccount>::namespaced(ctx.client.clone(), &namespace)
             .patch(&account.name_any(), &apply, &Patch::Apply(&account))
-            .await?;
-        Api::<Pod>::namespaced(ctx.client.clone(), &namespace)
-            .patch(&pod_name, &apply, &Patch::Apply(&rendered))
             .await?;
         Api::<NetworkPolicy>::namespaced(ctx.client.clone(), &namespace)
             .patch(&policy.name_any(), &apply, &Patch::Apply(&policy))
@@ -507,9 +599,16 @@ pub async fn reconcile_agent_pod(
         Err(error) if is_not_found(&error) => None,
         Err(error) => return Err(error),
     };
+    // The Pod that is there now must be the one whose UID this AgentPod recorded; a Pod swapped in
+    // after the check above is refused rather than recorded.
+    let ours_uid = created_uid.clone().or_else(|| recorded_uid.clone());
+    if live
+        .as_ref()
+        .is_some_and(|live| !recorded_pod(ours_uid.as_deref(), live))
+    {
+        return refuse_foreign_pod(&agent_pods, &pod, &pod_name, generation).await;
+    }
     let phase = phase_of(live.as_ref());
-    // The Pod's own UID: Nova binds the projected token to it, so a pod that took the
-    // recorded name is refused (`status.podUid`).
     let pod_uid = live.as_ref().and_then(|live| live.metadata.uid.clone());
     let last_used_at = pod
         .status
@@ -523,7 +622,20 @@ pub async fn reconcile_agent_pod(
         pod.spec.idle_stop_minutes,
         now,
     ) {
-        match pods.delete(&pod_name, &DeleteParams::default()).await {
+        // The delete names the UID of the Pod just verified: it can never remove another Pod.
+        match pods
+            .delete(
+                &pod_name,
+                &DeleteParams {
+                    preconditions: Some(Preconditions {
+                        uid: pod_uid.clone(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
             Ok(_) => {}
             Err(error) if is_not_found(&error) => {}
             Err(error) => return Err(error),
@@ -621,30 +733,31 @@ mod tests {
         }
     }
 
-    /// `status.podUid` is an identity binding (#2488): the operator may only record a pod it
-    /// created, never one that took the rendered name.
+    /// `status.podUid` is an identity binding (#2488): only the Pod whose UID the operator
+    /// recorded may carry an agent token, never one that took the rendered name — whatever owner
+    /// references it carries.
     #[test]
-    fn only_the_agent_pods_own_pod_is_recognised() {
+    fn only_the_pod_with_the_recorded_uid_is_recognised() {
         let agent = agent_pod();
-        let own = self::pod(&agent, "stardelt");
-        assert!(created_by(&own, &agent));
+        // The Pod as the API server returned it after the operator created it.
+        let mut own = self::pod(&agent, "stardelt");
+        own.metadata.uid = Some("u-pod-1".into());
+        assert!(recorded_pod(Some("u-pod-1"), &own));
 
-        // A squatter: the name and the spec, no owner reference to this AgentPod.
+        // A squatter that carries a perfect owner reference to this `AgentPod` still has another
+        // UID, so it is refused.
         let mut squatter = own.clone();
-        squatter.metadata.owner_references = None;
-        assert!(!created_by(&squatter, &agent));
+        squatter.metadata.uid = Some("u-2".into());
+        assert!(!recorded_pod(Some("u-pod-1"), &squatter));
 
-        // A pod of another AgentPod in the same namespace.
-        let mut other = own.clone();
-        if let Some(owners) = other.metadata.owner_references.as_mut() {
-            owners[0].uid = "u-2".into();
-        }
-        assert!(!created_by(&other, &agent));
+        // Nothing recorded: no Pod is ours (the operator records one when it creates the Pod).
+        assert!(!recorded_pod(None, &own));
+        assert!(!recorded_pod(Some(""), &own));
 
-        // Without a UID on the object, the name and kind still decide.
-        let mut unnamed = agent.clone();
-        unnamed.metadata.uid = None;
-        assert!(created_by(&other, &unnamed));
+        // A Pod the API server gave no UID cannot be bound.
+        let mut anonymous = own.clone();
+        anonymous.metadata.uid = None;
+        assert!(!recorded_pod(Some("u-pod-1"), &anonymous));
     }
 
     #[test]
