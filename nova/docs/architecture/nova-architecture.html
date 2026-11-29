@@ -81,7 +81,7 @@ flowchart LR
   fe_build --&gt;|23| be_pipelines_delivery
   fe_build --&gt;|1| be_platform_view
   fe_build --&gt;|3| be_sql_query_log
-  fe_detail_pages --&gt;|8| be_ai_ask_mcp_models
+  fe_detail_pages --&gt;|11| be_ai_ask_mcp_models
   fe_detail_pages --&gt;|2| be_catalog
   fe_detail_pages --&gt;|2| be_core_identity
   fe_detail_pages --&gt;|7| be_notebooks_compute
@@ -195,7 +195,7 @@ sequenceDiagram
   main.rs 1576
 F-size frontend files over 800 lines: 7
   api-schema.d.ts 17972
-  api.ts 2010
+  api.ts 2020
   components/ScheduleDialog.tsx 1512
   routes/AdminCatalogs.tsx 1189
   components/ConnectionDialogs.tsx 1167
