@@ -30,7 +30,7 @@ use crate::{AppState, auth};
 /// The longest query.
 pub(crate) const MAX_QUERY_CHARS: usize = 100;
 /// Matches returned when `limit` is not given, and the most a request may ask for.
-const DEFAULT_LIMIT: usize = 20;
+pub(crate) const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
 /// Namespaces read per request; past this the answer says `truncated`.
 const MAX_NAMESPACES: usize = 100;
