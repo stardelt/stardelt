@@ -43,6 +43,12 @@ pub const PIPELINES_ROLE: &str = "nova-pipelines";
 /// Role for the agent feature: reading the `AgentPod` that says whose a pod is. Nothing else:
 /// the pod itself is the operator's, and Nova never touches a Pod.
 pub const AGENT_ROLE: &str = "nova-agent";
+/// Role for the managed agent pod's routes (stardelt/stardelt#2384 slice 3b): create, read,
+/// patch the heartbeat and delete the person's own `AgentPod`, and patch its `status`. The
+/// platform paths grant the same six pairs in the Role of the same name (PR #2521); this
+/// builder did not, so an operator install answered 403 where a manifest install worked
+/// (stardelt/stardelt#2509). Nova does not write the pod itself — the operator owns it.
+pub const AGENT_PODS_ROLE: &str = "nova-agentpods";
 /// ClusterRole that lets Nova ask the API server whether an agent pod's token is real. A
 /// TokenReview is cluster-scoped, so this pair cannot live in the Role above. The name carries
 /// the namespace so two instances on one cluster do not fight over one ClusterRole.
@@ -164,18 +170,19 @@ fn role(name: &str, namespace: &str, rules: Vec<PolicyRule>) -> Role {
     }
 }
 
-/// The three Roles of Nova. It writes nothing outside these: no Secret, no wildcard.
+/// The five Roles of Nova. It writes nothing outside these: no Secret, no wildcard.
 pub fn roles(namespace: &str) -> Vec<Role> {
     vec![
-        // The pins and the digests shown on the Health page; it writes nothing.
+        // The pins and the digests shown on the Health page; it writes nothing. The ConfigMap
+        // read is the Compute page's `<deployment>-config` (stardelt-nova#271, #328), which the
+        // platform paths have granted for longer than this builder did (stardelt/stardelt#2509).
         role(
             WORKLOAD_READER_ROLE,
             namespace,
-            vec![rule(
-                &["deployments", "statefulsets"],
-                &["get", "list"],
-                "apps",
-            )],
+            vec![
+                rule(&["deployments", "statefulsets"], &["get", "list"], "apps"),
+                rule(&["configmaps"], &["get", "list"], ""),
+            ],
         ),
         // The Connections page lists the resources and, for a group connection, creates and
         // deletes them; `patch` is the break-glass notice (one annotation), without which a
@@ -213,6 +220,10 @@ pub fn roles(namespace: &str) -> Vec<Role> {
                     &["get", "list", "create"],
                     "stardelt.io",
                 ),
+                // A deploy principal's owner group lives on its `DeployStage` (#57, #1038);
+                // `list` is the CI sign-in (#1845). Read-only, as in the platform paths
+                // (stardelt/stardelt#2509).
+                rule(&["deploystages"], &["get", "list"], "stardelt.io"),
                 // Streams (stardelt-nova#617 decision 2, stardelt-platform#879): `patch` is stop/resume;
                 // `create` and `delete` are the team's own stream, written through Nova's streams API.
                 rule(
@@ -249,12 +260,28 @@ pub fn roles(namespace: &str) -> Vec<Role> {
         ),
         // The Agent (#2384): an agent pod calls Nova with its projected token, Nova asks the API
         // server who it is (the ClusterRole below), and reads the `AgentPod` that records whose pod
-        // the operator made. `get` only: Nova never writes an AgentPod in this slice; the heartbeat
-        // patch is a later slice's row.
+        // the operator made. `get` only here; the routes' create/patch/delete and the status
+        // heartbeat are the Role below.
         role(
             AGENT_ROLE,
             namespace,
             vec![rule(&["agentpods"], &["get"], "stardelt.io")],
+        ),
+        // The managed agent pod's routes (#2384 slice 3b, #2495): start (create), read, the
+        // heartbeat and stop (patch), delete; the `status` patch is the phase Nova shows and the
+        // idle stop the operator records.
+        // The same pairs as the platform Role `nova-agentpods` (PR #2521, #2509).
+        role(
+            AGENT_PODS_ROLE,
+            namespace,
+            vec![
+                rule(
+                    &["agentpods"],
+                    &["get", "list", "create", "delete", "patch"],
+                    "stardelt.io",
+                ),
+                rule(&["agentpods/status"], &["patch"], "stardelt.io"),
+            ],
         ),
     ]
 }
@@ -692,10 +719,10 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// Every (apiGroup, resource, verb) that Nova may use. 40 entries: the list that
-    /// `scripts/check-nova-rbac-parity.sh` in stardelt-platform compares between the manifest
-    /// and the chart.
-    const GRANTED: [(&str, &str, &str); 40] = [
+    /// Every (apiGroup, resource, verb) that Nova may use. 49 entries: the list that
+    /// `platform/scripts/check-nova-rbac-parity.sh` compares with the manifest, the chart and
+    /// this array (stardelt/stardelt#2509).
+    const GRANTED: [(&str, &str, &str); 49] = [
         ("apps", "deployments", "get"),
         ("apps", "deployments", "list"),
         ("apps", "statefulsets", "get"),
@@ -736,6 +763,15 @@ mod tests {
         ("stardelt.io", "modelendpoints", "watch"),
         ("stardelt.io", "modelendpoints/status", "patch"),
         ("stardelt.io", "agentpods", "get"),
+        ("", "configmaps", "get"),
+        ("", "configmaps", "list"),
+        ("stardelt.io", "deploystages", "get"),
+        ("stardelt.io", "deploystages", "list"),
+        ("stardelt.io", "agentpods", "list"),
+        ("stardelt.io", "agentpods", "create"),
+        ("stardelt.io", "agentpods", "delete"),
+        ("stardelt.io", "agentpods", "patch"),
+        ("stardelt.io", "agentpods/status", "patch"),
     ];
 
     fn granted() -> BTreeSet<(String, String, String)> {
@@ -791,7 +827,8 @@ mod tests {
                 "nova-workload-reader",
                 "nova-connections",
                 "nova-pipelines",
-                "nova-agent"
+                "nova-agent",
+                "nova-agentpods"
             ]
         );
     }
@@ -799,7 +836,7 @@ mod tests {
     #[test]
     fn every_role_is_bound_to_the_nova_service_account_in_its_namespace() {
         let bindings = role_bindings("lab");
-        assert_eq!(bindings.len(), 4);
+        assert_eq!(bindings.len(), 5);
         for binding in bindings {
             assert_eq!(binding.metadata.namespace.as_deref(), Some("lab"));
             assert_eq!(binding.role_ref.kind, "Role");

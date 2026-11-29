@@ -76,12 +76,12 @@ export function AgentHistory({ conversations, error, onOpen }: {
       <div key={c.id} className="flex items-start gap-1">
         <button
           type="button"
-          className="btn-ghost min-w-0 flex-1 flex-col items-start text-left"
+          className="btn-ghost min-w-0 flex-1 flex-col items-stretch text-left"
           data-testid="history-open"
           onClick={() => onOpen(c)}
         >
-          <span className="block truncate text-sm">{c.title}</span>
-          <span className="block text-xs text-text-mute">
+          <span className="block w-full truncate text-sm" title={c.title}>{c.title}</span>
+          <span className="block w-full text-xs text-text-mute">
             {turnsLabel(c.turns)} · {relativeTime(c.updatedAt)}
           </span>
         </button>

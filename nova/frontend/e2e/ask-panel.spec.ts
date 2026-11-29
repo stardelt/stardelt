@@ -761,6 +761,28 @@ test('a history that cannot be read shows the API sentence, never an empty list'
   await expect(panel.locator('#ask-history').getByText('No questions yet.')).toHaveCount(0)
 })
 
+test('a long History title is cut, not drawn under the buttons', async ({ page }) => {
+  // A 120-character title: wider than the row at any width the panel allows (#2514).
+  const title = ('Which pipelines failed last night? ' + 'Their steps and what they reported. '.repeat(3)).slice(0, 120)
+  await stub(page, {
+    conversations: (route) =>
+      json(route, [{ id: 2, title, turns: 2, updatedAt: '2026-11-15T10:00:00Z', pinned: false }]),
+  })
+  await view(page, 'dark', 1440, 900)
+  const panel = page.locator('#ask-panel')
+  await panel.getByRole('button', { name: 'History' }).click()
+  const row = panel.locator('#ask-history > div').first()
+  const heading = row.locator('[data-testid=history-open] span').first()
+  const cut = await heading.boundingBox()
+  const pin = await row.getByRole('button', { name: 'Pin' }).boundingBox()
+  expect(cut).not.toBeNull()
+  expect(pin).not.toBeNull()
+  // The title is cut inside the row, not drawn under the Pin button.
+  expect(cut!.x + cut!.width).toBeLessThanOrEqual(pin!.x)
+  // The whole title is still there, as the tooltip.
+  await expect(heading).toHaveAttribute('title', title)
+})
+
 test('an answer is marked as verified on one of its sources', async ({ page }) => {
   let posted: { url: string; body: unknown } | null = null
   await stub(page, {

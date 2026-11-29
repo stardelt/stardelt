@@ -4237,6 +4237,11 @@ mod tests {
                 "modelEndpoint": "claude",
                 "idleStopMinutes": 15
             }),
+            serde_json::json!({
+                "owner": "alice",
+                "image": "ghcr.io/stardelt/agent:dev@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "modelEndpoint": "default"
+            }),
         ];
         for case in &accepted {
             let spec: AgentPodSpec =
@@ -4255,6 +4260,10 @@ mod tests {
             serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent:v0.0.6", "modelEndpoint": "Bad_Name"}),
             serde_json::json!({"owner": "alice", "groups": ["demo", "demo"], "image": "ghcr.io/stardelt/agent:v0.0.6", "modelEndpoint": "default"}),
             serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent:v0.0.6", "modelEndpoint": "default", "idleStopMinutes": 0}),
+            serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent@sha256:000000000000000000000000000000000000000000000000000000000000000A", "modelEndpoint": "default"}),
+            serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent:", "modelEndpoint": "default"}),
+            serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent:bad/tag", "modelEndpoint": "default"}),
+            serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent:v0.0.6@sha256:abc", "modelEndpoint": "default"}),
         ];
         for (index, case) in refused.iter().enumerate() {
             let outcome = serde_json::from_value::<AgentPodSpec>(case.clone())
@@ -4268,7 +4277,41 @@ mod tests {
             .expect_err("a short digest is refused");
         assert_eq!(
             sentence,
-            "spec.image must be ghcr.io/stardelt/agent:<tag> or ghcr.io/stardelt/agent@sha256:<64 lower-case hex digits>"
+            "spec.image must be ghcr.io/stardelt/agent:<tag>, ghcr.io/stardelt/agent@sha256:<64 lower-case hex digits>, or ghcr.io/stardelt/agent:<tag>@sha256:<64 lower-case hex digits>"
+        );
+    }
+
+    #[test]
+    fn agent_pod_image_rule_is_the_anchored_regex() {
+        const IMAGE_RULE: &str = "^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$";
+        let root = serde_json::to_value(schemars::schema_for!(AgentPod)).expect("schema");
+        // schemars 1.2 writes `{"$ref": "#/$defs/AgentPodSpec"}` for the nested struct; follow it.
+        let spec = match root["properties"]["spec"]["$ref"].as_str() {
+            Some(pointer) => root
+                .pointer(pointer.trim_start_matches('#'))
+                .expect("the spec's definition"),
+            None => &root["properties"]["spec"],
+        };
+        assert_eq!(
+            spec["properties"]["image"]["pattern"],
+            serde_json::json!(IMAGE_RULE),
+            "the image's pattern is the anchored regex"
+        );
+        let validations = spec["x-kubernetes-validations"]
+            .as_array()
+            .expect("the spec carries its validations");
+        let image_rule = validations
+            .iter()
+            .find(|entry| {
+                entry["rule"]
+                    .as_str()
+                    .is_some_and(|rule| rule.contains("self.image"))
+            })
+            .expect("the image validation");
+        assert_eq!(
+            image_rule["rule"],
+            serde_json::json!(format!("self.image.matches('{IMAGE_RULE}')")),
+            "admission checks the same regex the Rust side does"
         );
     }
 

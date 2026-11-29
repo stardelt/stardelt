@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# Nova's Kubernetes permissions must be the same whether the platform is installed from
-# the manifests (`make install`) or from the umbrella chart.
+# Nova's Kubernetes permissions must be the same whether the platform is installed from the
+# manifests (`make install`), from the umbrella chart, or by the operator.
 #
 #   bash scripts/check-nova-rbac-parity.sh      # needs helm, python3 with PyYAML, and `helm dependency update chart`
 #
 # It collects every (apiGroup, resource, verb) that a Role grants to ServiceAccount `nova`
-# through a RoleBinding, in manifests/nova-deployment.yaml and in the chart rendered with
-# Airflow and the secret store switched on (the chart grants those Roles only then), and
-# fails when the two sets differ. platform#473: the manifest could not patch Connections
-# (the break-glass notice) and the chart could not list SqlWarehouses.
+# through a RoleBinding, in manifests/nova-deployment.yaml, in the chart rendered with
+# Airflow and the secret store switched on (the chart grants those Roles only then), and in
+# the operator's `GRANTED` array (`../operator/crates/stardelt-operator/src/nova.rs`), and
+# fails when the three sets differ. platform#473: the manifest could not patch Connections
+# (the break-glass notice) and the chart could not list SqlWarehouses. stardelt/stardelt#2509:
+# the operator builder granted fewer pairs than the platform paths and nothing compared it.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 python3 - <<'PY'
+import re
 import subprocess
 import sys
 
@@ -53,12 +56,38 @@ rendered = subprocess.run(
 ).stdout
 chart = grants(list(yaml.safe_load_all(rendered)))
 
-if not manifest or not chart:
-    sys.exit("check-nova-rbac-parity: found no permission for ServiceAccount nova (manifest %d, chart %d)" % (len(manifest), len(chart)))
+# The operator builds Nova's Roles itself for an operator install (provision.rs::ensure_nova).
+# Its `GRANTED` array is the mirror the Rust test checks `roles()` against; reading it here is
+# what makes a change to either side visible in CI, which the chart/manifest pair alone missed
+# for two features (stardelt/stardelt#2509).
+OPERATOR = "../operator/crates/stardelt-operator/src/nova.rs"
+with open(OPERATOR, encoding="utf-8") as handle:
+    source = handle.read()
+array = re.search(r"const GRANTED: \[\(&str, &str, &str\); \d+\] = \[(.*?)\];", source, re.S)
+if not array:
+    sys.exit("check-nova-rbac-parity: no GRANTED array in %s" % OPERATOR)
+# The core API group is "" in both YAML and the Rust builder; compare it as "core".
+operator = {
+    (group or "core", resource, verb)
+    for group, resource, verb in re.findall(
+        r'\(\s*"([^"]*)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)', array.group(1)
+    )
+}
+if not operator:
+    sys.exit("check-nova-rbac-parity: the GRANTED array in %s lists no permission" % OPERATOR)
+
+if not manifest or not chart or not operator:
+    sys.exit("check-nova-rbac-parity: found no permission for ServiceAccount nova (manifest %d, chart %d, operator %d)" % (len(manifest), len(chart), len(operator)))
 if manifest != chart:
     for label, pairs in (("only in manifests/nova-deployment.yaml", manifest - chart), ("only in the chart", chart - manifest)):
         for group, resource, verb in sorted(pairs):
             print("check-nova-rbac-parity: %s: %s %s.%s" % (label, verb, resource, group), file=sys.stderr)
     sys.exit(1)
-print("check-nova-rbac-parity: OK (%d permissions, manifest and chart agree)" % len(manifest))
+if manifest != operator:
+    for group, resource, verb in sorted(manifest - operator):
+        print("check-nova-rbac-parity: only in the platform paths: %s %s.%s" % (verb, resource, group), file=sys.stderr)
+    for group, resource, verb in sorted(operator - manifest):
+        print("check-nova-rbac-parity: only in %s: %s %s.%s" % (OPERATOR, verb, resource, group), file=sys.stderr)
+    sys.exit(1)
+print("check-nova-rbac-parity: OK (%d permissions, the manifest, the chart and the operator agree)" % len(manifest))
 PY

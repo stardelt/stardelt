@@ -2612,7 +2612,7 @@ pub async fn ensure_access_sync(
 /// (decision D-op-5 of `design/operator-parity.md`: a constant per operator release).
 /// `stardelt-platform`'s `scripts/check-operator-pins.sh` compares this constant with its pin
 /// (stardelt-platform#759).
-pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:e0cc835edb5a83331568758a33079cb0b7d9c577cb8a7d7e5beb1f26b4f0ec19";
+pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:27fd5bc3155c320d54ee965ac6188bf1fd0b71c256ff1e36b6d6518be637c97b";
 
 /// Secrets the Nova Deployment reads and cannot start without: the state store's URL
 /// (created by CloudNative-PG), the object-store keys (created with the Lakehouse) and the
@@ -5070,10 +5070,12 @@ mod tests {
                 format!("{rbac}/roles/nova-connections"),
                 format!("{rbac}/roles/nova-pipelines"),
                 format!("{rbac}/roles/nova-agent"),
+                format!("{rbac}/roles/nova-agentpods"),
                 format!("{rbac}/rolebindings/nova-workload-reader"),
                 format!("{rbac}/rolebindings/nova-connections"),
                 format!("{rbac}/rolebindings/nova-pipelines"),
                 format!("{rbac}/rolebindings/nova-agent"),
+                format!("{rbac}/rolebindings/nova-agentpods"),
                 "/apis/rbac.authorization.k8s.io/v1/clusterroles/nova-agent-token-reviewer-stardelt"
                     .to_string(),
                 "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/nova-agent-token-reviewer-stardelt"
@@ -6179,7 +6181,7 @@ mod tests {
             .await
             .expect("a status");
         assert!(status.ready, "{status:?}");
-        assert_eq!(applied_paths(&requests).len(), 13);
+        assert_eq!(applied_paths(&requests).len(), 15);
     }
 
     #[tokio::test]

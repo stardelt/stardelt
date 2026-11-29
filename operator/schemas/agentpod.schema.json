@@ -25,9 +25,10 @@
           "type": "integer"
         },
         "image": {
-          "description": "The agent harness image: `ghcr.io/stardelt/agent:<tag>` or\n`ghcr.io/stardelt/agent@sha256:<64 lower-case hex>`.",
+          "description": "The agent harness image: `ghcr.io/stardelt/agent:<tag>`,\n`ghcr.io/stardelt/agent@sha256:<64 lower-case hex>` or the pinned form\n`ghcr.io/stardelt/agent:<tag>@sha256:<64 lower-case hex>`.",
           "maxLength": 512,
           "minLength": 1,
+          "pattern": "^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$",
           "type": "string"
         },
         "modelEndpoint": {
@@ -53,8 +54,8 @@
       "type": "object",
       "x-kubernetes-validations": [
         {
-          "message": "the agent image is ghcr.io/stardelt/agent, by tag or digest",
-          "rule": "self.image.startsWith('ghcr.io/stardelt/agent:') || self.image.startsWith('ghcr.io/stardelt/agent@sha256:')"
+          "message": "the agent image is ghcr.io/stardelt/agent, by tag, by digest, or both",
+          "rule": "self.image.matches('^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$')"
         },
         {
           "message": "spec.groups entries are 1 to 64 letters, digits and `.`, `_`, `-`, starting with a letter or digit",

@@ -25,6 +25,7 @@ import { AgentAnswer } from '../components/AgentAnswer'
 import { AgentComposer } from '../components/AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
+import { AgentPodCard } from '../components/AgentPodCard'
 
 /** One turn of the page: the shared turn, plus the steps the answer is taking. */
 type PageTurn = Turn & { steps: AskStep[] }
@@ -286,6 +287,7 @@ export default function Agent() {
                   id="agent-endpoint"
                 />
               </div>
+              <AgentPodCard modelEndpoint={selected} />
               {(turns.length > 0 || conversation !== null) && (
                 <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={newConversation}>
                   New question

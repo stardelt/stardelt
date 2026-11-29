@@ -23,6 +23,9 @@ export type DestinationTest = Schema<'DestinationTest'>
 
 export type Warehouse = { name: string; id: string }
 
+/** The caller's managed agent pod (`GET /api/agent-pods`, #2384). */
+export type AgentPod = Schema<'AgentPodView'>
+
 /**
  * One SQL compute class (`GET /api/warehouses`, stardelt-nova#236): the Trino resource
  * group a query lands in. Not the catalog warehouse of `Warehouse` above — that is the
@@ -1879,6 +1882,13 @@ export const api = {
   },
   /** The model endpoints an administrator connected, without their URL or key. */
   modelEndpoints: () => jget<ModelEndpoint[]>('/api/model-endpoints'),
+  /** The caller's own managed agent pod, zero or one row (`GET /api/agent-pods`). `503` when the
+   * platform sets no `NOVA_AGENT_IMAGE`; the card shows that sentence. */
+  agentPods:    ()                              => jget<AgentPod[]>('/api/agent-pods'),
+  /** Create the caller's pod, or bring the existing one to this model (`POST /api/agent-pods`). */
+  startAgentPod: (modelEndpoint: string)        => jpost<AgentPod>('/api/agent-pods', { modelEndpoint }),
+  /** Stop the caller's own pod (`DELETE /api/agent-pods/{name}`, 204). */
+  stopAgentPod: (name: string)                  => jdel(`/api/agent-pods/${seg(name)}`),
   /**
    * A question in, checked SQL out (design nova#891). Metadata only ever leaves the platform.
    * `previous` is the answered turn this question refines (nova#2341): Nova then keeps that
