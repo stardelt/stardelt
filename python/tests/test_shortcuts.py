@@ -53,6 +53,14 @@ def test_a_command_wins_over_its_resource_words():
     assert shortcuts.expand(["lineage", "mobility.gold.kpis"], OPS) == ["lineage", "mobility.gold.kpis"]
 
 
+def test_the_agent_command_wins_over_the_agent_calls_operation():
+    # `agent` is a command of its own; the contract's `agent_calls` (stardelt/stardelt#2471) must
+    # not turn `stardelt agent …` into an `api` call.
+    argv = ["agent", "--help"]
+    assert shortcuts.expand(argv, OPS) == argv
+    assert shortcuts.expand(["api", "agent_calls"], OPS) == ["api", "agent_calls"]
+
+
 def test_the_dashboards_command_wins_over_the_import_operation():
     # `dashboards` is also a contract resource (`dashboards_import`); the command owns the word, so
     # both of its verbs reach their own parser instead of becoming `api dashboards_import`.

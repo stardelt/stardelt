@@ -203,6 +203,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent-calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation and the model endpoint. Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
+        get: operations["agent_calls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/apps": {
         parameters: {
             query?: never;
@@ -4279,16 +4296,33 @@ export interface components {
             nextToken?: string | null;
             truncated: boolean;
         };
-        /** @description One recorded call. `atMs` is epoch milliseconds, like every other time in Nova's API. */
+        /**
+         * @description One recorded call. `atMs` is epoch milliseconds, like every other time in Nova's API.
+         *
+         *     Since nova#2471 (D2) a row also says what kind of call it was (`class`), what it touched
+         *     (`target`), and — for the in-Nova Agent — the conversation and the model endpoint. A row
+         *     written before that change has `None` there. Arguments and results are still never stored.
+         */
         McpCall: {
             argumentsSha256: string;
             /** Format: int64 */
             atMs: number;
+            /** @description The tool's kind: `read`, `metadata`, `data`, `destructive` or `execute`. */
+            class?: string | null;
             client?: string | null;
+            /**
+             * Format: int64
+             * @description The Agent conversation the call belongs to, when an agent made it.
+             */
+            conversationId?: number | null;
             /** Format: int64 */
             durationMs: number;
+            /** @description The model endpoint that asked, when an agent made the call. */
+            endpoint?: string | null;
             status: string;
             sub: string;
+            /** @description What the call touched, in words: `bronze.shop.customers`, `pipeline demo/shop-1-bronze`. */
+            target?: string | null;
             tool: string;
         };
         /** @description The answer of `GET /api/admin/mcp-audit`: the calls, newest first. */
@@ -7065,6 +7099,47 @@ export interface operations {
                 };
             };
             /** @description Nova has no cluster client */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_calls: {
+        parameters: {
+            query?: {
+                /** @description How many calls, 1 to 500 (default 50) */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's own calls, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpCalls"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no state store */
             503: {
                 headers: {
                     [name: string]: unknown;

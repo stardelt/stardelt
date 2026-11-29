@@ -57,7 +57,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::AppState;
-use crate::auth::{AuthError, BearerFacts, Principal};
+use crate::auth::{AgentContext, AuthError, BearerFacts, Principal};
 use crate::{catalog, catalog_search};
 
 /// The protocol revision this endpoint speaks.
@@ -85,6 +85,9 @@ pub const WRITE_SCOPE: &str = "stardelt:write";
 /// Longest tool text before it is cut short; past this the answer carries no
 /// `structuredContent` and says so (a whole catalog does not fit in a model's context).
 const MAX_TOOL_TEXT_CHARS: usize = 20_000;
+
+/// What a caller hears when identity is forwarded and their token is missing (nova#2471, D5).
+const NO_TOKEN_TO_ACT_AS: &str = "there is no token to act as you; sign in again";
 
 /// What `notebook_read` answers: a notebook's code and markdown cells, cut at this many
 /// characters. A notebook is source, not data, and a reader wants what it computes.
@@ -1050,6 +1053,7 @@ pub(crate) async fn call_tool(
                 cfg.query_timeout,
                 name,
                 facts.client_id.as_deref(),
+                facts.agent.as_ref(),
             )
             .await
             {
@@ -1481,37 +1485,156 @@ pub(crate) async fn call_tool(
         "mcp tool call"
     );
     // The queryable copy for the administrator's view; a failure here never fails the call.
-    if let Some(pool) = state.db.as_ref()
-        && let Err(e) = crate::mcp_audit::record(
-            pool,
-            &principal.identity.sub,
-            facts.client_id.as_deref(),
-            name,
-            outcome,
-            started.elapsed().as_millis() as u64,
-            &arguments_sha256,
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "could not store the mcp call");
+    if let Some(pool) = state.db.as_ref() {
+        let agent = facts.agent.as_ref();
+        let target = target_of(name, &arguments);
+        let record = crate::mcp_audit::CallRecord {
+            sub: &principal.identity.sub,
+            client: facts.client_id.as_deref(),
+            tool: name,
+            status: outcome,
+            duration_ms: started.elapsed().as_millis() as u64,
+            arguments_sha256: &arguments_sha256,
+            // Who acted through which agent, on what (nova#2471, D2): the tool's kind, the
+            // table, pipeline or notebook it named, the conversation and the endpoint.
+            class: tool_class(name),
+            target: target.as_deref(),
+            conversation_id: agent.and_then(|a| a.conversation_id),
+            endpoint: agent
+                .map(|a| a.endpoint.as_str())
+                .filter(|endpoint| !endpoint.is_empty()),
+        };
+        if let Err(e) = crate::mcp_audit::record(pool, record).await {
+            tracing::warn!(error = %e, "could not store the mcp call");
+        }
     }
 
     tool_result(id, status, body)
 }
 
-/// The engine's client tags for an MCP statement: the tool and the client that asked. Trino's
-/// `client_tags` are the query log's filter, so these are what say where an agent's SQL came from.
-fn client_tags(tool: &str, client: Option<&str>) -> String {
-    match client {
-        Some(client) if !client.is_empty() => format!("nova,tool={tool},client={client}"),
-        _ => format!("nova,tool={tool}"),
+/// The engine's client tags for an MCP statement: the tool, the client that asked, and — when
+/// an agent asked — the conversation and the model endpoint (nova#2471, D4). Trino's
+/// `client_tags` are the query log's filter, so these are what say where an agent's SQL came
+/// from, and still that it ran as the person.
+fn client_tags(tool: &str, client: Option<&str>, agent: Option<&AgentContext>) -> String {
+    let mut tags = vec![format!("tool={}", tag_value(tool))];
+    if let Some(client) = client.filter(|client| !client.is_empty()) {
+        tags.push(format!("client={}", tag_value(client)));
     }
+    if let Some(agent) = agent {
+        if let Some(conversation) = agent.conversation_id {
+            tags.push(format!("conversation={conversation}"));
+        }
+        let endpoint = agent.endpoint.trim();
+        if !endpoint.is_empty() {
+            tags.push(format!("endpoint={}", tag_value(endpoint)));
+        }
+    }
+    format!("nova,{}", tags.join(","))
+}
+
+/// A client tag's value keeps `[A-Za-z0-9._-]`; every other character becomes `_`, so a name
+/// with a comma or a space cannot add a tag of its own.
+fn tag_value(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// How many characters of a target the audit row keeps.
+const TARGET_MAX_CHARS: usize = 200;
+
+/// What kind of call a tool is for an agent (nova#2471, D3, the words of #2470): a read, a
+/// metadata write, a data write, a destructive one, or `execute`. Every tool of [`tools()`]
+/// has its own arm here; a name nobody classified is `execute`, never a read.
+fn tool_class(name: &str) -> &'static str {
+    match name {
+        // Reads: nothing changes, whatever the tool returns.
+        "platform_status"
+        | "catalog_list"
+        | "catalog_describe"
+        | "table_health"
+        | "tables_at_risk"
+        | "catalog_search"
+        | "sql_read"
+        | "sql_explain"
+        | "query_log_list"
+        | "query_log_profile"
+        | "query_log_history"
+        | "pipeline_list"
+        | "pipeline_runs"
+        | "pipeline_run"
+        | "pipeline_task_log"
+        | "lineage_get"
+        | "table_documentation"
+        | "data_products"
+        | "verified_queries"
+        | "evals"
+        | "notebooks_list"
+        | "notebook_read" => "read",
+        // Metadata: documentation, evals and notebooks say what data means, never what it is.
+        "table_documentation_update" | "eval_create" | "notebook_save" => "metadata",
+        // Data: starting a run writes rows the platform is trusted for.
+        "pipeline_start" => "data",
+        _ => "execute",
+    }
+}
+
+/// What a call touched, in words: `bronze.shop.customers`, `pipeline demo/shop-1-bronze`,
+/// `notebook demo/report`, or `None` when the arguments name nothing (nova#2471, D3).
+/// Cut at [`TARGET_MAX_CHARS`].
+fn target_of(name: &str, arguments: &Value) -> Option<String> {
+    let field = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let target = match name {
+        "notebook_read" | "notebook_save" => match (field("group"), field("name")) {
+            (Some(group), Some(notebook)) => format!("notebook {group}/{notebook}"),
+            (Some(group), None) => format!("notebook {group}"),
+            _ => return None,
+        },
+        "pipeline_runs" | "pipeline_run" | "pipeline_task_log" | "pipeline_start" => {
+            let pipeline = match (field("pipeline"), field("namespace"), field("name")) {
+                (Some(pipeline), _, _) => pipeline.to_string(),
+                (None, Some(namespace), Some(pipeline)) => format!("{namespace}/{pipeline}"),
+                _ => return None,
+            };
+            format!("pipeline {pipeline}")
+        }
+        _ => {
+            let parts: Vec<&str> = [
+                field("catalog"),
+                field("namespace").or(field("schema")),
+                field("table"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if parts.is_empty() {
+                return None;
+            }
+            parts.join(".")
+        }
+    };
+    Some(target.chars().take(TARGET_MAX_CHARS).collect())
 }
 
 /// `sql_read`/`sql_explain`, and Ask's `EXPLAIN`: one statement, as the caller, with the row
 /// cap and the timeout. `principal` is `None` in dev mode, where there is nobody to run as.
 ///
 /// Called by Ask (nova#891) too, so it is `pub(crate)`: the shared slice of the MCP tools.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_statement(
     state: &Arc<AppState>,
     principal: Option<&Principal>,
@@ -1520,10 +1643,20 @@ pub(crate) async fn run_statement(
     timeout: std::time::Duration,
     tool: &str,
     client: Option<&str>,
+    agent: Option<&AgentContext>,
 ) -> Result<crate::trino::QueryResult, String> {
+    // Fail closed (nova#2471, D5): with identity forwarded, a call with no token would reach the
+    // engine as `X-Trino-User` alone. Nova refuses it here, so the guarantee never rests on the
+    // engine's configuration. Dev mode (`forward_identity` off) is unchanged.
+    if state.forward_identity
+        && let Some(person) = principal
+        && person.access_token.is_none()
+    {
+        return Err(NO_TOKEN_TO_ACT_AS.into());
+    }
     // The ticket's inline `&client_tags(tool, client)` is a temporary borrowed across the await;
     // hoisted to a `let` (same value, compiles).
-    let tags = client_tags(tool, client);
+    let tags = client_tags(tool, client, agent);
     // Trino wants a token whose audience is `trino`; the MCP token's is `stardelt-mcp`. Mint the
     // engine token by exchange (stardelt/stardelt#1455) and run as that, never forwarding the
     // MCP token. Without an exchange (off, dev mode, no provider endpoint) nothing changes.
@@ -1860,11 +1993,139 @@ mod tests {
     #[test]
     fn client_tags_name_the_tool_and_the_client() {
         assert_eq!(
-            client_tags("sql_read", Some("stardelt-mcp")),
+            client_tags("sql_read", Some("stardelt-mcp"), None),
             "nova,tool=sql_read,client=stardelt-mcp"
         );
-        assert_eq!(client_tags("sql_explain", None), "nova,tool=sql_explain");
-        assert_eq!(client_tags("sql_read", Some("")), "nova,tool=sql_read");
+        assert_eq!(
+            client_tags("sql_explain", None, None),
+            "nova,tool=sql_explain"
+        );
+        assert_eq!(
+            client_tags("sql_read", Some(""), None),
+            "nova,tool=sql_read"
+        );
+    }
+
+    #[test]
+    fn client_tags_carry_the_conversation_and_endpoint() {
+        let agent = AgentContext {
+            conversation_id: Some(42),
+            endpoint: "shop-model".into(),
+        };
+        assert_eq!(
+            client_tags("sql_read", Some("nova-agent"), Some(&agent)),
+            "nova,tool=sql_read,client=nova-agent,conversation=42,endpoint=shop-model"
+        );
+        // Without a conversation the tag is left out; without an endpoint too.
+        let no_conversation = AgentContext {
+            conversation_id: None,
+            endpoint: "shop-model".into(),
+        };
+        assert_eq!(
+            client_tags("sql_read", None, Some(&no_conversation)),
+            "nova,tool=sql_read,endpoint=shop-model"
+        );
+        let no_endpoint = AgentContext {
+            conversation_id: Some(7),
+            endpoint: String::new(),
+        };
+        assert_eq!(
+            client_tags("sql_read", None, Some(&no_endpoint)),
+            "nova,tool=sql_read,conversation=7"
+        );
+    }
+
+    #[test]
+    fn client_tags_replace_unsafe_characters() {
+        let agent = AgentContext {
+            conversation_id: Some(1),
+            endpoint: "shop model,v2".into(),
+        };
+        assert_eq!(
+            client_tags("sql_read", Some("a,b c=d"), Some(&agent)),
+            "nova,tool=sql_read,client=a_b_c_d,conversation=1,endpoint=shop_model_v2"
+        );
+        // `=` and `,` cannot split a tag into two.
+        assert!(
+            !client_tags("sql_read", Some("x,conversation=9"), None).contains("conversation=9")
+        );
+    }
+
+    #[test]
+    fn every_tool_has_an_explicit_class() {
+        // A tool added to `tools()` without an arm in `tool_class` falls to the unknown
+        // `execute`, so it can never be mistaken for a read; this test is the reminder.
+        let tools = tools();
+        let names: Vec<&str> = tools
+            .as_array()
+            .expect("tools is a list")
+            .iter()
+            .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names.len(), 26, "{names:?}");
+        for name in names {
+            let class = tool_class(name);
+            assert!(
+                ["read", "metadata", "data", "destructive", "execute"].contains(&class),
+                "{name} has an unknown class {class}"
+            );
+            assert_ne!(
+                class, "execute",
+                "{name} is in tools() but has no arm in tool_class"
+            );
+        }
+        assert_eq!(tool_class("brand_new_tool"), "execute");
+    }
+
+    #[test]
+    fn target_of_names_a_table_a_pipeline_and_a_notebook() {
+        assert_eq!(
+            target_of(
+                "table_documentation",
+                &json!({ "namespace": "shop", "table": "customers" })
+            )
+            .as_deref(),
+            Some("shop.customers")
+        );
+        assert_eq!(
+            target_of(
+                "catalog_describe",
+                &json!({ "catalog": "bronze", "namespace": "shop", "table": "customers" })
+            )
+            .as_deref(),
+            Some("bronze.shop.customers")
+        );
+        assert_eq!(
+            target_of(
+                "pipeline_start",
+                &json!({ "pipeline": "demo/shop-1-bronze" })
+            )
+            .as_deref(),
+            Some("pipeline demo/shop-1-bronze")
+        );
+        assert_eq!(
+            target_of(
+                "notebook_read",
+                &json!({ "group": "demo", "name": "report.ipynb" })
+            )
+            .as_deref(),
+            Some("notebook demo/report.ipynb")
+        );
+        // Nothing named: no target.
+        assert_eq!(target_of("platform_status", &json!({})), None);
+        assert_eq!(target_of("pipeline_list", &json!({})), None);
+        // Cut at 200 characters.
+        let long = "x".repeat(500);
+        assert_eq!(
+            target_of(
+                "table_documentation",
+                &json!({ "namespace": long, "table": long })
+            )
+            .expect("a target")
+            .chars()
+            .count(),
+            200
+        );
     }
 
     use axum::body::Body;
@@ -1944,7 +2205,14 @@ mod tests {
                     ),
                     _ => (vec!["openid".to_string()], None),
                 };
-                Ok((identity, BearerFacts { scopes, client_id }))
+                Ok((
+                    identity,
+                    BearerFacts {
+                        scopes,
+                        client_id,
+                        agent: None,
+                    },
+                ))
             })
         }
     }
@@ -2702,6 +2970,7 @@ mod tests {
             std::time::Duration::from_secs(5),
             "sql_read",
             Some("stardelt-mcp"),
+            None,
         )
         .await
         .err()
@@ -2715,6 +2984,105 @@ mod tests {
             hits.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "a refused exchange sends no statement to the engine"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_statement_without_a_token_refuses_before_the_engine() {
+        // D5 of nova#2471: with identity forwarded, a principal with no token would reach the
+        // engine as `X-Trino-User` alone. Nova refuses it itself, before any engine request.
+        async fn serve(app: Router) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+            format!("http://{addr}")
+        }
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tags = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let trino = {
+            let hits = hits.clone();
+            let tags = tags.clone();
+            serve(Router::new().route(
+                "/v1/statement",
+                axum::routing::post(move |headers: axum::http::HeaderMap| {
+                    let hits = hits.clone();
+                    let tags = tags.clone();
+                    async move {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tags.lock().unwrap().push(
+                            headers
+                                .get("x-trino-client-tags")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                                .to_string(),
+                        );
+                        Json(json!({
+                            "id": "q1",
+                            "columns": [{ "name": "x", "type": "bigint" }],
+                            "data": [[1]],
+                        }))
+                    }
+                }),
+            ))
+            .await
+        };
+        let tokenless = Principal {
+            identity: validate("good").expect("identity"),
+            via: "bearer",
+            access_token: None,
+            client_id: Some("nova-agent".into()),
+        };
+        let agent = AgentContext {
+            conversation_id: Some(42),
+            endpoint: "shop-model".into(),
+        };
+
+        // Forwarding on: refused, and the engine is never asked.
+        let mut state = crate::router_tests::test_state_with_trino(&trino);
+        Arc::get_mut(&mut state)
+            .expect("a fresh state")
+            .forward_identity = true;
+        let error = run_statement(
+            &state,
+            Some(&tokenless),
+            "SELECT 1",
+            10,
+            std::time::Duration::from_secs(5),
+            "sql_read",
+            Some("nova-agent"),
+            Some(&agent),
+        )
+        .await
+        .err()
+        .expect("a tokenless call is refused");
+        assert_eq!(error, "there is no token to act as you; sign in again");
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a tokenless call sends no statement to the engine"
+        );
+
+        // Dev mode (forwarding off) is unchanged: the statement runs, and the agent's tags
+        // reach the engine (D4).
+        let state = crate::router_tests::test_state_with_trino(&trino);
+        run_statement(
+            &state,
+            Some(&tokenless),
+            "SELECT 1",
+            10,
+            std::time::Duration::from_secs(5),
+            "sql_read",
+            Some("nova-agent"),
+            Some(&agent),
+        )
+        .await
+        .expect("dev mode runs the statement");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            tags.lock().unwrap().first().map(String::as_str),
+            Some("nova,tool=sql_read,client=nova-agent,conversation=42,endpoint=shop-model")
         );
     }
 
