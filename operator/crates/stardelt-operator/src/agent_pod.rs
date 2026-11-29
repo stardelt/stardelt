@@ -467,6 +467,9 @@ pub async fn reconcile_agent_pod(
         Err(error) => return Err(error),
     };
     let phase = phase_of(live.as_ref());
+    // The Pod's own UID: Nova binds the projected token to it, so a pod that took the
+    // recorded name is refused (`status.podUid`).
+    let pod_uid = live.as_ref().and_then(|live| live.metadata.uid.clone());
     let last_used_at = pod
         .status
         .as_ref()
@@ -490,6 +493,7 @@ pub async fn reconcile_agent_pod(
             json!({
                 "phase": "Stopped",
                 "podName": null,
+                "podUid": null,
                 "lastUsedAt": last_used_at,
                 "message": format!(
                     "stopped after {} minutes without a call",
@@ -506,6 +510,7 @@ pub async fn reconcile_agent_pod(
     let status = json!({
         "phase": phase,
         "podName": pod_name,
+        "podUid": pod_uid,
         "lastUsedAt": last_used_at.unwrap_or_else(|| now.to_string()),
         // A merge patch deletes `message` with a null, which clears a `Failed` message once the
         // pod runs again; `status_is_current` treats a null as a no-op on an absent key.

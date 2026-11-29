@@ -1955,6 +1955,19 @@ impl AuthState {
             info!(agent_pod = %name, pod = %pod_name, "an agent pod token is not the pod the operator recorded; refusing it");
             return Err(AuthError::Unauthenticated);
         }
+        // The token also names the pod's UID, and the operator records the UID of the pod it
+        // created. A pod that merely took the recorded name has another UID and is refused.
+        let pod_uid = user
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.get("authentication.kubernetes.io/pod-uid"))
+            .and_then(|values| values.first())
+            .cloned()
+            .ok_or(AuthError::Unauthenticated)?;
+        if object.data["status"]["podUid"].as_str() != Some(pod_uid.as_str()) {
+            info!(agent_pod = %name, pod = %pod_name, "an agent pod token is not from the pod the operator recorded; refusing it");
+            return Err(AuthError::Unauthenticated);
+        }
         let owner = object.data["spec"]["owner"]
             .as_str()
             .ok_or(AuthError::Unauthenticated)?;
@@ -4806,6 +4819,11 @@ mod tests {
         pub struct Fake {
             /// The `status.podName` the `AgentPod` answers: the pod the operator recorded.
             pub pod_name: String,
+            /// The `status.podUid` the `AgentPod` answers: that pod's own UID.
+            pub pod_uid: String,
+            /// The pod the token was minted for, as the kubelet bound it: name and UID.
+            pub token_pod_name: String,
+            pub token_pod_uid: String,
             /// What the TokenReview says about the token.
             pub authenticated: bool,
         }
@@ -4820,13 +4838,16 @@ mod tests {
                 "status": {
                     "authenticated": state.authenticated,
                     "audiences": ["nova-agent"],
-                    // A bound token names the pod the kubelet minted it for.
+                    // A bound token names the pod the kubelet minted it for: name and UID.
                     "user": {
                         "username": format!(
                             "system:serviceaccount:{}:agent-wilma",
                             crate::cluster::namespace()
                         ),
-                        "extra": { "authentication.kubernetes.io/pod-name": ["agent-wilma"] }
+                        "extra": {
+                            "authentication.kubernetes.io/pod-name": [state.token_pod_name],
+                            "authentication.kubernetes.io/pod-uid": [state.token_pod_uid]
+                        }
                     }
                 }
             }))
@@ -4846,7 +4867,11 @@ mod tests {
                     "image": "ghcr.io/stardelt/agent:dev",
                     "modelEndpoint": "lab"
                 },
-                "status": { "phase": "Running", "podName": state.pod_name }
+                "status": {
+                    "phase": "Running",
+                    "podName": state.pod_name,
+                    "podUid": state.pod_uid
+                }
             }))
         }
 
@@ -4855,8 +4880,21 @@ mod tests {
         }
 
         pub async fn start_with(pod_name: &str, authenticated: bool) -> kube::Client {
+            start_full(pod_name, "pod-uid-1", pod_name, "pod-uid-1", authenticated).await
+        }
+
+        pub async fn start_full(
+            pod_name: &str,
+            pod_uid: &str,
+            token_pod_name: &str,
+            token_pod_uid: &str,
+            authenticated: bool,
+        ) -> kube::Client {
             let shared = Arc::new(Mutex::new(Fake {
                 pod_name: pod_name.to_string(),
+                pod_uid: pod_uid.to_string(),
+                token_pod_name: token_pod_name.to_string(),
+                token_pod_uid: token_pod_uid.to_string(),
                 authenticated,
             }));
             let app = Router::new()
@@ -4919,7 +4957,28 @@ mod tests {
     async fn agent_pod_that_is_not_the_recorded_pod_is_refused() {
         let idp = FakeIdp::start().await;
         let auth = auth_for_idp(&idp);
-        let client = fake_cluster::start_with("agent-other", true).await;
+        // The operator recorded `agent-other`; the token is from `agent-wilma`.
+        let client =
+            fake_cluster::start_full("agent-other", "pod-uid-1", "agent-wilma", "pod-uid-1", true)
+                .await;
+        let app = crate::router_tests::test_state_with_kube(client);
+        wilmas_session(&auth);
+        assert!(matches!(
+            auth.authenticate_agent_pod("a-token", &app).await,
+            Err(AuthError::Unauthenticated)
+        ));
+    }
+
+    /// A pod that took the recorded name is not the operator's pod: its UID is another one.
+    #[tokio::test]
+    async fn agent_pod_token_from_another_pod_with_the_same_name_is_refused() {
+        let idp = FakeIdp::start().await;
+        let auth = auth_for_idp(&idp);
+        // The AgentPod records `agent-wilma` / `pod-uid-1`; the token was minted for a pod
+        // that took the same name (`pod-uid-2`).
+        let client =
+            fake_cluster::start_full("agent-wilma", "pod-uid-1", "agent-wilma", "pod-uid-2", true)
+                .await;
         let app = crate::router_tests::test_state_with_kube(client);
         wilmas_session(&auth);
         assert!(matches!(

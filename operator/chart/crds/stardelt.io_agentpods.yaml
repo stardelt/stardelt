@@ -100,6 +100,13 @@ spec:
                 description: '`metadata.name` of the Pod the operator rendered.'
                 nullable: true
                 type: string
+              podUid:
+                description: |-
+                  `metadata.uid` of that Pod. Nova binds an agent pod's projected token to it: the token
+                  carries the UID of the pod the kubelet minted it for, so a pod that merely took the
+                  recorded name is refused (#2384 slice 3a).
+                nullable: true
+                type: string
             type: object
         required:
         - spec

@@ -168,6 +168,11 @@ pub struct AgentPodStatus {
     /// `metadata.name` of the Pod the operator rendered.
     #[serde(default, rename = "podName", skip_serializing_if = "Option::is_none")]
     pub pod_name: Option<String>,
+    /// `metadata.uid` of that Pod. Nova binds an agent pod's projected token to it: the token
+    /// carries the UID of the pod the kubelet minted it for, so a pod that merely took the
+    /// recorded name is refused (#2384 slice 3a).
+    #[serde(default, rename = "podUid", skip_serializing_if = "Option::is_none")]
+    pub pod_uid: Option<String>,
     /// The last heartbeat Nova sent, RFC 3339. The idle stop reads it.
     #[serde(
         default,
