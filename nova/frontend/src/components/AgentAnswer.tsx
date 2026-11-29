@@ -430,11 +430,12 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
  * The card's header follows the outcome (#2494, D1): a decision the person made must not sit
  * under "Not run — you decide". The outcome line at the foot stays the detail.
  */
-const HEADER: Record<'pending' | 'approved' | 'rejected' | 'failed', { text: string; text_class: string; box: string }> = {
+const HEADER: Record<'pending' | 'approved' | 'rejected' | 'failed' | 'expired', { text: string; text_class: string; box: string }> = {
   pending: { text: 'Not run — you decide', text_class: 'text-warn', box: 'border-warn/40 bg-warn/5' },
   approved: { text: 'Ran as you', text_class: 'text-ok', box: 'border-ok/40 bg-ok/5' },
   rejected: { text: 'Rejected — nothing ran', text_class: 'text-text-dim', box: 'border-border' },
   failed: { text: 'Failed — the engine refused it', text_class: 'text-bad', box: 'border-red-400/40 bg-red-400/5' },
+  expired: { text: 'Expired — nothing ran', text_class: 'text-text-dim', box: 'border-border' },
 }
 
 /**
@@ -449,10 +450,20 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
   const [busy, setBusy] = useState(false)
   // A refusal the API will repeat (gone, decided, not yours): the buttons go away.
   const [closed, setClosed] = useState(false)
+  // The window closes on its own: the card re-renders at `expiresAt`, with no click (#2563, D3).
+  const [now, setNow] = useState(() => Date.now())
   // Whole minutes left, never negative: the API refuses an expired proposal with a 410.
   const minutes = Math.max(0, Math.ceil((Date.parse(action.expiresAt) - Date.now()) / 60_000))
   // A proposal whose window passed cannot be decided: the card says so instead of the buttons.
-  const expired = Date.parse(action.expiresAt) <= Date.now()
+  const expired = Date.parse(action.expiresAt) <= now
+
+  useEffect(() => {
+    if (result !== null) return
+    const left = Date.parse(action.expiresAt) - Date.now()
+    if (left <= 0) return
+    const timer = setTimeout(() => setNow(Date.now()), left + 50)
+    return () => clearTimeout(timer)
+  }, [action.expiresAt, result])
 
   async function decide(decision: 'approve' | 'reject') {
     if (busy) return
@@ -474,7 +485,7 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
   // `Approved · <n> rows`: an `INSERT` answers one row whose single cell is the count, a
   // `SELECT`-shaped change answers its rows.
   const changed = rowsSummary(result)
-  const tone = result?.status ?? 'pending'
+  const tone = result?.status ?? (expired ? 'expired' : 'pending')
   const header = HEADER[tone]
 
   return (
@@ -496,7 +507,7 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
 
       {result === null ? (
         closed ? null : expired ? (
-          <p className="text-xs text-text-dim" data-testid="ask-proposal-outcome">Expired — nothing ran</p>
+          <p className="text-xs text-text-dim" data-testid="ask-proposal-outcome">It lasted 15 minutes. Ask again for a new one.</p>
         ) : (
           <div className="flex items-center gap-2">
             <button
