@@ -391,3 +391,24 @@ def test_samples_load_prints_what_it_loaded():
     assert out == "loaded 10,000 rows into playground.samples.trips\n"
     assert session.calls[0][1] == "https://nova.example/api/samples/trips"
     assert session.calls[0][2]["params"] == {"catalog": "playground"}
+
+
+def test_a_token_file_is_read_on_every_request(tmp_path):
+    path = tmp_path / "token"
+    path.write_text("first-token\n", encoding="utf-8")
+    environ = {"STARDELT_NOVA_URL": "https://nova.example", "STARDELT_TOKEN_FILE": str(path)}
+    code, out, err, session = run(["whoami"], FakeResponse(payload={"user": "analyst"}), environ=environ)
+    assert (code, json.loads(out), err) == (0, {"user": "analyst"}, "")
+    assert session.calls[0][2]["headers"] == {"Authorization": "Bearer first-token"}
+    # The pod's projected token rotates while the process lives: the file is read per request.
+    read = cli._token_reader(str(path))
+    assert read() == "first-token"
+    path.write_text("second-token", encoding="utf-8")
+    assert read() == "second-token"
+
+
+def test_a_missing_token_file_is_a_sentence_not_a_traceback(tmp_path):
+    environ = {"STARDELT_NOVA_URL": "https://nova.example", "STARDELT_TOKEN_FILE": str(tmp_path / "gone")}
+    code, out, err, session = run(["whoami"], environ=environ)
+    assert (code, session.calls) == (3, [])
+    assert "cannot read the token file" in err and "gone" in err
