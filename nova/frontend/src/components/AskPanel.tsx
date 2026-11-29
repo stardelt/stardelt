@@ -41,10 +41,18 @@ const WIDTH_KEY = 'stardelt.agent.width'
 /** Tailwind's `xl`: from here the panel is a column that can be widened, below it a sheet. */
 const WIDE = '(min-width: 80rem)'
 
-/** The widest the panel may be on this window: 960 px, or 60 % of it when that is less. */
+/** The page beside the panel keeps at least this much room. */
+const MIN_PAGE_WIDTH = 600
+
+/**
+ * The widest the panel may be right now: 960 px, the window less the room the page keeps
+ * (`MIN_PAGE_WIDTH`) — measured from `#main`'s left edge, so the navigation counts — and
+ * never narrower than the panel's own minimum (#2479, D1).
+ */
 function allowedWidth(): number {
   if (typeof window === 'undefined') return MAX_WIDTH
-  return Math.min(MAX_WIDTH, Math.round(window.innerWidth * 0.6))
+  const left = document.getElementById('main')?.getBoundingClientRect().left ?? 0
+  return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(window.innerWidth - left - MIN_PAGE_WIDTH)))
 }
 
 /** Whether this viewport is `xl` and wider, where the panel is a column. */
@@ -285,14 +293,23 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   }
 
   // A window that grew or shrank changes the widest the panel may be, and whether it is a
-  // column at all (#2468, D1): the handle's range moves with the window.
+  // column at all (#2468, D1): the handle's range moves with the window. The navigation
+  // collapsing or expanding moves `#main`'s left edge too, which changes the same maximum
+  // (#2479, D2): an observer on `#main` catches that as well as a window resize.
+  // `setMaxWidth` with an unchanged value does not re-render, so there is no loop.
   useEffect(() => {
     const sync = () => {
       setMaxWidth(allowedWidth())
       setWide(wideViewport())
     }
     window.addEventListener('resize', sync)
-    return () => window.removeEventListener('resize', sync)
+    const page = document.getElementById('main')
+    const observer = page && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
+    if (page && observer) observer.observe(page)
+    return () => {
+      window.removeEventListener('resize', sync)
+      observer?.disconnect()
+    }
   }, [])
   // Never draw the panel wider than this window allows: a window that shrank wins.
   useEffect(() => {
