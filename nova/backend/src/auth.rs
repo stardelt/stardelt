@@ -46,6 +46,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use kube::api::{Api, ApiResource, DynamicObject, PostParams};
+use kube::core::GroupVersionKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -1335,11 +1337,16 @@ struct Session {
 #[derive(Default)]
 pub struct SessionStore {
     inner: Mutex<HashMap<String, Arc<Session>>>,
+    /// `sub` -> the id of that person's most recently created live session. The agent pod
+    /// has no cookie; this is how a token tied to a person finds their session. A hint only:
+    /// `find_by_sub` drops an entry whose session `find` no longer has.
+    subs: Mutex<HashMap<String, String>>,
 }
 
 impl SessionStore {
     fn insert(&self, credentials: Credentials) -> Result<String, AuthError> {
         let id = random_token(32)?;
+        let sub = credentials.identity.sub.clone();
         let mut m = self
             .inner
             .lock()
@@ -1357,6 +1364,9 @@ impl SessionStore {
                 credentials: tokio::sync::Mutex::new(credentials),
             }),
         );
+        if let Ok(mut subs) = self.subs.lock() {
+            subs.insert(sub, id.clone());
+        }
         Ok(id)
     }
 
@@ -1369,6 +1379,7 @@ impl SessionStore {
         expires_unix: u64,
         credentials: Credentials,
     ) -> Option<Arc<Session>> {
+        let sub = credentials.identity.sub.clone();
         let mut m = self.inner.lock().ok()?;
         let now = Instant::now();
         m.retain(|_, s| s.expires > now);
@@ -1380,7 +1391,10 @@ impl SessionStore {
             expires_unix,
             credentials: tokio::sync::Mutex::new(credentials),
         });
-        m.insert(id, session.clone());
+        m.insert(id.clone(), session.clone());
+        if let Ok(mut subs) = self.subs.lock() {
+            subs.insert(sub, id);
+        }
         Some(session)
     }
 
@@ -1392,6 +1406,16 @@ impl SessionStore {
             m.remove(id);
         }
         m.get(id).cloned()
+    }
+
+    /// The id of the person's live session. Two browsers give two sessions; the newest wins.
+    fn find_by_sub(&self, sub: &str) -> Option<String> {
+        let id = self.subs.lock().ok()?.get(sub).cloned()?;
+        if self.find(&id).is_some() {
+            return Some(id);
+        }
+        self.subs.lock().ok()?.remove(sub);
+        None
     }
 
     fn remove(&self, id: &str) {
@@ -1523,7 +1547,8 @@ pub fn deploy_stage(client_id: Option<&str>) -> Option<&str> {
 #[derive(Clone, Debug)]
 pub struct Principal {
     pub identity: Identity,
-    /// `session` (browser cookie) or `bearer` (Authorization header).
+    /// `session` (browser cookie), `bearer` (Authorization header from the CLI or MCP),
+    /// `ci` (a deploy stage's GitHub token) or `agent` (an agent pod acting for a person).
     pub via: &'static str,
     /// The token this principal presented. It is passed upstream **only** when
     /// `NOVA_FORWARD_IDENTITY` is on, and never logged or returned — `Secret` redacts.
@@ -1848,6 +1873,118 @@ impl AuthState {
         ))
     }
 
+    /// The principal behind an agent pod's projected token (#2384 slice 3a): the API server decides
+    /// whether the token is real and for which pod; the `AgentPod` says whose it is; that person's
+    /// live session supplies the identity and the access token the rest of Nova acts with.
+    ///
+    /// Every refusal is `Unauthenticated` (a 401 the pod relays to its person) and is logged with
+    /// its own reason, never with the token.
+    pub(crate) async fn authenticate_agent_pod(
+        &self,
+        token: &str,
+        app: &crate::AppState,
+    ) -> Result<Principal, AuthError> {
+        let Some(client) = app.kube.clone() else {
+            info!("an agent pod token arrived but Nova has no cluster connection");
+            return Err(AuthError::Unauthenticated);
+        };
+        let review = k8s_openapi::api::authentication::v1::TokenReview {
+            spec: k8s_openapi::api::authentication::v1::TokenReviewSpec {
+                audiences: Some(vec![AGENT_TOKEN_AUDIENCE.to_string()]),
+                token: token.to_string(),
+            },
+            ..Default::default()
+        };
+        let answer = match Api::<k8s_openapi::api::authentication::v1::TokenReview>::all(
+            client.clone(),
+        )
+        .create(&PostParams::default(), &review)
+        .await
+        {
+            Ok(answer) => answer,
+            Err(e) => {
+                info!(error = %e, "the agent token review could not be asked; refusing the token");
+                return Err(AuthError::Unauthenticated);
+            }
+        };
+        let status = answer.status.ok_or(AuthError::Unauthenticated)?;
+        let audiences = status.audiences.unwrap_or_default();
+        if !status.authenticated.unwrap_or(false)
+            || !audiences.iter().any(|a| a == AGENT_TOKEN_AUDIENCE)
+        {
+            info!("an agent pod token was not authenticated for `{AGENT_TOKEN_AUDIENCE}`");
+            return Err(AuthError::Unauthenticated);
+        }
+        let namespace = crate::cluster::namespace();
+        let user = status.user.ok_or(AuthError::Unauthenticated)?;
+        let prefix = format!("system:serviceaccount:{namespace}:agent-");
+        let Some(name) = user
+            .username
+            .as_deref()
+            .and_then(|u| u.strip_prefix(prefix.as_str()))
+        else {
+            info!("an agent pod token is not a per-person agent ServiceAccount");
+            return Err(AuthError::Unauthenticated);
+        };
+        // A bound token names the pod the kubelet minted it for. The operator writes that name into
+        // `status.podName`; a pod somebody else started with the same ServiceAccount does not match.
+        let pod_name = user
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.get("authentication.kubernetes.io/pod-name"))
+            .and_then(|values| values.first())
+            .cloned()
+            .ok_or(AuthError::Unauthenticated)?;
+        let api: Api<DynamicObject> = Api::namespaced_with(
+            client,
+            &namespace,
+            &ApiResource::from_gvk(&GroupVersionKind::gvk(
+                "stardelt.io",
+                "v1alpha1",
+                "AgentPod",
+            )),
+        );
+        let object = match api.get(name).await {
+            Ok(object) => object,
+            Err(e) => {
+                info!(agent_pod = %name, error = %e, "an agent pod token names no `AgentPod`; refusing it");
+                return Err(AuthError::Unauthenticated);
+            }
+        };
+        if object.data["status"]["podName"].as_str() != Some(pod_name.as_str()) {
+            info!(agent_pod = %name, pod = %pod_name, "an agent pod token is not the pod the operator recorded; refusing it");
+            return Err(AuthError::Unauthenticated);
+        }
+        let owner = object.data["spec"]["owner"]
+            .as_str()
+            .ok_or(AuthError::Unauthenticated)?;
+        let (identity, access_token) = self.session_credentials_for_person(owner).await?;
+        if identity.sub != owner {
+            info!(agent_pod = %name, "the agent's person has a session for another subject; refusing it");
+            return Err(AuthError::Unauthenticated);
+        }
+        Ok(Principal {
+            identity,
+            via: "agent",
+            access_token: Some(access_token),
+            client_id: None,
+        })
+    }
+
+    /// The person's current identity and access token, through the one path that refreshes.
+    async fn session_credentials_for_person(
+        &self,
+        sub: &str,
+    ) -> Result<(Identity, Secret), AuthError> {
+        let id = self
+            .sessions
+            .find_by_sub(sub)
+            .ok_or(AuthError::Unauthenticated)?;
+        let (identity, token, _) = self.session_credentials(&id).await?;
+        let token = token.ok_or(AuthError::Unauthenticated)?;
+        Ok((identity, token))
+    }
+
     /// The session behind `id` from the state store when it is not in memory: the restart
     /// case. A value that does not open (another secret, or a new layout) is deleted and the
     /// request signs in again, exactly as when the cookie key changes.
@@ -1983,6 +2120,27 @@ fn ci_token<'a>(headers: &'a HeaderMap, issuer: &str) -> Option<&'a str> {
     (claims.get("iss").and_then(Value::as_str) == Some(issuer)).then_some(token)
 }
 
+/// The audience an agent pod's projected token carries: the constant `AGENT_TOKEN_AUDIENCE`
+/// that #2481 adds to the operator's `agent_pod.rs` is `nova-agent`; Nova does not depend on
+/// that crate yet, so the string is repeated here.
+pub(crate) const AGENT_TOKEN_AUDIENCE: &str = "nova-agent";
+
+/// The request's bearer token when its unverified `aud` names the agent audience: only such a
+/// token is tried with TokenReview, so an ordinary bad token costs no API-server call. The
+/// unverified read only picks the verifier; the TokenReview decides.
+fn agent_token(headers: &HeaderMap) -> Option<&str> {
+    let token = bearer_token(headers)?;
+    let claims = unverified_claims(token)?;
+    let aud = claims.get("aud")?;
+    let named = |value: &Value, want: &str| value.as_str() == Some(want);
+    let hit = match aud {
+        Value::String(audience) => audience == AGENT_TOKEN_AUDIENCE,
+        Value::Array(audiences) => audiences.iter().any(|a| named(a, AGENT_TOKEN_AUDIENCE)),
+        _ => false,
+    };
+    hit.then_some(token)
+}
+
 /// `route_layer` middleware for every protected `/api/*` route in `oidc` mode.
 pub async fn require_auth(State(ctx): State<AuthContext>, req: Request, next: Next) -> Response {
     // A cookie-authenticated write must come from Nova's own origin. `SameSite=Lax` stops
@@ -2030,7 +2188,21 @@ pub async fn require_auth(State(ctx): State<AuthContext>, req: Request, next: Ne
                         Err(e)
                     }
                 },
-                None => Err(e),
+                // An agent pod's token is not a token of Nova's own IdP either (#2384): the
+                // API server verifies it, the `AgentPod` names its person, and the request
+                // acts as that person. `authenticate` answers a principal *and* the `/api/me`
+                // facts; an agent has no session of its own to end, exactly like a bearer call.
+                None => match agent_token(req.headers()) {
+                    Some(token) => ctx
+                        .auth
+                        .authenticate_agent_pod(token, ctx.app.as_ref())
+                        .await
+                        .map(|principal| {
+                            let facts = ctx.auth.me_facts(&principal.identity, None);
+                            (principal, facts)
+                        }),
+                    None => Err(e),
+                },
             }
         }
         // `ProviderUnavailable`, `Misconfigured`, `Internal` and `Forbidden` keep their own
@@ -4615,6 +4787,185 @@ mod tests {
         assert_eq!(principal.client_id.as_deref(), Some("stardelt-deploy-prod"));
         assert_eq!(principal.via, "ci");
         assert!(!principal.identity.is_admin);
+    }
+
+    // --- Agent pods (#2384 slice 3a-i) ---------------------------------
+
+    /// A fake API server for the two calls an agent pod's token costs: the TokenReview and
+    /// the `AgentPod` read. Same shape as `admin_catalogs.rs`'s `mod fake_kube`.
+    mod fake_cluster {
+        use std::sync::{Arc, Mutex};
+
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            routing::{get, post},
+        };
+        use serde_json::{Value, json};
+
+        pub struct Fake {
+            /// The `status.podName` the `AgentPod` answers: the pod the operator recorded.
+            pub pod_name: String,
+            /// What the TokenReview says about the token.
+            pub authenticated: bool,
+        }
+
+        type Shared = Arc<Mutex<Fake>>;
+
+        async fn review(State(state): State<Shared>, _body: String) -> Json<Value> {
+            let state = state.lock().unwrap();
+            Json(json!({
+                "apiVersion": "authentication.k8s.io/v1",
+                "kind": "TokenReview",
+                "status": {
+                    "authenticated": state.authenticated,
+                    "audiences": ["nova-agent"],
+                    // A bound token names the pod the kubelet minted it for.
+                    "user": {
+                        "username": format!(
+                            "system:serviceaccount:{}:agent-wilma",
+                            crate::cluster::namespace()
+                        ),
+                        "extra": { "authentication.kubernetes.io/pod-name": ["agent-wilma"] }
+                    }
+                }
+            }))
+        }
+
+        async fn agent_pod(
+            State(state): State<Shared>,
+            Path((_namespace, name)): Path<(String, String)>,
+        ) -> Json<Value> {
+            let state = state.lock().unwrap();
+            Json(json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "AgentPod",
+                "metadata": { "name": name, "namespace": crate::cluster::namespace() },
+                "spec": {
+                    "owner": "kc-42",
+                    "image": "ghcr.io/stardelt/agent:dev",
+                    "modelEndpoint": "lab"
+                },
+                "status": { "phase": "Running", "podName": state.pod_name }
+            }))
+        }
+
+        pub async fn start() -> kube::Client {
+            start_with("agent-wilma", true).await
+        }
+
+        pub async fn start_with(pod_name: &str, authenticated: bool) -> kube::Client {
+            let shared = Arc::new(Mutex::new(Fake {
+                pod_name: pod_name.to_string(),
+                authenticated,
+            }));
+            let app = Router::new()
+                .route("/apis/authentication.k8s.io/v1/tokenreviews", post(review))
+                .route(
+                    "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/agentpods/{name}",
+                    get(agent_pod),
+                )
+                .with_state(shared);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let url = format!("http://{addr}").parse().unwrap();
+            kube::Client::try_from(kube::Config::new(url)).expect("a client for the fake API")
+        }
+    }
+
+    /// Wilma's live browser session: the one an agent pod of hers acts as.
+    fn wilmas_session(auth: &AuthState) -> String {
+        session_with(
+            auth,
+            json!({ "sub": "kc-42", "preferred_username": "wilma", "groups": ["shop"] }),
+            "the-person-token",
+            None,
+            Duration::from_secs(300),
+        )
+    }
+
+    /// The one door an agent pod's token opens: the person, marked `agent`, with that
+    /// person's own access token — nothing is minted.
+    #[tokio::test]
+    async fn agent_pod_token_becomes_the_person() {
+        let idp = FakeIdp::start().await;
+        let auth = auth_for_idp(&idp);
+        let app = crate::router_tests::test_state_with_kube(fake_cluster::start().await);
+        wilmas_session(&auth);
+        let principal = auth.authenticate_agent_pod("a-token", &app).await.unwrap();
+        assert_eq!(principal.identity.sub, "kc-42");
+        assert_eq!(principal.via, "agent");
+        assert_eq!(principal.access_token.unwrap().expose(), "the-person-token");
+        assert!(principal.client_id.is_none());
+    }
+
+    /// No sign-in, no door: the pod's person must have a live session.
+    #[tokio::test]
+    async fn agent_pod_without_a_live_session_is_refused() {
+        let idp = FakeIdp::start().await;
+        let auth = auth_for_idp(&idp);
+        let app = crate::router_tests::test_state_with_kube(fake_cluster::start().await);
+        assert!(matches!(
+            auth.authenticate_agent_pod("a-token", &app).await,
+            Err(AuthError::Unauthenticated)
+        ));
+    }
+
+    /// A pod somebody else started with the agent's ServiceAccount is not the recorded pod.
+    #[tokio::test]
+    async fn agent_pod_that_is_not_the_recorded_pod_is_refused() {
+        let idp = FakeIdp::start().await;
+        let auth = auth_for_idp(&idp);
+        let client = fake_cluster::start_with("agent-other", true).await;
+        let app = crate::router_tests::test_state_with_kube(client);
+        wilmas_session(&auth);
+        assert!(matches!(
+            auth.authenticate_agent_pod("a-token", &app).await,
+            Err(AuthError::Unauthenticated)
+        ));
+    }
+
+    /// The API server is the one that decides; its refusal is Nova's 401.
+    #[tokio::test]
+    async fn agent_pod_token_review_refusal_is_refused() {
+        let idp = FakeIdp::start().await;
+        let auth = auth_for_idp(&idp);
+        let client = fake_cluster::start_with("agent-wilma", false).await;
+        let app = crate::router_tests::test_state_with_kube(client);
+        wilmas_session(&auth);
+        assert!(matches!(
+            auth.authenticate_agent_pod("a-token", &app).await,
+            Err(AuthError::Unauthenticated)
+        ));
+    }
+
+    /// Only a token that names the agent audience costs a TokenReview; every other bad
+    /// bearer keeps the plain 401 without an API-server call.
+    #[test]
+    fn a_bearer_without_the_agent_audience_is_not_tried() {
+        let unsigned = |aud: Value| {
+            let header = URL_SAFE_NO_PAD.encode(b"{\"alg\":\"RS256\"}");
+            let payload = URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&json!({ "aud": aud, "exp": now() + 300 })).unwrap());
+            format!("{header}.{payload}.sig")
+        };
+        let headers = |token: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            );
+            h
+        };
+        assert!(agent_token(&headers(&unsigned(json!("stardelt")))).is_none());
+        // An array audiences claim is read the same way.
+        assert!(agent_token(&headers(&unsigned(json!(["stardelt", "other"])))).is_none());
+        // The audience that does name an agent: the prefilter must let it through.
+        let agent = unsigned(json!("nova-agent"));
+        assert_eq!(agent_token(&headers(&agent)), Some(agent.as_str()));
     }
 
     /// A fake API server holding `DeployStage` objects: `deploy_stages` lists them and
