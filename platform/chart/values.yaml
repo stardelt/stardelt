@@ -681,6 +681,12 @@ nova:
     tag: dev
     pullPolicy: Always
 
+  # The managed agent pods' image (stardelt/stardelt#2384 slice 3b-ii): a pinned
+  # `ghcr.io/stardelt/agent:dev@sha256:<digest>`. Empty = the feature is off and Nova's
+  # agent-pod routes answer 503. The plain-manifest install keeps the same value in the
+  # `stardelt-identity` ConfigMap, key `agentImage`.
+  agentImage: ""
+
   # Per-component override of the global `images.pullSecrets` (platform
   # settings at the top of this file). Unset = use the global default.
   # imagePullSecrets:
