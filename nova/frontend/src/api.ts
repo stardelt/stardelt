@@ -1182,7 +1182,9 @@ function errorText(body: string): string {
 async function send(path: string, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(path, init)
-  } catch {
+  } catch (e) {
+    // The person cancelled the request (#2469): that is not a broken connection.
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
     throw new ApiError('Nova is not reachable. Check your connection and try again.', 0)
   }
 }
@@ -1218,11 +1220,17 @@ async function jget<T>(path: string, keep401 = false): Promise<T> {
   return readJson<T>(path, r)
 }
 
-async function jsend<T>(method: 'POST' | 'PUT' | 'PATCH', path: string, body: unknown): Promise<T> {
+async function jsend<T>(
+  method: 'POST' | 'PUT' | 'PATCH',
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const r = await send(path, {
     method,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   })
   checkAuth(path, r)
   if (!r.ok) {
@@ -1232,8 +1240,8 @@ async function jsend<T>(method: 'POST' | 'PUT' | 'PATCH', path: string, body: un
   return readJson<T>(path, r)
 }
 
-async function jpost<T>(path: string, body: unknown): Promise<T> {
-  return jsend<T>('POST', path, body)
+async function jpost<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  return jsend<T>('POST', path, body, signal)
 }
 
 async function jput<T>(path: string, body: unknown): Promise<T> {
@@ -1738,7 +1746,7 @@ export const api = {
     jget<QueryResult>(catalogPath(`/api/catalog/tables/${seg(ns)}/${seg(tbl)}/history`, catalog)),
   rollback:     (ns: string, tbl: string, snapshotId: string, catalog?: string) =>
     jpost<QueryResult>(catalogPath(`/api/catalog/tables/${seg(ns)}/${seg(tbl)}/rollback`, catalog), { snapshot_id: snapshotId }),
-  query:        (sql: string)                 => jpost<QueryResult>('/api/query', { sql }),
+  query:        (sql: string, signal?: AbortSignal) => jpost<QueryResult>('/api/query', { sql }, signal),
   jobs:         ()                            => jget<Job[]>('/api/jobs'),
   queryLog:     (p: QueryLogParams)           => jget<QueryLogPage>(queryLogUrl(p)),
   repeatedQueries: (scope: 'mine' | 'team' = 'mine', limit = 20) =>
