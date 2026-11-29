@@ -3,8 +3,8 @@
 |---|---|---:|---:|---:|---|
 | `pipelines.rs` ⚠ | Pipelines & delivery | 9033 | 12255 | 26 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, S3 (SeaweedFS), Trino |
 | `ask.rs` ⚠ | AI (Ask, MCP, models) | 2829 | 1722 | 10 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
+| `auth.rs` ⚠ | Core & identity | 2744 | 2542 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog_docs.rs` ⚠ | Catalog | 2702 | 2067 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
-| `auth.rs` ⚠ | Core & identity | 2559 | 2317 | 4 | OIDC provider, PostgreSQL state store |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2277 | 2164 | 6 | S3 (SeaweedFS) |
 | `mcp.rs` ⚠ | AI (Ask, MCP, models) | 1988 | 1851 | 4 | Airflow REST, Trino |
 | `connection_routes.rs` ⚠ | Connections | 1949 | 2177 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
@@ -79,4 +79,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (78 files)** | | **58117** | **50457** | **192** | |
+| **total (78 files)** | | **58302** | **50682** | **192** | |
