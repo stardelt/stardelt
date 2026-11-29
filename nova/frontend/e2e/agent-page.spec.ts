@@ -1,9 +1,11 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
 import { sseEvents } from '../src/sse'
 
-// The Agent page (stardelt/stardelt#2418, D3): a full-screen conversation whose work area
-// shows each tool call as it returns and the answer as formatted text. Every `/api/**` call
-// is stubbed, so the spec is the evidence until the lab run puts screenshots on the ticket.
+// The Agent page (stardelt/stardelt#2418, stardelt/stardelt#2467): one conversation column
+// beside History. Every turn keeps its whole answer — the words, the steps, the Result and
+// the statement — and a running question shows its work, its seconds and **Stop**. Every
+// `/api/**` call is stubbed, so the spec is the evidence until the lab run puts screenshots
+// on the ticket.
 //
 // `nova/frontend` has no unit-test runner, so the SSE parser's own tests live here too: they
 // are plain Node assertions, with no browser.
@@ -94,14 +96,42 @@ const ANSWER = {
   steps: STEPS,
 }
 
+/** Two conversations in History, as `GET /api/ask/conversations` answers them (#2466). */
+const CONVERSATIONS = [
+  { id: 2, title: 'How many orders came in this week?', turns: 1, updatedAt: '2026-11-15T10:00:00Z', pinned: false },
+]
+
+/** One stored conversation with one turn, as `GET /api/ask/conversations/2` answers it. */
+const CONVERSATION = {
+  id: 2, pinned: false,
+  turns: [
+    {
+      question: 'How many orders came in this week?',
+      answer: {
+        endpoint: 'lab', model: 'llama-3.3-70b', callId: 43,
+        sql: 'SELECT count(*) AS orders FROM lakehouse.staging.orders',
+        sentence: 'Orders placed in the last seven days.',
+        explain: 'passed', error: null, mode: 'sql', text: null, steps: [], draftSql: null,
+      },
+    },
+  ],
+}
+
 /** Every call the shell and the page make; `sent` collects the questions asked. */
 async function stub(page: Page, options: {
   answer?: unknown
+  /** One answer per streamed question, in order; the last one repeats. */
+  answers?: unknown[]
   sent?: Array<Record<string, unknown>>
+  /** A route that never answers: the question stays running (the **Stop** case). */
+  hang?: boolean
+  conversations?: unknown
+  conversation?: unknown
   /** What `POST /api/ask/actions/{id}/approve` answers; `approved` with one row by default. */
   action?: (route: Route) => void
 } = {}) {
-  await page.route('**/api/**', (route) => {
+  let streamed = 0
+  await page.route('**/api/**', async (route) => {
     const { pathname } = new URL(route.request().url())
     if (pathname === '/api/me') return json(route, ME)
     if (pathname === '/api/settings') return json(route, {})
@@ -109,10 +139,20 @@ async function stub(page: Page, options: {
     if (pathname === '/api/catalog/metrics') return json(route, METRICS)
     if (pathname === '/api/model-endpoints') return json(route, [ENDPOINT])
     if (pathname === '/api/lineage/read-tables') return json(route, { tables: [] })
-    if (pathname === '/api/ask/history') return json(route, [])
+    if (pathname === '/api/ask/conversations') return json(route, options.conversations ?? CONVERSATIONS)
+    if (/^\/api\/ask\/conversations\/\d+$/.test(pathname)) return json(route, options.conversation ?? CONVERSATION)
     if (pathname === '/api/ask/stream') {
       options.sent?.push(route.request().postDataJSON() as Record<string, unknown>)
-      return stream(route, STEPS, options.answer ?? ANSWER)
+      if (options.hang) {
+        // A stream that never settles: the person can only stop it.
+        await new Promise(resolve => setTimeout(resolve, 20_000))
+        await route.fulfill({ status: 204 }).catch(() => {})
+        return
+      }
+      const answer = options.answers
+        ? options.answers[Math.min(streamed++, options.answers.length - 1)]
+        : options.answer ?? ANSWER
+      return stream(route, STEPS, answer)
     }
     if (/^\/api\/ask\/actions\/[^/]+\/(approve|reject)$/.test(pathname)) {
       if (options.action) return options.action(route)
@@ -129,34 +169,56 @@ async function ask(page: Page, question: string) {
   await page.keyboard.press('Enter')
 }
 
-test('/agent draws every step with its rows, then the answer as formatted text', async ({ page }) => {
+test('/agent draws one answer: the words, Worked, the Result and the SQL', async ({ page }) => {
   const sent: Array<Record<string, unknown>> = []
   await stub(page, { sent })
   await page.goto('/agent')
   await ask(page, 'where is my shop data?')
 
-  const work = page.getByTestId('agent-work')
-  // Each tool call is a row of its own, with the tool and its one-line summary.
-  const rows = page.getByTestId('agent-step')
-  await expect(rows).toHaveCount(2)
-  await expect(rows.nth(0)).toContainText('catalog_search')
-  await expect(rows.nth(0)).toContainText('catalog_search: shop')
-  await expect(rows.nth(1)).toContainText('sql_read: 12 rows')
-  // A `sql_read` keeps the first ten rows and says how many it left out.
-  await expect(rows.nth(1).locator('td')).toHaveCount(20)
-  await expect(rows.nth(1)).toContainText('and 2 more rows')
-  await expect(rows.nth(1)).toContainText('name-10')
-  await expect(rows.nth(1)).not.toContainText('name-11')
-
   // The answer is Markdown as React elements: bold and a list, never the model's HTML.
   const answer = page.getByTestId('agent-answer')
   await expect(answer.locator('strong')).toHaveText('silver.shop')
-  await expect(answer.locator('li')).toHaveCount(2)
+  await expect(answer.locator('ul li')).toHaveCount(2)
   await expect(answer).not.toContainText('**')
-  await expect(work.getByTestId('agent-working')).toHaveCount(0)
+  await expect(answer.getByTestId('agent-working')).toHaveCount(0)
 
-  // The statement the agent ran opens in the editor; it is never run here.
-  await expect(page.getByTestId('agent-sql')).toHaveText(SQL)
+  // The steps are one muted count (D1); opening it shows a row per tool call (D2), each
+  // summary without the tool name it would repeat.
+  const workedToggle = answer.getByTestId('agent-worked-toggle')
+  await expect(workedToggle).toHaveText('Worked · 2 steps')
+  await workedToggle.click()
+  const steps = answer.getByTestId('agent-step')
+  await expect(steps).toHaveCount(2)
+  await expect(steps.nth(0)).toContainText('catalog_search')
+  await expect(steps.nth(0)).toContainText('shop')
+  await expect(steps.nth(0)).not.toContainText('catalog_search:')
+  await expect(steps.nth(1)).toContainText('12 rows')
+
+  // A step's rows are its own closed table: the first ten, and how many it left out.
+  const stepRows = steps.nth(1).getByTestId('agent-step-rows')
+  await expect(stepRows.locator('table')).toBeHidden()
+  await stepRows.locator('summary').click()
+  await expect(stepRows.locator('table')).toBeVisible()
+  await expect(steps.nth(1).locator('td')).toHaveCount(20)
+  await expect(steps.nth(1)).toContainText('name-10')
+  await expect(steps.nth(1)).not.toContainText('name-11')
+  await expect(steps.nth(1)).toContainText('and 2 more rows')
+
+  // The Result (D1): the last `sql_read` rows, ten of twelve at first, all of them on demand.
+  const result = answer.getByTestId('agent-result')
+  await expect(result).toBeVisible()
+  await expect(result.getByTestId('agent-result-table').locator('tr')).toHaveCount(10)
+  await expect(result).toContainText('name-10')
+  await expect(result).not.toContainText('name-11')
+  await expect(result).toContainText('12 rows')
+  await result.getByRole('button', { name: 'Show all' }).click()
+  await expect(result.getByTestId('agent-result-table').locator('tr')).toHaveCount(12)
+  await expect(result).toContainText('name-12')
+
+  // The statement is a closed disclosure, and it opens in the editor, never runs here.
+  await expect(answer.getByTestId('ask-sql')).toHaveText(SQL)
+  await answer.getByTestId('ask-sql-toggle').click()
+  await expect(answer.getByTestId('ask-sql')).toBeVisible()
   await page.getByRole('button', { name: 'Open in SQL editor' }).click()
   await expect(page).toHaveURL(/\/query\?/)
   expect(new URL(page.url()).searchParams.get('sql')).toBe(SQL)
@@ -167,7 +229,7 @@ test('/agent draws every step with its rows, then the answer as formatted text',
   expect(sent[0].thread).toBeUndefined()
 })
 
-test('the work area renders model HTML as text, never as markup', async ({ page }) => {
+test('the answer renders model HTML as text, never as markup', async ({ page }) => {
   await stub(page, {
     answer: {
       ...ANSWER,
@@ -180,8 +242,93 @@ test('the work area renders model HTML as text, never as markup', async ({ page 
   const answer = page.getByTestId('agent-answer')
   await expect(answer.getByText('<b>hi</b>')).toBeVisible()
   // Not one element the model wrote: no image is fetched, no tag is built.
-  await expect(page.getByTestId('agent-answer').locator('img')).toHaveCount(0)
+  await expect(answer.locator('img')).toHaveCount(0)
   await expect(answer.locator('b')).toHaveCount(0)
+})
+
+test('a second question keeps the first answer', async ({ page }) => {
+  await stub(page, {
+    answers: [
+      ANSWER,
+      { ...ANSWER, sql: null, steps: [], text: 'The orders live in **silver.orders**.' },
+    ],
+  })
+  await page.goto('/agent')
+  await ask(page, 'where is my shop data?')
+  await expect(page.getByTestId('agent-answer')).toHaveCount(1)
+  await expect(page.getByTestId('agent-working')).toHaveCount(0)
+
+  await ask(page, 'and where are the orders?')
+  const answers = page.getByTestId('agent-answer')
+  await expect(answers).toHaveCount(2)
+  // Both answers stay, each drawn as Markdown.
+  await expect(answers.nth(0).locator('strong')).toHaveText('silver.shop')
+  await expect(answers.nth(1).locator('strong')).toHaveText('silver.orders')
+  await expect(page.getByTestId('agent-turn')).toHaveCount(2)
+
+  // The screenshots of #2467: two answers, at 1440 and 390 px.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByTestId('agent-turns').evaluate(el => { el.scrollTop = 0 })
+  await page.screenshot({ path: '../docs/screenshots/2467/agent-two-answers-1440.png' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  // Let the shell's nav finish its slide, then show the end of the conversation.
+  await page.waitForTimeout(500)
+  await page.getByTestId('agent-turns').evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect(answers.nth(1)).toBeVisible()
+  await page.screenshot({ path: '../docs/screenshots/2467/agent-two-answers-390.png' })
+})
+
+test('the thread shows no raw Markdown', async ({ page }) => {
+  await stub(page)
+  await page.goto('/agent')
+  await ask(page, 'where is my shop data?')
+  await expect(page.getByTestId('agent-answer')).toBeVisible()
+  // The marks became elements; the text a reader sees carries no `**`.
+  await expect(page.locator('body')).not.toContainText('**')
+  await expect(page.getByTestId('agent-answer').locator('strong')).toHaveText('silver.shop')
+})
+
+test('Stop ends the running turn as Stopped', async ({ page }) => {
+  await stub(page, { hang: true })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/agent')
+  await ask(page, 'where is my shop data?')
+
+  const working = page.getByTestId('agent-working')
+  await expect(working).toBeVisible()
+  await expect(working).toContainText('working…')
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+  // The screenshot of #2467: a running turn with Stop, at 1440 px.
+  await page.screenshot({ path: '../docs/screenshots/2467/agent-running-1440.png' })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.reload()
+  await ask(page, 'where is my shop data?')
+  await expect(working).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+  // The screenshot of #2467: the same, at 390 px.
+  await page.screenshot({ path: '../docs/screenshots/2467/agent-running-390.png' })
+
+  await page.getByRole('button', { name: 'Stop' }).click()
+  await expect(page.getByTestId('agent-stopped')).toHaveText('Stopped')
+  await expect(page.getByTestId('agent-working')).toHaveCount(0)
+})
+
+test('Shift+Enter adds a line and Enter sends', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { sent })
+  await page.goto('/agent')
+
+  const box = page.getByRole('textbox', { name: 'Ask the agent a question' })
+  await box.fill('where is my shop data?')
+  await page.keyboard.press('Shift+Enter')
+  await page.keyboard.type('and how many rows?')
+  await expect(box).toHaveValue('where is my shop data?\nand how many rows?')
+
+  await page.keyboard.press('Enter')
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0].question).toBe('where is my shop data?\nand how many rows?')
+  await expect(box).toHaveValue('')
 })
 
 test('a second question carries the first answer as the thread', async ({ page }) => {
@@ -190,6 +337,7 @@ test('a second question carries the first answer as the thread', async ({ page }
   await page.goto('/agent')
   await ask(page, 'where is my shop data?')
   await expect(page.getByTestId('agent-answer')).toBeVisible()
+  await expect(page.getByTestId('agent-working')).toHaveCount(0)
 
   await ask(page, 'and how many customers are in it?')
   await expect.poll(() => sent.length).toBe(2)
@@ -201,7 +349,7 @@ test('a second question carries the first answer as the thread', async ({ page }
   ])
 })
 
-test('Open full screen carries the panel thread to the page', async ({ page }) => {
+test('Open full screen carries the panel turns to the page', async ({ page }) => {
   const sent: Array<Record<string, unknown>> = []
   await stub(page, { sent })
   await page.keyboard.press('Control+J')
@@ -212,10 +360,9 @@ test('Open full screen carries the panel thread to the page', async ({ page }) =
 
   await panel.getByRole('button', { name: 'Open full screen' }).click()
   await expect(page).toHaveURL(/\/agent$/)
-  // The thread the panel began is there, in words, and the next question continues it.
-  const thread = page.getByTestId('agent-thread')
-  await expect(thread).toContainText('where is my shop data?')
-  await expect(thread).toContainText('silver.shop')
+  // The turns the panel began are there, with their answers (D6).
+  await expect(page.getByTestId('agent-turn')).toHaveCount(1)
+  await expect(page.getByTestId('agent-answer').locator('strong')).toHaveText('silver.shop')
 
   await ask(page, 'and how many customers are in it?')
   await expect.poll(() => sent.length).toBe(2)
@@ -229,8 +376,10 @@ test('New question empties the thread the model reads', async ({ page }) => {
   await page.goto('/agent')
   await ask(page, 'where is my shop data?')
   await expect(page.getByTestId('agent-answer')).toBeVisible()
+  await expect(page.getByTestId('agent-working')).toHaveCount(0)
 
   await page.getByRole('button', { name: 'New question' }).click()
+  await expect(page.getByTestId('agent-turn')).toHaveCount(0)
   await ask(page, 'which tables may I read?')
   await expect.poll(() => sent.length).toBe(2)
   expect(sent[1].thread).toBeUndefined()
@@ -262,17 +411,32 @@ test('a proposed data change is decided on the full-screen page too', async ({ p
   await expect(page.getByTestId('ask-proposal-outcome')).toHaveText('Approved · 5 rows')
 })
 
-test('on a phone the work area stacks under the thread', async ({ page }) => {
+test('at 1440 px History is a sidebar beside the conversation', async ({ page }) => {
+  await stub(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/agent')
+  const history = page.getByTestId('agent-history')
+  await expect(history).toBeVisible()
+  await expect(history.getByRole('button', { name: 'New conversation' })).toBeVisible()
+  await expect(history.locator('[data-testid=history-open]')).toHaveCount(1)
+  // The conversation is the column beside it, and the composer is pinned at its foot.
+  const column = await page.getByTestId('agent-conversation').boundingBox()
+  const sidebar = await history.boundingBox()
+  expect(column!.x).toBeGreaterThan(sidebar!.x + sidebar!.width - 1)
+  await expect(page.getByTestId('agent-conversation').getByRole('button', { name: 'Send the question' })).toBeVisible()
+})
+
+test('on a phone History opens as a drawer', async ({ page }) => {
   await stub(page)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/agent')
-  await ask(page, 'where is my shop data?')
-  await expect(page.getByTestId('agent-answer')).toBeVisible()
+  await expect(page.getByTestId('agent-history')).toBeHidden()
 
-  const thread = await page.getByTestId('agent-thread').boundingBox()
-  const work = await page.getByTestId('agent-work').boundingBox()
-  expect(thread).not.toBeNull()
-  expect(work).not.toBeNull()
-  // The thread comes first and the work starts below it, not beside it.
-  expect(work!.y).toBeGreaterThanOrEqual(thread!.y + thread!.height - 1)
+  await page.getByRole('button', { name: 'History', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: 'Conversations' })
+  await expect(drawer).toBeVisible()
+  await drawer.locator('[data-testid=history-open]').first().click()
+  await expect(drawer).toHaveCount(0)
+  // The stored conversation comes back on the page, every turn with its answer.
+  await expect(page.getByTestId('agent-answer')).toContainText('Orders placed in the last seven days.')
 })

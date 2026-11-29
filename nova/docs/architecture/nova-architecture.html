@@ -81,10 +81,9 @@ flowchart LR
   fe_build --&gt;|23| be_pipelines_delivery
   fe_build --&gt;|1| be_platform_view
   fe_build --&gt;|3| be_sql_query_log
-  fe_detail_pages --&gt;|7| be_ai_ask_mcp_models
+  fe_detail_pages --&gt;|8| be_ai_ask_mcp_models
   fe_detail_pages --&gt;|2| be_catalog
   fe_detail_pages --&gt;|2| be_core_identity
-  fe_detail_pages --&gt;|1| be_lineage
   fe_detail_pages --&gt;|7| be_notebooks_compute
   fe_detail_pages --&gt;|39| be_pipelines_delivery
   fe_detail_pages --&gt;|2| be_platform_view
@@ -192,7 +191,7 @@ sequenceDiagram
   query_log_api.rs 1729
   superset.rs 1579
   main.rs 1560
-F-size frontend files over 800 lines: 8
+F-size frontend files over 800 lines: 7
   api-schema.d.ts 17688
   api.ts 2002
   components/ScheduleDialog.tsx 1512
@@ -200,7 +199,6 @@ F-size frontend files over 800 lines: 8
   components/ConnectionDialogs.tsx 1167
   routes/Query.tsx 1110
   routes/Catalog.tsx 1077
-  components/AskPanel.tsx 848
 Undeclared .rs files (dead): none
 OpenAPI: served /api operations not in nova.json: 0
 OpenAPI: nova.json operations not served by a scanned router: 0

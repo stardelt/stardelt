@@ -4,11 +4,12 @@
  *
  * A turn is one question and what came back; `turnsToThread` is the shape the backend reads
  * as the conversation so far (`POST /api/ask` body `thread`, stardelt/stardelt#2434) — the
- * question, and the words the person actually saw. "Open full screen" carries that same
- * thread over under [`AGENT_THREAD_KEY`], so the page continues the conversation the panel
- * began rather than starting a second one.
+ * question, and the words the person actually saw. "Open full screen" carries the panel's
+ * turns and the conversation they belong to over under [`AGENT_THREAD_KEY`]
+ * (stardelt/stardelt#2467, D6), so the page continues the conversation the panel began
+ * rather than starting a second one.
  */
-import type { AskAnswer, AskTurn } from './api'
+import type { AskAnswer, AskConversationDetail, AskStoredAnswer, AskTurn } from './api'
 
 /** What one question left: its answer, or why it has none. */
 export type Turn = {
@@ -16,6 +17,15 @@ export type Turn = {
   answer?: AskAnswer
   /** `budget` marks a spent quota: a notice, never a red error. */
   error?: { message: string; budget: boolean }
+  /** The person stopped the stream before the answer came (#2467, D4). */
+  stopped?: boolean
+}
+
+/** The panel's turns and the conversation they belong to, as the page reads them back. */
+export type CarriedThread = {
+  /** The stored conversation the turns come from, or `null` for one this browser began. */
+  conversation: number | null
+  turns: Turn[]
 }
 
 /** How many turns of the conversation one question carries (the API's limit). */
@@ -50,31 +60,66 @@ export function turnsToThread(turns: Turn[]): AskTurn[] {
   return thread.slice(-MAX_THREAD_TURNS)
 }
 
-/** Keep the thread for the page; a browser that refuses storage simply starts a new one. */
-export function carryThread(thread: AskTurn[]): void {
+/** Keep the panel's turns and their conversation for the page (#2467, D6). */
+export function carryThread(value: CarriedThread): void {
   try {
-    sessionStorage.setItem(AGENT_THREAD_KEY, JSON.stringify(thread.slice(-MAX_THREAD_TURNS)))
+    sessionStorage.setItem(AGENT_THREAD_KEY, JSON.stringify({
+      conversation: value.conversation,
+      turns: value.turns.slice(-MAX_THREAD_TURNS),
+    }))
   } catch {
-    // No storage: the page opens on an empty thread instead of failing to open.
+    // No storage: the page opens on an empty conversation instead of failing to open.
   }
 }
 
-/** The thread the panel handed over, as the page reads it; nothing stored is no thread. */
-export function carriedThread(): AskTurn[] {
+/** The turns and conversation the panel handed over; nothing stored is an empty conversation. */
+export function carriedThread(): CarriedThread {
+  const empty: CarriedThread = { conversation: null, turns: [] }
   try {
     const raw = sessionStorage.getItem(AGENT_THREAD_KEY)
-    if (raw == null) return []
+    if (raw == null) return empty
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed
-      .filter((turn): turn is AskTurn =>
+    if (typeof parsed !== 'object' || parsed === null) return empty
+    const value = parsed as { conversation?: unknown; turns?: unknown }
+    const conversation = typeof value.conversation === 'number' ? value.conversation : null
+    if (!Array.isArray(value.turns)) return empty
+    const turns = value.turns
+      .filter((turn): turn is Turn =>
         typeof turn === 'object' && turn !== null &&
-        typeof (turn as AskTurn).question === 'string' &&
-        typeof (turn as AskTurn).answer === 'string')
+        typeof (turn as Turn).question === 'string' &&
+        ((turn as Turn).answer === undefined || typeof (turn as Turn).answer === 'object'))
       .slice(-MAX_THREAD_TURNS)
+    return { conversation, turns }
   } catch {
-    return []
+    return empty
   }
+}
+
+/**
+ * A stored turn's answer as the answer card reads it (#2466): the words, the steps, the
+ * statements. History keeps no rows, no thinking and no conversation id.
+ */
+export function restoredAnswer(stored: AskStoredAnswer): AskAnswer {
+  return {
+    endpoint: stored.endpoint,
+    model: stored.model ?? '',
+    tried: [],
+    sql: stored.sql ?? null,
+    sentence: stored.sentence,
+    tables: [],
+    explain: stored.explain,
+    error: stored.error ?? null,
+    callId: stored.callId ?? null,
+    mode: stored.mode === 'agent' ? 'agent' : stored.mode === 'sql' ? 'sql' : undefined,
+    text: stored.text ?? null,
+    steps: stored.steps,
+    draftSql: stored.draftSql ?? null,
+  }
+}
+
+/** One stored conversation as the turns the panel and the page draw (#2466, D4). */
+export function restoredTurns(detail: AskConversationDetail): Turn[] {
+  return detail.turns.map(turn => ({ question: turn.question, answer: restoredAnswer(turn.answer) }))
 }
 
 /** One cell of a `sql_read` row as text; `null` reads as an empty cell. */
