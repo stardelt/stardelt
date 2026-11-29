@@ -439,7 +439,7 @@ extraEnv: |
   - name: PIPELINE_NOTEBOOK_TRINO_CA_SECRET
     value: trino-ca
   - name: PIPELINE_NOTEBOOK_IMAGE
-    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:217fc4d57092f67dea955178d95f922923aa02b4c76290afe0d8fb211d97446b
+    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:f339858abcfe1f40848312aa5397d1bbbebe315cb5d24ad138c5e51db6361a42
   # dbt tasks (#11): the DAG that runs them (demos/dags/stardelt_pipelines/dbt.py) gives a `dbt`
   # task a pod of its own, because the tool image has no Airflow. The image contains the sample
   # project (demos/examples/shop) and is rebuilt by `demos / CI` on main; the digest below is the
