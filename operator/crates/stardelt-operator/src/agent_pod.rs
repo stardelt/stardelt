@@ -332,7 +332,10 @@ pub fn agent_idle_stop(
     idle_minutes: i32,
     now: k8s_openapi::jiff::Timestamp,
 ) -> bool {
-    if phase != "Running" {
+    // `Pending` counts: a pod whose image cannot be pulled or that waits on a node stays
+    // `Pending` for ever, and the idle clock is the only bound it has (#2503). `Stopped` and
+    // `Failed` are terminal here (`Failed` is the reconcile's own branch).
+    if phase != "Running" && phase != "Pending" {
         return false;
     }
     let Some(last) =
@@ -341,6 +344,33 @@ pub fn agent_idle_stop(
         return false;
     };
     now.as_second() - last.as_second() >= i64::from(idle_minutes) * 60
+}
+
+/// Why a `Failed` pod must be deleted and its `AgentPod` marked `Stopped`, if it must. The
+/// controller cannot restore a `Failed` pod by re-applying the same template: it stays broken
+/// for ever and holds the name and the scratch volumes (#2503). The message carries the
+/// kubelet's own reason (`Evicted`, a node problem, …) so the person sees why. `None` for any
+/// other phase, and for a pod that is not there.
+pub fn failed_stop_message(live: Option<&Pod>) -> Option<String> {
+    let status = live?.status.as_ref()?;
+    if status.phase.as_deref() != Some("Failed") {
+        return None;
+    }
+    let reason = status
+        .reason
+        .clone()
+        .filter(|reason| !reason.trim().is_empty())
+        .unwrap_or_else(|| "Failed".to_string());
+    Some(
+        match status
+            .message
+            .clone()
+            .filter(|message| !message.trim().is_empty())
+        {
+            Some(message) => format!("stopped: the pod failed ({reason}): {message}"),
+            None => format!("stopped: the pod failed ({reason})"),
+        },
+    )
 }
 
 /// The rules admission also enforces, plus the length the derived names need.
@@ -616,6 +646,30 @@ pub async fn reconcile_agent_pod(
         .and_then(|status| status.last_used_at.clone());
     let now = k8s_openapi::jiff::Timestamp::now();
 
+    // A `Failed` pod never recovers on its own, so it is stopped here with the kubelet's reason.
+    // Nova starts the pod again by deleting and recreating the resource (slice 3b), which is the
+    // one way out of `Stopped`.
+    if let Some(message) = failed_stop_message(live.as_ref()) {
+        match pods.delete(&pod_name, &DeleteParams::default()).await {
+            Ok(_) => {}
+            Err(error) if is_not_found(&error) => {}
+            Err(error) => return Err(error),
+        }
+        patch_status(
+            &agent_pods,
+            &pod,
+            json!({
+                "phase": "Stopped",
+                "podName": null,
+                "lastUsedAt": last_used_at,
+                "message": message,
+                "observedGeneration": generation,
+            }),
+        )
+        .await?;
+        tracing::info!(agent_pod = %name, %namespace, "agent pod stopped: its pod failed");
+        return Ok(Action::await_change());
+    }
     if agent_idle_stop(
         last_used_at.as_deref(),
         phase,
@@ -921,6 +975,52 @@ mod tests {
         let last = at(600).to_string();
         assert!(!agent_idle_stop(Some(&last), "Stopped", 60, at(0)));
         assert!(!agent_idle_stop(None, "Pending", 60, at(0)));
+    }
+
+    #[test]
+    fn a_stuck_pending_pod_is_stopped_after_its_bound() {
+        let last = at(60).to_string();
+        assert!(agent_idle_stop(Some(&last), "Pending", 60, at(0)));
+        let fresh = at(30).to_string();
+        assert!(!agent_idle_stop(Some(&fresh), "Pending", 60, at(0)));
+        assert!(!agent_idle_stop(Some(&last), "Failed", 60, at(0)));
+    }
+
+    fn live_pod(phase: &str, reason: Option<&str>, message: Option<&str>) -> Pod {
+        serde_json::from_value(json!({
+            "metadata": {"name": "agent-p-alice", "namespace": "stardelt"},
+            "status": {"phase": phase, "reason": reason, "message": message}
+        }))
+        .expect("the test Pod deserialises")
+    }
+
+    #[test]
+    fn a_failed_pod_is_stopped_with_the_kubelets_reason() {
+        let failed = live_pod(
+            "Failed",
+            Some("Evicted"),
+            Some("The node was low on resource"),
+        );
+        let message = failed_stop_message(Some(&failed)).expect("a failed pod stops");
+        assert!(
+            message.starts_with("stopped: the pod failed (Evicted)"),
+            "{message}"
+        );
+        assert!(message.contains("low on resource"), "{message}");
+        assert_eq!(
+            failed_stop_message(Some(&live_pod("Failed", None, None))).as_deref(),
+            Some("stopped: the pod failed (Failed)")
+        );
+    }
+
+    #[test]
+    fn a_pod_that_did_not_fail_is_not_stopped_as_failed() {
+        assert!(failed_stop_message(None).is_none());
+        assert!(failed_stop_message(Some(&live_pod("Running", None, None))).is_none());
+        assert!(failed_stop_message(Some(&live_pod("Pending", None, None))).is_none());
+        let mut pod = live_pod("Pending", None, None);
+        pod.status = None;
+        assert!(failed_stop_message(Some(&pod)).is_none());
     }
 
     #[test]
