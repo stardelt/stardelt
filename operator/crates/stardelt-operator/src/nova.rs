@@ -19,9 +19,7 @@ use k8s_openapi::api::{
         SeccompProfile, SecretKeySelector, SecretProjection, SecurityContext, Service,
         ServiceAccount, ServicePort, ServiceSpec, Volume, VolumeMount, VolumeProjection,
     },
-    rbac::v1::{
-        ClusterRole, ClusterRoleBinding, PolicyRule, Role, RoleBinding, RoleRef, Subject,
-    },
+    rbac::v1::{ClusterRole, ClusterRoleBinding, PolicyRule, Role, RoleBinding, RoleRef, Subject},
 };
 use k8s_openapi::apimachinery::pkg::{
     api::resource::Quantity, apis::meta::v1::LabelSelector, util::intstr::IntOrString,
@@ -831,7 +829,10 @@ mod tests {
             role.metadata.name.as_deref(),
             Some("nova-agent-token-reviewer-stardelt")
         );
-        assert_eq!(role.metadata.namespace, None, "a ClusterRole has no namespace");
+        assert_eq!(
+            role.metadata.namespace, None,
+            "a ClusterRole has no namespace"
+        );
         let rules = role.rules.expect("rules");
         assert_eq!(rules.len(), 1);
         assert_eq!(
