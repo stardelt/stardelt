@@ -24,8 +24,8 @@ fn default_idle_stop_minutes() -> i32 {
 )]
 #[schemars(extend("x-kubernetes-validations" = [
     {
-        "rule": "self.image.startsWith('ghcr.io/stardelt/agent:') || self.image.startsWith('ghcr.io/stardelt/agent@sha256:')",
-        "message": "the agent image is ghcr.io/stardelt/agent, by tag or digest"
+        "rule": "self.image.matches('^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$')",
+        "message": "the agent image is ghcr.io/stardelt/agent, by tag, by digest, or both"
     },
     {
         "rule": "!has(self.groups) || self.groups.all(g, g.matches('^[A-Za-z0-9][A-Za-z0-9._-]*$') && g.size() <= 64)",
@@ -55,9 +55,15 @@ pub struct AgentPodSpec {
         )
     )]
     pub groups: Vec<String>,
-    /// The agent harness image: `ghcr.io/stardelt/agent:<tag>` or
-    /// `ghcr.io/stardelt/agent@sha256:<64 lower-case hex>`.
-    #[schemars(length(min = 1, max = 512))]
+    /// The agent harness image: `ghcr.io/stardelt/agent:<tag>`,
+    /// `ghcr.io/stardelt/agent@sha256:<64 lower-case hex>` or the pinned form
+    /// `ghcr.io/stardelt/agent:<tag>@sha256:<64 lower-case hex>`.
+    #[schemars(
+        length(min = 1, max = 512),
+        regex(
+            pattern = r"^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$"
+        )
+    )]
     pub image: String,
     /// Name of a `ModelEndpoint` in the same namespace: the model the pod reaches through Nova.
     #[serde(rename = "modelEndpoint")]
@@ -112,7 +118,7 @@ impl AgentPodSpec {
         }
         if !agent_image_ok(&self.image) {
             return Err(
-                "spec.image must be ghcr.io/stardelt/agent:<tag> or ghcr.io/stardelt/agent@sha256:<64 lower-case hex digits>".into(),
+                "spec.image must be ghcr.io/stardelt/agent:<tag>, ghcr.io/stardelt/agent@sha256:<64 lower-case hex digits>, or ghcr.io/stardelt/agent:<tag>@sha256:<64 lower-case hex digits>".into(),
             );
         }
         let endpoint = self.model_endpoint.as_bytes();
@@ -136,18 +142,34 @@ impl AgentPodSpec {
     }
 }
 
-/// `ghcr.io/stardelt/agent:<tag>` or `ghcr.io/stardelt/agent@sha256:<64 lower-case hex>`; no other
-/// repository, so the pod can only run the image the platform builds (#2384).
+/// `ghcr.io/stardelt/agent:<tag>`, `ghcr.io/stardelt/agent@sha256:<64 lower-case hex>` or the
+/// pinned form `ghcr.io/stardelt/agent:<tag>@sha256:<64 lower-case hex>`; no other repository,
+/// so the pod can only run the image the platform builds (#2384, #2486).
 fn agent_image_ok(image: &str) -> bool {
     const REPOSITORY: &str = "ghcr.io/stardelt/agent";
-    let rest = image.strip_prefix(REPOSITORY);
-    if let Some(digest) = rest.and_then(|rest| rest.strip_prefix("@sha256:")) {
-        return digest.len() == 64
-            && digest
+    let Some(rest) = image.strip_prefix(REPOSITORY) else {
+        return false;
+    };
+    let (tag, digest) = match rest.split_once('@') {
+        Some((tag, digest)) => (tag, Some(digest)),
+        None => (rest, None),
+    };
+    if let Some(digest) = digest {
+        let Some(hex) = digest.strip_prefix("sha256:") else {
+            return false;
+        };
+        let lower_hex = hex.len() == 64
+            && hex
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !lower_hex {
+            return false;
+        }
     }
-    let Some(tag) = rest.and_then(|rest| rest.strip_prefix(':')) else {
+    if tag.is_empty() {
+        return digest.is_some();
+    }
+    let Some(tag) = tag.strip_prefix(':') else {
         return false;
     };
     let bytes = tag.as_bytes();
