@@ -578,6 +578,8 @@ mod tests {
                 }
                 if let Some(id) = op["operationId"].as_str() {
                     ids.push(id.to_string());
+                } else {
+                    panic!("{method} has no operationId");
                 }
             }
         }
@@ -588,11 +590,12 @@ mod tests {
         let mut exposed_admin = Vec::new();
         for (id, entry) in entries {
             match entry["class"].as_str() {
-                Some(class) if CLASSES.contains(&class) => {
-                    if class == "admin" && entry["exposed"] != serde_json::Value::Bool(false) {
-                        exposed_admin.push(id.clone());
-                    }
-                }
+                Some(class) if CLASSES.contains(&class) => match entry["exposed"].as_bool() {
+                    // `exposed` is a JSON boolean, never a string that reads as one.
+                    Some(true) if class == "admin" => exposed_admin.push(id.clone()),
+                    Some(_) => {}
+                    None => bad_class.push(id.clone()),
+                },
                 _ => bad_class.push(id.clone()),
             }
         }
@@ -607,8 +610,8 @@ mod tests {
                 && exposed_admin.is_empty(),
             "agent classes are incomplete — classify it in nova/openapi/agent-classes.json \
              (stardelt/stardelt#2344): no class for {unclassified:?}; no such operation \
-             {stray:?}; not one of {CLASSES:?} {bad_class:?}; class admin but exposed \
-             {exposed_admin:?}"
+             {stray:?}; not one of {CLASSES:?} (or no boolean `exposed`) {bad_class:?}; \
+             class admin but exposed {exposed_admin:?}"
         );
     }
 

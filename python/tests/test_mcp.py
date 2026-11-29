@@ -3,6 +3,8 @@
 import io
 import json
 
+import pytest
+
 import stardelt
 import stardelt.api as api
 from stardelt import cli, mcp
@@ -336,6 +338,16 @@ def test_an_unexposed_operation_cannot_be_allowed():
         assert str(err) == "connections_create is not exposed to agents (stardelt/stardelt#2344)"
     else:
         raise AssertionError("connections_create was offered to an agent")
+
+
+def test_the_persons_approval_of_an_agent_proposal_is_not_offered():
+    # The Agent proposes a data change; the person approves or rejects it (D47, #2417). An agent
+    # that could call these would approve its own proposal, so both are hidden (stardelt/stardelt#2470).
+    operations = api.operations()
+    for name in ("ask_action_approve", "ask_action_reject", "notebooks_publish"):
+        assert operations[name]["agent"]["exposed"] is False, name
+        with pytest.raises(ValueError, match="is not exposed to agents"):
+            server(allowed=(name,))
 
 
 def test_every_operation_has_a_class():

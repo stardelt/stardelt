@@ -54,6 +54,10 @@ def operations_of(contract, classes):
                 raise SystemExit(
                     f"{op_id} has no agent class — add it to {CLASSES} (stardelt/stardelt#2344)"
                 )
+            if not isinstance(known[op_id]["exposed"], bool):
+                raise SystemExit(
+                    f"{op_id} has no boolean `exposed` — fix it in {CLASSES} (stardelt/stardelt#2344)"
+                )
             params = op.get("parameters", [])
             operations[op_id] = {
                 "method": method.upper(),
@@ -63,7 +67,7 @@ def operations_of(contract, classes):
                 "body": "requestBody" in op,
                 "agent": {
                     "class": known[op_id]["class"],
-                    "exposed": bool(known[op_id]["exposed"]),
+                    "exposed": known[op_id]["exposed"],
                 },
             }
     return {
