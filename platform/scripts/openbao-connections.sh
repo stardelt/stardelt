@@ -64,7 +64,9 @@ ROOT_TOKEN="$("${K[@]}" get secret "$INIT_SECRET" -o jsonpath='{.data.root-token
 [ -n "${ROOT_TOKEN:-}" ] || fail "Secret $INIT_SECRET has no root token: the store is initialised but its token is gone"
 
 # 2. The accessor of the jwt mount: a group alias names the mount by accessor, not by path.
-ACC="$(bao_root auth list -format=json < /dev/null | json_get 'jwt/.accessor')" || ACC=""
+out="$(bao_root auth list -format=json < /dev/null)" \
+  || fail "OpenBao did not answer 'bao auth list' (unreachable, sealed or restarting), which is not a missing jwt/ mount"
+ACC="$(printf '%s' "$out" | json_get 'jwt/.accessor' 2>/dev/null)" || ACC=""
 [ -n "$ACC" ] || fail "the jwt/ auth method is missing: run scripts/openbao-bootstrap.sh first"
 
 # 3. The shared policies, straight from the files; connections-user needs the mount accessor.
