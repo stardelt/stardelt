@@ -1,0 +1,106 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "One agent pod per person: the person's identity-provider subject, their last-known groups, the agent image, the model endpoint and an idle stop. Nova creates it from the Agent panel; the operator renders the ServiceAccount, the Pod and the egress-only NetworkPolicy (#2384).",
+  "properties": {
+    "spec": {
+      "description": "One person's agent pod: who it acts as, the image it runs, the model it reaches through Nova,\nand when it stops by itself.",
+      "properties": {
+        "groups": {
+          "description": "The person's groups as Nova last saw them, copied into the resource at creation so the\noperator never calls the identity provider. Optional and bounded.",
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "idleStopMinutes": {
+          "default": 60,
+          "description": "Minutes without a call before the pod stops. Never `0`: a person's pod always has an end.",
+          "format": "int32",
+          "maximum": 1440.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "image": {
+          "description": "The agent harness image: `ghcr.io/stardelt/agent:<tag>` or\n`ghcr.io/stardelt/agent@sha256:<64 lower-case hex>`.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "modelEndpoint": {
+          "description": "Name of a `ModelEndpoint` in the same namespace: the model the pod reaches through Nova.",
+          "maxLength": 63,
+          "minLength": 1,
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+          "type": "string"
+        },
+        "owner": {
+          "description": "The person's identity-provider subject: Keycloak's `sub` or Entra's `oid`. The pod acts as\nthis person and nobody else.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._@|-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "image",
+        "modelEndpoint",
+        "owner"
+      ],
+      "type": "object",
+      "x-kubernetes-validations": [
+        {
+          "message": "the agent image is ghcr.io/stardelt/agent, by tag or digest",
+          "rule": "self.image.startsWith('ghcr.io/stardelt/agent:') || self.image.startsWith('ghcr.io/stardelt/agent@sha256:')"
+        },
+        {
+          "message": "spec.groups entries are 1 to 64 letters, digits and `.`, `_`, `-`, starting with a letter or digit",
+          "rule": "!has(self.groups) || self.groups.all(g, g.matches('^[A-Za-z0-9][A-Za-z0-9._-]*$') && g.size() <= 64)"
+        },
+        {
+          "message": "spec.groups names each group once",
+          "rule": "!has(self.groups) || self.groups.all(g, self.groups.exists_one(h, h == g))"
+        }
+      ]
+    },
+    "status": {
+      "description": "What the operator last did with the pod.",
+      "nullable": true,
+      "properties": {
+        "lastUsedAt": {
+          "description": "The last heartbeat Nova sent, RFC 3339. The idle stop reads it.",
+          "nullable": true,
+          "type": "string"
+        },
+        "message": {
+          "nullable": true,
+          "type": "string"
+        },
+        "observedGeneration": {
+          "format": "int64",
+          "nullable": true,
+          "type": "integer"
+        },
+        "phase": {
+          "default": "",
+          "description": "`Pending`, `Running`, `Stopped` or `Failed`.",
+          "type": "string"
+        },
+        "podName": {
+          "description": "`metadata.name` of the Pod the operator rendered.",
+          "nullable": true,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "spec"
+  ],
+  "title": "AgentPod",
+  "type": "object"
+}

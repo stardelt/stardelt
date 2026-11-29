@@ -4038,6 +4038,7 @@ pub struct ModelEndpointStatus {
     pub conditions: Vec<Condition>,
 }
 
+pub use stardelt_crds::agent_pod::{AgentPod, AgentPodSpec, AgentPodStatus};
 pub use stardelt_crds::deploy_stage::{DeployStage, DeployStageSpec};
 
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
@@ -4097,6 +4098,7 @@ pub fn crd_documents() -> Vec<CustomResourceDefinition> {
         SparkCluster::crd(),
         ModelEndpoint::crd(),
         DeployStage::crd(),
+        AgentPod::crd(),
     ]
 }
 
@@ -4221,6 +4223,81 @@ mod tests {
     }
 
     #[test]
+    fn agent_pod_defaults_and_validates_its_fields() {
+        let accepted = [
+            serde_json::json!({
+                "owner": "6f1c1b8e-2f63-4a4f-9d39-5f0a1c2d3e4f",
+                "image": "ghcr.io/stardelt/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "modelEndpoint": "default"
+            }),
+            serde_json::json!({
+                "owner": "alice@example.org",
+                "groups": ["demo", "visitors"],
+                "image": "ghcr.io/stardelt/agent:v0.0.6",
+                "modelEndpoint": "claude",
+                "idleStopMinutes": 15
+            }),
+        ];
+        for case in &accepted {
+            let spec: AgentPodSpec =
+                serde_json::from_value(case.clone()).expect("deserialize AgentPodSpec");
+            assert!(spec.validate().is_ok(), "accepted: {case}");
+        }
+        let default: AgentPodSpec =
+            serde_json::from_value(accepted[0].clone()).expect("deserialize AgentPodSpec");
+        assert_eq!(default.idle_stop_minutes, 60);
+        assert!(default.groups.is_empty());
+
+        let refused = [
+            serde_json::json!({"owner": "-bad", "image": "ghcr.io/stardelt/agent:v0.0.6", "modelEndpoint": "default"}),
+            serde_json::json!({"owner": "alice", "image": "ubuntu:latest", "modelEndpoint": "default"}),
+            serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent@sha256:abc", "modelEndpoint": "default"}),
+            serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent:v0.0.6", "modelEndpoint": "Bad_Name"}),
+            serde_json::json!({"owner": "alice", "groups": ["demo", "demo"], "image": "ghcr.io/stardelt/agent:v0.0.6", "modelEndpoint": "default"}),
+            serde_json::json!({"owner": "alice", "image": "ghcr.io/stardelt/agent:v0.0.6", "modelEndpoint": "default", "idleStopMinutes": 0}),
+        ];
+        for (index, case) in refused.iter().enumerate() {
+            let outcome = serde_json::from_value::<AgentPodSpec>(case.clone())
+                .map_err(|e| e.to_string())
+                .and_then(|spec| spec.validate());
+            assert!(outcome.is_err(), "refused case {index}: {case}");
+        }
+        let sentence = serde_json::from_value::<AgentPodSpec>(refused[2].clone())
+            .expect("deserialize AgentPodSpec")
+            .validate()
+            .expect_err("a short digest is refused");
+        assert_eq!(
+            sentence,
+            "spec.image must be ghcr.io/stardelt/agent:<tag> or ghcr.io/stardelt/agent@sha256:<64 lower-case hex digits>"
+        );
+    }
+
+    #[test]
+    fn agent_pod_carries_a_phase_and_its_rules() {
+        let crd = serde_json::to_value(AgentPod::crd()).expect("the AgentPod CRD serialises");
+        assert_eq!(crd["spec"]["names"]["kind"], "AgentPod");
+        assert_eq!(crd["spec"]["names"]["plural"], "agentpods");
+        assert_eq!(
+            crd["spec"]["names"]["shortNames"],
+            serde_json::json!(["apod"])
+        );
+        assert_structural(
+            "#",
+            &serde_json::to_value(schemars::schema_for!(AgentPod))
+                .expect("the AgentPod schema serialises"),
+        );
+        let text = crd.to_string();
+        assert!(
+            text.contains("ghcr.io/stardelt/agent") && text.contains("idleStopMinutes"),
+            "the image and idle-stop rules are in the schema"
+        );
+        assert!(
+            crd["spec"]["versions"][0]["subresources"]["status"].is_object(),
+            "AgentPod serves a status subresource"
+        );
+    }
+
+    #[test]
     fn model_endpoint_schema_has_the_rules() {
         let crd = ModelEndpoint::crd();
         let schema = serde_json::to_value(
@@ -4263,6 +4340,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "agentpods.stardelt.io",
                 "catalogs.stardelt.io",
                 "connections.stardelt.io",
                 "deploystages.stardelt.io",
