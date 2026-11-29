@@ -220,6 +220,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent-pods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/agent-pods`: the caller's own pod, an empty list when there is none.
+         * @description The managed agent pod the caller owns: zero or one row. The pod is named from the caller's subject (sha256, first 16 hex characters) and carries the operator's `phase`, the rendered `podName`, the heartbeat `lastUsedAt`, the `idleStopMinutes` and the `modelEndpoint`; `message` is the operator's reason while the phase is `Failed`. Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.
+         */
+        get: operations["agent_pods_list"];
+        put?: never;
+        /**
+         * `POST /api/agent-pods`: create the caller's pod, or make the existing one follow the panel.
+         * @description Create the caller's managed agent pod, or bring the existing one up to date. One pod per person, named from their subject. A pod the operator marked `Stopped` or `Failed` is deleted and created again (the controller never resurrects one); a `Running` pod whose `modelEndpoint` differs is merge-patched so it follows the model picker. `idleStopMinutes` is 1–1440 (default 60). Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.
+         */
+        post: operations["agent_pods_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-pods/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * `DELETE /api/agent-pods/{name}`: stop the caller's pod.
+         * @description Stop the caller's own managed agent pod by deleting the `AgentPod`: the operator then removes its Pod, ServiceAccount and NetworkPolicy. A name that is not the caller's answers `404`, never `403`. Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.
+         */
+        delete: operations["agent_pods_stop"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-pods/{name}/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/agent-pods/{name}/heartbeat`: write `status.lastUsedAt`, which the idle stop reads.
+         * @description Write `status.lastUsedAt` on the caller's own pod: the heartbeat the operator's idle stop counts from. A name that is not the caller's answers `404`. Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.
+         */
+        post: operations["agent_pods_heartbeat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/apps": {
         parameters: {
             query?: never;
@@ -2970,6 +3034,36 @@ export interface components {
             resourceVersion?: string | null;
             /** @description `status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it. */
             warehouseId?: string | null;
+        };
+        /** @description `POST /api/agent-pods`. */
+        AgentPodRequest: {
+            /**
+             * Format: int64
+             * @description Minutes without a call before the operator stops the pod (1–1440, default 60).
+             */
+            idleStopMinutes?: number | null;
+            /** @description Name of a `ModelEndpoint` in Nova's namespace. */
+            modelEndpoint: string;
+        };
+        /** @description One of the caller's agent pods. */
+        AgentPodView: {
+            /**
+             * Format: int64
+             * @description Minutes without a call before the operator stops the pod.
+             */
+            idleStopMinutes: number;
+            /** @description The heartbeat Nova last wrote, RFC 3339. */
+            lastUsedAt?: string | null;
+            /** @description The operator's reason while the phase is `Failed`. */
+            message?: string | null;
+            /** @description The model endpoint the pod reaches through Nova. */
+            modelEndpoint: string;
+            /** @description The resource's name, derived from the person (`name_for`). */
+            name: string;
+            /** @description `Pending`, `Running`, `Stopped` or `Failed`; empty before the operator's first reconcile. */
+            phase: string;
+            /** @description The Pod the operator rendered, when there is one. */
+            podName?: string | null;
         };
         /** @description `GET /api/apps/:id` — everything Nova can say about one service. */
         AppDetail: {
@@ -7275,6 +7369,196 @@ export interface operations {
                 };
             };
             /** @description Nova has no state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_pods_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's pods (at most one) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPodView"][];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Managed agent pods are not configured, or there is no cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_pods_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's pod, created or updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPodView"];
+                };
+            };
+            /** @description `idleStopMinutes` is outside 1–1440 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The pod changed while it was created */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Managed agent pods are not configured, or there is no cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_pods_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The pod's name (`name_for` the caller's subject) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pod is being deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such pod, or it is not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Managed agent pods are not configured, or there is no cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_pods_heartbeat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The pod's name (`name_for` the caller's subject) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The heartbeat was written */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such pod, or it is not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Managed agent pods are not configured, or there is no cluster connection */
             503: {
                 headers: {
                     [name: string]: unknown;

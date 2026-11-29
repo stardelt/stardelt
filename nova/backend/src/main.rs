@@ -96,6 +96,7 @@
 mod access_requests;
 mod admin_catalogs;
 mod agent_actions;
+mod agent_pods;
 mod airflow;
 mod api_json;
 mod apps;
@@ -287,6 +288,9 @@ pub struct AppState {
     /// Cluster client for the read-only workload view. `None` when Nova runs outside a
     /// cluster or lacks RBAC — the UI then simply omits images.
     pub kube: Option<kube::Client>,
+    /// The pinned agent harness image the managed agent pods run (`agent_pods.rs`).
+    /// `NOVA_AGENT_IMAGE`; `None` means the feature is off and every agent-pod route answers 503.
+    pub agent_image: Option<String>,
     pub workloads: cluster::WorkloadCache,
     /// The platform's secret store (`secret_store.rs`). `None` when `NOVA_SECRET_STORE_URL`
     /// is unset: the Connections API then answers 503 and says so, never panics. Its client
@@ -814,6 +818,14 @@ fn api_router() -> Router<Arc<AppState>> {
         // statement runs as the caller only after Approve, and another person's id is a 404.
         .route("/ask/actions/{id}/approve", post(agent_actions::approve))
         .route("/ask/actions/{id}/reject", post(agent_actions::reject))
+        // The person's managed agent pod (#2384 slice 3b): Nova writes the `AgentPod`, the operator
+        // renders it. Create/ensure, the idle heartbeat and Stop; 503 until NOVA_AGENT_IMAGE is set.
+        .route(
+            "/agent-pods",
+            get(agent_pods::list).post(agent_pods::create),
+        )
+        .route("/agent-pods/{name}", delete(agent_pods::stop))
+        .route("/agent-pods/{name}/heartbeat", post(agent_pods::heartbeat))
         // A person's own agent trail (stardelt/stardelt#2471, D6): the tool calls the Agent
         // made as them, newest first. Scoped to the caller's `sub`, no administrator needed.
         .route("/agent-calls", get(mcp_audit::mine))
@@ -1447,6 +1459,10 @@ async fn main() -> anyhow::Result<()> {
         auth: auth.clone(),
         jobs: Mutex::new(Vec::new()),
         kube,
+        agent_image: std::env::var("NOVA_AGENT_IMAGE")
+            .ok()
+            .map(|image| image.trim().to_string())
+            .filter(|image| !image.is_empty()),
         workloads: cluster::WorkloadCache::default(),
         admin_console_url: admin_console,
         db,
@@ -1603,6 +1619,16 @@ mod router_tests {
         )
     }
 
+    /// An `AppState` with a cluster client and an agent image (`agent_pods.rs` tests).
+    pub(crate) fn test_state_with_kube_and_image(
+        kube: kube::Client,
+        image: Option<&str>,
+    ) -> Arc<AppState> {
+        let mut state = test_state_with_kube(kube);
+        Arc::get_mut(&mut state).expect("a fresh state").agent_image = image.map(str::to_string);
+        state
+    }
+
     /// An `AppState` for the catalog-token tests (`catalog_token.rs`): the handlers really
     /// call Lakekeeper, with the fakes' URLs and the service-token client under test (or
     /// `None` for today's unauthenticated behaviour).
@@ -1747,6 +1773,7 @@ mod router_tests {
             auth: None,
             jobs: Mutex::new(Vec::new()),
             kube,
+            agent_image: None,
             workloads: cluster::WorkloadCache::default(),
             admin_console_url: admin_console_url("https://id.example.com/realms/stardelt"),
             db,
