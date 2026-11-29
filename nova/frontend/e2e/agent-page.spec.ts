@@ -122,6 +122,8 @@ async function stub(page: Page, options: {
   answer?: unknown
   /** One answer per streamed question, in order; the last one repeats. */
   answers?: unknown[]
+  /** The steps the stream sends; [`STEPS`] by default. */
+  steps?: unknown[]
   sent?: Array<Record<string, unknown>>
   /** A route that never answers: the question stays running (the **Stop** case). */
   hang?: boolean
@@ -154,7 +156,7 @@ async function stub(page: Page, options: {
       const answer = options.answers
         ? options.answers[Math.min(streamed++, options.answers.length - 1)]
         : options.answer ?? ANSWER
-      return stream(route, STEPS, answer)
+      return stream(route, options.steps ?? STEPS, answer)
     }
     if (/^\/api\/ask\/actions\/[^/]+\/(approve|reject)$/.test(pathname)) {
       if (options.action) return options.action(route)
@@ -213,6 +215,7 @@ test('/agent draws one answer: the words, Worked, the Result and the SQL', async
   // The Result (D1): the last `sql_read` rows, ten of twelve at first, all of them on demand.
   const result = answer.getByTestId('agent-result')
   await expect(result).toBeVisible()
+  await expect(result.getByTestId('agent-result-table').locator('th')).toHaveCount(0)
   await expect(result.getByTestId('agent-result-table').locator('tr')).toHaveCount(10)
   await expect(result).toContainText('name-10')
   await expect(result).not.toContainText('name-11')
@@ -233,6 +236,40 @@ test('/agent draws one answer: the words, Worked, the Result and the SQL', async
   expect(sent).toHaveLength(1)
   expect(sent[0].question).toBe('where is my shop data?')
   expect(sent[0].thread).toBeUndefined()
+})
+
+test('the Result table names its columns', async ({ page }) => {
+  const COUNTED = [
+    {
+      tool: 'sql_read',
+      arguments: { sql: 'SELECT country, count(*) AS n FROM silver.users GROUP BY country' },
+      summary: 'sql_read: 2 rows',
+      rows: [['US', 412], ['GB', 120]],
+      columns: ['country', 'n'],
+    },
+  ]
+  await stub(page, {
+    steps: COUNTED,
+    answer: { ...ANSWER, sql: null, steps: COUNTED, tables: [] },
+  })
+  await page.goto('/agent')
+  await ask(page, 'how many users per country?')
+
+  // The Result names its columns from the step's `columns` (#2515 D3), and says how many rows.
+  const answer = page.getByTestId('agent-answer')
+  const result = answer.getByTestId('agent-result')
+  const table = result.getByTestId('agent-result-table')
+  await expect(table.locator('th')).toHaveText(['country', 'n'])
+  await expect(table.locator('tbody tr')).toHaveCount(2)
+  await expect(result).toContainText('412')
+  await expect(result).toContainText('120')
+  await expect(result).toContainText('2 rows')
+
+  // A step's own rows under Worked carry the same header.
+  await answer.getByTestId('agent-worked-toggle').click()
+  const stepRows = answer.getByTestId('agent-step-rows')
+  await stepRows.locator('summary').click()
+  await expect(stepRows.locator('th')).toHaveText(['country', 'n'])
 })
 
 test('the answer renders model HTML as text, never as markup', async ({ page }) => {

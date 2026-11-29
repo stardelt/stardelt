@@ -3287,6 +3287,8 @@ export interface components {
         AskStep: {
             /** @description The arguments it passed, as sent. */
             arguments: Record<string, never>;
+            /** @description The column names of a sql_read result, in order; null for every other tool. */
+            columns?: string[] | null;
             /** @description At most 50 rows of a `sql_read`, for the panel only; `null` for every other tool. */
             rows?: unknown[][] | null;
             /** @description One line for the step list, for example `sql_read: 12 rows`. */
