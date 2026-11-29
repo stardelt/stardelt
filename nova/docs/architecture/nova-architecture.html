@@ -71,7 +71,7 @@ flowchart LR
   agents --&gt;|&quot;/mcp, /api&quot;| be_ai_ask_mcp_models
   fe_admin --&gt;|2| be_ai_ask_mcp_models
   fe_admin --&gt;|4| be_catalog
-  fe_admin --&gt;|1| be_core_identity
+  fe_admin --&gt;|3| be_core_identity
   fe_admin --&gt;|3| be_pipelines_delivery
   fe_admin --&gt;|4| be_platform_view
   fe_admin --&gt;|1| be_sql_query_log
@@ -195,7 +195,7 @@ sequenceDiagram
   main.rs 1576
 F-size frontend files over 800 lines: 7
   api-schema.d.ts 17996
-  api.ts 2028
+  api.ts 2037
   components/ScheduleDialog.tsx 1512
   routes/AdminCatalogs.tsx 1189
   components/ConnectionDialogs.tsx 1167
