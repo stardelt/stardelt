@@ -637,3 +637,73 @@ test('New question empties the thread', async ({ page }) => {
   expect(bodies[1].thread).toBeUndefined()
   expect(bodies[1].previous).toBeUndefined()
 })
+
+/** The panel's width as the browser laid it out, rounded to whole CSS pixels. */
+async function panelWidth(page: Page): Promise<number> {
+  const box = await page.locator('#ask-panel').boundingBox()
+  return Math.round(box?.width ?? 0)
+}
+
+/** Drag the width handle by `dx` px: a negative number widens the panel on the right. */
+async function dragHandle(page: Page, dx: number) {
+  const handle = page.getByRole('separator', { name: 'Resize the Agent panel' })
+  const box = await handle.boundingBox()
+  if (!box) throw new Error('the width handle is not on screen')
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + dx, y, { steps: 10 })
+  await page.mouse.up()
+}
+
+/** 1600 px is wide enough that 60 % of the window (960 px) is the maximum, not the window. */
+const WIDE_WINDOW = { width: 1600, height: 900 }
+
+test('dragging the handle widens the panel and the width is kept after a reload', async ({ page }) => {
+  await stub(page)
+  await view(page, 'dark', WIDE_WINDOW.width, WIDE_WINDOW.height)
+  expect(await panelWidth(page)).toBe(420)
+
+  await dragHandle(page, -200)
+  expect(Math.abs((await panelWidth(page)) - 620)).toBeLessThanOrEqual(4)
+
+  // The width is the browser's, not this visit's (#2468, D3).
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent: ask about your data' }).click()
+  await expect(page.locator('#ask-panel')).toBeVisible()
+  expect(Math.abs((await panelWidth(page)) - 620)).toBeLessThanOrEqual(4)
+})
+
+test('the width stays within 360 and 960', async ({ page }) => {
+  await stub(page)
+  await view(page, 'dark', WIDE_WINDOW.width, WIDE_WINDOW.height)
+  const handle = page.getByRole('separator', { name: 'Resize the Agent panel' })
+  await expect(handle).toHaveAttribute('aria-valuemin', '360')
+  await expect(handle).toHaveAttribute('aria-valuemax', '960')
+  await expect(handle).toHaveAttribute('aria-orientation', 'vertical')
+
+  // Far past the maximum, then far past the minimum: both stop at the edge.
+  await dragHandle(page, -600)
+  expect(await panelWidth(page)).toBe(960)
+  await dragHandle(page, 700)
+  expect(await panelWidth(page)).toBe(360)
+})
+
+test('double click resets to 420', async ({ page }) => {
+  await stub(page)
+  await view(page, 'dark', WIDE_WINDOW.width, WIDE_WINDOW.height)
+  await dragHandle(page, -300)
+  expect(await panelWidth(page)).toBe(720)
+
+  // The handle is a separator a keyboard can reach: → narrows it by 40 px, ← widens it.
+  const handle = page.getByRole('separator', { name: 'Resize the Agent panel' })
+  await handle.focus()
+  await page.keyboard.press('ArrowRight')
+  expect(await panelWidth(page)).toBe(680)
+  await page.keyboard.press('ArrowLeft')
+  expect(await panelWidth(page)).toBe(720)
+
+  await handle.dblclick()
+  expect(await panelWidth(page)).toBe(420)
+})
