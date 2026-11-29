@@ -168,6 +168,7 @@ mod superset;
 #[allow(dead_code)] // called by the import route, #115 a/3b
 mod superset_archive;
 mod trino;
+mod update;
 mod user_settings;
 mod verified_queries;
 mod version;
@@ -1083,6 +1084,9 @@ fn admin_router() -> Router<Arc<AppState>> {
             "/admin/dashboards/{id}/export",
             get(superset::export_dashboard),
         )
+        // The administrator's update check (#55 slice 2a): one read of the release feed, only
+        // when this is called. Same administrator gate as the rest of this table.
+        .route("/update-check", post(update::check))
 }
 
 #[tokio::main]

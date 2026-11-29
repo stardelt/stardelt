@@ -159,6 +159,7 @@ POST	/api/saved-queries/{id}/share	saved_queries	main	signed-in
 POST	/api/statements	statements	statements	signed-in
 POST	/api/streams/validate	streams	streams	signed-in
 POST	/api/transfer	data	main	signed-in
+POST	/api/update-check	update	main	admin
 POST	/api/v1/lineage	query_log_collector	query_log_collector	internal listener
 POST	/api/verified-queries/{id}/check	verified_queries	main	signed-in
 POST	/api/warehouses/{name}/start	warehouses	main	signed-in
