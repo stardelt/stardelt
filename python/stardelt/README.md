@@ -406,7 +406,12 @@ schedule:
 
 `stardelt mcp serve` is a local MCP server (stdio) over the same contract: each tool is one public
 operation, named by its `operationId`. Only read operations are offered by default; `--allow
-query_run` adds one more (SQL, or any write you name) on purpose. Two more tools are guarded SQL, not
+query_run` adds one more (SQL, or any write you name) on purpose. What each operation is to an agent
+comes from `nova/openapi/agent-classes.json` in the platform repository — `read`, `metadata`, `data`,
+`destructive`, `execute` or `admin` — and it decides the MCP hints a client shows (`readOnlyHint`,
+`destructiveHint`) and whether the server offers the operation at all: an operation the platform keeps
+away from agents (secrets and connections, an administrator's routes, the person's approval of a
+proposal the agent made) is refused by name, even with `--allow`. Two more tools are guarded SQL, not
 operations: `sql_read` runs ONE reading statement (`SELECT`, `WITH`, `VALUES`, `SHOW`, `DESCRIBE`, `TABLE`,
 `EXPLAIN`; a write, a second statement or `EXPLAIN ANALYZE` is refused before anything is sent) and returns at
 most `maxRows` rows (default 200, up to 1000) with a hint when more exist; a statement that takes longer than
