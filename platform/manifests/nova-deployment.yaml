@@ -43,6 +43,61 @@ subjects:
     name: nova
     namespace: stardelt
 ---
+# The agent feature (#2384): read the `AgentPod` that records whose a pod is. Nova never
+# writes one here and never touches a Pod.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nova-agent
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+rules:
+  - apiGroups: ["stardelt.io"]
+    resources: ["agentpods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nova-agent
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nova-agent
+subjects:
+  - kind: ServiceAccount
+    name: nova
+    namespace: stardelt
+---
+# TokenReview is cluster-scoped, so Nova's right to ask it cannot sit in a Role. One rule:
+# `create` on tokenreviews and nothing else. The namespace in the name keeps two releases on one
+# cluster apart.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nova-agent-token-reviewer-stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nova-agent-token-reviewer-stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: nova-agent-token-reviewer-stardelt
+subjects:
+  - kind: ServiceAccount
+    name: nova
+    namespace: stardelt
+---
 # Nova lists `Pipeline` resources to show what is scheduled (J1, platform#254),
 # and Schedule creates, replaces (`PUT`, hence update not patch) and deletes them
 # (platform#270). It also reads `ServicePrincipal` resources to show which groups

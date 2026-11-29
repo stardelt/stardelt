@@ -19,7 +19,9 @@ use k8s_openapi::api::{
         SeccompProfile, SecretKeySelector, SecretProjection, SecurityContext, Service,
         ServiceAccount, ServicePort, ServiceSpec, Volume, VolumeMount, VolumeProjection,
     },
-    rbac::v1::{PolicyRule, Role, RoleBinding, RoleRef, Subject},
+    rbac::v1::{
+        ClusterRole, ClusterRoleBinding, PolicyRule, Role, RoleBinding, RoleRef, Subject,
+    },
 };
 use k8s_openapi::apimachinery::pkg::{
     api::resource::Quantity, apis::meta::v1::LabelSelector, util::intstr::IntOrString,
@@ -40,6 +42,15 @@ pub const WORKLOAD_READER_ROLE: &str = "nova-workload-reader";
 pub const CONNECTIONS_ROLE: &str = "nova-connections";
 /// Role for the platform resources Nova lists and changes (pipelines, catalogs, warehouses).
 pub const PIPELINES_ROLE: &str = "nova-pipelines";
+/// Role for the agent feature: reading the `AgentPod` that says whose a pod is. Nothing else:
+/// the pod itself is the operator's, and Nova never touches a Pod.
+pub const AGENT_ROLE: &str = "nova-agent";
+/// ClusterRole that lets Nova ask the API server whether an agent pod's token is real. A
+/// TokenReview is cluster-scoped, so this pair cannot live in the Role above. The name carries
+/// the namespace so two instances on one cluster do not fight over one ClusterRole.
+pub fn token_reviewer_name(namespace: &str) -> String {
+    format!("nova-agent-token-reviewer-{namespace}")
+}
 /// The ConfigMap the identity contract is published in (decision D20); Nova reads its sign-in
 /// settings from it.
 pub const IDENTITY_CONFIG_MAP: &str = "stardelt-identity";
@@ -85,6 +96,15 @@ fn meta(name: &str, namespace: &str) -> ObjectMeta {
     ObjectMeta {
         name: Some(name.into()),
         namespace: Some(namespace.into()),
+        labels: Some(part_of()),
+        ..ObjectMeta::default()
+    }
+}
+
+/// The metadata of a cluster-scoped object: a `ClusterRole` must carry no `metadata.namespace`.
+fn cluster_meta(name: &str) -> ObjectMeta {
+    ObjectMeta {
+        name: Some(name.into()),
         labels: Some(part_of()),
         ..ObjectMeta::default()
     }
@@ -229,6 +249,15 @@ pub fn roles(namespace: &str) -> Vec<Role> {
                 rule(&["modelendpoints/status"], &["patch"], "stardelt.io"),
             ],
         ),
+        // The Agent (#2384): an agent pod calls Nova with its projected token, Nova asks the API
+        // server who it is (the ClusterRole below), and reads the `AgentPod` that records whose pod
+        // the operator made. `get` only: Nova never writes an AgentPod in this slice; the heartbeat
+        // patch is a later slice's row.
+        role(
+            AGENT_ROLE,
+            namespace,
+            vec![rule(&["agentpods"], &["get"], "stardelt.io")],
+        ),
     ]
 }
 
@@ -255,6 +284,39 @@ pub fn role_bindings(namespace: &str) -> Vec<RoleBinding> {
             }
         })
         .collect()
+}
+
+/// The ClusterRole Nova may use to verify an agent pod's token, and the binding to Nova's
+/// ServiceAccount. Exactly one rule: `create` on `tokenreviews` in `authentication.k8s.io`.
+/// No `subjectaccessreviews`, no `pods`, no other verb.
+pub fn token_reviewer(namespace: &str) -> ClusterRole {
+    ClusterRole {
+        metadata: cluster_meta(&token_reviewer_name(namespace)),
+        rules: Some(vec![rule(
+            &["tokenreviews"],
+            &["create"],
+            "authentication.k8s.io",
+        )]),
+        ..ClusterRole::default()
+    }
+}
+
+/// Binds the token reviewer to ServiceAccount `nova` in `namespace`.
+pub fn token_reviewer_binding(namespace: &str) -> ClusterRoleBinding {
+    ClusterRoleBinding {
+        metadata: cluster_meta(&token_reviewer_name(namespace)),
+        role_ref: RoleRef {
+            api_group: Some("rbac.authorization.k8s.io".into()),
+            kind: "ClusterRole".into(),
+            name: token_reviewer_name(namespace),
+        },
+        subjects: Some(vec![Subject {
+            kind: "ServiceAccount".into(),
+            name: NAME.into(),
+            namespace: Some(namespace.into()),
+            ..Subject::default()
+        }]),
+    }
 }
 
 fn value_env(name: &str, value: &str) -> EnvVar {
@@ -632,10 +694,10 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// Every (apiGroup, resource, verb) that Nova may use. 39 entries: the list that
+    /// Every (apiGroup, resource, verb) that Nova may use. 40 entries: the list that
     /// `scripts/check-nova-rbac-parity.sh` in stardelt-platform compares between the manifest
     /// and the chart.
-    const GRANTED: [(&str, &str, &str); 39] = [
+    const GRANTED: [(&str, &str, &str); 40] = [
         ("apps", "deployments", "get"),
         ("apps", "deployments", "list"),
         ("apps", "statefulsets", "get"),
@@ -675,6 +737,7 @@ mod tests {
         ("stardelt.io", "modelendpoints", "list"),
         ("stardelt.io", "modelendpoints", "watch"),
         ("stardelt.io", "modelendpoints/status", "patch"),
+        ("stardelt.io", "agentpods", "get"),
     ];
 
     fn granted() -> BTreeSet<(String, String, String)> {
@@ -726,14 +789,19 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["nova-workload-reader", "nova-connections", "nova-pipelines"]
+            [
+                "nova-workload-reader",
+                "nova-connections",
+                "nova-pipelines",
+                "nova-agent"
+            ]
         );
     }
 
     #[test]
     fn every_role_is_bound_to_the_nova_service_account_in_its_namespace() {
         let bindings = role_bindings("lab");
-        assert_eq!(bindings.len(), 3);
+        assert_eq!(bindings.len(), 4);
         for binding in bindings {
             assert_eq!(binding.metadata.namespace.as_deref(), Some("lab"));
             assert_eq!(binding.role_ref.kind, "Role");
@@ -754,6 +822,33 @@ mod tests {
         for role in roles("lab") {
             assert_eq!(role.metadata.namespace.as_deref(), Some("lab"));
         }
+    }
+
+    #[test]
+    fn the_token_reviewer_grants_exactly_one_verb() {
+        let role = token_reviewer("stardelt");
+        assert_eq!(
+            role.metadata.name.as_deref(),
+            Some("nova-agent-token-reviewer-stardelt")
+        );
+        assert_eq!(role.metadata.namespace, None, "a ClusterRole has no namespace");
+        let rules = role.rules.expect("rules");
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            rules[0].api_groups.as_deref(),
+            Some(&["authentication.k8s.io".to_string()][..])
+        );
+        assert_eq!(
+            rules[0].resources.as_deref(),
+            Some(&["tokenreviews".to_string()][..])
+        );
+        assert_eq!(rules[0].verbs, vec!["create".to_string()]);
+        let binding = token_reviewer_binding("stardelt");
+        assert_eq!(binding.role_ref.kind, "ClusterRole");
+        assert_eq!(
+            binding.subjects.expect("subjects")[0].namespace.as_deref(),
+            Some("stardelt")
+        );
     }
 
     #[test]
