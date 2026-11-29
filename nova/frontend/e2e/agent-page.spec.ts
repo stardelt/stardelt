@@ -133,11 +133,13 @@ async function stub(page: Page, options: {
   action?: (route: Route) => void
   /** The managed agent pod: `GET`/`POST /api/agent-pods`, `DELETE /api/agent-pods/{name}`. */
   pod?: (route: Route, method: string) => void
+  /** What `GET /api/me` answers; `ME` (a member) by default. */
+  me?: unknown
 } = {}) {
   let streamed = 0
   await page.route('**/api/**', async (route) => {
     const { pathname } = new URL(route.request().url())
-    if (pathname === '/api/me') return json(route, ME)
+    if (pathname === '/api/me') return json(route, options.me ?? ME)
     if (pathname === '/api/settings') return json(route, {})
     if (pathname === '/api/apps/links') return json(route, [])
     if (pathname === '/api/catalog/metrics') return json(route, METRICS)
@@ -513,12 +515,31 @@ test('the Agent page starts and stops your managed pod', async ({ page }) => {
   await expect(page.getByTestId('agent-pod-phase')).toHaveText('not running')
 })
 
-test('an install without managed pods shows the sentence and no button', async ({ page }) => {
+test('an install without managed pods shows an admin the sentence and no button', async ({ page }) => {
   await stub(page, {
+    me: { ...ME, is_admin: true },
     pod: route =>
       json(route, { error: 'managed agent pods are not configured on this platform: set NOVA_AGENT_IMAGE' }, 503),
   })
   await page.goto('/agent')
   await expect(page.getByTestId('agent-pod-note')).toContainText('managed agent pods are not configured')
   await expect(page.getByRole('button', { name: 'Start' })).toHaveCount(0)
+})
+
+test('an install without managed pods shows a member nothing', async ({ page }) => {
+  await stub(page, {
+    pod: route =>
+      json(route, { error: 'managed agent pods are not configured on this platform: set NOVA_AGENT_IMAGE' }, 503),
+  })
+  await page.goto('/agent')
+  await expect(page.getByTestId('agent-pod-note')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Start' })).toHaveCount(0)
+  await expect(page.getByTestId('agent-pod')).toHaveCount(0)
+})
+
+test('the empty Agent page says changes run only when approved', async ({ page }) => {
+  await stub(page)
+  await page.goto('/agent')
+  await expect(page.locator('body')).toContainText('it runs only when you approve it')
+  await expect(page.locator('body')).not.toContainText('never runs a change')
 })

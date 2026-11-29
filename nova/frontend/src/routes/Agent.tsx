@@ -31,7 +31,7 @@ import { AgentPodCard } from '../components/AgentPodCard'
 type PageTurn = Turn & { steps: AskStep[] }
 
 const EMPTY =
-  'Ask the agent about the tables you can see. It works with the platform’s read-only tools as you, shows each step while it works, and never runs a change.'
+  'Ask the agent about the tables you can see. It works with the platform’s tools as you and shows each step while it works. It never changes data on its own: it proposes the change, and it runs only when you approve it.'
 
 export default function Agent() {
   // The Shell keeps this list for the Agent button; the page reads the same cache entry.
