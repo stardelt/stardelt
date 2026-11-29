@@ -676,9 +676,26 @@ test('a reopened expired proposal says so', async ({ page }) => {
   })
   const panel = await reopenFirst(page)
 
-  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Expired — nothing ran')
+  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('It lasted 15 minutes. Ask again for a new one.')
+  await expect(panel.getByTestId('ask-proposal')).toHaveAttribute('data-state', 'expired')
+  await expect(panel.getByText('Not run — you decide')).toHaveCount(0)
   await expect(panel.getByTestId('ask-proposal-approve')).toHaveCount(0)
   await expect(panel.getByTestId('ask-proposal-reject')).toHaveCount(0)
+})
+
+test('an open proposal expires without a click', async ({ page }) => {
+  await stub(page, {
+    ask: {
+      ...proposal(),
+      pendingAction: { ...pendingAction, expiresAt: new Date(Date.now() + 2_000).toISOString() },
+    },
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'insert two new customers into bronze.shop.customers')
+
+  await expect(page.getByTestId('ask-proposal-approve')).toBeVisible()
+  await expect(page.getByTestId('ask-proposal-approve')).toHaveCount(0, { timeout: 5_000 })
+  await expect(page.getByTestId('ask-proposal')).toHaveAttribute('data-state', 'expired')
 })
 
 test('a question after opening a conversation sends its id', async ({ page }) => {
