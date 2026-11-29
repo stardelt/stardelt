@@ -1,0 +1,76 @@
+/**
+ * The person's managed agent pod (#2384 slice 4a): the phase the operator reports, Start with
+ * the model the picker chose, and Stop. The routes are Nova's (`/api/agent-pods`); the pod, its
+ * ServiceAccount and its NetworkPolicy are the operator's.
+ *
+ * An install without `NOVA_AGENT_IMAGE` answers 503 with its own sentence: the card shows it and
+ * offers no button.
+ */
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { api, errorMessage } from '../api'
+
+export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
+  const pods = useQuery({
+    queryKey: ['agent-pods'],
+    queryFn: api.agentPods,
+    retry: false,
+    // The operator renders the Pod on its next pass; nothing else changes on its own.
+    refetchInterval: query => (query.state.data?.[0]?.phase === 'Pending' ? 10_000 : false),
+  })
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const pod = pods.data?.[0]
+
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true)
+    setFailure(null)
+    try {
+      await action()
+      await pods.refetch()
+    } catch (e) {
+      setFailure(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (pods.error) {
+    return (
+      <p className="text-[11px] text-text-mute" data-testid="agent-pod-note">
+        {errorMessage(pods.error)}
+      </p>
+    )
+  }
+  if (pods.isLoading) return null
+
+  const phase = pod?.phase ?? ''
+  const canStart = !pod || phase === 'Stopped' || phase === 'Failed'
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[11px]" data-testid="agent-pod">
+      <span className="text-text-mute">Managed pod</span>
+      <span className="text-text-dim" data-testid="agent-pod-phase">
+        {pod ? phase || 'Starting' : 'not running'}
+      </span>
+      {pod?.podName && <span className="text-text-mute">{pod.podName}</span>}
+      {pod && <span className="text-text-mute">stops after {pod.idleStopMinutes} min without a call</span>}
+      {pod?.message && <span className="text-warn" data-testid="agent-pod-message">{pod.message}</span>}
+      {canStart ? (
+        <button
+          type="button"
+          className="btn-ghost px-2 py-0.5 text-[11px]"
+          disabled={busy}
+          onClick={() => run(() => api.startAgentPod(modelEndpoint))}
+        >Start</button>
+      ) : (
+        <button
+          type="button"
+          className="btn-ghost px-2 py-0.5 text-[11px]"
+          disabled={busy}
+          onClick={() => pod && run(() => api.stopAgentPod(pod.name))}
+        >Stop</button>
+      )}
+      {failure && <span className="text-warn" data-testid="agent-pod-failure">{failure}</span>}
+    </div>
+  )
+}

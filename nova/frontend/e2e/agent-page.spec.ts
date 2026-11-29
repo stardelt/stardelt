@@ -129,6 +129,8 @@ async function stub(page: Page, options: {
   conversation?: unknown
   /** What `POST /api/ask/actions/{id}/approve` answers; `approved` with one row by default. */
   action?: (route: Route) => void
+  /** The managed agent pod: `GET`/`POST /api/agent-pods`, `DELETE /api/agent-pods/{name}`. */
+  pod?: (route: Route, method: string) => void
 } = {}) {
   let streamed = 0
   await page.route('**/api/**', async (route) => {
@@ -157,6 +159,10 @@ async function stub(page: Page, options: {
     if (/^\/api\/ask\/actions\/[^/]+\/(approve|reject)$/.test(pathname)) {
       if (options.action) return options.action(route)
       return json(route, { status: 'approved', result: { row_count: 1, rows: [[5]] } })
+    }
+    if (pathname === '/api/agent-pods' || /^\/api\/agent-pods\/[^/]+$/.test(pathname)) {
+      if (options.pod) return options.pod(route, route.request().method())
+      return json(route, [])
     }
     return json(route, [])
   })
@@ -439,4 +445,43 @@ test('on a phone History opens as a drawer', async ({ page }) => {
   await expect(drawer).toHaveCount(0)
   // The stored conversation comes back on the page, every turn with its answer.
   await expect(page.getByTestId('agent-answer')).toContainText('Orders placed in the last seven days.')
+})
+
+test('the Agent page starts and stops your managed pod', async ({ page }) => {
+  let pod: unknown = null
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, {
+    pod: (route, method) => {
+      if (method === 'GET') return json(route, pod ? [pod] : [])
+      if (method === 'POST') {
+        sent.push(route.request().postDataJSON() as Record<string, unknown>)
+        pod = { name: 'agent-pod', podName: 'ab12cd34ef56ab78', phase: 'Pending', idleStopMinutes: 60, modelEndpoint: 'lab' }
+        return json(route, pod)
+      }
+      if (method === 'DELETE') {
+        pod = null
+        return route.fulfill({ status: 204 })
+      }
+      return json(route, [])
+    },
+  })
+  await page.goto('/agent')
+  const card = page.getByTestId('agent-pod')
+  await expect(card).toContainText('not running')
+  await page.getByRole('button', { name: 'Start' }).click()
+  await expect(page.getByTestId('agent-pod-phase')).toHaveText('Pending')
+  await expect(card).toContainText('ab12cd34ef56ab78')
+  expect(sent).toEqual([{ modelEndpoint: 'auto' }])
+  await page.getByRole('button', { name: 'Stop' }).click()
+  await expect(page.getByTestId('agent-pod-phase')).toHaveText('not running')
+})
+
+test('an install without managed pods shows the sentence and no button', async ({ page }) => {
+  await stub(page, {
+    pod: route =>
+      json(route, { error: 'managed agent pods are not configured on this platform: set NOVA_AGENT_IMAGE' }, 503),
+  })
+  await page.goto('/agent')
+  await expect(page.getByTestId('agent-pod-note')).toContainText('managed agent pods are not configured')
+  await expect(page.getByRole('button', { name: 'Start' })).toHaveCount(0)
 })
