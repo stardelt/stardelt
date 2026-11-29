@@ -1,0 +1,886 @@
+//! The managed agent pod a person starts from the Agent panel (#2384 slice 3b-i): Nova owns the
+//! `AgentPod` resource — it creates one per person, stops it on request and keeps the
+//! `status.lastUsedAt` heartbeat the operator's idle stop reads. The operator renders the
+//! ServiceAccount, the Pod and the egress-only NetworkPolicy (#2481); Nova never touches those.
+//!
+//! The resource is named from the person's `sub` (sha256, the first 16 hex characters): one
+//! person has at most one pod, two requests never race to different names, and the name repeats
+//! no identity-provider value. `spec.groups` is the person's last-known groups filtered to what
+//! the schema accepts: the pod's real identity is resolved from the person's live session, never
+//! from this copy.
+//!
+//! `NOVA_AGENT_IMAGE` is the switch: empty means managed agent pods are not configured and every
+//! route answers 503 with that sentence.
+
+use std::sync::Arc;
+
+use axum::{
+    Extension,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use kube::api::{Api, ApiResource, DeleteParams, DynamicObject, Patch, PatchParams, PostParams};
+use kube::core::{GroupVersionKind, ObjectMeta, TypeMeta};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use utoipa::ToSchema;
+
+use crate::AppState;
+use crate::api_json::ApiJson;
+use crate::auth::Principal;
+use crate::cluster::namespace;
+use crate::error::Fail;
+use crate::pipelines::{ResourceError, answer, resource_fail};
+
+/// The resource name a person's pod has: the first 16 hex characters of `sha256(sub)`. A DNS
+/// label, stable across sessions, and it repeats no identity-provider value.
+fn name_for(sub: &str) -> String {
+    let digest = Sha256::digest(sub.as_bytes());
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The groups the schema accepts: 1–64 letters, digits and `.`, `_`, `-`, starting with a letter
+/// or digit, no repeats, at most 32. Everything else is dropped (the copy is informational; the
+/// pod's identity comes from the person's live session).
+fn groups_for(groups: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for group in groups {
+        let bytes = group.as_bytes();
+        let ok = !bytes.is_empty()
+            && bytes.len() <= 64
+            && bytes[0].is_ascii_alphanumeric()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        if ok && !kept.contains(group) && kept.len() < 32 {
+            kept.push(group.clone());
+        }
+    }
+    kept
+}
+
+/// The `AgentPod` resources of Nova's namespace. `None` without a cluster connection.
+fn agent_pods_api(state: &AppState) -> Result<Api<DynamicObject>, Fail> {
+    let Some(client) = state.kube.clone() else {
+        return Err(Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no cluster connection: Nova cannot manage agent pods here",
+        ));
+    };
+    Ok(Api::namespaced_with(
+        client,
+        &namespace(),
+        &ApiResource::from_gvk(&GroupVersionKind::gvk(
+            "stardelt.io",
+            "v1alpha1",
+            "AgentPod",
+        )),
+    ))
+}
+
+/// The configured agent harness image, or the 503 that says how to configure it.
+fn agent_image(state: &AppState) -> Result<&str, Fail> {
+    state.agent_image.as_deref().ok_or_else(|| {
+        Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "managed agent pods are not configured on this platform: set NOVA_AGENT_IMAGE to the pinned ghcr.io/stardelt/agent reference",
+        )
+    })
+}
+
+fn unavailable(error: kube::Error) -> Fail {
+    resource_fail(ResourceError::Unavailable(error.to_string()))
+}
+
+fn not_found() -> Fail {
+    // Indistinguishable from a pod that never existed, and from another person's pod.
+    Fail::new(StatusCode::NOT_FOUND, "not found")
+}
+
+/// One of the caller's agent pods.
+#[derive(Serialize, ToSchema)]
+pub struct AgentPodView {
+    /// The resource's name, derived from the person (`name_for`).
+    pub name: String,
+    /// `Pending`, `Running`, `Stopped` or `Failed`; empty before the operator's first reconcile.
+    pub phase: String,
+    /// The Pod the operator rendered, when there is one.
+    #[serde(rename = "podName", skip_serializing_if = "Option::is_none")]
+    pub pod_name: Option<String>,
+    /// The heartbeat Nova last wrote, RFC 3339.
+    #[serde(rename = "lastUsedAt", skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<String>,
+    /// Minutes without a call before the operator stops the pod.
+    #[serde(rename = "idleStopMinutes")]
+    pub idle_stop_minutes: i64,
+    /// The model endpoint the pod reaches through Nova.
+    #[serde(rename = "modelEndpoint")]
+    pub model_endpoint: String,
+    /// The operator's reason while the phase is `Failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `POST /api/agent-pods`.
+#[derive(Deserialize, ToSchema)]
+pub struct AgentPodRequest {
+    /// Name of a `ModelEndpoint` in Nova's namespace.
+    #[serde(rename = "modelEndpoint")]
+    pub model_endpoint: String,
+    /// Minutes without a call before the operator stops the pod (1–1440, default 60).
+    #[serde(default, rename = "idleStopMinutes")]
+    pub idle_stop_minutes: Option<i64>,
+}
+
+/// One object as a view; absent fields take the CRD's defaults.
+fn view_of(object: &DynamicObject) -> Result<AgentPodView, Fail> {
+    let value = serde_json::to_value(object)
+        .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
+    let status = value.get("status").unwrap_or(&Value::Null);
+    let spec = value.get("spec").unwrap_or(&Value::Null);
+    Ok(AgentPodView {
+        name: value
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        phase: status
+            .get("phase")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        pod_name: status
+            .get("podName")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        last_used_at: status
+            .get("lastUsedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        idle_stop_minutes: spec
+            .get("idleStopMinutes")
+            .and_then(Value::as_i64)
+            .unwrap_or(60),
+        model_endpoint: spec
+            .get("modelEndpoint")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        message: status
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// The `DynamicObject` a create writes.
+fn object_for(name: &str, spec: Value) -> DynamicObject {
+    DynamicObject {
+        types: Some(TypeMeta {
+            api_version: "stardelt.io/v1alpha1".into(),
+            kind: "AgentPod".into(),
+        }),
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(namespace()),
+            ..Default::default()
+        },
+        data: json!({ "spec": spec }),
+    }
+}
+
+/// Who the caller is: the signed-in principal, or the dev-mode administrator.
+fn actor(principal: Option<Extension<Principal>>, state: &AppState) -> crate::auth::Identity {
+    crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0))
+}
+
+/// `GET /api/agent-pods`: the caller's own pod, an empty list when there is none.
+#[utoipa::path(
+    get,
+    operation_id = "agent_pods_list",
+    path = "/api/agent-pods",
+    tag = "internal",
+    description = "The managed agent pod the caller owns: zero or one row. The pod is named from the caller's subject (sha256, first 16 hex characters) and carries the operator's `phase`, the rendered `podName`, the heartbeat `lastUsedAt`, the `idleStopMinutes` and the `modelEndpoint`; `message` is the operator's reason while the phase is `Failed`. Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.",
+    responses(
+        (status = 200, description = "The caller's pods (at most one)", body = Vec<AgentPodView>),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Managed agent pods are not configured, or there is no cluster connection", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn list(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    let result = async {
+        agent_image(&state)?;
+        let api = agent_pods_api(&state)?;
+        let who = actor(principal, &state);
+        let name = name_for(&who.sub);
+        let objects = api
+            .list(&kube::api::ListParams::default())
+            .await
+            .map_err(unavailable)?;
+        let mut pods = Vec::new();
+        for object in objects.items {
+            if object.metadata.name.as_deref() == Some(name.as_str()) {
+                pods.push(view_of(&object)?);
+            }
+        }
+        Ok(pods)
+    }
+    .await;
+    answer(result)
+}
+
+/// `POST /api/agent-pods`: create the caller's pod, or make the existing one follow the panel.
+#[utoipa::path(
+    post,
+    operation_id = "agent_pods_create",
+    path = "/api/agent-pods",
+    tag = "internal",
+    description = "Create the caller's managed agent pod, or bring the existing one up to date. One pod per person, named from their subject. A pod the operator marked `Stopped` or `Failed` is deleted and created again (the controller never resurrects one); a `Running` pod whose `modelEndpoint` differs is merge-patched so it follows the model picker. `idleStopMinutes` is 1–1440 (default 60). Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.",
+    responses(
+        (status = 200, description = "The caller's pod, created or updated", body = AgentPodView),
+        (status = 400, description = "`idleStopMinutes` is outside 1–1440", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "The pod changed while it was created", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Managed agent pods are not configured, or there is no cluster connection", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn create(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    body: ApiJson<AgentPodRequest>,
+) -> Response {
+    answer(create_pod(&state, principal, body.0).await)
+}
+
+async fn create_pod(
+    state: &AppState,
+    principal: Option<Extension<Principal>>,
+    body: AgentPodRequest,
+) -> Result<AgentPodView, Fail> {
+    let image = agent_image(state)?;
+    let idle = body.idle_stop_minutes.unwrap_or(60);
+    if !(1..=1440).contains(&idle) {
+        return Err(Fail::new(
+            StatusCode::BAD_REQUEST,
+            "idleStopMinutes must be between 1 and 1440",
+        ));
+    }
+    let api = agent_pods_api(state)?;
+    let who = actor(principal, state);
+    let name = name_for(&who.sub);
+    let model_endpoint = body.model_endpoint;
+    let spec = json!({
+        "owner": who.sub,
+        "groups": groups_for(&who.groups),
+        "image": image,
+        "modelEndpoint": &model_endpoint,
+        "idleStopMinutes": idle,
+    });
+    let existing = match api.get(&name).await {
+        Ok(object) => Some(object),
+        Err(kube::Error::Api(er)) if er.code == 404 => None,
+        Err(other) => return Err(unavailable(other)),
+    };
+    let Some(existing) = existing else {
+        return create_object(&api, &name, spec).await;
+    };
+    let value = serde_json::to_value(&existing)
+        .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
+    let phase = value
+        .pointer("/status/phase")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if phase == "Stopped" || phase == "Failed" {
+        api.delete(&name, &DeleteParams::default())
+            .await
+            .map_err(|e| match e {
+                kube::Error::Api(er) if er.code == 404 => not_found(),
+                other => unavailable(other),
+            })?;
+        return create_object(&api, &name, spec).await;
+    }
+    let current = value
+        .pointer("/spec/modelEndpoint")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if current != model_endpoint.as_str() {
+        let patched = api
+            .patch(
+                &name,
+                &PatchParams::default(),
+                &Patch::Merge(json!({
+                    "spec": {"modelEndpoint": model_endpoint, "idleStopMinutes": idle}
+                })),
+            )
+            .await
+            .map_err(|e| match e {
+                kube::Error::Api(er) if er.code == 404 => not_found(),
+                other => unavailable(other),
+            })?;
+        return view_of(&patched);
+    }
+    view_of(&existing)
+}
+
+async fn create_object(
+    api: &Api<DynamicObject>,
+    name: &str,
+    spec: Value,
+) -> Result<AgentPodView, Fail> {
+    let created = api
+        .create(&PostParams::default(), &object_for(name, spec))
+        .await
+        .map_err(|e| match e {
+            kube::Error::Api(er) if er.code == 409 => Fail::new(
+                StatusCode::CONFLICT,
+                "the agent pod changed while it was created",
+            ),
+            other => unavailable(other),
+        })?;
+    view_of(&created)
+}
+
+/// `POST /api/agent-pods/{name}/heartbeat`: write `status.lastUsedAt`, which the idle stop reads.
+#[utoipa::path(
+    post,
+    operation_id = "agent_pods_heartbeat",
+    path = "/api/agent-pods/{name}/heartbeat",
+    tag = "internal",
+    description = "Write `status.lastUsedAt` on the caller's own pod: the heartbeat the operator's idle stop counts from. A name that is not the caller's answers `404`. Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.",
+    params(
+        ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
+    ),
+    responses(
+        (status = 204, description = "The heartbeat was written"),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such pod, or it is not the caller's", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Managed agent pods are not configured, or there is no cluster connection", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn heartbeat(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path(name): Path<String>,
+) -> Response {
+    match heartbeat_pod(&state, principal, &name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(fail) => fail.into_response(),
+    }
+}
+
+async fn heartbeat_pod(
+    state: &AppState,
+    principal: Option<Extension<Principal>>,
+    name: &str,
+) -> Result<(), Fail> {
+    agent_image(state)?;
+    let api = agent_pods_api(state)?;
+    let who = actor(principal, state);
+    if name != name_for(&who.sub) {
+        return Err(not_found());
+    }
+    let now = crate::rfc3339::rfc3339_utc(std::time::SystemTime::now());
+    api.patch_status(
+        name,
+        &PatchParams::default(),
+        &Patch::Merge(json!({"status": {"lastUsedAt": now}})),
+    )
+    .await
+    .map_err(|e| match e {
+        kube::Error::Api(er) if er.code == 404 => not_found(),
+        other => unavailable(other),
+    })?;
+    Ok(())
+}
+
+/// `DELETE /api/agent-pods/{name}`: stop the caller's pod.
+#[utoipa::path(
+    delete,
+    operation_id = "agent_pods_stop",
+    path = "/api/agent-pods/{name}",
+    tag = "internal",
+    description = "Stop the caller's own managed agent pod by deleting the `AgentPod`: the operator then removes its Pod, ServiceAccount and NetworkPolicy. A name that is not the caller's answers `404`, never `403`. Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.",
+    params(
+        ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
+    ),
+    responses(
+        (status = 204, description = "The pod is being deleted"),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such pod, or it is not the caller's", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Managed agent pods are not configured, or there is no cluster connection", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn stop(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path(name): Path<String>,
+) -> Response {
+    match stop_pod(&state, principal, &name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(fail) => fail.into_response(),
+    }
+}
+
+async fn stop_pod(
+    state: &AppState,
+    principal: Option<Extension<Principal>>,
+    name: &str,
+) -> Result<(), Fail> {
+    agent_image(state)?;
+    let api = agent_pods_api(state)?;
+    let who = actor(principal, state);
+    if name != name_for(&who.sub) {
+        return Err(not_found());
+    }
+    api.delete(name, &DeleteParams::default())
+        .await
+        .map_err(|e| match e {
+            kube::Error::Api(er) if er.code == 404 => not_found(),
+            other => unavailable(other),
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const SUB: &str = "alice@example.org";
+
+    mod fake_kube {
+        use std::sync::{Arc, Mutex};
+
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            http::StatusCode,
+            routing::get,
+        };
+        use serde_json::{Value, json};
+
+        pub struct Fake {
+            pub items: Vec<Value>,
+            pub patches: Vec<Value>,
+            pub created: Vec<Value>,
+            pub deleted: Vec<String>,
+        }
+
+        pub type Shared = Arc<Mutex<Fake>>;
+
+        fn failure(code: StatusCode, message: &str) -> (StatusCode, Json<Value>) {
+            (
+                code,
+                Json(json!({
+                    "kind": "Status",
+                    "apiVersion": "v1",
+                    "status": "Failure",
+                    "message": message,
+                    "code": code.as_u16()
+                })),
+            )
+        }
+
+        async fn many(State(state): State<Shared>) -> Json<Value> {
+            let state = state.lock().unwrap();
+            Json(json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "AgentPodList",
+                "items": state.items,
+            }))
+        }
+
+        async fn one(
+            State(state): State<Shared>,
+            Path((_namespace, name)): Path<(String, String)>,
+        ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+            let state = state.lock().unwrap();
+            state
+                .items
+                .iter()
+                .find(|item| item["metadata"]["name"] == name)
+                .cloned()
+                .map(Json)
+                .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not found"))
+        }
+
+        async fn patch_one(
+            State(state): State<Shared>,
+            Path((_namespace, name)): Path<(String, String)>,
+            body: String,
+        ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+            let body: Value = serde_json::from_str(&body)
+                .map_err(|_| failure(StatusCode::BAD_REQUEST, "not json"))?;
+            let mut state = state.lock().unwrap();
+            state.patches.push(body.clone());
+            let item = state
+                .items
+                .iter_mut()
+                .find(|item| item["metadata"]["name"] == name)
+                .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not found"))?;
+            if let Some(desired) = body.pointer("/spec/modelEndpoint").and_then(Value::as_str) {
+                item["spec"]["modelEndpoint"] = json!(desired);
+            }
+            Ok(Json(item.clone()))
+        }
+
+        async fn patch_status(
+            State(state): State<Shared>,
+            Path((_namespace, name)): Path<(String, String)>,
+            body: String,
+        ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+            let body: Value = serde_json::from_str(&body)
+                .map_err(|_| failure(StatusCode::BAD_REQUEST, "not json"))?;
+            let mut state = state.lock().unwrap();
+            state.patches.push(body.clone());
+            let item = state
+                .items
+                .iter_mut()
+                .find(|item| item["metadata"]["name"] == name)
+                .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not found"))?;
+            if let Some(last_used) = body.pointer("/status/lastUsedAt").and_then(Value::as_str) {
+                item["status"]["lastUsedAt"] = json!(last_used);
+            }
+            Ok(Json(item.clone()))
+        }
+
+        async fn create_one(
+            State(state): State<Shared>,
+            Path(_namespace): Path<String>,
+            body: String,
+        ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+            let object: Value = serde_json::from_str(&body)
+                .map_err(|_| failure(StatusCode::BAD_REQUEST, "not json"))?;
+            let mut state = state.lock().unwrap();
+            if let Some(name) = object.pointer("/metadata/name").and_then(Value::as_str)
+                && state
+                    .items
+                    .iter()
+                    .any(|item| item["metadata"]["name"] == name)
+            {
+                return Err(failure(StatusCode::CONFLICT, "already exists"));
+            }
+            state.created.push(object.clone());
+            state.items.push(object.clone());
+            Ok((StatusCode::CREATED, Json(object)))
+        }
+
+        async fn delete_one(
+            State(state): State<Shared>,
+            Path((_namespace, name)): Path<(String, String)>,
+        ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+            let mut state = state.lock().unwrap();
+            let index = state
+                .items
+                .iter()
+                .position(|item| item["metadata"]["name"] == name)
+                .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not found"))?;
+            let removed = state.items.remove(index);
+            state.deleted.push(name);
+            Ok(Json(removed))
+        }
+
+        pub async fn start(items: Vec<Value>) -> (kube::Client, Shared) {
+            let shared = Arc::new(Mutex::new(Fake {
+                items,
+                patches: Vec::new(),
+                created: Vec::new(),
+                deleted: Vec::new(),
+            }));
+            let app = Router::new()
+                .route(
+                    "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/agentpods",
+                    get(many).post(create_one),
+                )
+                .route(
+                    "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/agentpods/{name}",
+                    get(one).patch(patch_one).delete(delete_one),
+                )
+                .route(
+                    "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/agentpods/{name}/status",
+                    axum::routing::patch(patch_status),
+                )
+                .with_state(shared.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let url = format!("http://{addr}").parse().unwrap();
+            let client = kube::Client::try_from(kube::Config::new(url)).expect("client");
+            (client, shared)
+        }
+    }
+
+    const IMAGE_HEAD: &str = "ghcr.io/stardelt/agent@sha256:";
+
+    fn configured_image() -> String {
+        format!("{IMAGE_HEAD}{}", "0".repeat(64))
+    }
+
+    /// Alice's pod as the fake API server reports it.
+    fn alice_pod(phase: &str, model_endpoint: &str) -> Value {
+        json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "AgentPod",
+            "metadata": {"name": name_for(SUB), "namespace": crate::cluster::namespace()},
+            "spec": {
+                "owner": SUB,
+                "groups": ["demo"],
+                "image": configured_image(),
+                "modelEndpoint": model_endpoint,
+                "idleStopMinutes": 60,
+            },
+            "status": {"phase": phase},
+        })
+    }
+
+    /// The agent-pod routes on a test state with a fake API server, Alice signed in.
+    async fn app_with(items: Vec<Value>, image: Option<&str>) -> (axum::Router, fake_kube::Shared) {
+        let (client, shared) = fake_kube::start(items).await;
+        let state = crate::router_tests::test_state_with_kube_and_image(client, image);
+        let identity = crate::auth::Identity {
+            sub: SUB.into(),
+            display_name: "Alice".into(),
+            email: None,
+            name: None,
+            groups: vec!["demo".into(), "/team-a".into()],
+            roles: Vec::new(),
+            groups_overage: false,
+            is_admin: false,
+        };
+        let router = axum::Router::new()
+            .route(
+                "/agent-pods",
+                axum::routing::get(super::list).post(super::create),
+            )
+            .route("/agent-pods/{name}", axum::routing::delete(super::stop))
+            .route(
+                "/agent-pods/{name}/heartbeat",
+                axum::routing::post(super::heartbeat),
+            )
+            .with_state(state)
+            .layer(axum::Extension(crate::auth::Principal {
+                identity,
+                via: "session",
+                access_token: None,
+                client_id: None,
+            }));
+        (router, shared)
+    }
+
+    async fn call(
+        app: axum::Router,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        use tower::ServiceExt;
+
+        let builder = axum::http::Request::builder().method(method).uri(uri);
+        let request = match body {
+            Some(body) => builder
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+            None => builder.body(axum::body::Body::empty()).unwrap(),
+        };
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        (status, value)
+    }
+
+    #[test]
+    fn the_name_is_the_persons_hash() {
+        let alice = name_for(SUB);
+        assert_eq!(alice.len(), 16, "a DNS label of 16 characters");
+        assert!(
+            alice.chars().all(|c| c.is_ascii_hexdigit()),
+            "only ascii hex characters: {alice}"
+        );
+        assert_ne!(alice, name_for("bob@example.org"));
+        assert_eq!(alice, name_for(SUB), "stable across calls");
+    }
+
+    #[test]
+    fn groups_keep_what_the_schema_accepts() {
+        let long = "a".repeat(65);
+        let groups = vec![
+            "demo".to_string(),
+            "/team-a".to_string(),
+            String::new(),
+            long,
+            "demo".to_string(),
+            "team.b_1-2".to_string(),
+        ];
+        assert_eq!(
+            groups_for(&groups),
+            vec!["demo".to_string(), "team.b_1-2".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn create_writes_an_agent_pod_for_the_caller() {
+        let (app, shared) = app_with(Vec::new(), Some(&configured_image())).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], json!(name_for(SUB)));
+        assert_eq!(body["modelEndpoint"], json!("default"));
+        assert_eq!(body["idleStopMinutes"], json!(60));
+
+        let state = shared.lock().unwrap();
+        assert_eq!(state.created.len(), 1, "one create");
+        let spec = &state.created[0]["spec"];
+        assert_eq!(spec["owner"], json!(SUB));
+        assert_eq!(spec["image"], json!(configured_image()));
+        assert_eq!(spec["groups"], json!(["demo"]));
+        assert_eq!(spec["idleStopMinutes"], json!(60));
+        assert_eq!(spec["modelEndpoint"], json!("default"));
+    }
+
+    #[tokio::test]
+    async fn create_revives_a_stopped_pod() {
+        let (app, shared) = app_with(
+            vec![alice_pod("Stopped", "default")],
+            Some(&configured_image()),
+        )
+        .await;
+        let (status, body) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], json!(name_for(SUB)));
+
+        let state = shared.lock().unwrap();
+        assert_eq!(state.deleted, vec![name_for(SUB)], "the old one is deleted");
+        assert_eq!(state.created.len(), 1, "and a fresh one is created");
+    }
+
+    #[tokio::test]
+    async fn create_patches_the_model_of_a_running_pod() {
+        let (app, shared) = app_with(
+            vec![alice_pod("Running", "other")],
+            Some(&configured_image()),
+        )
+        .await;
+        let (status, body) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["modelEndpoint"], json!("default"));
+
+        let state = shared.lock().unwrap();
+        assert!(state.created.is_empty(), "a running pod is not recreated");
+        assert_eq!(state.deleted.len(), 0);
+        assert_eq!(state.patches.len(), 1, "one merge patch");
+        assert_eq!(state.patches[0]["spec"]["modelEndpoint"], json!("default"));
+    }
+
+    #[tokio::test]
+    async fn stop_only_deletes_the_callers_pod() {
+        let (app, shared) = app_with(
+            vec![alice_pod("Running", "default")],
+            Some(&configured_image()),
+        )
+        .await;
+        let (status, body) = call(
+            app.clone(),
+            "DELETE",
+            &format!("/agent-pods/{}", name_for(SUB)),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(body, Value::Null, "204 has no body");
+        assert_eq!(shared.lock().unwrap().deleted, vec![name_for(SUB)]);
+
+        let (status, _) = call(app, "DELETE", "/agent-pods/somebody-else", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            shared.lock().unwrap().deleted,
+            vec![name_for(SUB)],
+            "somebody else's name deletes nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn heartbeat_writes_last_used_at() {
+        let (app, shared) = app_with(
+            vec![alice_pod("Running", "default")],
+            Some(&configured_image()),
+        )
+        .await;
+        let (status, _) = call(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/heartbeat", name_for(SUB)),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let state = shared.lock().unwrap();
+        assert_eq!(state.patches.len(), 1, "one status patch");
+        let last_used = state.patches[0]
+            .pointer("/status/lastUsedAt")
+            .and_then(Value::as_str)
+            .expect("status.lastUsedAt");
+        assert!(
+            crate::rfc3339::parse_rfc3339(last_used).is_some(),
+            "lastUsedAt is RFC 3339: {last_used}"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_an_image_every_route_answers_503() {
+        let (app, _shared) = app_with(Vec::new(), None).await;
+        let name = name_for(SUB);
+        let calls = [
+            ("GET", "/agent-pods".to_string(), None),
+            (
+                "POST",
+                "/agent-pods".to_string(),
+                Some(json!({"modelEndpoint": "default"})),
+            ),
+            ("POST", format!("/agent-pods/{name}/heartbeat"), None),
+            ("DELETE", format!("/agent-pods/{name}"), None),
+        ];
+        for (method, uri, body) in calls {
+            let (status, answer) = call(app.clone(), method, &uri, body).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {uri}");
+            let error = answer["error"].as_str().unwrap_or_default();
+            assert!(
+                error.contains("NOVA_AGENT_IMAGE"),
+                "{method} {uri} says how to configure it: {error}"
+            );
+        }
+    }
+}

@@ -754,6 +754,7 @@ mod tests {
             auth: None,
             jobs: std::sync::Mutex::new(Vec::new()),
             kube: None,
+            agent_image: None,
             workloads: crate::cluster::WorkloadCache::default(),
             admin_console_url: None,
             db: None,
