@@ -77,6 +77,22 @@
       "class": "execute",
       "exposed": false
     },
+    "ask_conversation": {
+      "class": "read",
+      "exposed": true
+    },
+    "ask_conversation_delete": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "ask_conversation_pin": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "ask_conversations": {
+      "class": "read",
+      "exposed": true
+    },
     "ask_feedback": {
       "class": "metadata",
       "exposed": false

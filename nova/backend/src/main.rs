@@ -817,6 +817,13 @@ fn api_router() -> Router<Arc<AppState>> {
         // A person's own agent trail (stardelt/stardelt#2471, D6): the tool calls the Agent
         // made as them, newest first. Scoped to the caller's `sub`, no administrator needed.
         .route("/agent-calls", get(mcp_audit::mine))
+        // History keeps conversations, not single questions (stardelt/stardelt#2466): the
+        // caller's conversations, each with every turn, its pin and its delete. The
+        // per-question routes above stay for older clients.
+        .route("/ask/conversations", get(ask::conversations))
+        .route("/ask/conversations/{id}", get(ask::conversation))
+        .route("/ask/conversations/{id}/pin", put(ask::conversation_pin))
+        .route("/ask/conversations/{id}", delete(ask::conversation_delete))
         // The Spark clusters a person may use (internal#161 slice 5a): the operator translates
         // a SparkCluster into the Spark server, Nova only lists it and sets `spec.state`.
         .route("/compute", get(compute::list))

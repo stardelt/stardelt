@@ -1,33 +1,57 @@
 /**
  * The Agent's History list, shared by the surfaces that offer it (stardelt/stardelt#2418
- * D3, extracted from the panel): the caller's own last 20 conversations, newest first, the
- * pinned ones first.
+ * D3, extracted from the panel): the caller's own conversations, pinned first, then by
+ * their last turn, newest first (stardelt/stardelt#2466 D5).
  *
- * Pinning keeps a conversation for good; deleting removes one (maintainer, 2026-11-28).
- * Both act on the caller's own rows only — the API answers a foreign id with a 404.
+ * A row is a conversation, not a question: its first question, how many turns it holds and
+ * when it last changed. Opening it restores every turn. Pinning keeps a conversation for
+ * good; deleting removes one (maintainer, 2026-11-28). Both act on the caller's own rows
+ * only — the API answers a foreign id with a 404.
  */
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, errorMessage, type AskConversation } from '../api'
+import { api, errorMessage, type AskConversationSummary } from '../api'
 import { formatTime } from '../format'
+
+/** The query key the panel reads its History list by, so an action here refreshes it. */
+export const CONVERSATIONS_KEY = ['ask', 'conversations'] as const
+
+/** How long ago a conversation last changed, in words; an old one keeps its date. */
+function relativeTime(iso: string): string {
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return formatTime(iso)
+  const minutes = Math.floor((Date.now() - then) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} h ago`
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${days} day${days === 1 ? '' : 's'} ago`
+  return formatTime(iso)
+}
+
+/** `1 turn`, `3 turns`. */
+function turnsLabel(turns: number): string {
+  return `${turns} turn${turns === 1 ? '' : 's'}`
+}
 
 /** The list, its pin and delete actions, and the sentences that say what went wrong. */
 export function AgentHistory({ conversations, error, onOpen }: {
-  /** The caller's own conversations, newest first. */
-  conversations: AskConversation[]
+  /** The caller's own conversations, pinned first, then newest first. */
+  conversations: AskConversationSummary[]
   /** Why the list is not there, when the query failed. */
   error?: unknown
-  /** Show one stored conversation as it was; the model is never asked again. */
-  onOpen: (conversation: AskConversation) => void
+  /** Open one stored conversation with every turn; the model is never asked again. */
+  onOpen: (conversation: AskConversationSummary) => void
 }) {
   const queryClient = useQueryClient()
   const [confirmId, setConfirmId] = useState<number | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const refreshHistory = () => {
-    void queryClient.invalidateQueries({ queryKey: ['ask', 'history'] })
+    void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY })
   }
   const pin = useMutation({
-    mutationFn: ({ id, pinned }: { id: number; pinned: boolean }) => api.askHistoryPin(id, pinned),
+    mutationFn: ({ id, pinned }: { id: number; pinned: boolean }) => api.askConversationPin(id, pinned),
     onSuccess: () => {
       setHistoryError(null)
       refreshHistory()
@@ -35,7 +59,7 @@ export function AgentHistory({ conversations, error, onOpen }: {
     onError: e => setHistoryError(errorMessage(e)),
   })
   const remove = useMutation({
-    mutationFn: (id: number) => api.askHistoryDelete(id),
+    mutationFn: (id: number) => api.askConversationDelete(id),
     onSuccess: () => {
       setConfirmId(null)
       setHistoryError(null)
@@ -47,20 +71,18 @@ export function AgentHistory({ conversations, error, onOpen }: {
   const unpinned = conversations.filter(c => !c.pinned)
 
   /** One History row: opening it, pinning it and deleting it are siblings (#2396). */
-  function historyRow(c: AskConversation) {
+  function historyRow(c: AskConversationSummary) {
     return (
       <div key={c.id} className="flex items-start gap-1">
         <button
           type="button"
-          className="btn-ghost min-w-0 flex-1 text-left"
+          className="btn-ghost min-w-0 flex-1 flex-col items-start text-left"
           data-testid="history-open"
           onClick={() => onOpen(c)}
         >
-          <span className="block truncate text-sm">{c.question}</span>
+          <span className="block truncate text-sm">{c.title}</span>
           <span className="block text-xs text-text-mute">
-            {formatTime(c.createdAt)}
-            {c.explain === 'passed' && ' ✓ checked'}
-            {c.explain === 'failed' && ' ✕ not runnable'}
+            {turnsLabel(c.turns)} · {relativeTime(c.updatedAt)}
           </span>
         </button>
         {confirmId === c.id ? (

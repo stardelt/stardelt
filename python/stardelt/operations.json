@@ -101,6 +101,56 @@
         "exposed": false
       }
     },
+    "ask_conversation": {
+      "method": "GET",
+      "path": "/api/ask/conversations/{id}",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
+    "ask_conversation_delete": {
+      "method": "DELETE",
+      "path": "/api/ask/conversations/{id}",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
+    },
+    "ask_conversation_pin": {
+      "method": "PUT",
+      "path": "/api/ask/conversations/{id}/pin",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
+    },
+    "ask_conversations": {
+      "method": "GET",
+      "path": "/api/ask/conversations",
+      "path_params": [],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
     "ask_feedback": {
       "method": "POST",
       "path": "/api/ask/feedback",

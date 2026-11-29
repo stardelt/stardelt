@@ -111,3 +111,10 @@ extra height at 1440 px keeps the whole Admin group in the image and brings the 
 into view. The running images show `superset` at `0/1` in the warning colour — a workload with
 fewer ready pods than desired stands out — while a workload scaled to zero stays grey, and the
 query engine reads as four labelled values rather than raw JSON (stardelt-nova#919).
+
+`2466/history-*.png` and `2466/conversation-*.png` — the Agent panel's History and a restored
+conversation (stardelt/stardelt#2466) at 1440×900 (widened to what the window allows) and
+390×900, dark, from the built UI with stubbed `/api/ask/conversations` answers: two
+conversations, each listed as its first question with `<n> turns · <relative time>`, and a
+two-turn conversation opened on the panel — the first turn's statement with its check line,
+the second turn's Markdown answer with its steps, and **New question** to start a fresh one.

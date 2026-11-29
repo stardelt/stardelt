@@ -1484,6 +1484,294 @@
         }
       }
     },
+    "/api/ask/conversations": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/ask/conversations` — the caller's conversations (D3).",
+        "description": "The caller's own Ask conversations: the pinned ones first, then by their last turn, newest first. Each carries its id, its first question as `title` (cut at 120 characters), how many turns it holds, when its last turn came, and whether it is pinned. Nobody else's conversations are readable, and there is no way to ask for another person's. Every answer carries `Cache-Control: no-store`.",
+        "operationId": "ask_conversations",
+        "responses": {
+          "200": {
+            "description": "The conversations, pinned first, then newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AskConversationSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The conversations were not read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ask/conversations/{id}": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/ask/conversations/{id}` — one conversation with every turn (D3).",
+        "description": "One of the caller's own Ask conversations with every turn, oldest first. Each turn carries its question and the stored answer: the words (`text`), the steps (each with `rows: null` — History keeps no query result), the drafted statement, the statement and its `EXPLAIN` check. Only the caller's own conversations can be read: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.",
+        "operationId": "ask_conversation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The conversation's id, from History",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The conversation, oldest turn first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskConversationDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No conversation with that id belongs to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The conversation was not read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`DELETE …/{id}` — remove one of the caller's own conversations, every turn of it.",
+        "description": "Removes one of the caller's own Ask conversations for good, every turn of it. Only the caller's own: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.",
+        "operationId": "ask_conversation_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The conversation's id, from History",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The conversation is gone"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No conversation with that id belongs to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The conversation was not deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ask/conversations/{id}/pin": {
+      "put": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`PUT …/{id}/pin` — keep a conversation, or let it go (D3).",
+        "description": "Keeps one of the caller's own conversations (`pinned: true`) or lets it fall off with the newest 20 unpinned (`pinned: false`), on every turn of it, and answers the conversation. A pinned conversation is never pruned. A person holds at most 20 pinned conversations; a 21st is a `409` `at most 20 conversations can be pinned; unpin one first`. Only the caller's own conversations can be pinned: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.",
+        "operationId": "ask_conversation_pin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The conversation's id, from History",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The conversation, with every turn",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskConversationDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No conversation with that id belongs to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller already holds 20 pinned conversations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The conversation was not pinned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ask/feedback": {
       "post": {
         "tags": [
@@ -14446,6 +14734,14 @@
             "format": "int64",
             "description": "The `model_call` row the answer's last call wrote; `null` when the store failed."
           },
+          "conversationId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The conversation this answer belongs to, as `GET /api/ask/conversations` names it;\n`null` when the answer was not stored (D2)."
+          },
           "draftSql": {
             "type": [
               "string",
@@ -14598,6 +14894,66 @@
           "tables": {}
         }
       },
+      "AskConversationDetail": {
+        "type": "object",
+        "description": "One stored conversation with every turn (`GET /api/ask/conversations/{id}`).",
+        "required": [
+          "id",
+          "pinned",
+          "turns"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "turns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AskStoredTurn"
+            },
+            "description": "The turns, oldest first."
+          }
+        }
+      },
+      "AskConversationSummary": {
+        "type": "object",
+        "description": "One conversation in History (`GET /api/ask/conversations`, D3): its first question, how\nmany turns it holds, and when its last turn came.",
+        "required": [
+          "id",
+          "title",
+          "turns",
+          "updatedAt",
+          "pinned"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The conversation's id: its first row's `id`, what `POST /api/ask` takes as `conversation`."
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "Kept: a pinned conversation is never pruned and is listed first."
+          },
+          "title": {
+            "type": "string",
+            "description": "The conversation's first question, cut at 120 characters."
+          },
+          "turns": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many turns it holds."
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "When its last turn came, in UTC."
+          }
+        }
+      },
       "AskFeedback": {
         "type": "object",
         "description": "`POST /api/ask/feedback` body.",
@@ -14650,6 +15006,14 @@
           "question"
         ],
         "properties": {
+          "conversation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The conversation this question continues (`GET /api/ask/conversations`): absent\nstarts a new one, and an id that is not one of the caller's is a `404` (D2)."
+          },
           "endpoint": {
             "type": [
               "string",
@@ -14719,6 +15083,95 @@
           "tool": {
             "type": "string",
             "description": "The MCP tool the model called."
+          }
+        }
+      },
+      "AskStoredAnswer": {
+        "type": "object",
+        "description": "The answer History keeps: the words, the steps without their rows, the drafted statement\nand the statement itself (D1, D3).",
+        "required": [
+          "endpoint",
+          "sentence",
+          "explain",
+          "steps"
+        ],
+        "properties": {
+          "callId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "draftSql": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "explain": {
+            "type": "string"
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`agent` or `sql`; `null` for a row stored before the conversation had a mode."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sentence": {
+            "type": "string"
+          },
+          "sql": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AskStep"
+            },
+            "description": "The tool calls an agent answer made, in order, each with `rows: null`: History never\nkeeps a query result."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent's answer in words; `null` for a `sql` answer."
+          }
+        }
+      },
+      "AskStoredTurn": {
+        "type": "object",
+        "description": "One turn of a stored conversation, as History restores it (D3).",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/AskStoredAnswer"
+          },
+          "question": {
+            "type": "string"
           }
         }
       },

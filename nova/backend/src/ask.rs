@@ -87,6 +87,10 @@ pub(crate) struct AskRequest {
     /// and Nova's MCP endpoint is on, and today's one-statement answer otherwise (D1).
     #[serde(default)]
     pub mode: Option<String>,
+    /// The conversation this question continues (`GET /api/ask/conversations`): absent
+    /// starts a new one, and an id that is not one of the caller's is a `404` (D2).
+    #[serde(default)]
+    pub conversation: Option<i64>,
 }
 
 /// The answered turn a follow-up refines, as the panel sends it: the earlier question, the
@@ -165,6 +169,9 @@ pub(crate) struct AskAnswer {
     /// answer carries none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_action: Option<crate::agent_actions::PendingAction>,
+    /// The conversation this answer belongs to, as `GET /api/ask/conversations` names it;
+    /// `null` when the answer was not stored (D2).
+    pub conversation_id: Option<i64>,
 }
 
 /// One conversation from a person's History.
@@ -184,6 +191,64 @@ pub(crate) struct AskConversation {
     pub created_at: String,
     /// Kept: a pinned conversation is never pruned.
     pub pinned: bool,
+}
+
+/// One conversation in History (`GET /api/ask/conversations`, D3): its first question, how
+/// many turns it holds, and when its last turn came.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AskConversationSummary {
+    /// The conversation's id: its first row's `id`, what `POST /api/ask` takes as `conversation`.
+    pub id: i64,
+    /// The conversation's first question, cut at 120 characters.
+    pub title: String,
+    /// How many turns it holds.
+    pub turns: i64,
+    /// When its last turn came, in UTC.
+    pub updated_at: String,
+    /// Kept: a pinned conversation is never pruned and is listed first.
+    pub pinned: bool,
+}
+
+/// One turn of a stored conversation, as History restores it (D3).
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AskStoredTurn {
+    pub question: String,
+    pub answer: AskStoredAnswer,
+}
+
+/// The answer History keeps: the words, the steps without their rows, the drafted statement
+/// and the statement itself (D1, D3).
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AskStoredAnswer {
+    pub endpoint: String,
+    pub model: Option<String>,
+    pub call_id: Option<i64>,
+    pub sql: Option<String>,
+    pub sentence: String,
+    pub explain: String,
+    pub error: Option<String>,
+    /// `agent` or `sql`; `null` for a row stored before the conversation had a mode.
+    pub mode: Option<String>,
+    /// The agent's answer in words; `null` for a `sql` answer.
+    pub text: Option<String>,
+    /// The tool calls an agent answer made, in order, each with `rows: null`: History never
+    /// keeps a query result.
+    #[schema(value_type = Vec<crate::ask_agent::AskStep>)]
+    pub steps: Value,
+    pub draft_sql: Option<String>,
+}
+
+/// One stored conversation with every turn (`GET /api/ask/conversations/{id}`).
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AskConversationDetail {
+    pub id: i64,
+    pub pinned: bool,
+    /// The turns, oldest first.
+    pub turns: Vec<AskStoredTurn>,
 }
 
 /// Every endpoint that may answer Ask, in name order: purpose `ask`, the probe found it
@@ -382,16 +447,46 @@ fn refused(status: StatusCode, message: impl Into<String>) -> Result<AskAnswer, 
 type StepSink<'a> =
     &'a std::sync::Mutex<Box<dyn FnMut(&crate::ask_agent::AskStep) + Send + 'static>>;
 
-/// Keep one conversation for the person's History, and keep at most 20 of them.
+/// How many unpinned conversations one person keeps; older ones are pruned (D4).
+const KEPT_CONVERSATIONS: i64 = 20;
+
+/// A step as History stores it: the tool, its arguments and its line. A `sql_read` step's
+/// `rows` is never stored, so no query result is copied into Nova's database (D1).
+fn steps_without_rows(steps: &[crate::ask_agent::AskStep]) -> Value {
+    Value::Array(
+        steps
+            .iter()
+            .map(|step| {
+                json!({
+                    "tool": step.tool,
+                    "arguments": step.arguments,
+                    "summary": step.summary,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Keep one turn for the person's History, and answer the conversation it belongs to.
 ///
-/// A failed write is a warning, never a failed answer: the person asked a question and the
+/// A new conversation is inserted without an id and then named by its own row's id (D1). A
+/// failed write is a warning, never a failed answer: the person asked a question and the
 /// answer is what matters. `tables` is stored as the answer's own JSON.
-async fn record_conversation(pool: &sqlx::PgPool, sub: &str, question: &str, body: &AskAnswer) {
+async fn record_conversation(
+    pool: &sqlx::PgPool,
+    sub: &str,
+    question: &str,
+    conversation: Option<i64>,
+    body: &AskAnswer,
+) -> Option<i64> {
     let tables = serde_json::to_value(&body.tables).unwrap_or_else(|_| json!([]));
-    let inserted = sqlx::query(
+    let steps = steps_without_rows(&body.steps);
+    let inserted = sqlx::query_scalar::<_, i64>(
         "INSERT INTO ask_conversation \
-         (sub, question, endpoint, model, call_id, sql, sentence, tables, explain, error) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+         (sub, question, endpoint, model, call_id, sql, sentence, tables, explain, error, \
+          conversation_id, text, steps, draft_sql, mode) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+         RETURNING id",
     )
     .bind(sub)
     .bind(question)
@@ -403,16 +498,52 @@ async fn record_conversation(pool: &sqlx::PgPool, sub: &str, question: &str, bod
     .bind(tables)
     .bind(&body.explain)
     .bind(&body.error)
-    .execute(pool)
+    .bind(conversation)
+    .bind(&body.text)
+    .bind(steps)
+    .bind(&body.draft_sql)
+    .bind(&body.mode)
+    .fetch_one(pool)
     .await;
-    if let Err(e) = inserted {
-        tracing::warn!(error = %e, "ask: the conversation was not stored");
-        return;
-    }
+    let id = match inserted {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the conversation was not stored");
+            return None;
+        }
+    };
+    let conversation = match conversation {
+        Some(conversation) => conversation,
+        None => {
+            // The conversation's first row names it (D1).
+            let named =
+                sqlx::query("UPDATE ask_conversation SET conversation_id = id WHERE id = $1")
+                    .bind(id)
+                    .execute(pool)
+                    .await;
+            if let Err(e) = named {
+                tracing::warn!(error = %e, "ask: the conversation was not named");
+                return None;
+            }
+            id
+        }
+    };
+    // D4: keep the newest 20 unpinned conversations, counted by their newest row, and delete
+    // every row of an older one. A conversation with any pinned row stays whole, so the
+    // per-question pin of an older client never leaves half a conversation behind.
     let pruned = sqlx::query(
-        "DELETE FROM ask_conversation WHERE sub = $1 AND NOT pinned AND id NOT IN ( \
-           SELECT id FROM ask_conversation WHERE sub = $1 AND NOT pinned \
-           ORDER BY created_at DESC, id DESC LIMIT 20)",
+        "DELETE FROM ask_conversation \
+         WHERE sub = $1 AND conversation_id IS NOT NULL \
+           AND conversation_id NOT IN ( \
+             SELECT conversation_id FROM ( \
+               SELECT conversation_id, max(created_at) AS last \
+               FROM ask_conversation WHERE sub = $1 AND conversation_id IS NOT NULL \
+               GROUP BY conversation_id \
+               HAVING NOT bool_or(pinned) \
+               ORDER BY last DESC, conversation_id DESC LIMIT 20) kept) \
+           AND conversation_id NOT IN ( \
+             SELECT conversation_id FROM ask_conversation \
+             WHERE sub = $1 AND pinned AND conversation_id IS NOT NULL)",
     )
     .bind(sub)
     .execute(pool)
@@ -420,6 +551,7 @@ async fn record_conversation(pool: &sqlx::PgPool, sub: &str, question: &str, bod
     if let Err(e) = pruned {
         tracing::warn!(error = %e, "ask: old conversations were not pruned");
     }
+    Some(conversation)
 }
 
 /// A handler's `Response` as its status and JSON body (an unreadable body is `null`).
@@ -810,6 +942,8 @@ struct AgentAsk<'a> {
     mcp_tools: &'a Value,
     sub: &'a str,
     group: Option<&'a str>,
+    /// The conversation this question continues, when it names one (D2).
+    conversation: Option<i64>,
     /// Where each tool call is reported as it returns (D2 of #2418); `/api/ask` is a no-op.
     on_step: StepSink<'a>,
 }
@@ -1115,7 +1249,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     let draft_sql = answered.text.as_deref().and_then(draft_sql_of);
     // D3 of #2417: a proposal the person has not decided on yet.
     let pending_action = answered.pending.clone();
-    let body = AskAnswer {
+    let mut body = AskAnswer {
         endpoint: answered.endpoint,
         model: answered.model,
         tried,
@@ -1133,8 +1267,10 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         steps: answered.steps,
         draft_sql,
         pending_action,
+        conversation_id: None,
     };
-    record_conversation(plan.pool, plan.sub, plan.question, &body).await;
+    body.conversation_id =
+        record_conversation(plan.pool, plan.sub, plan.question, plan.conversation, &body).await;
     Ok(body)
 }
 
@@ -1606,6 +1742,7 @@ fn no_table_answer(endpoint: String, model: String, tried: Vec<String>) -> AskAn
         steps: Vec::new(),
         draft_sql: None,
         pending_action: None,
+        conversation_id: None,
     }
 }
 
@@ -1776,6 +1913,29 @@ async fn answer_question(
         .as_ref()
         .and_then(|caller| caller.0.identity.groups.first().cloned());
 
+    // D2: a question that names a conversation must name one of the caller's own, checked
+    // before any model call. Another person's id and a missing one get the same 404.
+    if let Some(conversation) = request.conversation {
+        let found = sqlx::query_scalar::<_, i64>(
+            "SELECT 1::bigint FROM ask_conversation WHERE sub = $1 AND conversation_id = $2 LIMIT 1",
+        )
+        .bind(&sub)
+        .bind(conversation)
+        .fetch_optional(pool)
+        .await;
+        match found {
+            Ok(Some(_)) => {}
+            Ok(None) => return refused(StatusCode::NOT_FOUND, "no such conversation"),
+            Err(e) => {
+                tracing::warn!(error = %e, "ask: the conversation was not read");
+                return refused(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the conversation was not read",
+                );
+            }
+        }
+    }
+
     // D1: agent mode is the default when the endpoint that answers can use tools. Without
     // Nova's MCP endpoint there are no tools to run, so the model cannot use them here.
     let mcp_tools = state.mcp.as_ref().map(|_| crate::mcp::tools());
@@ -1799,6 +1959,7 @@ async fn answer_question(
             mcp_tools: &tools,
             sub: &sub,
             group: group.as_deref(),
+            conversation: request.conversation,
             on_step,
         })
         .await;
@@ -1843,12 +2004,13 @@ async fn answer_question(
     let mut candidates =
         follow_up_candidates(request.previous.as_ref(), merge_candidates(named, searched));
     if candidates.is_empty() {
-        let body = no_table_answer(
+        let mut body = no_table_answer(
             first_name.clone(),
             endpoint_model(first_object),
             vec![first_name.clone()],
         );
-        record_conversation(pool, &sub, &question, &body).await;
+        body.conversation_id =
+            record_conversation(pool, &sub, &question, request.conversation, &body).await;
         return Ok(body);
     }
 
@@ -1876,12 +2038,13 @@ async fn answer_question(
     candidates = readable.0;
     docs = readable.1;
     if candidates.is_empty() {
-        let body = no_table_answer(
+        let mut body = no_table_answer(
             first_name.clone(),
             endpoint_model(first_object),
             vec![first_name.clone()],
         );
-        record_conversation(pool, &sub, &question, &body).await;
+        body.conversation_id =
+            record_conversation(pool, &sub, &question, request.conversation, &body).await;
         return Ok(body);
     }
 
@@ -1945,7 +2108,7 @@ async fn answer_question(
         Ok(answer) => answer,
         Err(response) => return Err(response),
     };
-    let body = AskAnswer {
+    let mut body = AskAnswer {
         endpoint: answered.endpoint,
         model: answered.model,
         tried,
@@ -1963,8 +2126,10 @@ async fn answer_question(
         steps: answered.steps,
         draft_sql: None,
         pending_action: None,
+        conversation_id: None,
     };
-    record_conversation(pool, &sub, &question, &body).await;
+    body.conversation_id =
+        record_conversation(pool, &sub, &question, request.conversation, &body).await;
     Ok(body)
 }
 
@@ -2310,6 +2475,337 @@ pub(crate) async fn history_delete(
         .await;
     match deleted {
         Ok(done) if done.rows_affected() == 1 => no_store(StatusCode::NO_CONTENT.into_response()),
+        Ok(_) => fail(StatusCode::NOT_FOUND, "no such conversation"),
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the conversation was not deleted");
+            fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the conversation was not deleted",
+            )
+        }
+    }
+}
+
+// --- the conversation routes (D3, stardelt/stardelt#2466) ---------------------------
+
+/// The caller's `sub`, or the development user's when there is no sign-in.
+fn caller_sub(
+    state: &AppState,
+    caller: Option<&axum::Extension<crate::auth::Principal>>,
+) -> String {
+    match caller {
+        Some(caller) => caller.0.identity.sub.clone(),
+        None => state.dev_user.clone(),
+    }
+}
+
+/// `GET /api/ask/conversations` — the caller's conversations (D3).
+#[utoipa::path(
+    get,
+    operation_id = "ask_conversations",
+    path = "/api/ask/conversations",
+    tag = "public",
+    description = "The caller's own Ask conversations: the pinned ones first, then by their last turn, newest first. Each carries its id, its first question as `title` (cut at 120 characters), how many turns it holds, when its last turn came, and whether it is pinned. Nobody else's conversations are readable, and there is no way to ask for another person's. Every answer carries `Cache-Control: no-store`.",
+    responses(
+        (status = 200, description = "The conversations, pinned first, then newest first", body = Vec<AskConversationSummary>),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The conversations were not read", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn conversations(
+    State(state): State<Arc<AppState>>,
+    caller: Option<axum::Extension<crate::auth::Principal>>,
+) -> Response {
+    let Some(pool) = state.db.as_ref() else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Ask needs Nova's database, and this installation has none",
+        );
+    };
+    let sub = caller_sub(&state, caller.as_ref());
+    let rows: Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> = sqlx::query(
+        "SELECT conversation_id AS id, \
+                (array_agg(question ORDER BY created_at, id))[1] AS title, \
+                count(*) AS turns, \
+                to_char(max(created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at, \
+                bool_or(pinned) AS pinned \
+         FROM ask_conversation WHERE sub = $1 AND conversation_id IS NOT NULL \
+         GROUP BY conversation_id \
+         ORDER BY bool_or(pinned) DESC, max(created_at) DESC, conversation_id DESC",
+    )
+    .bind(&sub)
+    .fetch_all(pool)
+    .await;
+    match rows {
+        Ok(rows) => {
+            let items: Vec<AskConversationSummary> = rows
+                .into_iter()
+                .map(|row| {
+                    let title: String = row.get("title");
+                    AskConversationSummary {
+                        id: row.get("id"),
+                        title: title.chars().take(120).collect(),
+                        turns: row.get("turns"),
+                        updated_at: row.get("updated_at"),
+                        pinned: row.get("pinned"),
+                    }
+                })
+                .collect();
+            no_store((StatusCode::OK, Json(items)).into_response())
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the conversations could not be read");
+            fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the conversations were not read",
+            )
+        }
+    }
+}
+
+/// The stored steps as the answer carries them: one object per step, `rows` always `null` —
+/// History never keeps a query result (D1).
+fn steps_with_null_rows(stored: &Value) -> Value {
+    let steps = stored.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    Value::Array(
+        steps
+            .iter()
+            .map(|step| {
+                let mut step = step.clone();
+                if let Some(object) = step.as_object_mut() {
+                    object.insert("rows".to_string(), Value::Null);
+                }
+                step
+            })
+            .collect(),
+    )
+}
+
+/// One conversation's rows as `AskConversationDetail`, or `None` when it is not the caller's.
+async fn conversation_detail(
+    pool: &sqlx::PgPool,
+    sub: &str,
+    id: i64,
+) -> Result<Option<AskConversationDetail>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT question, endpoint, model, call_id, sql, sentence, explain, error, text, steps, \
+                draft_sql, mode, pinned \
+         FROM ask_conversation WHERE sub = $1 AND conversation_id = $2 \
+         ORDER BY created_at, id",
+    )
+    .bind(sub)
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let pinned: bool = first.get("pinned");
+    let turns: Vec<AskStoredTurn> = rows
+        .into_iter()
+        .map(|row| AskStoredTurn {
+            question: row.get("question"),
+            answer: AskStoredAnswer {
+                endpoint: row.get("endpoint"),
+                model: row.get("model"),
+                call_id: row.get("call_id"),
+                sql: row.get("sql"),
+                sentence: row.get("sentence"),
+                explain: row.get("explain"),
+                error: row.get("error"),
+                mode: row.get("mode"),
+                text: row.get("text"),
+                steps: steps_with_null_rows(&row.get::<Value, _>("steps")),
+                draft_sql: row.get("draft_sql"),
+            },
+        })
+        .collect();
+    Ok(Some(AskConversationDetail { id, pinned, turns }))
+}
+
+/// `GET /api/ask/conversations/{id}` — one conversation with every turn (D3).
+#[utoipa::path(
+    get,
+    operation_id = "ask_conversation",
+    path = "/api/ask/conversations/{id}",
+    tag = "public",
+    description = "One of the caller's own Ask conversations with every turn, oldest first. Each turn carries its question and the stored answer: the words (`text`), the steps (each with `rows: null` — History keeps no query result), the drafted statement, the statement and its `EXPLAIN` check. Only the caller's own conversations can be read: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.",
+    params(("id" = i64, Path, description = "The conversation's id, from History")),
+    responses(
+        (status = 200, description = "The conversation, oldest turn first", body = AskConversationDetail),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No conversation with that id belongs to the caller", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The conversation was not read", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn conversation(
+    State(state): State<Arc<AppState>>,
+    caller: Option<axum::Extension<crate::auth::Principal>>,
+    Path(id): Path<i64>,
+) -> Response {
+    let Some(pool) = state.db.as_ref() else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Ask needs Nova's database, and this installation has none",
+        );
+    };
+    let sub = caller_sub(&state, caller.as_ref());
+    match conversation_detail(pool, &sub, id).await {
+        Ok(Some(detail)) => no_store((StatusCode::OK, Json(detail)).into_response()),
+        Ok(None) => fail(StatusCode::NOT_FOUND, "no such conversation"),
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the conversation could not be read");
+            fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the conversation was not read",
+            )
+        }
+    }
+}
+
+/// `PUT …/{id}/pin` — keep a conversation, or let it go (D3).
+#[utoipa::path(
+    put,
+    operation_id = "ask_conversation_pin",
+    path = "/api/ask/conversations/{id}/pin",
+    tag = "public",
+    description = "Keeps one of the caller's own conversations (`pinned: true`) or lets it fall off with the newest 20 unpinned (`pinned: false`), on every turn of it, and answers the conversation. A pinned conversation is never pruned. A person holds at most 20 pinned conversations; a 21st is a `409` `at most 20 conversations can be pinned; unpin one first`. Only the caller's own conversations can be pinned: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.",
+    params(("id" = i64, Path, description = "The conversation's id, from History")),
+    request_body = PinRequest,
+    responses(
+        (status = 200, description = "The conversation, with every turn", body = AskConversationDetail),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No conversation with that id belongs to the caller", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "The caller already holds 20 pinned conversations", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The conversation was not pinned", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn conversation_pin(
+    State(state): State<Arc<AppState>>,
+    caller: Option<axum::Extension<crate::auth::Principal>>,
+    Path(id): Path<i64>,
+    ApiJson(body): ApiJson<PinRequest>,
+) -> Response {
+    let Some(pool) = state.db.as_ref() else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Ask needs Nova's database, and this installation has none",
+        );
+    };
+    let sub = caller_sub(&state, caller.as_ref());
+    let exists = sqlx::query_scalar::<_, i64>(
+        "SELECT 1::bigint FROM ask_conversation WHERE sub = $1 AND conversation_id = $2 LIMIT 1",
+    )
+    .bind(&sub)
+    .bind(id)
+    .fetch_optional(pool)
+    .await;
+    match exists {
+        Ok(Some(_)) => {}
+        Ok(None) => return fail(StatusCode::NOT_FOUND, "no such conversation"),
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the conversation was not read");
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the conversation was not pinned",
+            );
+        }
+    }
+    if body.pinned {
+        // The conversation itself does not count against the limit, so pinning a pinned one
+        // is a no-op.
+        let held = sqlx::query_scalar::<_, i64>(
+            "SELECT count(DISTINCT conversation_id) FROM ask_conversation \
+             WHERE sub = $1 AND pinned AND conversation_id <> $2",
+        )
+        .bind(&sub)
+        .bind(id)
+        .fetch_one(pool)
+        .await;
+        match held {
+            Ok(held) if held >= KEPT_CONVERSATIONS => {
+                return fail(
+                    StatusCode::CONFLICT,
+                    "at most 20 conversations can be pinned; unpin one first",
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "ask: the pinned count could not be read");
+                return fail(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the conversation was not pinned",
+                );
+            }
+        }
+    }
+    let updated = sqlx::query(
+        "UPDATE ask_conversation SET pinned = $3 WHERE sub = $1 AND conversation_id = $2",
+    )
+    .bind(&sub)
+    .bind(id)
+    .bind(body.pinned)
+    .execute(pool)
+    .await;
+    if let Err(e) = updated {
+        tracing::warn!(error = %e, "ask: the conversation was not pinned");
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the conversation was not pinned",
+        );
+    }
+    match conversation_detail(pool, &sub, id).await {
+        Ok(Some(detail)) => no_store((StatusCode::OK, Json(detail)).into_response()),
+        Ok(None) => fail(StatusCode::NOT_FOUND, "no such conversation"),
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the conversation could not be read");
+            fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the conversation was not pinned",
+            )
+        }
+    }
+}
+
+/// `DELETE …/{id}` — remove one of the caller's own conversations, every turn of it.
+#[utoipa::path(
+    delete,
+    operation_id = "ask_conversation_delete",
+    path = "/api/ask/conversations/{id}",
+    tag = "public",
+    description = "Removes one of the caller's own Ask conversations for good, every turn of it. Only the caller's own: another person's id, or a missing one, is a `404` `no such conversation`, the same answer for both, so an id probe learns nothing. Every answer carries `Cache-Control: no-store`.",
+    params(("id" = i64, Path, description = "The conversation's id, from History")),
+    responses(
+        (status = 204, description = "The conversation is gone"),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No conversation with that id belongs to the caller", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The conversation was not deleted", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn conversation_delete(
+    State(state): State<Arc<AppState>>,
+    caller: Option<axum::Extension<crate::auth::Principal>>,
+    Path(id): Path<i64>,
+) -> Response {
+    let Some(pool) = state.db.as_ref() else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Ask needs Nova's database, and this installation has none",
+        );
+    };
+    let sub = caller_sub(&state, caller.as_ref());
+    let deleted =
+        sqlx::query("DELETE FROM ask_conversation WHERE sub = $1 AND conversation_id = $2")
+            .bind(&sub)
+            .bind(id)
+            .execute(pool)
+            .await;
+    match deleted {
+        Ok(done) if done.rows_affected() > 0 => no_store(StatusCode::NO_CONTENT.into_response()),
         Ok(_) => fail(StatusCode::NOT_FOUND, "no such conversation"),
         Err(e) => {
             tracing::warn!(error = %e, "ask: the conversation was not deleted");
@@ -2690,6 +3186,7 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            conversation_id: None,
         };
         let value = serde_json::to_value(&answer).unwrap();
         assert_eq!(value["explain"], json!("not_run"));
@@ -2724,6 +3221,7 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            conversation_id: None,
         };
         let value = serde_json::to_value(&answer).unwrap();
         assert_eq!(value["callId"], Value::Null);
@@ -3344,14 +3842,15 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            conversation_id: None,
         };
         // Twenty-one of alice's, then one of bob's.
         for number in 0..21 {
             let question = format!("alice question {number}");
-            record_conversation(&pool, "alice", &question, &answer_of(&question)).await;
+            record_conversation(&pool, "alice", &question, None, &answer_of(&question)).await;
         }
         let bobs = "bob question 0";
-        record_conversation(&pool, "bob", bobs, &answer_of(bobs)).await;
+        record_conversation(&pool, "bob", bobs, None, &answer_of(bobs)).await;
 
         let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
         let as_person = |sub: &str| -> Router {
@@ -3410,6 +3909,7 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            conversation_id: None,
         }
     }
 
@@ -3475,7 +3975,7 @@ mod tests {
             .await
             .unwrap();
         let kept = "alice question to keep";
-        record_conversation(&pool, "alice", kept, &conversation_answer(kept)).await;
+        record_conversation(&pool, "alice", kept, None, &conversation_answer(kept)).await;
         let id = conversation_id(&pool, "alice", kept).await;
 
         let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
@@ -3494,7 +3994,14 @@ mod tests {
         // Twenty-one more answers: the prune keeps the newest 20 unpinned, and never the pinned one.
         for number in 0..21 {
             let question = format!("alice question {number}");
-            record_conversation(&pool, "alice", &question, &conversation_answer(&question)).await;
+            record_conversation(
+                &pool,
+                "alice",
+                &question,
+                None,
+                &conversation_answer(&question),
+            )
+            .await;
         }
 
         let (status, body, _) = history_call(&app).await;
@@ -3508,7 +4015,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs NOVA_TEST_DATABASE_URL"]
-    async fn another_persons_conversation_is_not_found() {
+    async fn another_persons_history_row_is_not_found() {
         use crate::db::test_support::migrated_pool;
 
         let pool = migrated_pool().await;
@@ -3517,7 +4024,14 @@ mod tests {
             .await
             .unwrap();
         let question = "alice question 0";
-        record_conversation(&pool, "alice", question, &conversation_answer(question)).await;
+        record_conversation(
+            &pool,
+            "alice",
+            question,
+            None,
+            &conversation_answer(question),
+        )
+        .await;
         let id = conversation_id(&pool, "alice", question).await;
 
         let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
@@ -3567,7 +4081,14 @@ mod tests {
             .unwrap();
         for number in 0..20 {
             let question = format!("alice question {number}");
-            record_conversation(&pool, "alice", &question, &conversation_answer(&question)).await;
+            record_conversation(
+                &pool,
+                "alice",
+                &question,
+                None,
+                &conversation_answer(&question),
+            )
+            .await;
         }
 
         let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
@@ -3587,7 +4108,7 @@ mod tests {
         // A 21st unpinned conversation stays (20 is the prune's limit for unpinned rows) and
         // cannot be pinned.
         let extra = "alice question extra";
-        record_conversation(&pool, "alice", extra, &conversation_answer(extra)).await;
+        record_conversation(&pool, "alice", extra, None, &conversation_answer(extra)).await;
         let id = conversation_id(&pool, "alice", extra).await;
         let (status, body) = conversation_call(
             &app,
@@ -3620,6 +4141,357 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    // --- conversations (#2466) ---------------------------------------------------------
+
+    /// The four conversation routes as one person sees them.
+    fn conversations_app(state: Arc<AppState>, sub: &str) -> Router {
+        Router::new()
+            .route("/api/ask/conversations", axum::routing::get(conversations))
+            .route(
+                "/api/ask/conversations/{id}",
+                axum::routing::get(conversation),
+            )
+            .route(
+                "/api/ask/conversations/{id}/pin",
+                axum::routing::put(conversation_pin),
+            )
+            .route(
+                "/api/ask/conversations/{id}",
+                axum::routing::delete(conversation_delete),
+            )
+            .with_state(state)
+            .layer(axum::Extension(principal(sub)))
+    }
+
+    #[test]
+    fn steps_without_rows_drops_rows() {
+        let steps = vec![crate::ask_agent::AskStep {
+            tool: "sql_read".into(),
+            arguments: json!({"sql": "SELECT 1"}),
+            summary: "sql_read: 1 row".into(),
+            rows: Some(json!([["a"]])),
+        }];
+        let stored = steps_without_rows(&steps);
+        assert_eq!(
+            stored,
+            json!([{
+                "tool": "sql_read",
+                "arguments": {"sql": "SELECT 1"},
+                "summary": "sql_read: 1 row",
+            }]),
+            "the tool, its arguments and its line; never the rows"
+        );
+        assert_eq!(steps_without_rows(&[]), json!([]));
+        // History serves the step with `rows: null`: no query result is ever stored.
+        assert_eq!(steps_with_null_rows(&stored)[0]["rows"], Value::Null);
+        assert_eq!(steps_with_null_rows(&Value::Null), json!([]));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn a_follow_up_joins_its_conversation() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM ask_conversation")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let first = record_conversation(
+            &pool,
+            "alice",
+            "how many orders came in?",
+            None,
+            &conversation_answer("how many orders came in?"),
+        )
+        .await
+        .expect("the first turn is stored");
+        let second = record_conversation(
+            &pool,
+            "alice",
+            "and last week?",
+            Some(first),
+            &conversation_answer("and last week?"),
+        )
+        .await
+        .expect("the follow-up is stored");
+        assert_eq!(second, first, "a follow-up joins the conversation it names");
+
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let app = conversations_app(Arc::clone(&state), "alice");
+        let (status, list) = conversation_call(&app, "GET", "/api/ask/conversations", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            list.as_array().expect("a list").len(),
+            1,
+            "one conversation"
+        );
+        assert_eq!(list[0]["id"], json!(first));
+        assert_eq!(list[0]["title"], json!("how many orders came in?"));
+        assert_eq!(list[0]["turns"], json!(2));
+        assert_eq!(list[0]["pinned"], json!(false));
+
+        let (status, detail) = conversation_call(
+            &app,
+            "GET",
+            &format!("/api/ask/conversations/{first}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(detail["id"], json!(first));
+        let turns = detail["turns"].as_array().expect("the turns");
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["question"], json!("how many orders came in?"));
+        assert_eq!(turns[1]["question"], json!("and last week?"));
+        assert_eq!(turns[1]["answer"]["endpoint"], json!("default"));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn another_persons_conversation_is_not_found() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM ask_conversation")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let question = "alice question 0";
+        record_conversation(
+            &pool,
+            "alice",
+            question,
+            None,
+            &conversation_answer(question),
+        )
+        .await
+        .unwrap();
+        let id = sqlx::query_scalar::<_, i64>(
+            "SELECT conversation_id FROM ask_conversation WHERE sub = 'alice'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let bob = conversations_app(Arc::clone(&state), "bob");
+        let (status, body) =
+            conversation_call(&bob, "GET", &format!("/api/ask/conversations/{id}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], json!("no such conversation"));
+        let (status, body) = conversation_call(
+            &bob,
+            "PUT",
+            &format!("/api/ask/conversations/{id}/pin"),
+            Some(json!({"pinned": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], json!("no such conversation"));
+        let (status, body) = conversation_call(
+            &bob,
+            "DELETE",
+            &format!("/api/ask/conversations/{id}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], json!("no such conversation"));
+
+        // Bob touched nothing of alice's, and an id that does not exist is the same 404.
+        let pinned = sqlx::query_scalar::<_, bool>(
+            "SELECT pinned FROM ask_conversation WHERE sub = 'alice' AND conversation_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!pinned, "bob's pin or delete touched alice's rows");
+        let alice = conversations_app(Arc::clone(&state), "alice");
+        let (status, _) =
+            conversation_call(&alice, "GET", "/api/ask/conversations/999999", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn prune_keeps_twenty_conversations_not_twenty_rows() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM ask_conversation")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The oldest conversation holds three turns; twenty newer ones hold one each.
+        let old = record_conversation(
+            &pool,
+            "alice",
+            "an old question",
+            None,
+            &conversation_answer("an old question"),
+        )
+        .await
+        .unwrap();
+        for number in 0..2 {
+            let question = format!("an old follow-up {number}");
+            let same = record_conversation(
+                &pool,
+                "alice",
+                &question,
+                Some(old),
+                &conversation_answer(&question),
+            )
+            .await;
+            assert_eq!(same, Some(old));
+        }
+        let stored_rows = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM ask_conversation WHERE sub = 'alice' AND conversation_id = $1",
+        )
+        .bind(old)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_rows, 3, "three turns, three rows");
+
+        for number in 0..20 {
+            let question = format!("alice question {number}");
+            record_conversation(
+                &pool,
+                "alice",
+                &question,
+                None,
+                &conversation_answer(&question),
+            )
+            .await;
+        }
+
+        // Twenty conversations stay, and the old one goes with all three of its rows.
+        let kept = sqlx::query_scalar::<_, i64>(
+            "SELECT count(DISTINCT conversation_id) FROM ask_conversation WHERE sub = 'alice'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, 20);
+        let rows = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM ask_conversation WHERE sub = 'alice'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 20, "twenty one-turn conversations, not twenty rows");
+        let old_rows = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM ask_conversation WHERE sub = 'alice' AND conversation_id = $1",
+        )
+        .bind(old)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(old_rows, 0, "every row of the pruned conversation is gone");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn pin_marks_every_turn() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM ask_conversation")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let question = "how many orders came in?";
+        let id = record_conversation(
+            &pool,
+            "alice",
+            question,
+            None,
+            &conversation_answer(question),
+        )
+        .await
+        .unwrap();
+        let follow_up = "and last week?";
+        record_conversation(
+            &pool,
+            "alice",
+            follow_up,
+            Some(id),
+            &conversation_answer(follow_up),
+        )
+        .await
+        .unwrap();
+
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let app = conversations_app(Arc::clone(&state), "alice");
+        let (status, body) = conversation_call(
+            &app,
+            "PUT",
+            &format!("/api/ask/conversations/{id}/pin"),
+            Some(json!({"pinned": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["pinned"], json!(true));
+        assert_eq!(body["turns"].as_array().expect("the turns").len(), 2);
+
+        let pinned = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM ask_conversation WHERE sub = 'alice' AND pinned",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pinned, 2, "every turn of the conversation is pinned");
+
+        // The list agrees, and a 21st pinned conversation is refused.
+        let (_, list) = conversation_call(&app, "GET", "/api/ask/conversations", None).await;
+        assert_eq!(list[0]["pinned"], json!(true));
+        for number in 0..19 {
+            let question = format!("alice question {number}");
+            let held = record_conversation(
+                &pool,
+                "alice",
+                &question,
+                None,
+                &conversation_answer(&question),
+            )
+            .await
+            .unwrap();
+            let (status, _) = conversation_call(
+                &app,
+                "PUT",
+                &format!("/api/ask/conversations/{held}/pin"),
+                Some(json!({"pinned": true})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "pin {number} of nineteen more");
+        }
+
+        let one_more = "alice question one more";
+        let one_more_id = record_conversation(
+            &pool,
+            "alice",
+            one_more,
+            None,
+            &conversation_answer(one_more),
+        )
+        .await
+        .unwrap();
+        let (status, body) = conversation_call(
+            &app,
+            "PUT",
+            &format!("/api/ask/conversations/{one_more_id}/pin"),
+            Some(json!({"pinned": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            json!("at most 20 conversations can be pinned; unpin one first")
+        );
     }
 
     #[test]

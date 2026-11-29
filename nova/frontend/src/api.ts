@@ -438,6 +438,11 @@ export type AskAnswer = {
    * nothing ran. Absent when the answer carries none.
    */
   pendingAction?: AskPendingAction | null
+  /**
+   * The conversation this answer belongs to (stardelt/stardelt#2466); `null` when the answer
+   * was not stored. The next question sends it back as `conversation`.
+   */
+  conversationId?: number | null
 }
 
 /** One data change the Agent proposed and only you can decide on (stardelt/stardelt#2417). */
@@ -496,6 +501,8 @@ export type AskStreamBody = {
   endpoint?: string
   /** `agent` or `sql`; omitted, Nova decides as `/api/ask` does. */
   mode?: 'agent' | 'sql'
+  /** The conversation this question continues (stardelt/stardelt#2466); omitted, a new one. */
+  conversation?: number
 }
 
 /** What a streamed answer reports: each step as it returns, then the answer or the refusal. */
@@ -526,6 +533,19 @@ export type AskConversation = {
   /** Kept: a pinned conversation is never pruned and is listed first. */
   pinned: boolean
 }
+
+/**
+ * One conversation in History (`GET /api/ask/conversations`, stardelt/stardelt#2466): its
+ * first question as `title`, how many turns it holds, and when its last turn came. `id` is
+ * what the panel sends back as `conversation` to continue it.
+ */
+export type AskConversationSummary = Schema<'AskConversationSummary'>
+
+/** The answer History keeps for one turn: the words, the steps without rows, the statements. */
+export type AskStoredAnswer = Schema<'AskStoredAnswer'>
+
+/** One stored conversation with every turn, oldest first (`GET /api/ask/conversations/{id}`). */
+export type AskConversationDetail = Schema<'AskConversationDetail'>
 
 /** The month's tokens for one group and endpoint (`GET /api/admin/model-usage`). */
 export type ModelUsageRow = Schema<'UsageRow'>
@@ -1857,7 +1877,7 @@ export const api = {
    * `mode` is left out by default: Nova answers in agent mode when the endpoint can use
    * tools and in `sql` mode otherwise, and the answer says which (stardelt/stardelt#2365).
    */
-  ask:          (question: string, catalog?: string, previous?: AskPrevious, endpoint?: string, mode?: 'agent' | 'sql', thread?: AskTurn[]) => {
+  ask:          (question: string, catalog?: string, previous?: AskPrevious, endpoint?: string, mode?: 'agent' | 'sql', thread?: AskTurn[], conversation?: number) => {
     const qs = catalog ? `?catalog=${encodeURIComponent(catalog)}` : ''
     return jpost<AskAnswer>(`/api/ask${qs}`, {
       question,
@@ -1865,6 +1885,7 @@ export const api = {
       ...(endpoint ? { endpoint } : {}),
       ...(mode ? { mode } : {}),
       ...(thread && thread.length ? { thread } : {}),
+      ...(conversation != null ? { conversation } : {}),
     })
   },
   /**
@@ -1888,6 +1909,15 @@ export const api = {
   /** Reject one data change the Agent proposed: nothing runs. */
   askActionReject: (id: string) =>
     jpost<AskActionResult>(`/api/ask/actions/${seg(id)}/reject`, {}),
+  /** The caller's own conversations, pinned first, then by their last turn (stardelt/stardelt#2466). */
+  askConversations: () => jget<AskConversationSummary[]>('/api/ask/conversations'),
+  /** One conversation with every turn, oldest first; a foreign or missing id is a 404. */
+  askConversation: (id: number) => jget<AskConversationDetail>(`/api/ask/conversations/${id}`),
+  /** Keep a conversation for good, or let it fall off; every turn of it is marked. */
+  askConversationPin: (id: number, pinned: boolean) =>
+    jput<AskConversationDetail>(`/api/ask/conversations/${id}/pin`, { pinned }),
+  /** Remove a conversation, every turn of it; a foreign or missing id is a 404. */
+  askConversationDelete: (id: number) => jdel(`/api/ask/conversations/${id}`),
   /** 👍 or 👎 on one recorded call; the caller's own row only. */
   askFeedback:  (callId: number, vote: 'up' | 'down') =>
     jpostNoContent('/api/ask/feedback', { callId, vote }),
