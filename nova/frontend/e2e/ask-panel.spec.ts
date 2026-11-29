@@ -406,6 +406,10 @@ test('a proposed data change waits for the person, and Approve runs it as them',
   await panel.getByTestId('ask-proposal-approve').click()
   await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Approved · 2 rows')
   await expect(panel.getByTestId('ask-proposal-approve')).toHaveCount(0)
+  // The header follows the outcome (#2494, D1): no "Not run — you decide" above "Approved".
+  await expect(panel.getByText('Ran as you')).toBeVisible()
+  await expect(panel.getByText('Not run — you decide')).toHaveCount(0)
+  await expect(panel.getByTestId('ask-proposal')).toHaveAttribute('data-state', 'approved')
 })
 
 test('a rejected proposal runs nothing', async ({ page }) => {
@@ -423,7 +427,28 @@ test('a rejected proposal runs nothing', async ({ page }) => {
   const panel = page.locator('#ask-panel')
   await panel.getByTestId('ask-proposal-reject').click()
   await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Rejected')
+  await expect(panel.getByText('Rejected — nothing ran')).toBeVisible()
   expect(asked).toBe(`/api/ask/actions/${pendingAction.id}/reject`)
+})
+
+test('an instant second answer opens in view', async ({ page }) => {
+  // D5 (#2434) says an answer opens where the person can see it. A mocked stream answers at
+  // once, so the panel's own scroll of the new question is still in flight when the answer
+  // renders: that scroll is not the person scrolling up (#2494, D2).
+  // 600 px high, not 900: at 900 these two answers fit the list whole (scrollHeight 711 =
+  // clientHeight 711), so nothing scrolls and the assertion can never fail. At 600 the list
+  // scrolls (411 tall, 672 of content) and the second answer's Approve is out of view
+  // without D2 — measured, `viewport ratio 0`.
+  await stub(page, { ask: proposal() })
+  await view(page, 'dark', 1440, 600)
+  const panel = page.locator('#ask-panel')
+
+  await ask(page, 'where is my shop data?')
+  await expect(panel.getByTestId('ask-proposal')).toHaveCount(1)
+
+  await ask(page, 'add 100 customers')
+  await expect(panel.getByTestId('ask-proposal')).toHaveCount(2)
+  await expect(panel.getByTestId('ask-proposal-approve').last()).toBeInViewport()
 })
 
 test('a proposal the engine refuses shows the engine\'s own sentence', async ({ page }) => {
