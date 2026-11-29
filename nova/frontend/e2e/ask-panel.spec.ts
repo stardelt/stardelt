@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from '@playwright/test'
+import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 
 // Ask — the panel (stardelt-nova#1012, design nova#891 slice b): a question in, the
 // checked SQL card out, with its sources and a vote. Every `/api/**` call is stubbed, so
@@ -594,6 +594,91 @@ test('history lists conversations and opening one restores every turn', async ({
   await phone.locator('#ask-history [data-testid=history-open]').first().click()
   await expect(phone.locator('strong', { hasText: 'Marta Ruiz' })).toBeVisible()
   await page.screenshot({ path: '../docs/screenshots/2466/conversation-390-dark.png' })
+})
+
+/** One stored turn whose answer proposed a data change, as History restores it (#2511). */
+const storedProposal = (action: Record<string, unknown>) => ({
+  id: 2,
+  pinned: false,
+  turns: [
+    {
+      question: 'insert two new customers into bronze.shop.customers',
+      answer: {
+        endpoint: 'lab', model: 'llama-3.3-70b', callId: 45, sql: null, sentence: '',
+        explain: 'not_run', error: null, mode: 'agent',
+        text: 'I prepared the change; nothing ran.', steps: [], draftSql: null,
+        action,
+      },
+    },
+  ],
+})
+
+/** Open the first conversation from History, as the person does. */
+async function reopenFirst(page: Page): Promise<Locator> {
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await panel.getByRole('button', { name: 'History' }).click()
+  await panel.locator('#ask-history [data-testid=history-open]').first().click()
+  return panel
+}
+
+test('a reopened conversation shows an approved proposal as approved', async ({ page }) => {
+  await stub(page, {
+    opened: (route) => json(route, storedProposal({
+      id: pendingAction.id,
+      statement: PROPOSED_SQL,
+      reason: 'Two new customers, as asked.',
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      status: 'approved',
+      result: { row_count: 1, rows: [[3]] },
+    })),
+  })
+  const panel = await reopenFirst(page)
+
+  // The card comes back in the state the person left it: the outcome, and nothing to decide.
+  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Approved · 3 rows')
+  await expect(panel.getByText('Ran as you')).toBeVisible()
+  await expect(panel.getByTestId('ask-proposal')).toHaveAttribute('data-state', 'approved')
+  await expect(panel.getByTestId('ask-proposal-sql')).toHaveText(PROPOSED_SQL)
+  await expect(panel.getByTestId('ask-proposal-approve')).toHaveCount(0)
+})
+
+test('a reopened pending proposal can still be approved', async ({ page }) => {
+  await stub(page, {
+    opened: (route) => json(route, storedProposal({
+      id: pendingAction.id,
+      statement: PROPOSED_SQL,
+      reason: 'Two new customers, as asked.',
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      status: 'pending',
+      result: null,
+    })),
+    action: (route) => json(route, { status: 'approved', result: { row_count: 1, rows: [[2]] } }),
+  })
+  const panel = await reopenFirst(page)
+
+  await expect(panel.getByText('Not run — you decide')).toBeVisible()
+  await panel.getByTestId('ask-proposal-approve').click()
+  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Approved · 2 rows')
+  await expect(panel.getByTestId('ask-proposal-approve')).toHaveCount(0)
+})
+
+test('a reopened expired proposal says so', async ({ page }) => {
+  await stub(page, {
+    opened: (route) => json(route, storedProposal({
+      id: pendingAction.id,
+      statement: PROPOSED_SQL,
+      reason: 'Two new customers, as asked.',
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      status: 'pending',
+      result: null,
+    })),
+  })
+  const panel = await reopenFirst(page)
+
+  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Expired — nothing ran')
+  await expect(panel.getByTestId('ask-proposal-approve')).toHaveCount(0)
+  await expect(panel.getByTestId('ask-proposal-reject')).toHaveCount(0)
 })
 
 test('a question after opening a conversation sends its id', async ({ page }) => {

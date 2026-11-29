@@ -439,6 +439,12 @@ export type AskAnswer = {
    */
   pendingAction?: AskPendingAction | null
   /**
+   * The decision already taken on `pendingAction`, restored from History
+   * (stardelt/stardelt#2511): `approved`, `rejected` or `failed` with what the engine
+   * answered. Absent while the proposal waits, and on a live answer.
+   */
+  actionOutcome?: AskActionResult | null
+  /**
    * The conversation this answer belongs to (stardelt/stardelt#2466); `null` when the answer
    * was not stored. The next question sends it back as `conversation`.
    */

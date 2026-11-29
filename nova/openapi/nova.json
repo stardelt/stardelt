@@ -15374,6 +15374,45 @@
           }
         }
       },
+      "AskStoredAction": {
+        "type": "object",
+        "description": "The proposal one stored turn carried, as it stands now (D2 of stardelt/stardelt#2511).\n\nRead through a `LEFT JOIN` on the turn's `action_id` and its own `sub`, so another\nperson's proposal never shows; a missing row is `null`. `status` is `pending`,\n`approved`, `rejected` or `failed`; `result` is the engine's object for an approved\nchange and `{ error }` for a failed one.",
+        "required": [
+          "id",
+          "statement",
+          "reason",
+          "expiresAt",
+          "status"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "string",
+            "description": "RFC 3339: the proposal is refused after this."
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the model proposed it, in its words."
+          },
+          "result": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The engine's result object, once a person decided."
+          },
+          "statement": {
+            "type": "string",
+            "description": "The statement exactly as the model proposed it."
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending`, `approved`, `rejected` or `failed`."
+          }
+        }
+      },
       "AskStoredAnswer": {
         "type": "object",
         "description": "The answer History keeps: the words, the steps without their rows, the drafted statement\nand the statement itself (D1, D3).",
@@ -15384,6 +15423,17 @@
           "steps"
         ],
         "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AskStoredAction",
+                "description": "The data change the turn proposed, as it stands now (D2 of #2511): `null` when the\nturn proposed none, and when the `agent_action` row no longer exists."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "callId": {
             "type": [
               "integer",

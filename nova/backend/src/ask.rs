@@ -239,6 +239,32 @@ pub(crate) struct AskStoredAnswer {
     #[schema(value_type = Vec<crate::ask_agent::AskStep>)]
     pub steps: Value,
     pub draft_sql: Option<String>,
+    /// The data change the turn proposed, as it stands now (D2 of #2511): `null` when the
+    /// turn proposed none, and when the `agent_action` row no longer exists.
+    pub action: Option<AskStoredAction>,
+}
+
+/// The proposal one stored turn carried, as it stands now (D2 of stardelt/stardelt#2511).
+///
+/// Read through a `LEFT JOIN` on the turn's `action_id` and its own `sub`, so another
+/// person's proposal never shows; a missing row is `null`. `status` is `pending`,
+/// `approved`, `rejected` or `failed`; `result` is the engine's object for an approved
+/// change and `{ error }` for a failed one.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AskStoredAction {
+    pub id: String,
+    /// The statement exactly as the model proposed it.
+    pub statement: String,
+    /// Why the model proposed it, in its words.
+    pub reason: String,
+    /// RFC 3339: the proposal is refused after this.
+    pub expires_at: String,
+    /// `pending`, `approved`, `rejected` or `failed`.
+    pub status: String,
+    /// The engine's result object, once a person decided.
+    #[schema(value_type = Option<Object>)]
+    pub result: Option<Value>,
 }
 
 /// One stored conversation with every turn (`GET /api/ask/conversations/{id}`).
@@ -484,8 +510,8 @@ async fn record_conversation(
     let inserted = sqlx::query_scalar::<_, i64>(
         "INSERT INTO ask_conversation \
          (sub, question, endpoint, model, call_id, sql, sentence, tables, explain, error, \
-          conversation_id, text, steps, draft_sql, mode) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+          conversation_id, text, steps, draft_sql, mode, action_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::uuid) \
          RETURNING id",
     )
     .bind(sub)
@@ -503,6 +529,12 @@ async fn record_conversation(
     .bind(steps)
     .bind(&body.draft_sql)
     .bind(&body.mode)
+    .bind(
+        body.pending_action
+            .as_ref()
+            .and_then(|action| uuid::Uuid::parse_str(&action.id).ok())
+            .map(|id| id.to_string()),
+    )
     .fetch_one(pool)
     .await;
     let id = match inserted {
@@ -2583,16 +2615,26 @@ fn steps_with_null_rows(stored: &Value) -> Value {
 }
 
 /// One conversation's rows as `AskConversationDetail`, or `None` when it is not the caller's.
+///
+/// Each turn's proposal is read beside it (D2 of #2511), through a `LEFT JOIN` on the turn's
+/// own `sub` as well, so another person's `agent_action` never shows; a pruned row is `null`.
 async fn conversation_detail(
     pool: &sqlx::PgPool,
     sub: &str,
     id: i64,
 ) -> Result<Option<AskConversationDetail>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT question, endpoint, model, call_id, sql, sentence, explain, error, text, steps, \
-                draft_sql, mode, pinned \
-         FROM ask_conversation WHERE sub = $1 AND conversation_id = $2 \
-         ORDER BY created_at, id",
+        "SELECT c.question, c.endpoint, c.model, c.call_id, c.sql, c.sentence, c.explain, \
+                c.error, c.text, c.steps, c.draft_sql, c.mode, c.pinned, \
+                a.id::text AS action_id, a.statement AS action_statement, \
+                a.reason AS action_reason, \
+                to_char(a.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+                    AS action_expires_at, \
+                a.status AS action_status, a.result AS action_result \
+         FROM ask_conversation c \
+         LEFT JOIN agent_action a ON a.id = c.action_id AND a.sub = c.sub \
+         WHERE c.sub = $1 AND c.conversation_id = $2 \
+         ORDER BY c.created_at, c.id",
     )
     .bind(sub)
     .bind(id)
@@ -2604,21 +2646,32 @@ async fn conversation_detail(
     let pinned: bool = first.get("pinned");
     let turns: Vec<AskStoredTurn> = rows
         .into_iter()
-        .map(|row| AskStoredTurn {
-            question: row.get("question"),
-            answer: AskStoredAnswer {
-                endpoint: row.get("endpoint"),
-                model: row.get("model"),
-                call_id: row.get("call_id"),
-                sql: row.get("sql"),
-                sentence: row.get("sentence"),
-                explain: row.get("explain"),
-                error: row.get("error"),
-                mode: row.get("mode"),
-                text: row.get("text"),
-                steps: steps_with_null_rows(&row.get::<Value, _>("steps")),
-                draft_sql: row.get("draft_sql"),
-            },
+        .map(|row| {
+            let action_id: Option<String> = row.get("action_id");
+            AskStoredTurn {
+                question: row.get("question"),
+                answer: AskStoredAnswer {
+                    endpoint: row.get("endpoint"),
+                    model: row.get("model"),
+                    call_id: row.get("call_id"),
+                    sql: row.get("sql"),
+                    sentence: row.get("sentence"),
+                    explain: row.get("explain"),
+                    error: row.get("error"),
+                    mode: row.get("mode"),
+                    text: row.get("text"),
+                    steps: steps_with_null_rows(&row.get::<Value, _>("steps")),
+                    draft_sql: row.get("draft_sql"),
+                    action: action_id.map(|action_id| AskStoredAction {
+                        id: action_id,
+                        statement: row.get("action_statement"),
+                        reason: row.get("action_reason"),
+                        expires_at: row.get("action_expires_at"),
+                        status: row.get("action_status"),
+                        result: row.get("action_result"),
+                    }),
+                },
+            }
         })
         .collect();
     Ok(Some(AskConversationDetail { id, pinned, turns }))
@@ -3962,6 +4015,77 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn a_stored_conversation_carries_its_proposal_and_its_outcome() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM ask_conversation")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let statement = "INSERT INTO t VALUES (1)";
+        let (action_id, expires_at) =
+            crate::agent_actions::create(&pool, "alice", statement, "one row")
+                .await
+                .unwrap();
+
+        // Alice's turn carries the proposal it made.
+        let question = "insert one row into t";
+        let mut answer = conversation_answer(question);
+        answer.pending_action = Some(crate::agent_actions::PendingAction {
+            id: action_id.clone(),
+            statement: statement.into(),
+            reason: "one row".into(),
+            expires_at,
+        });
+        record_conversation(&pool, "alice", question, None, &answer).await;
+        let id = conversation_id(&pool, "alice", question).await;
+
+        // The person decides: History reads the decision, not the proposal as it was made.
+        sqlx::query("UPDATE agent_action SET status = 'approved', result = $2 WHERE id = $1::uuid")
+            .bind(&action_id)
+            .bind(json!({"row_count": 1}))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let detail = conversation_detail(&pool, "alice", id)
+            .await
+            .unwrap()
+            .expect("alice's conversation");
+        let action = detail.turns[0]
+            .answer
+            .action
+            .as_ref()
+            .expect("the turn carries its proposal");
+        assert_eq!(action.id, action_id);
+        assert_eq!(action.status, "approved");
+        assert_eq!(action.statement, statement);
+        assert_eq!(action.result, Some(json!({"row_count": 1})));
+
+        // Bob's turn points at alice's id: another person's proposal never shows.
+        let bobs = "bob asks about t";
+        let mut bobs_answer = conversation_answer(bobs);
+        bobs_answer.pending_action = Some(crate::agent_actions::PendingAction {
+            id: action_id.clone(),
+            statement: statement.into(),
+            reason: "one row".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        });
+        record_conversation(&pool, "bob", bobs, None, &bobs_answer).await;
+        let bobs_id = conversation_id(&pool, "bob", bobs).await;
+        let detail = conversation_detail(&pool, "bob", bobs_id)
+            .await
+            .unwrap()
+            .expect("bob's conversation");
+        assert!(
+            detail.turns[0].answer.action.is_none(),
+            "alice's proposal is in bob's history"
+        );
     }
 
     #[tokio::test]
