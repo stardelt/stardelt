@@ -788,7 +788,7 @@ async function dragHandle(page: Page, dx: number) {
   await page.mouse.up()
 }
 
-/** 1600 px is wide enough that 60 % of the window (960 px) is the maximum, not the window. */
+/** 1600 px: the navigation takes 250 px and the page keeps 600, so the panel stops at 750 — under 960. */
 const WIDE_WINDOW = { width: 1600, height: 900 }
 
 test('dragging the handle widens the panel and the width is kept after a reload', async ({ page }) => {
@@ -806,19 +806,30 @@ test('dragging the handle widens the panel and the width is kept after a reload'
   expect(Math.abs((await panelWidth(page)) - 620)).toBeLessThanOrEqual(4)
 })
 
-test('the width stays within 360 and 960', async ({ page }) => {
+test('the width stays within 360 and what the page leaves', async ({ page }) => {
   await stub(page)
   await view(page, 'dark', WIDE_WINDOW.width, WIDE_WINDOW.height)
   const handle = page.getByRole('separator', { name: 'Resize the Agent panel' })
   await expect(handle).toHaveAttribute('aria-valuemin', '360')
-  await expect(handle).toHaveAttribute('aria-valuemax', '960')
+  // 1600 − 250 (navigation) − 600 (the page) = 750, under the panel's own 960 (#2479).
+  await expect(handle).toHaveAttribute('aria-valuemax', '750')
   await expect(handle).toHaveAttribute('aria-orientation', 'vertical')
 
   // Far past the maximum, then far past the minimum: both stop at the edge.
   await dragHandle(page, -600)
-  expect(await panelWidth(page)).toBe(960)
+  expect(await panelWidth(page)).toBe(750)
   await dragHandle(page, 700)
   expect(await panelWidth(page)).toBe(360)
+})
+
+test('the page beside the panel keeps 600 px', async ({ page }) => {
+  await stub(page)
+  await view(page, 'dark', 1440, 900)
+  // 1440 − 250 (navigation) − 600 (the page) = 590 (#2479, D1).
+  await dragHandle(page, -600)
+  expect(await panelWidth(page)).toBe(590)
+  const room = await page.locator('#main').evaluate(el => el.getBoundingClientRect().width)
+  expect(room).toBeGreaterThanOrEqual(600)
 })
 
 test('double click resets to 420', async ({ page }) => {
