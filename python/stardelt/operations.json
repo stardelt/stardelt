@@ -56,7 +56,11 @@
       "query_params": [
         "limit"
       ],
-      "body": false
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
     },
     "ask_action_approve": {
       "method": "POST",

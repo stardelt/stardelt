@@ -45,6 +45,10 @@
       "class": "admin",
       "exposed": false
     },
+    "agent_calls": {
+      "class": "read",
+      "exposed": true
+    },
     "apps_detail": {
       "class": "read",
       "exposed": true
