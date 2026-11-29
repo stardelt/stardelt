@@ -45,6 +45,9 @@ def grants(documents):
 
 with open("manifests/nova-deployment.yaml", encoding="utf-8") as handle:
     manifest = grants(list(yaml.safe_load_all(handle)))
+# The chart renders only with its sub-charts fetched (`make chart-deps`); a fresh worktree has
+# none, and helm's own sentence is the useful half of the answer. UNVERIFIED (exit 3), never a
+# traceback (#2574).
 rendered = subprocess.run(
     [
         "helm", "template", "stardelt", "chart", "-n", "stardelt",
@@ -52,9 +55,17 @@ rendered = subprocess.run(
         "--set", "nova.airflow.url=http://airflow:8080",
         "--set", "nova.secretStore.url=http://store:8200",
     ],
-    check=True, capture_output=True, text=True,
-).stdout
-chart = grants(list(yaml.safe_load_all(rendered)))
+    check=False, capture_output=True, text=True,
+)
+if rendered.returncode != 0:
+    lines = (rendered.stderr or rendered.stdout).strip().splitlines()
+    print(
+        "check-nova-rbac-parity: UNVERIFIED (the chart did not render — run 'make chart-deps'): %s"
+        % (lines[-1] if lines else "helm template failed"),
+        file=sys.stderr,
+    )
+    sys.exit(3)
+chart = grants(list(yaml.safe_load_all(rendered.stdout)))
 
 # The operator builds Nova's Roles itself for an operator install (provision.rs::ensure_nova).
 # Its `GRANTED` array is the mirror the Rust test checks `roles()` against; reading it here is
