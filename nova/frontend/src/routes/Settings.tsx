@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import { useMe } from '../hooks'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { api } from '../api'
+import { api, type UpdateCheck } from '../api'
 import { ClusterNotice } from '../components/ClusterNotice'
 import { isAdmin } from '../roles'
 
@@ -29,6 +30,22 @@ export default function Settings() {
   // not an app that failed to answer (#70).
   const installed = (apps.data ?? []).filter(a => a.status !== 'not-installed')
   const up = installed.filter(a => a.status === 'up').length
+
+  const version = useQuery({ queryKey: ['version'], queryFn: api.version })
+  const [check, setCheck] = useState<UpdateCheck | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState<string | null>(null)
+  async function checkForUpdates() {
+    setChecking(true)
+    setCheckError(null)
+    try {
+      setCheck(await api.updateCheck())
+    } catch (error) {
+      setCheckError(error instanceof Error ? error.message : 'the check did not answer')
+    } finally {
+      setChecking(false)
+    }
+  }
 
   // A count is a fact only while the cluster answers. `stale` is still worth showing —
   // it is the last known state, and the notice above says so — but an unanswered read is
@@ -85,6 +102,39 @@ export default function Settings() {
           <div className="flex gap-2 mt-4">
             <Link to="/platform" className="btn-ghost py-1.5 px-3 text-xs">Platform →</Link>
           </div>
+        </div>
+      </section>
+
+      <section className="card p-5">
+        <div className="label mb-3">Updates</div>
+        <dl className="text-sm space-y-2">
+          <Row
+            label="Running version"
+            value={version.data?.version ?? '…'}
+            hint={version.data && version.data.commit !== 'unknown' ? version.data.commit : undefined}
+          />
+          {check && (
+            <Row
+              label="Newest release"
+              value={check.latest?.version ?? '—'}
+              hint={check.cached ? 'from the 15-minute cache' : undefined}
+            />
+          )}
+        </dl>
+        <p className="text-sm text-text-dim mt-3">
+          {check
+            ? check.state === 'newer-available'
+              ? <>A newer release exists — <a className="underline" href={check.latest?.notes_url}>read its notes</a>.</>
+              : check.state === 'up-to-date'
+                ? 'This is the newest release.'
+                : 'The feed lists no final release yet.'
+            : 'Nothing is fetched until you ask; Nova never calls the release feed on its own.'}
+        </p>
+        <div className="flex gap-2 mt-4 items-center">
+          <button className="btn-ghost py-1.5 px-3 text-xs" onClick={checkForUpdates} disabled={checking}>
+            {checking ? 'Checking…' : 'Check for updates'}
+          </button>
+          {checkError && <span className="text-xs text-red-500">{checkError}</span>}
         </div>
       </section>
 

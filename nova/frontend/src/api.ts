@@ -21,6 +21,12 @@ export type Destination = Schema<'Destination'>
 
 export type DestinationTest = Schema<'DestinationTest'>
 
+/** The running Nova process (`GET /api/version`). */
+export type Version = Schema<'Version'>
+
+/** One answer of `POST /api/update-check`: the feed compared with the running version. */
+export type UpdateCheck = Schema<'UpdateCheck'>
+
 export type Warehouse = { name: string; id: string }
 
 /** The caller's managed agent pod (`GET /api/agent-pods`, #2384). */
@@ -1644,6 +1650,9 @@ async function askStream(body: AskStreamBody, handlers: AskStreamHandlers = {}):
 
 export const api = {
   me:           ()                            => jget<Me>('/api/me'),
+  version:      ()                            => jget<Version>('/api/version'),
+  /** Ask the release feed once (administrators; the route is in `admin_router`). */
+  updateCheck:  ()                            => jpost<UpdateCheck>('/api/update-check', {}),
   stagesCompare: (peer: string, keep401 = false) =>
     jget<StageComparison>(`/api/stages/compare?peer=${encodeURIComponent(peer)}`, keep401),
   /** The newest deployment rows the caller may see (`GET /api/deployments`), newest first, at most 50.
