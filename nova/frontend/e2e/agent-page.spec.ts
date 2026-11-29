@@ -95,7 +95,12 @@ const ANSWER = {
 }
 
 /** Every call the shell and the page make; `sent` collects the questions asked. */
-async function stub(page: Page, options: { answer?: unknown, sent?: Array<Record<string, unknown>> } = {}) {
+async function stub(page: Page, options: {
+  answer?: unknown
+  sent?: Array<Record<string, unknown>>
+  /** What `POST /api/ask/actions/{id}/approve` answers; `approved` with one row by default. */
+  action?: (route: Route) => void
+} = {}) {
   await page.route('**/api/**', (route) => {
     const { pathname } = new URL(route.request().url())
     if (pathname === '/api/me') return json(route, ME)
@@ -108,6 +113,10 @@ async function stub(page: Page, options: { answer?: unknown, sent?: Array<Record
     if (pathname === '/api/ask/stream') {
       options.sent?.push(route.request().postDataJSON() as Record<string, unknown>)
       return stream(route, STEPS, options.answer ?? ANSWER)
+    }
+    if (/^\/api\/ask\/actions\/[^/]+\/(approve|reject)$/.test(pathname)) {
+      if (options.action) return options.action(route)
+      return json(route, { status: 'approved', result: { row_count: 1, rows: [[5]] } })
     }
     return json(route, [])
   })
@@ -225,6 +234,32 @@ test('New question empties the thread the model reads', async ({ page }) => {
   await ask(page, 'which tables may I read?')
   await expect.poll(() => sent.length).toBe(2)
   expect(sent[1].thread).toBeUndefined()
+})
+
+test('a proposed data change is decided on the full-screen page too', async ({ page }) => {
+  const STATEMENT = "INSERT INTO bronze.shop.customers (id, name) VALUES (1001, 'Ada')"
+  await stub(page, {
+    answer: {
+      ...ANSWER,
+      sql: null,
+      steps: [],
+      text: 'I prepared the change; nothing ran.',
+      pendingAction: {
+        id: '5c1f1a2e-0000-4000-8000-000000000001',
+        statement: STATEMENT,
+        reason: 'One new customer, as asked.',
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+      },
+    },
+  })
+  await page.goto('/agent')
+  await ask(page, 'add one customer to bronze.shop.customers')
+
+  const answer = page.getByTestId('agent-answer')
+  await expect(answer.getByText('Not run — you decide')).toBeVisible()
+  await expect(page.getByTestId('ask-proposal-sql')).toHaveText(STATEMENT)
+  await page.getByTestId('ask-proposal-approve').click()
+  await expect(page.getByTestId('ask-proposal-outcome')).toHaveText('Approved · 5 rows')
 })
 
 test('on a phone the work area stacks under the thread', async ({ page }) => {

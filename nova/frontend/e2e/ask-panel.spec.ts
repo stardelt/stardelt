@@ -118,6 +118,8 @@ type Options = {
   remove?: (route: Route) => void
   /** What `POST …/verified-queries` answers; a stored row by default. */
   verified?: (route: Route) => void
+  /** What `POST /api/ask/actions/{id}/approve` and `/reject` answer; `approved` by default. */
+  action?: (route: Route) => void
   /** Whether the shell is expected to show the Agent button (it is, unless no endpoint is ready). */
   ready?: boolean
 }
@@ -157,6 +159,11 @@ async function stub(page: Page, options: Options = {}) {
     if (pathname === '/api/ask/feedback') {
       if (options.feedback) return options.feedback(route)
       return route.fulfill({ status: 204 })
+    }
+    if (/^\/api\/ask\/actions\/[^/]+\/(approve|reject)$/.test(pathname)) {
+      if (options.action) return options.action(route)
+      const status = pathname.endsWith('/approve') ? 'approved' : 'rejected'
+      return json(route, { status, result: status === 'approved' ? { row_count: 1, rows: [[1]] } : null })
     }
     if (pathname.endsWith('/verified-queries') && route.request().method() === 'POST') {
       if (options.verified) return options.verified(route)
@@ -280,6 +287,95 @@ test('a drafted insert shows Not run and opens in the SQL editor', async ({ page
   await panel.getByTestId('ask-draft-open').click()
   await expect(page).toHaveURL(/\/query\?/)
   expect(new URL(page.url()).searchParams.get('sql')).toBe(DRAFT)
+})
+
+/** One proposed data change, as `POST /api/ask` answers it (stardelt/stardelt#2417). */
+const PROPOSED_SQL = "INSERT INTO bronze.shop.customers (id, name) VALUES (1001, 'Ada'), (1002, 'Bo')"
+const pendingAction = {
+  id: '5c1f1a2e-0000-4000-8000-000000000001',
+  statement: PROPOSED_SQL,
+  reason: 'Two new customers, as asked.',
+}
+/** The answer, with `expiresAt` fifteen minutes from the request — the card says `15 min`. */
+const proposal = () => ({
+  ...AGENT,
+  sql: null,
+  steps: [],
+  text: 'I prepared the change; nothing ran.',
+  pendingAction: { ...pendingAction, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
+})
+
+test('a proposed data change waits for the person, and Approve runs it as them', async ({ page }) => {
+  await stub(page, {
+    ask: proposal(),
+    action: (route) => json(route, { status: 'approved', result: { row_count: 1, rows: [[2]] } }),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'insert two new customers into bronze.shop.customers')
+
+  const panel = page.locator('#ask-panel')
+  await expect(panel.getByText('Not run — you decide')).toBeVisible()
+  await expect(panel.getByTestId('ask-proposal-sql')).toHaveText(PROPOSED_SQL)
+  await expect(panel.getByText('Two new customers, as asked.')).toBeVisible()
+  await expect(panel.getByText('expires in 15 min')).toBeVisible()
+  // A proposal is not a draft: there is no "Open in SQL editor" card.
+  await expect(panel.getByTestId('ask-draft')).toHaveCount(0)
+
+  await panel.getByTestId('ask-proposal-approve').click()
+  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Approved · 2 rows')
+  await expect(panel.getByTestId('ask-proposal-approve')).toHaveCount(0)
+})
+
+test('a rejected proposal runs nothing', async ({ page }) => {
+  let asked = ''
+  await stub(page, {
+    ask: proposal(),
+    action: (route) => {
+      asked = new URL(route.request().url()).pathname
+      return json(route, { status: 'rejected', result: null })
+    },
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'insert two new customers into bronze.shop.customers')
+
+  const panel = page.locator('#ask-panel')
+  await panel.getByTestId('ask-proposal-reject').click()
+  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Rejected')
+  expect(asked).toBe(`/api/ask/actions/${pendingAction.id}/reject`)
+})
+
+test('a proposal the engine refuses shows the engine\'s own sentence', async ({ page }) => {
+  await stub(page, {
+    ask: proposal(),
+    action: (route) => json(route, {
+      status: 'failed',
+      result: { error: 'Access Denied: Cannot insert into table bronze.shop.customers' },
+    }),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'insert two new customers into bronze.shop.customers')
+
+  const panel = page.locator('#ask-panel')
+  await panel.getByTestId('ask-proposal-approve').click()
+  await expect(panel.getByTestId('ask-proposal-outcome')).toContainText(
+    'Access Denied: Cannot insert into table bronze.shop.customers',
+  )
+})
+
+test('an expired proposal cannot be decided, and the card says why', async ({ page }) => {
+  await stub(page, {
+    ask: proposal(),
+    action: (route) => json(route, { error: 'this proposal has expired; ask again' }, 410),
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'insert two new customers into bronze.shop.customers')
+
+  const panel = page.locator('#ask-panel')
+  await panel.getByTestId('ask-proposal-approve').click()
+  await expect(panel.getByTestId('ask-proposal-error')).toHaveText('this proposal has expired; ask again')
+  // A refusal the API would repeat: neither button stays.
+  await expect(panel.getByTestId('ask-proposal-approve')).toHaveCount(0)
+  await expect(panel.getByTestId('ask-proposal-reject')).toHaveCount(0)
 })
 
 test('a SQL-only answer says why it used no tools', async ({ page }) => {

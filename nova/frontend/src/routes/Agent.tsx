@@ -17,6 +17,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ApiError, api, errorMessage, type AskAnswer, type AskStep, type AskTurn } from '../api'
 import { MAX_THREAD_TURNS, carriedThread, cellText, turnToThread } from '../agentThread'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
+import { PendingCard } from '../components/AskPanel'
 import { Markdown } from '../components/Markdown'
 
 export default function Agent() {
@@ -273,6 +274,7 @@ export default function Agent() {
                 >Open in SQL editor</button>
               </div>
             )}
+            {answer.pendingAction && <PendingCard action={answer.pendingAction} />}
             {answer.draftSql && (
               <div className="space-y-2">
                 <p className="text-xs text-warn">Not run — review it, then run it yourself</p>

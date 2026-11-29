@@ -33,6 +33,24 @@
       "query_params": [],
       "body": false
     },
+    "ask_action_approve": {
+      "method": "POST",
+      "path": "/api/ask/actions/{id}/approve",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": false
+    },
+    "ask_action_reject": {
+      "method": "POST",
+      "path": "/api/ask/actions/{id}/reject",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": false
+    },
     "ask_answer": {
       "method": "POST",
       "path": "/api/ask",

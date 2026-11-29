@@ -1,7 +1,8 @@
 //! Shared accounts (stardelt-nova#725, the public demo): one sign-in that many visitors use.
 //! The state store cannot tell one visitor from the next, so Nova says on `/api/me` that the
 //! account is shared — the UI warns that others see what is typed and saved — and forgets the
-//! account's saved queries, Ask history, personal settings and query-log rows every night.
+//! account's saved queries, Ask history, Agent proposals, personal settings and query-log
+//! rows every night.
 
 use std::time::Duration;
 
@@ -40,7 +41,8 @@ pub fn is_shared(accounts: &[String], display_name: &str) -> bool {
 }
 
 /// Remove the shared accounts' saved queries (with their `query_share` rows), Ask history,
-/// personal settings and query-log rows in one transaction; returns how many rows that removed.
+/// Agent proposals, personal settings and query-log rows in one transaction; returns how many
+/// rows that removed.
 pub async fn purge(pool: &PgPool, accounts: &[String]) -> sqlx::Result<u64> {
     let mut tx = pool.begin().await?;
     let saved = sqlx::query(
@@ -56,6 +58,16 @@ pub async fn purge(pool: &PgPool, accounts: &[String]) -> sqlx::Result<u64> {
     // statement — a copy of the `saved_query` one matches no rows and would pass unnoticed.
     let asked = sqlx::query(
         "DELETE FROM ask_conversation WHERE sub IN \
+            (SELECT sub FROM person WHERE lower(username) = ANY($1))",
+    )
+    .bind(accounts)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    // The data change an Agent proposed and a visitor decided on (#2417): the statement, the
+    // reason and how it ended. Another `sub`-keyed table, so it needs its own statement.
+    let proposed = sqlx::query(
+        "DELETE FROM agent_action WHERE sub IN \
             (SELECT sub FROM person WHERE lower(username) = ANY($1))",
     )
     .bind(accounts)
@@ -82,7 +94,7 @@ pub async fn purge(pool: &PgPool, accounts: &[String]) -> sqlx::Result<u64> {
     .await?
     .rows_affected();
     tx.commit().await?;
-    Ok(saved + asked + settings + history)
+    Ok(saved + asked + proposed + settings + history)
 }
 
 /// Reset the shared accounts once a night for as long as Nova runs. Without a configured
@@ -184,6 +196,16 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+        // The data change an Agent proposed (#2417), still pending: the visitor's statement.
+        sqlx::query(
+            "INSERT INTO agent_action (id, sub, statement, reason, expires_at) \
+             VALUES (gen_random_uuid(), $1, $2, 'the visitor asked', now() + interval '15 minutes')",
+        )
+        .bind(sub)
+        .bind(format!("INSERT INTO t VALUES ('{name}')"))
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -194,7 +216,7 @@ mod tests {
         seed(&pool, "sub-ada", "ada").await;
         // The person is named `demo` in the directory, whatever case `NOVA_SHARED_ACCOUNTS`
         // carries; the comparison is lower on both sides.
-        assert_eq!(purge(&pool, &parse(" Demo ")).await.unwrap(), 4);
+        assert_eq!(purge(&pool, &parse(" Demo ")).await.unwrap(), 5);
 
         let owners: Vec<String> = sqlx::query_scalar("SELECT owner_sub FROM saved_query")
             .fetch_all(&pool)
@@ -216,6 +238,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(asked, ["sub-ada"]);
+        let proposed: Vec<String> = sqlx::query_scalar("SELECT sub FROM agent_action")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(proposed, ["sub-ada"]);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM person")
                 .fetch_one(&pool)
@@ -248,6 +275,7 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "agent_action",
                 "ask_conversation",
                 "mcp_call",
                 "model_call",

@@ -50,7 +50,7 @@ const NO_ENDPOINT: &str =
 const SYSTEM_PROMPT: &str = "You write one Trino SQL statement for a question about the tables you are given. Use only these tables, fully qualified as catalog.namespace.table, and only the columns their documentation lists; never invent a table or a column. You receive metadata only, never rows. When an entry carries a verifiedQueries list and one of its questions matches the question, copy that query's shape — its tables, joins and filters — instead of writing a new one from scratch. When an entry carries a guide, follow it: it says how the table's values join, which rows to leave out and what its numbers mean. Answer with one JSON object with exactly two fields: \"sql\" — one SELECT or WITH statement, no trailing semicolon — and \"sentence\" — one sentence of at most 200 characters saying what the statement answers. Never write DDL or DML, and never write EXPLAIN.";
 
 /// The agent's system prompt: the model works with the read-only tools and answers in words.
-const AGENT_SYSTEM_PROMPT: &str = "You answer questions about the data the person may read, using the tools. Use the catalog and documentation tools to find tables, sql_read to look at data (read-only), and answer in words, naming the tables and numbers you used. Never invent a table, a column or a number. When the person asks to change data or tables (insert, update, delete, merge, create), you cannot run it. Look up the table's columns first, then write the complete Trino statement, ready to run, in one ```sql code block, and say in one sentence that it was not run and that the person can review and run it in the SQL editor. Never claim it was run.";
+const AGENT_SYSTEM_PROMPT: &str = "You answer questions about the data the person may read, using the tools. Use the catalog and documentation tools to find tables, sql_read to look at data (read-only), and answer in words, naming the tables and numbers you used. Never invent a table, a column or a number. When the person asks to change data (insert, update, delete, merge, create table as), you do not run it: look the table's columns up first, then call propose_data_change with one complete Trino statement and one sentence saying why. The person sees it and approves or rejects it, so never say it was run. DROP, ALTER, GRANT, REVOKE and TRUNCATE are never proposed: say that you cannot.";
 
 /// How many of a table's verified queries the model receives (newest first).
 const VERIFIED_QUERIES_IN_CONTEXT: usize = 5;
@@ -160,6 +160,11 @@ pub(crate) struct AskAnswer {
     /// in the SQL editor; absent when the answer carries none (#2436).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_sql: Option<String>,
+    /// The data change the agent proposed and the person has not decided on yet (D3 of
+    /// #2417): the statement, why, and when it stops being approvable. Absent when the
+    /// answer carries none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_action: Option<crate::agent_actions::PendingAction>,
 }
 
 /// One conversation from a person's History.
@@ -482,6 +487,9 @@ struct Answered {
     thinking: Option<String>,
     /// The tool calls an agent answer made; empty on the `sql` path.
     steps: Vec<crate::ask_agent::AskStep>,
+    /// The data change the agent proposed, undecided; `None` on the `sql` path and when the
+    /// turn proposed nothing (D3 of #2417).
+    pending: Option<crate::agent_actions::PendingAction>,
 }
 
 /// True when an upstream refusal is a `5xx` or a `429` — the case another endpoint may
@@ -914,6 +922,39 @@ impl AgentCall<'_> {
             }
         };
         let send_rows = crate::model_endpoints::row(object).send_rows;
+        // D1–D3 of #2417: a proposal is classified, `EXPLAIN`ed as the person and stored; a
+        // refusal goes back to the model as its tool result, so it can fix the statement.
+        let proposing_state = Arc::clone(self.state);
+        let proposing_pool = self.pool.clone();
+        let proposing_principal = tool_principal(self.principal, self.state);
+        let proposing_sub = self.sub.to_string();
+        let propose = move |statement: String, reason: String| {
+            let state = Arc::clone(&proposing_state);
+            let pool = proposing_pool.clone();
+            let principal = proposing_principal.clone();
+            let sub = proposing_sub.clone();
+            async move {
+                crate::agent_actions::data_change_kind(&statement)?;
+                if let Some(refusal) = crate::agent_actions::size_refusal(&statement, &reason) {
+                    return Err(refusal);
+                }
+                let statement = statement.trim().trim_end_matches(';').trim().to_string();
+                check_data_change(&state, Some(&principal), &statement).await?;
+                let (id, expires_at) =
+                    crate::agent_actions::create(&pool, &sub, &statement, reason.trim())
+                        .await
+                        .map_err(|e| {
+                            tracing::warn!(error = %e, "agent action: the proposal was not stored");
+                            "the proposal could not be stored; try again".to_string()
+                        })?;
+                Ok(crate::agent_actions::PendingAction {
+                    id,
+                    statement,
+                    reason: reason.trim().to_string(),
+                    expires_at,
+                })
+            }
+        };
         // D2 of #2418: a step reaches the person the moment its tool returned, before the
         // model is asked again. The sink is a `Mutex`, since the endpoint loop borrows
         // itself shared; the guard never lives across an await.
@@ -926,6 +967,7 @@ impl AgentCall<'_> {
         let outcome = match crate::ask_agent::run(
             model_call,
             tool_call,
+            propose,
             self.messages.clone(),
             self.offered,
             send_rows,
@@ -987,6 +1029,7 @@ impl AgentCall<'_> {
             text,
             thinking,
             steps: outcome.steps,
+            pending: outcome.pending,
         })
     }
 }
@@ -1060,6 +1103,8 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     };
     // D2 of #2436: the statement the model drafted for a change it cannot run.
     let draft_sql = answered.text.as_deref().and_then(draft_sql_of);
+    // D3 of #2417: a proposal the person has not decided on yet.
+    let pending_action = answered.pending.clone();
     let body = AskAnswer {
         endpoint: answered.endpoint,
         model: answered.model,
@@ -1077,6 +1122,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         thinking: answered.thinking,
         steps: answered.steps,
         draft_sql,
+        pending_action,
     };
     record_conversation(plan.pool, plan.sub, plan.question, &body).await;
     Ok(body)
@@ -1151,6 +1197,7 @@ impl Asking<'_> {
                 text: None,
                 thinking: first.thinking,
                 steps: Vec::new(),
+                pending: None,
             });
         };
 
@@ -1179,6 +1226,7 @@ impl Asking<'_> {
                     text: None,
                     thinking: second.thinking,
                     steps: Vec::new(),
+                    pending: None,
                 },
                 Err(second_error) => Answered {
                     endpoint: name.to_string(),
@@ -1192,6 +1240,7 @@ impl Asking<'_> {
                     text: None,
                     thinking: second.thinking,
                     steps: Vec::new(),
+                    pending: None,
                 },
             },
         )
@@ -1258,10 +1307,31 @@ async fn check_statement(
     sql: &str,
 ) -> Result<(), String> {
     let statement = crate::mcp::classify(sql, true)?;
+    explain_as_caller(state, principal, &statement).await
+}
+
+/// A proposed data change through `EXPLAIN` **as the asking person** (D2 of #2417): the
+/// read-only guard of [`check_statement`] does not apply, because
+/// `agent_actions::data_change_kind` already decided what may be proposed. Nothing is run.
+async fn check_data_change(
+    state: &Arc<AppState>,
+    principal: Option<&crate::auth::Principal>,
+    sql: &str,
+) -> Result<(), String> {
+    let statement = format!("EXPLAIN {}", sql.trim().trim_end_matches(';').trim());
+    explain_as_caller(state, principal, &statement).await
+}
+
+/// One `EXPLAIN` statement as the caller: the engine's sentence when it does not plan.
+async fn explain_as_caller(
+    state: &Arc<AppState>,
+    principal: Option<&crate::auth::Principal>,
+    statement: &str,
+) -> Result<(), String> {
     crate::mcp::run_statement(
         state,
         principal,
-        &statement,
+        statement,
         1,
         ASK_QUERY_TIMEOUT,
         "ask",
@@ -1524,6 +1594,7 @@ fn no_table_answer(endpoint: String, model: String, tried: Vec<String>) -> AskAn
         thinking: None,
         steps: Vec::new(),
         draft_sql: None,
+        pending_action: None,
     }
 }
 
@@ -1571,7 +1642,7 @@ fn draft_sql_of(text: &str) -> Option<String> {
     operation_id = "ask_answer",
     path = "/api/ask",
     tag = "public",
-    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In agent mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in agent mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `agent` or `sql`; absent is `agent` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In agent mode the model works with the platform's **read-only** MCP tools as the caller, holding the `stardelt:read` scope only: at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` result reaches the model whole or as its columns and row count. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. An explicit `agent` on a model that cannot use tools is a `400`; so is an explicit `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. No row, no query result and no table data ever leaves the platform, whatever the endpoint's `sendRows` says; never the endpoint's URL or its key either. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
+    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In agent mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in agent mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `agent` or `sql`; absent is `agent` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In agent mode the model works with the platform's **read-only** MCP tools as the caller, holding the `stardelt:read` scope only: at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` result reaches the model whole or as its columns and row count. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. It may also call `propose_data_change`, in every stage: one `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS`, which runs nothing — the statement is `EXPLAIN`-checked as the caller, stored for 15 minutes and answered as `pendingAction` (`id`, `statement`, `reason`, `expiresAt`), for that person to approve or reject with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. An explicit `agent` on a model that cannot use tools is a `400`; so is an explicit `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. No row, no query result and no table data ever leaves the platform, whatever the endpoint's `sendRows` says; never the endpoint's URL or its key either. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
     params(("catalog" = Option<String>, Query, description = "The catalog to search for tables; omitted, every catalog the caller may browse")),
     request_body = AskRequest,
     responses(
@@ -1880,6 +1951,7 @@ async fn answer_question(
         thinking: answered.thinking,
         steps: answered.steps,
         draft_sql: None,
+        pending_action: None,
     };
     record_conversation(pool, &sub, &question, &body).await;
     Ok(body)
@@ -2346,6 +2418,7 @@ mod tests {
             text: None,
             thinking: None,
             steps: Vec::new(),
+            pending: None,
         }
     }
 
@@ -2605,6 +2678,7 @@ mod tests {
             thinking: None,
             steps: Vec::new(),
             draft_sql: None,
+            pending_action: None,
         };
         let value = serde_json::to_value(&answer).unwrap();
         assert_eq!(value["explain"], json!("not_run"));
@@ -2638,6 +2712,7 @@ mod tests {
             thinking: None,
             steps: Vec::new(),
             draft_sql: None,
+            pending_action: None,
         };
         let value = serde_json::to_value(&answer).unwrap();
         assert_eq!(value["callId"], Value::Null);
@@ -3257,6 +3332,7 @@ mod tests {
             thinking: None,
             steps: Vec::new(),
             draft_sql: None,
+            pending_action: None,
         };
         // Twenty-one of alice's, then one of bob's.
         for number in 0..21 {
@@ -3322,6 +3398,7 @@ mod tests {
             thinking: None,
             steps: Vec::new(),
             draft_sql: None,
+            pending_action: None,
         }
     }
 

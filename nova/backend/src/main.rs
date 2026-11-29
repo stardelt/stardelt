@@ -95,6 +95,7 @@
 
 mod access_requests;
 mod admin_catalogs;
+mod agent_actions;
 mod airflow;
 mod api_json;
 mod apps;
@@ -809,6 +810,10 @@ fn api_router() -> Router<Arc<AppState>> {
         .route("/ask/history/{id}/pin", put(ask::history_pin))
         // A person deletes one of their own conversations; somebody else's id is a 404.
         .route("/ask/history/{id}", delete(ask::history_delete))
+        // A data change the Agent proposed and the asking person decides on (#2417, D47): the
+        // statement runs as the caller only after Approve, and another person's id is a 404.
+        .route("/ask/actions/{id}/approve", post(agent_actions::approve))
+        .route("/ask/actions/{id}/reject", post(agent_actions::reject))
         // The Spark clusters a person may use (internal#161 slice 5a): the operator translates
         // a SparkCluster into the Spark server, Nova only lists it and sets `spec.state`.
         .route("/compute", get(compute::list))
