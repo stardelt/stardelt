@@ -152,7 +152,7 @@ jobs:
             esac
           done < "$RUNNER_TEMP/images.txt"
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: wheels
           path: ${{ runner.temp }}/dist
