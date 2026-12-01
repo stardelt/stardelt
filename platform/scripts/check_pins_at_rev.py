@@ -32,7 +32,7 @@ INPUTS = {
     "spark": ["platform/images/spark"],
     "superset": ["platform/images/superset"],
     "jupyter": ["platform/images/jupyter", "python", "demos"],
-    "airflow": ["demos", ".github/workflows/demos-ci.yml"],
+    "airflow": ["demos", "python", ".github/workflows/demos-ci.yml"],
 }
 
 

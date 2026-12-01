@@ -35,6 +35,8 @@ for name in $all; do
   pattern="^(platform/)?images/$name/"
   # The notebook image installs python/ and demos/ from its own commit (stardelt/stardelt#2).
   [ "$name" = jupyter ] && pattern="^((platform/)?images/jupyter/|python/|demos/)"
+  # The airflow image builds from `context: demos` (demos-ci.yml): `python/` is NOT one of its
+  # inputs, although the workflow triggers on it for `bundle-validate-main` (stardelt/stardelt#2673).
   if printf '%s\n' "$changed" | grep -qE "$pattern"; then
     printf '%s\n' "$name"
   fi

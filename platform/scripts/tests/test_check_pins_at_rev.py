@@ -78,6 +78,17 @@ class GateTest(unittest.TestCase):
         self.assertIn("airflow", out)
         self.assertNotIn("airflow", err)
 
+    def test_the_inputs_table_mirrors_the_workflows_paths(self):
+        """A workflow that triggers on a new folder must be added here too (stardelt/stardelt#2673)."""
+        self.assertEqual(
+            check_pins_at_rev.INPUTS["airflow"],
+            ["demos", "python", ".github/workflows/demos-ci.yml"],
+        )
+        self.assertEqual(
+            check_pins_at_rev.INPUTS["jupyter"],
+            ["platform/images/jupyter", "python", "demos"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
