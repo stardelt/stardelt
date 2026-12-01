@@ -1226,8 +1226,8 @@ mod tests {
 
     use std::sync::Mutex;
 
-    /// A kube client that answers every request from `handler(method, path)` and records the
-    /// requests it saw (#2600).
+    /// A kube client that answers every request from `handler(method, path)` and records each
+    /// request with its body (#2600, #2642).
     fn mock_pods(
         handler: fn(&str, &str) -> (u16, String),
     ) -> (kube::Client, std::sync::Arc<Mutex<Vec<String>>>) {
@@ -1239,11 +1239,17 @@ mod tests {
             let method = request.method().to_string();
             let path = request.uri().path().to_string();
             async move {
-                let _ = request.into_body().collect().await;
+                let body = request
+                    .into_body()
+                    .collect()
+                    .await
+                    .map(|collected| collected.to_bytes())
+                    .unwrap_or_default();
+                let body = String::from_utf8_lossy(&body).to_string();
                 recorder
                     .lock()
                     .expect("requests poisoned")
-                    .push(format!("{method} {path}"));
+                    .push(format!("{method} {path} {body}"));
                 let (status, document) = handler(&method, &path);
                 Ok::<_, std::convert::Infallible>(
                     http::Response::builder()
@@ -1298,6 +1304,10 @@ mod tests {
 
         assert_eq!(action, Action::requeue(Duration::from_secs(5)));
         let seen = requests.lock().expect("requests poisoned").join("\n");
+        assert!(
+            seen.contains(r#""kind":"Pod""#),
+            "the recorder must capture request bodies:\n{seen}"
+        );
         assert!(
             !seen.contains("Failed"),
             "the AgentPod must not be reported Failed:\n{seen}"
