@@ -362,10 +362,9 @@ fi
 netpol_created=yes
 
 # --- the pod ------------------------------------------------------------------------------
-image="$(grep -m1 -E '^[[:space:]]*image:[[:space:]]*ghcr\.io/stardelt/spark:' manifests/spark.yaml \
-  | sed -E 's/^[[:space:]]*image:[[:space:]]*//')"
+image="$(grep -oE 'ghcr\.io/stardelt/spark:[^"]+@sha256:[0-9a-f]{64}' chart/files/spark-runtimes.json | head -1)"
 if [ -z "$image" ]; then
-  echo "manifests/spark.yaml names no ghcr.io/stardelt/spark image" >&2
+  echo "chart/files/spark-runtimes.json names no full Spark image" >&2
   exit 1
 fi
 echo "L image=$image"

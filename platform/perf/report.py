@@ -477,7 +477,7 @@ def self_test() -> int:
             },
             "spark-%s.json" % stamp: {
                 "timestamp": stamp,
-                "server": "spark-connect.stardelt.svc.cluster.local:15002",
+                "server": "spc-demo-server.stardelt.svc.cluster.local:15002",
                 "rows": 5000000,
                 "rowsPerSecond": 2370,
                 "operations": [

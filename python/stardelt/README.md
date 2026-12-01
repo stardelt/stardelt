@@ -82,8 +82,8 @@ Only public buckets answer: S3A runs with `AnonymousAWSCredentialsProvider`, so 
 private bucket fails with an access error, and the platform's own storage
 (`s3a://lakehouse/`) is not reachable this way — read it through Trino or an Iceberg
 table, where the catalog's grants apply. The jars and the switch live in the Spark
-image and `manifests/spark.yaml`; the platform README ("Reading public S3 with
-Spark") has the details.
+image and the runtime catalogue (`platform/chart/files/spark-runtimes.json`); the
+platform README ("Reading public S3 with Spark") has the details.
 
 ## Python on executors
 

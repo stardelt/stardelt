@@ -167,7 +167,7 @@ class TestHelperImages(unittest.TestCase):
                     )
         self.assertEqual(
             total,
-            23,
+            21,
             "an image line was added or removed — pin it and update this count",
         )
         self.assertEqual(

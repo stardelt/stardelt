@@ -53,7 +53,7 @@
 //!   POST /api/workspace/start              — spawn it (JupyterHub service token)
 //!   POST /api/workspace/stop               — stop it
 //!   PUT  /api/admin/compute/{name}  — create or replace a SparkCluster (admin)
-//!   DELETE /api/admin/compute/{name}  — delete one, never the shared one (admin)
+//!   DELETE /api/admin/compute/{name}  — delete one (admin)
 //!   POST /api/pipelines/check               — what the engine says about a statement (EXPLAIN)
 //!   POST /api/pipelines/preview-schedule    — the next fire times of a cron in its zone
 //!   GET  /api/pipelines/{ns}/{name}/runs/{run_id} — one run with its tasks

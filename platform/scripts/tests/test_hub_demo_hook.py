@@ -2,8 +2,8 @@
 
 `27-demo-mode` in `helm-values/jupyterhub.yaml` sets `DEMO_MODE` for a demo visitor and
 must set `SPARK_REMOTE` to the sandbox Service in `manifests/spark-demo-sandbox.yaml`:
-`spark-connect-ingress` refuses a visitor-labelled pod on the shared server. A member
-keeps the shared server from the single-user defaults (`:457`).
+a group SparkCluster's ingress refuses a visitor-labelled pod. A member names their own
+cluster through `stardelt.compute` (there is no shared server since #1829).
 
 No cluster, no network: the hook string is exec'd against a fake spawner.
 """

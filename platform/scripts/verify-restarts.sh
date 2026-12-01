@@ -44,10 +44,9 @@
 # one carrying a `deletionTimestamp` is not a replica: the ReplicaSet already replaced it, and
 # counting it as "not ready" failed every row for hours after the node recovered (2026-11-20T14:32Z,
 # 13 rows while every Deployment was at its desired count). Its newest exit is still printed on the row.
-# A ReplicaSet belongs to the longest row that matches it: `spark-connect-auth-…` is the front's row,
-# not the driver's, even though `spark-connect` is its prefix.
-# spark-connect and spark-connect-auth are rows too: a driver restart drops every live session
-# (stardelt/stardelt#215), and the front's crash-loop is what an unrenderable envoy.yaml looks like.
+# A ReplicaSet belongs to the longest row that matches it, so a short row name never swallows a
+# longer one's pods. The shared Spark server and its front are gone (stardelt/stardelt#1829);
+# a group `SparkCluster`'s driver is not a Deployment and is not one of these rows.
 #
 # Exit codes: 0 every listed Deployment has all pods Ready and no container crashed inside the
 # window, 1 at least one Deployment has a pod that is not Ready or a container crashed inside
@@ -69,8 +68,6 @@ rows=(
   user-scheduler
   hub
   proxy
-  spark-connect
-  spark-connect-auth
   spark-operator-controller
   spark-operator-webhook
   strimzi-cluster-operator
@@ -125,7 +122,7 @@ for pod in pods:
 
 
 def row_of(owner):
-    """The longest row that owns this ReplicaSet: `spark-connect-auth-…` is the front's, not the driver's."""
+    """The longest row that owns this ReplicaSet, so a prefix never swallows a longer row's pods."""
     best = ""
     for candidate in all_rows:
         if (owner == candidate or owner.startswith(candidate + "-")) and len(candidate) > len(best):

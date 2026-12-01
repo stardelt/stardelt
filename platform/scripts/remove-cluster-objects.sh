@@ -21,6 +21,8 @@ DRY_RUN="${DRY_RUN:-0}"
 command -v kubectl >/dev/null 2>&1 || { echo "remove-cluster-objects: kubectl not found" >&2; exit 1; }
 
 POLICIES=(
+  # The shared Spark Connect server's two, gone since stardelt/stardelt#1829: kept here so an
+  # upgrade from an older install removes them.
   spark-connect-executor-pods
   spark-connect-configmaps
   spark-stream-executor-pods

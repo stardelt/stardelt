@@ -39,12 +39,12 @@
 # graph with `WHERE false`; a materialized view is replaced by the next run.
 #
 # The engine is the platform's own Spark Connect server, `spark-connect` in `stardelt`: the
-# values a group's `SparkCluster` runs (`platform/manifests/spark.yaml`,
+# values a group's `SparkCluster` runs (`platform/chart/files/spark-runtimes.json`,
 # `operator/crates/stardelt-operator/values/spark.yaml`) set `spark.sql.extensions`, and
 # without them Spark refuses every branch write ("Must enable Iceberg extensions…", #820 Q1 —
 # measured again here on the demo sandbox's `local[2]` engine, which has none). The pod
 # carries the labels of a `spark-pipeline` task pod (`app.kubernetes.io/name:
-# pipeline-spark-pipeline`): `spark-connect-ingress` admits it on 15002 and
+# pipeline-spark-pipeline`): the group cluster's ingress admits it on 15002 and
 # `pipeline-notebook-egress` gives it DNS, the server and the realm's public token endpoint
 # (#977). A spike of the WAP wiring must not measure a refusal that only the lab's demo engine
 # has.
@@ -234,9 +234,9 @@ for tool in kubectl curl jq python3 base64; do
 done
 
 # --- the pinned image, the engine, the identity endpoint ------------------------------------
-image="$(awk '/^ *image: ghcr\.io\/stardelt\/spark:/{print $2; exit}' manifests/spark.yaml)"
+image="$(grep -oE 'ghcr\.io/stardelt/spark:[^"]+@sha256:[0-9a-f]{64}' chart/files/spark-runtimes.json | head -1)"
 if [ -z "$image" ]; then
-  echo "manifests/spark.yaml names no ghcr.io/stardelt/spark image" >&2
+  echo "chart/files/spark-runtimes.json names no full Spark image" >&2
   exit 1
 fi
 L "image=$image"
@@ -330,7 +330,7 @@ L "graph=ConfigMap $CM_GRAPH keys=4 (graph.yml, graph_sql.sql, provision.yml, pr
 
 # --- the pod ------------------------------------------------------------------------------
 # `app.kubernetes.io/name: pipeline-spark-pipeline` is the task pod's own label: both
-# `spark-connect-ingress` (platform/manifests/spark.yaml) and `pipeline-notebook-egress`
+# the group SparkCluster's ingress NetworkPolicy and `pipeline-notebook-egress`
 # select it (#977). The principal's Secret reaches the pod through `secretKeyRef` only.
 cat > "$tmp/pod.yaml" <<EOF
 apiVersion: v1

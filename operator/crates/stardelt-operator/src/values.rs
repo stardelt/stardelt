@@ -2288,8 +2288,13 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("an egress rule for {name}"))
         };
-        let spark = labelled("spark-connect");
-        assert_eq!(spark["ports"][0]["port"], serde_json::json!(15002));
+        assert!(
+            !rules.iter().any(|rule| {
+                rule["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"]
+                    == serde_json::json!("spark-connect")
+            }),
+            "the shared server's egress rule is gone (#1829): {rules:?}"
+        );
         let trino = labelled("trino");
         assert_eq!(trino["ports"][0]["port"], serde_json::json!(8443));
         let store = labelled("openbao");

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mint a Keycloak-signed access token for one realm user (stardelt/stardelt#84 Q4).
 
-The shared Connect front (`manifests/spark-connect-auth.yaml`, stardelt/stardelt#231) verifies
-a compact JWS with Envoy's `jwt_authn`. Keycloak's admin API cannot produce one: the
+A group SparkCluster's front (`spc-<cluster>-auth`, `spark_auth.rs`, stardelt/stardelt#1826)
+verifies a compact JWS with Envoy's `jwt_authn`. Keycloak's admin API cannot produce one: the
 `clients/<uuid>/evaluate-scopes/generate-example-access-token` endpoint — the one
 `scripts/keycloak-sync-*.sh` reads `aud` from — answers a **claims JSON object**, not a signed
 token (measured 2026-11-19 on Keycloak 26.8.2), so Envoy refuses it. The token has to be
@@ -10,11 +10,11 @@ minted by the token endpoint:
 
   (default)               OAuth2 device grant on a public client. `stardelt-dev` has
                           `publicClient: true`, the device grant and PKCE S256 as realm
-                          attributes, and `make sync-spark-audience` gives its tokens
+                          attributes, and the realm template gives its tokens
                           `aud spark-connect` (stardelt#231). The token is the user's own.
   ADMIN_PASSWORD_GRANT=1  password grant on `admin-cli`, the only realm client that keeps
-                          direct grants on. Its token carries no `spark-connect` audience:
-                          the control leg of `scripts/verify-spark-auth.sh`.
+                          direct grants on. Its token carries no `spark-connect` audience,
+                          the control leg a front test needs.
   --decode FILE           print `segments=… aud=… azp=… preferred_username=…` for FILE's
                           token; the subcommand `scripts/tests/test_mint_user_token.py` calls.
 

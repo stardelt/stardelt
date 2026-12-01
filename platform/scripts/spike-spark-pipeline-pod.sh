@@ -20,7 +20,7 @@
 #         - without a remote the CLI starts a Spark of its own in the client JVM. It works if
 #           the client's Connect port is moved (the server already owns 15002).
 #   Q2  a second pod, the loader's shape: a pod in `stardelt` on the image pinned in
-#       `manifests/spark.yaml`, the graph from a ConfigMap, no token and no Secret. The
+#       the runtime catalogue `chart/files/spark-runtimes.json`, the graph from a ConfigMap, no token and no Secret. The
 #       sandbox's NetworkPolicy refuses the Connect Service in 0.0 s, and the CLI then waits
 #       with no error at all at "Creating Spark session..." (90 s timeout). With the visitor
 #       labels the channel opens and the catalog refuses (`Missing Authorization Header`).
@@ -279,9 +279,9 @@ for tool in kubectl curl jq python3; do
 done
 
 # --- the pinned image, the sandbox, the catalog identity ----------------------------------
-image="$(awk '/^ *image: ghcr\.io\/stardelt\/spark:/{print $2; exit}' manifests/spark.yaml)"
+image="$(grep -oE 'ghcr\.io/stardelt/spark:[^"]+@sha256:[0-9a-f]{64}' chart/files/spark-runtimes.json | head -1)"
 if [ -z "$image" ]; then
-  echo "manifests/spark.yaml names no ghcr.io/stardelt/spark image" >&2
+  echo "chart/files/spark-runtimes.json names no full Spark image" >&2
   exit 1
 fi
 L "image=$image"

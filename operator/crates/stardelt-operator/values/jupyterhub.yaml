@@ -202,17 +202,9 @@ singleuser:
         ports:
           - port: 8443
             protocol: TCP
-      - to:
-          - podSelector:
-              matchLabels:
-                app.kubernetes.io/name: spark-connect
-        ports:
-          - port: 15002
-            protocol: TCP
       # A group's Spark Connect server (a SparkCluster, stardelt/stardelt#493): its own ingress
-      # admits only the owner group's pods, so this rule can stay broad — it matches every group
-      # server and never the shared one, which carries no connect-name label
-      # (stardelt/stardelt#2587).
+      # admits only the owner group's pods, so this rule can stay broad (stardelt/stardelt#2587).
+      # The shared `spark-connect` server's rule went with the server (stardelt/stardelt#1829).
       - to:
           - podSelector:
               matchExpressions:

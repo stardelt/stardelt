@@ -624,7 +624,7 @@ PY
       --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
     # The pod carries `app.kubernetes.io/name` and nothing else: no NetworkPolicy selects it, so
-    # it has the egress and DNS the public host needs — the shape `verify-spark-auth.sh` measured.
+    # it has the egress and DNS the public host needs — the shape a front check measured.
     kubectl -n "$NS" delete pod "$POD-connect" --ignore-not-found >/dev/null 2>&1 || true
     if ! kubectl -n "$NS" apply -f - >/dev/null 2>&1 <<EOF
 apiVersion: v1

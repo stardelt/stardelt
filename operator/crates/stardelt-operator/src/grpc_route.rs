@@ -24,21 +24,8 @@ pub fn resource() -> ApiResource {
     )
 }
 
-/// The `GRPCRoute` of the Spark Connect front, on `spark.<base domain>`. `None` unless
-/// `spec.ingress.enabled`, `spec.ingress.mode: gateway`, `spec.ingress.gateway` and a base
-/// domain are all set, and never without an identity provider: without the verifier the host
-/// would be anonymous gRPC, the same gate as [`crate::ingress::spark`].
-pub fn spark(spec: &PlatformInstanceSpec) -> Option<DynamicObject> {
-    route(
-        spec,
-        "spark-connect",
-        &ingress::host(spec.base_domain.as_deref()?, "spark"),
-        "spark-connect-auth",
-    )
-}
-
 /// The `GRPCRoute` of one group SparkCluster's front, on `spark-<cluster>.<base domain>`
-/// (stardelt/stardelt#1826 slice 1), with the same gates as [`spark`]. The backend is the
+/// (stardelt/stardelt#1826 slice 1). The backend is the
 /// cluster's own front, `spc-<cluster>-auth:15002`.
 pub fn spark_cluster(spec: &PlatformInstanceSpec, cluster: &str) -> Option<DynamicObject> {
     route(
@@ -116,47 +103,14 @@ mod tests {
     }
 
     #[test]
-    fn spark_attaches_its_front_to_the_gateway_on_the_spark_subdomain() {
-        let route = spark(&spec(serde_json::json!({}))).expect("a GRPCRoute");
-        assert_eq!(
-            route.types.as_ref().expect("types").api_version,
-            "gateway.networking.k8s.io/v1"
-        );
-        assert_eq!(route.types.as_ref().expect("types").kind, "GRPCRoute");
-        assert_eq!(route.metadata.name.as_deref(), Some("spark-connect"));
-        assert_eq!(route.metadata.namespace.as_deref(), Some("stardelt"));
-        assert_eq!(
-            route.metadata.labels.as_ref().expect("labels")["app.kubernetes.io/part-of"],
-            "stardelt"
-        );
-        assert_eq!(
-            route.data["spec"]["parentRefs"],
-            json!([{"name": "platform"}])
-        );
-        assert_eq!(
-            route.data["spec"]["hostnames"],
-            json!(["spark.data.example.com"])
-        );
-        let rule = &route.data["spec"]["rules"][0];
-        assert!(
-            rule.get("matches").is_none(),
-            "an empty rule matches every gRPC method: {rule:?}"
-        );
-        assert_eq!(
-            rule["backendRefs"],
-            json!([{"name": "spark-connect-auth", "port": 15002}])
-        );
-    }
-
-    #[test]
     fn the_gateway_namespace_is_carried_when_it_is_set() {
-        let route = spark(&spec(serde_json::json!({
+        let route = spark_cluster(&spec(serde_json::json!({
             "ingress": {
                 "enabled": true,
                 "mode": "gateway",
                 "gateway": { "name": "edge", "namespace": "gateway-system" }
             }
-        })))
+        })), "trial")
         .expect("a GRPCRoute");
         assert_eq!(
             route.data["spec"]["parentRefs"],
@@ -167,24 +121,24 @@ mod tests {
     #[test]
     fn an_ingress_mode_or_unauthenticated_spec_renders_no_grpc_route() {
         let ingress_mode = spec(serde_json::json!({ "ingress": { "enabled": true } }));
-        assert!(spark(&ingress_mode).is_none());
+        assert!(spark_cluster(&ingress_mode, "trial").is_none());
         let anonymous = spec(serde_json::json!({ "identity": { "mode": "none" } }));
-        assert!(spark(&anonymous).is_none());
+        assert!(spark_cluster(&anonymous, "trial").is_none());
     }
 
     #[test]
     fn nothing_is_rendered_without_a_domain_a_gateway_name_or_ingress() {
         let no_domain = spec(serde_json::json!({ "baseDomain": null }));
-        assert!(spark(&no_domain).is_none());
+        assert!(spark_cluster(&no_domain, "trial").is_none());
         // `GatewayRef::name` is required, so `gateway` is either absent (this case) or named.
         let no_gateway = spec(serde_json::json!({ "ingress": {
             "enabled": true, "mode": "gateway", "gateway": null
         }}));
-        assert!(spark(&no_gateway).is_none());
+        assert!(spark_cluster(&no_gateway, "trial").is_none());
         let off = spec(serde_json::json!({ "ingress": {
             "enabled": false, "mode": "gateway", "gateway": { "name": "platform" }
         }}));
-        assert!(spark(&off).is_none());
+        assert!(spark_cluster(&off, "trial").is_none());
     }
 
     #[test]

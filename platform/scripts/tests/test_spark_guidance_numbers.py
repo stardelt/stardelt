@@ -1,12 +1,16 @@
-"""The Spark limits the guidance quotes are the ones manifests/spark.yaml sets (#108)."""
+"""The Spark limits the guidance quotes are the ones python/stardelt/performance_rules.json sets (#108).
+
+The shared server the numbers used to describe is gone (stardelt/stardelt#1829), and the
+runtime catalogue deliberately owns only the settings SparkConnect does not fill (driver and
+executor sizing are per cluster), so the rules file is the source the README, the guides and
+`spark_tips()` are checked against.
+"""
+import json
 import pathlib
 import re
 import unittest
 
-import yaml
-
 PLATFORM = pathlib.Path(__file__).resolve().parents[2]
-MANIFEST = PLATFORM / "manifests" / "spark.yaml"
 README = PLATFORM.parent / "python" / "stardelt" / "README.md"
 GUIDE = PLATFORM.parent.parent / "stardelt-docs" / "docs" / "guides" / "spark.md"
 PERFORMANCE = PLATFORM.parent.parent / "stardelt-docs" / "docs" / "guides" / "performance.md"
@@ -42,31 +46,16 @@ def readme_table_rows():
     return data
 
 
-def manifest_numbers():
-    """The sizing values the ConfigMap and the Deployment set, as ints."""
-    docs = list(yaml.safe_load_all(MANIFEST.read_text()))
-    conf = next(
-        d for d in docs
-        if d and d.get("kind") == "ConfigMap" and "spark-defaults.conf" in (d.get("data") or {})
-    )
-    values = {}
-    for line in conf["data"]["spark-defaults.conf"].splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, _, value = line.partition(" ")
-        values[key] = value.strip()
-    deployment = next(
-        d for d in docs if d and d.get("kind") == "Deployment" and d["metadata"]["name"] == "spark-connect"
-    )
-    limit = deployment["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"]
+def guidance_limits():
+    """The shared-driver sizing the guidance quotes, straight from the rules file (ints)."""
+    limits = json.loads(RULES.read_text(encoding="utf-8"))["limits"]
     return {
-        "driver_heap_gib": int(values["spark.driver.memory"].rstrip("g")),
-        "driver_pod_gib": int(limit.rstrip("Gi")),
-        "max_result_mib": int(values["spark.driver.maxResultSize"].rstrip("m")),
-        "executor_gib": int(values["spark.executor.memory"].rstrip("g")),
-        "executor_cores": int(values["spark.executor.cores"]),
-        "max_executors": int(values["spark.dynamicAllocation.maxExecutors"]),
+        "driver_heap_gib": int(limits["driver_heap_gib"]),
+        "driver_pod_gib": int(limits["driver_pod_gib"]),
+        "max_result_mib": int(limits["max_result_mib"]),
+        "executor_gib": int(limits["executor_gib"]),
+        "executor_cores": int(limits["executor_cores"]),
+        "max_executors": int(limits["max_executors"]),
     }
 
 
@@ -99,9 +88,9 @@ def guide_presets():
 
 
 class SparkGuidanceNumbers(unittest.TestCase):
-    def test_the_helper_readme_quotes_the_manifest(self):
+    def test_the_helper_readme_quotes_the_limits(self):
         text = README.read_text()
-        n = manifest_numbers()
+        n = guidance_limits()
         match = re.search(r"(\d+) GiB heap in a\s+(\d+) GiB pod", text)
         self.assertIsNotNone(match, "the README no longer carries the sentence '1 GiB heap in a 3 GiB pod'")
         heap, pod = match.groups()
@@ -117,11 +106,11 @@ class SparkGuidanceNumbers(unittest.TestCase):
             (n["max_executors"], n["executor_cores"], n["executor_gib"]),
         )
 
-    def test_the_guide_quotes_the_manifest(self):
+    def test_the_guide_quotes_the_limits(self):
         if not GUIDE.exists():
             self.skipTest(f"no docs checkout at {GUIDE}")
         text = GUIDE.read_text()
-        n = manifest_numbers()
+        n = guidance_limits()
         match = re.search(r"at most two executors of one core and (\d+) GiB each", text)
         self.assertIsNotNone(
             match, "the guide no longer carries the sentence 'at most two executors of one core and 1 GiB each'"
@@ -133,11 +122,11 @@ class SparkGuidanceNumbers(unittest.TestCase):
         )
         self.assertEqual(int(match.group(1)), n["max_result_mib"])
 
-    def test_the_performance_page_quotes_the_manifest(self):
+    def test_the_performance_page_quotes_the_limits(self):
         if not PERFORMANCE.exists():
             return
         text = PERFORMANCE.read_text()
-        numbers = manifest_numbers()
+        numbers = guidance_limits()
         for phrase in (
             f"{numbers['driver_heap_gib']} GiB",
             f"{numbers['driver_pod_gib']} GiB",
@@ -146,13 +135,13 @@ class SparkGuidanceNumbers(unittest.TestCase):
             f"{numbers['executor_cores']} core",
             f"{numbers['max_executors']} executors",
         ):
-            self.assertIn(phrase, text, f"the Performance page does not quote {phrase!r} from the manifest")
+            self.assertIn(phrase, text, f"the Performance page does not quote {phrase!r} from the rules file")
         self.assertIn("stardelt skill", text, "the Performance page must name how an assistant gets the rules")
 
-    def test_the_helper_tips_quote_the_manifest(self):
+    def test_the_helper_tips_quote_the_limits(self):
         tips = spark_tips()
         text = "\n".join(tips)
-        n = manifest_numbers()
+        n = guidance_limits()
         self.assertIn(f"{n['driver_heap_gib']} GiB driver heap", text)
         self.assertIn(f"above {n['max_result_mib']} MiB", text)
         self.assertIn(f"{n['executor_gib']} GiB each", text)

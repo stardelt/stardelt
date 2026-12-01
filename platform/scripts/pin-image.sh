@@ -26,11 +26,12 @@ set -euo pipefail
 # rolled the Deployment and then died on the first file edit, leaving the two halves apart.
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# The deployment an app runs in, when it is not named after the app: Spark runs in
-# `spark-connect`. `DEPLOY=` still overrides it.
+# The deployment an app runs in, when it is not named after the app. Spark has none: the
+# shared `spark-connect` server is gone (#1829), and `pin-image.sh spark` writes the runtime
+# catalogue, its fixture and the loader, plus the live ConfigMap. `DEPLOY=` still overrides.
 deployment_for() {
   case "$1" in
-    spark)   echo "spark-connect" ;;
+    spark)   echo "" ;;
     airflow) echo "airflow-api-server" ;;
     jupyter) echo "" ;;
     *)       echo "$1" ;;
@@ -115,7 +116,7 @@ fi
 # the airflow writer below, which needs only the digest (platform#739).
 CRDS_DIR=""
 if [ "${WRITE_MANIFEST_ONLY:-0}" = "1" ]; then
-  echo "› $NS/$DEPLOY: manifest only (no cluster)"
+  echo "› ${DEPLOY:+$NS/$DEPLOY: }manifest only (no cluster)"
 fi
 
 if [ "${WRITE_MANIFEST_ONLY:-0}" != "1" ] && [ -n "$DEPLOY" ]; then
@@ -296,7 +297,6 @@ fi # WRITE_MANIFEST_ONLY
 # `image:`; its writer is the branch below.
 case "$APP" in
   nova)  manifest="${MANIFEST:-manifests/nova-deployment.yaml}" ;;
-  spark) manifest="${MANIFEST:-manifests/spark.yaml}" ;;
   stardelt-operator) manifest="${MANIFEST:-helm-values/operator.yaml}" ;;
   *)     manifest="${MANIFEST:-}" ;;
 esac
@@ -305,8 +305,8 @@ esac
 # SparkCluster reads it, and `make install-spark-demo`, `verify-spark-pod-guard`,
 # `verify-spark-demo-sandbox`, the digest checks and `check_pin_freshness.py` read it too.
 # Two more copies follow it in this one script, so a manual pin and the rollup cannot move
-# one without the others (platform#998, #1083, #209). The manifest and the executor fixture
-# stay in step until #1829 removes the shared server.
+# one without the others (platform#998, #1083, #209). The shared server's manifest went with
+# #1829, so this block is the whole spark writer.
 if [ "${WRITE_MANIFEST:-1}" = "1" ] && [ "$APP" = "spark" ]; then
   python3 - "$REGISTRY/$REPO" "$digest" <<'PYEOF'
 import re, sys
@@ -387,18 +387,6 @@ text, replaced = re.subn(
     text,
     flags=re.M,
 )
-
-# Spark executors are created by the driver from spark-defaults.conf, not from
-# the Deployment spec. Pin the same digest there, or a node with a cached `dev`
-# layer can run executors from an older build while the driver runs the new one.
-if app == "spark":
-    text, executor = re.subn(
-        rf"(^\s+spark\.kubernetes\.container\.image\s+){re.escape(repo)}:([^\s@]+)(?:@sha256:[0-9a-f]+)?\s*$",
-        lambda m: f"{m.group(1)}{repo}:{m.group(2)}@{digest}",
-        text,
-        flags=re.M,
-    )
-    replaced += executor
 
 if replaced:
     open(path, "w").write(text)

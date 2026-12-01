@@ -77,7 +77,7 @@ class PinRollupStagesEveryFilePinImageWritesTest(unittest.TestCase):
     Measured 2026-11-19: `scripts/pin-image.sh` writes the Spark executor fixture for every
     spark pin, the rollup's `git add` list named only the manifest and the runtime catalogue,
     and the open rollup PR was red on `Lint` — `test_verify_spark_pod_guard` compares the
-    fixture with `manifests/spark.yaml` and refuses when they drift (#209).
+    fixture with the catalogue and refuses when they drift (#209).
     """
 
     def test_every_named_writer_file_is_staged(self):

@@ -145,9 +145,9 @@ add_step notebooks step-notebooks \
   "kubectl -n $NAMESPACE logs deploy/hub --tail=100"
 
 add_step spark step-spark \
-  "installs the Spark Connect endpoint (heavy compute on the same Iceberg tables)" \
-  "kubectl delete -f manifests/spark.yaml (the data stays in the object store)" \
-  "kubectl -n $NAMESPACE logs deploy/spark-connect --tail=100"
+  "installs the Spark runtime catalogue and the stream/janitor pieces a SparkCluster needs" \
+  "kubectl -n $NAMESPACE delete configmap stardelt-spark-runtimes (the data stays in the object store)" \
+  "kubectl -n $NAMESPACE get sparkclusters"
 
 add_step pins step-pins \
   "pins every stardelt image this cluster runs to the digest CI published" \

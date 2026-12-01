@@ -116,7 +116,7 @@ ISSUER="$(kubectl -n "$NS" get configmap stardelt-identity -o jsonpath='{.data.i
 }
 
 # A real signed token for the visitor, from the device grant on `stardelt-dev` (the pattern of
-# scripts/verify-spark-auth.sh). Nothing here prints the token.
+# a front check). Nothing here prints the token.
 if ! out="$(ISSUER="$ISSUER" USER="$DEMO_USER" PASSWORD_FILE="$tmp/password" \
       TOKEN_FILE="$tmp/token" python3 scripts/mint-user-token.py 2>&1)"; then
   printf '%s\n' "$out" | tail -n 5

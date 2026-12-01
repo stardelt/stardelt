@@ -78,7 +78,7 @@ CHART_EXTRA ?=
 # client redirect URIs on the app subdomains. Same default as `dev-dns`.
 BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 
-.PHONY: _context help deps lint install install-core install-notebooks install-spark install-spark-demo install-identity install-operator openfga trino catalogs upgrade uninstall build-superset-image push-superset-image build-jupyter-image push-jupyter-image pf pin pin-images dev-refresh dev-watch dev-status check-pins check-cnpg-pin verify-pins spike-superset-dashboards spike-spark-pipeline-dry-run spike-pyiceberg-catalog-token verify-spark-guard verify-spark-group-write verify-spark-config verify-spark-demo-sandbox verify-spark-auth verify-spark-query verify-demo-visitor dev-up dev-down dev-dns dev-dns-down platform-config check-hub-config demo-inventory demo-inventory-check demo-notebook exit-status verify-product-path verify-product-path-create verify-usage perf-smoke verify-cli spike-trino-idle spike-trino-row-filters perf-compare verify-perf perf-pipelines perf-concurrency perf-spark perf-highwater perf-ingest perf-report
+.PHONY: _context help deps lint install install-core install-notebooks install-spark install-spark-demo install-identity install-operator openfga trino catalogs upgrade uninstall build-superset-image push-superset-image build-jupyter-image push-jupyter-image pf pin pin-images dev-refresh dev-watch dev-status check-pins check-cnpg-pin verify-pins spike-superset-dashboards spike-spark-pipeline-dry-run spike-pyiceberg-catalog-token verify-spark-guard verify-spark-group-write verify-spark-demo-sandbox verify-demo-visitor dev-up dev-down dev-dns dev-dns-down platform-config check-hub-config demo-inventory demo-inventory-check demo-notebook exit-status verify-product-path verify-product-path-create verify-usage perf-smoke verify-cli spike-trino-idle spike-trino-row-filters perf-compare verify-perf perf-pipelines perf-concurrency perf-spark perf-highwater perf-ingest perf-report
 .PHONY: chart-deps chart-template chart-install
 .PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
@@ -263,17 +263,9 @@ verify-wap: _context ## A publish: wap run publishes on a passing check and publ
 verify-spark-guard: _context ## The Spark Connect driver may create executor pods only (platform#1096)
 	@NS=$(NAMESPACE) bash scripts/verify-spark-pod-guard.sh
 
-.PHONY: verify-spark-query
-verify-spark-query: _context ## One query through the shared Spark Connect server: session, range(10).count(), repartition(4).count()
-	@NS=$(NAMESPACE) bash scripts/verify-spark-query.sh
-
 .PHONY: verify-spark-no-platform-key
 verify-spark-no-platform-key: _context ## The platform storage key is absent from the shared Spark server's driver, executors, user code and executor admission (#75; FAIL until the removal slice)
 	@NS=$(NAMESPACE) bash scripts/verify-spark-no-platform-key.sh
-
-.PHONY: verify-spark-config
-verify-spark-config: _context ## The ConfigMap that pins the Spark executor image carries manifests/spark.yaml's digest
-	@NS=$(NAMESPACE) bash scripts/verify-spark-config.sh
 
 .PHONY: verify-spark-janitor
 verify-spark-janitor: _context ## The janitor's dry run keeps the map a live Spark driver created (JANITOR_DRY_RUN=1, max age 1s)
@@ -290,10 +282,6 @@ verify-spark-demo-query: _context ## One session through the demo Spark sandbox:
 .PHONY: verify-spark-demo-security
 verify-spark-demo-security: _context ## The demo sandbox's containment: no non-granted catalog, no storage, no token, no internet (manual; starts one pod)
 	@NS=$(NAMESPACE) DEMO_NS=stardelt-demo-spark bash scripts/verify-spark-demo-security.sh
-
-.PHONY: verify-spark-auth
-verify-spark-auth: _context ## A Connect front: a signed query runs; an unsigned call, a token without the audience and a non-member are refused. CLUSTER=<name> checks that cluster's front (manual; starts one pod)
-	@NS=$(NAMESPACE) BASE_DOMAIN=$(BASE_DOMAIN) CLUSTER=$(CLUSTER) bash scripts/verify-spark-auth.sh
 
 .PHONY: verify-demo-visitor
 verify-demo-visitor: _context ## The public demo as a visitor: no leak, the dbt pipeline visible, the sandbox running (read-only requests)
@@ -815,7 +803,7 @@ step-pins: ## The image digests this cluster runs
 	fi
 
 step-verify: ## The verify targets the upgrade path runs after it converged the cluster
-	@$(MAKE) --no-print-directory verify-trino-auth verify-catalog-permissions verify-backups-all verify-streaming verify-crds verify-pins verify-spark-config verify-restarts check-spark-runtimes-live verify-operator-values verify-connections verify-maintenance
+	@$(MAKE) --no-print-directory verify-trino-auth verify-catalog-permissions verify-backups-all verify-streaming verify-crds verify-pins verify-restarts check-spark-runtimes-live verify-operator-values verify-connections verify-maintenance
 
 .PHONY: verify-release
 verify-release: _context ## One line per check a release depends on; runs all, exits 1 on a failure; a check that proved nothing is reported, not failed (#401, #540)
@@ -907,79 +895,32 @@ openfga: deps _context _helm-repos ## Install OpenFGA (catalog permission store;
 	@helm upgrade --install openfga openfga/openfga --version $(OPENFGA_VERSION) $(HELM_FLAGS) -f helm-values/openfga.yaml
 
 # ---------------------------------------------------------------------------
-# Spark — heavy compute over the same Iceberg catalog (manifests/spark.yaml).
+# Spark — heavy compute over the same Iceberg catalog.
 #
-# A Deployment, not a Helm release: there is no upstream chart for a Spark
-# Connect *server* (the Apache Spark Kubernetes Operator is a controller for
-# many SparkApplications, and its own overhead is not worth it for one app on
-# the dev node — see the header of manifests/spark.yaml).
-#
-# The ConfigMap holds the whole Spark configuration. `kubectl apply` updates it
-# without touching the running driver, so the target restarts the driver only
-# when the rendered config actually changed; an unchanged re-run leaves open
-# sessions alone.
-#
-# The Kubeflow Spark Operator is installed separately, by the operator's streaming pillar
-# (stardelt-operator#293, D42): a StreamApp runs as a SparkApplication, which needs that
-# controller. `SPARK_OPERATOR_VERSION` above is the pin the operator's chart table is checked
-# against (scripts/check-platform-pins.sh); nothing in this Makefile installs it today.
+# The runtime catalogue `chart/files/spark-runtimes.json` is applied as ConfigMap
+# `stardelt-spark-runtimes`; a group's `SparkCluster` reads it for its image and
+# `sparkConf` (operator#460). The stream driver's identity and admission policies
+# come from `manifests/spark-stream-rbac.yaml`; the ConfigMap janitor from its own
+# manifest. The shared Connect server the install used to run is gone
+# (stardelt/stardelt#1829): a group's `SparkCluster` is the Connect server, and the
+# operator applies these runtime pieces on its path too (provision.rs::ensure_spark).
 # ---------------------------------------------------------------------------
-install-spark: deps _context ## Install the Spark Connect endpoint (Iceberg on the Lakekeeper catalog)
+install-spark: deps _context ## Install the Spark runtime catalogue and the pieces a group SparkCluster and a stream need
 	@jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"stardelt-spark-runtimes"},data:(with_entries(.value |= tojson))}' \
 	  chart/files/spark-runtimes.json | kubectl -n $(NAMESPACE) apply -f -
-	@old=$$(kubectl -n $(NAMESPACE) get configmap spark-connect-config \
-	  -o jsonpath='{.data.spark-defaults\.conf}' 2>/dev/null | sha256sum | cut -d' ' -f1 || true); \
-	kubectl apply -f manifests/spark.yaml; \
-	new=$$(kubectl -n $(NAMESPACE) get configmap spark-connect-config \
-	  -o jsonpath='{.data.spark-defaults\.conf}' | sha256sum | cut -d' ' -f1); \
-	if [ "$$old" != "$$new" ]; then \
-	  echo "› spark-defaults.conf changed — restarting the connect server"; \
-	  kubectl -n $(NAMESPACE) rollout restart deploy/spark-connect; \
-	fi
-	@kubectl -n $(NAMESPACE) rollout status deploy/spark-connect --timeout=5m
-	@# The driver's pod-create right (platform#1096). ValidatingAdmissionPolicy is
-	@# admissionregistration.k8s.io/v1, Kubernetes 1.30+. On an older cluster the
-	@# guard cannot exist; say so instead of failing the install.
+	@# The stream driver's admissions are ValidatingAdmissionPolicy, which is
+	@# admissionregistration.k8s.io/v1, Kubernetes 1.30+. On an older cluster it cannot
+	@# exist; say so instead of failing the install.
 	@if kubectl api-resources --api-group=admissionregistration.k8s.io -o name 2>/dev/null \
 	    | grep -qx 'validatingadmissionpolicies.admissionregistration.k8s.io'; then \
-	  kubectl apply -f manifests/spark-connect-pod-guard.yaml; \
 	  kubectl apply -f manifests/spark-stream-rbac.yaml; \
 	else \
-	  echo "› spark-connect pod guard: skipped — ValidatingAdmissionPolicy needs Kubernetes 1.30+"; \
+	  echo "› spark stream RBAC: skipped — ValidatingAdmissionPolicy needs Kubernetes 1.30+"; \
 	fi
 	@kubectl -n $(NAMESPACE) apply -f manifests/spark-confmap-janitor.yaml
-	@# The token-checking front (stardelt#84 Q4, spike #208). The Ingress in the same manifest is
-	@# the second, token-checked path; this block installs both. Envoy reads its config at
-	@# start, so the apply alone restarts nothing, and the block restarts the front when the
-	@# rendered `envoy.yaml` changes. The apply and the rollout are one logical line and the
-	@# sub-make another, because a logical line carrying $(MAKE) is executed whole under
-	@# `make -n` (test_make_dry_run).
-	@if kubectl -n $(NAMESPACE) get configmap stardelt-identity >/dev/null 2>&1; then \
-	  echo "› Spark Connect front: Envoy jwt_authn at spark.$(BASE_DOMAIN) (issuer, audience and claim from stardelt-identity)"; \
-	  old=$$(kubectl -n $(NAMESPACE) get configmap spark-connect-auth \
-	    -o jsonpath='{.data.envoy\.yaml}' 2>/dev/null | sha256sum | cut -d' ' -f1 || true); \
-	  kubectl -n $(NAMESPACE) get configmap stardelt-identity -o json > .spark-identity.json && \
-	  python3 scripts/render_spark_auth.py --identity .spark-identity.json \
-	    --namespace $(NAMESPACE) --base-domain $(BASE_DOMAIN) \
-	    --manifest manifests/spark-connect-auth.yaml | kubectl apply -f -; \
-	  new=$$(kubectl -n $(NAMESPACE) get configmap spark-connect-auth \
-	    -o jsonpath='{.data.envoy\.yaml}' | sha256sum | cut -d' ' -f1); \
-	  if [ "$$old" != "$$new" ]; then \
-	    echo "› envoy.yaml changed — restarting the token-checking front"; \
-	    kubectl -n $(NAMESPACE) rollout restart deploy/spark-connect-auth; \
-	  fi; \
-	  kubectl -n $(NAMESPACE) rollout status deploy/spark-connect-auth --timeout=5m; \
-	else \
-	  echo "› Spark Connect front: skipped — no platform IdP (stardelt-identity ConfigMap)"; \
-	fi
-	@if kubectl -n $(NAMESPACE) get configmap stardelt-identity >/dev/null 2>&1; then \
-	  $(MAKE) --no-print-directory sync-spark-audience; \
-	else \
-	  echo "› Spark Connect audience: skipped — no platform IdP (stardelt-identity ConfigMap)"; \
-	fi
 	@$(MAKE) spark-confmap-janitor-config
 	@kubectl -n $(NAMESPACE) get configmap stardelt-spark-runtimes -o name
-	@echo "Spark Connect ready: sc://spark-connect.$(NAMESPACE).svc.cluster.local:15002 (in-cluster only)"
+	@echo "Spark runtime ready: a group SparkCluster serves sc://spc-<name>-server.$(NAMESPACE).svc.cluster.local:15002 (in-cluster only)"
 	@NS=$(NAMESPACE) bash scripts/verify-compute.sh
 
 # ---------------------------------------------------------------------------
@@ -1631,12 +1572,6 @@ sync-nova-audience: _context ## Converge the live realm so hub and dev-client to
 sync-catalog-audience: _context ## Converge the live realm so hub and dev-client tokens carry the catalog's audience (idempotent)
 	@NAMESPACE=$(NAMESPACE) bash scripts/keycloak-sync-catalog-audience.sh
 
-# The audience `spark-connect` on the notebook hub's and the developer client's tokens, so a
-# token-carrying Connect client passes the Envoy front (stardelt#84 Q4, spike #208).
-.PHONY: sync-spark-audience
-sync-spark-audience: _context ## Converge the live realm so hub and dev-client tokens carry Spark Connect's audience (idempotent)
-	@NAMESPACE=$(NAMESPACE) bash scripts/keycloak-sync-spark-audience.sh
-
 # External Secrets Operator (decision D23): syncs a secret store into Kubernetes Secrets. Opt-in.
 external-secrets: deps _context _helm-repos ## Install External Secrets Operator (opt-in)
 	@helm upgrade --install external-secrets external-secrets/external-secrets --version $(EXTERNAL_SECRETS_VERSION) $(HELM_FLAGS) -f helm-values/external-secrets.yaml
@@ -1839,7 +1774,6 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@kubectl delete -f manifests/access-sync.yaml              --ignore-not-found
 	@kubectl -n $(NAMESPACE) delete configmap access-sync-script --ignore-not-found
 	@kubectl -n $(NAMESPACE) delete configmap trino-warehouses trino-group-file --ignore-not-found
-	@kubectl delete -f manifests/spark.yaml                   --ignore-not-found
 	@kubectl delete -f manifests/spark-confmap-janitor.yaml --ignore-not-found
 	@kubectl -n $(NAMESPACE) delete configmap spark-confmap-janitor-script --ignore-not-found
 	@kubectl delete -f manifests/spark-operator-metrics.yaml --ignore-not-found
@@ -2069,7 +2003,7 @@ dev-dns-down: ## Remove the playground DNS records
 
 step-notebooks: install-notebooks ## JupyterHub (the notebooks) and the bucket they publish into
 
-step-spark: install-spark ## The Spark Connect endpoint (heavy compute on the same tables)
+step-spark: install-spark ## The Spark runtime catalogue and the stream/janitor pieces a SparkCluster needs
 
 step-spark-operator: install-spark-operator ## The Kubeflow Spark Operator (StreamApp runtime)
 

@@ -19,7 +19,7 @@
 #     no `secrets` verb.
 #
 # The driver's code is the user's code, so pods/create and configmaps/create+delete are
-# admission-bounded exactly as the Connect driver's are (`manifests/spark-connect-pod-guard.yaml`):
+# admission-bounded exactly as a SparkCluster driver's are (the operator's `spark.rs`):
 # `spark-batch-executor-pods` allows only the measured executor shape (ServiceAccount
 # `spark-executor`, `ghcr.io/stardelt/spark:`, no host access, configMap/emptyDir volumes,
 # secret values only from `stardelt-s3-creds`), and `spark-batch-configmaps` allows create and
@@ -91,11 +91,10 @@ roleRef:
   name: spark-batch-driver
   apiGroup: rbac.authorization.k8s.io
 ---
-# What the batch driver may create (executor pods). A copy of
-# `spark-connect-executor-pods` in `manifests/spark-connect-pod-guard.yaml`: the batch path's
-# executor shape is the same measured one (`chart/files/spark-runtimes.json`: ServiceAccount
+# What the batch driver may create (executor pods). The same measured executor shape every
+# Spark driver's policy pins (`chart/files/spark-runtimes.json`: ServiceAccount
 # `spark-executor`), except that a batch executor may still read Secret `stardelt-s3-creds`
-# until #494 — the shared Connect driver and its executors hold no key at all (#75, #841).
+# until #494 — a SparkCluster's driver and its executors hold no key at all (#75, #841).
 # The other validations are kept byte-identical on purpose — `scripts/tests/test_spark_batch_guard.py`
 # pins the parity and the difference.
 apiVersion: admissionregistration.k8s.io/v1

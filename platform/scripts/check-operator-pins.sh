@@ -22,7 +22,6 @@ images=(
   "nova|manifests/nova-deployment.yaml|crates/stardelt-operator/src/provision.rs"
   "loader|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml"
   "spark|chart/files/spark-runtimes.json|crates/stardelt-operator/values/spark.yaml"
-  "spark-auth|manifests/spark-connect-auth.yaml|crates/stardelt-operator/values/spark-connect-auth.yaml"
   "superset|helm-values/superset.yaml|crates/stardelt-operator/values/superset.yaml"
   "notebook|helm-values/jupyterhub.yaml|crates/stardelt-operator/values/jupyterhub.yaml|^[[:space:]]+tag: \"dev@sha256:"
   "notebook-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|jupyter-singleuser:dev@sha256:"

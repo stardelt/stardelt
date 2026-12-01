@@ -31,7 +31,7 @@
 # The pod is the shape a task pod takes after #1262: created as `sp-pipeline-demo`, no
 # automounted API-server token, one projected `catalog-token` volume (audience
 # `stardelt-catalog-workload`). A task pod's labels decide which questions one pod can take:
-# `pipeline-spark-pipeline` is the only task-pod label spark-connect-ingress admits (Q1), and
+# `pipeline-spark-pipeline` is the only task-pod label a group cluster's ingress admits (Q1), and
 # `pipeline-notebook-egress`, which that label selects, names no catalog port — so Q5 is taken
 # by a second short pass with the KubernetesExecutor labels a live dbt task pod really carries
 # (`component=worker,release=airflow`), which lakekeeper-ingress admits and no egress policy

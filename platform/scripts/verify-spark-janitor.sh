@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Prove the janitor's own dry run keeps the executor ConfigMap a live Spark driver owns.
 #
-# Why: spark-confmap-janitor deleted the shared Spark Connect driver's executor ConfigMap at
-# 01:39Z and again at 02:20Z on 2026-11-19 (stardelt#215) and the only symptom was that every
-# query hung. Rule 3 of scripts/spark-confmap-janitor.sh keeps a map created within 120 s of a
-# live pod running the pinned Spark image (stardelt#222). Nothing judged that rule:
+# Why: spark-confmap-janitor deleted a live Spark driver's executor ConfigMap at 01:39Z and
+# again at 02:20Z on 2026-11-19 (stardelt#215) and the only symptom was that every query hung.
+# Rule 3 of scripts/spark-confmap-janitor.sh keeps a map created within 120 s of a live pod
+# running the pinned Spark image (stardelt#222). Nothing judged that rule:
 # verify-cronjobs/verify-cron-schedule prove the CronJob *ran*, verify-compute proves the script
 # ConfigMap is not empty.
+#
+# The subject is a live group `SparkCluster` driver (`spc-<name>-server`), which owns the
+# spark-exec-*-conf-map the rule judges. The shared `spark-connect` server it used to be is
+# gone (stardelt/stardelt#1829); without a running cluster driver the check is UNVERIFIED.
 #
 # The check runs the script's own dry run, not a copy of its logic: JANITOR_MAX_AGE_SECONDS=1
 # makes every other map look old, so the only map that survives is one a live driver owns.
@@ -26,7 +30,7 @@
 #   NS                  namespace, default NAMESPACE, then stardelt
 #   JANITOR_VERIFY_LOG  judge this log file instead of running the Job
 #
-# Exit 0 = PASS, 1 = FAIL, 3 = UNVERIFIED (no kubectl, spark-connect is not running, no
+# Exit 0 = PASS, 1 = FAIL, 3 = UNVERIFIED (no kubectl, no running SparkCluster driver, no
 # spark-exec-*-conf-map to judge, the CronJob cannot be read).
 set -euo pipefail
 
@@ -106,15 +110,17 @@ if [ -n "$LOG" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# The cluster: a shared driver must be running, there must be a map to judge, and the CronJob
-# must be readable. Each of those is UNVERIFIED, never a failure of the rule.
+# The cluster: a SparkCluster driver must be running, there must be a map to judge, and the
+# CronJob must be readable. Each of those is UNVERIFIED, never a failure of the rule.
 # ---------------------------------------------------------------------------
 command -v kubectl >/dev/null 2>&1 || { echo "UNVERIFIED (kubectl not found)"; exit 3; }
 
-ready="$(kubectl -n "$NS" get deploy spark-connect -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
-case "${ready:-}" in
-  '' | 0) echo "UNVERIFIED (spark-connect is not running — the shared driver owns the map)"; exit 3 ;;
-esac
+# A group `SparkCluster`'s driver pod, labelled by the Spark operator (a `spc-<name>-server`
+# pod): it owns the executor ConfigMap the janitor judges. A person-owned cluster carries the
+# same label, so either subject counts.
+driver="$(kubectl -n "$NS" get pods -l sparkoperator.k8s.io/connect-name \
+  -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+[ -n "${driver:-}" ] || { echo "UNVERIFIED (no running SparkCluster driver — a group cluster owns the map)"; exit 3; }
 
 map_count="$(kubectl -n "$NS" get configmap \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \

@@ -12,7 +12,7 @@
 #       REST catalog — `spark.wap.branch`, the `branch` write option, or the branch-qualified
 #       table name `t.branch_audit_spike` — and what the branch ref's snapshot id does. The
 #       pod runs with `spark.sql.extensions` set, as the platform's Spark does
-#       (manifests/spark.yaml); without it every branch write is refused, which the first
+#       (chart/files/spark-runtimes.json); without it every branch write is refused, which the first
 #       run of this script measured (`Must enable Iceberg extensions …`). The two switches
 #       are measured once more after `write.wap.enabled=true` is set on the table: that
 #       property is what makes them write the branch instead of main.
@@ -453,9 +453,9 @@ fi
 netpol_created=yes
 
 # --- the pod ------------------------------------------------------------------------------
-image="$(awk '/^ *image: ghcr\.io\/stardelt\/spark:/{print $2; exit}' manifests/spark.yaml)"
+image="$(grep -oE 'ghcr\.io/stardelt/spark:[^"]+@sha256:[0-9a-f]{64}' chart/files/spark-runtimes.json | head -1)"
 if [ -z "$image" ]; then
-  echo "manifests/spark.yaml names no ghcr.io/stardelt/spark image" >&2
+  echo "chart/files/spark-runtimes.json names no full Spark image" >&2
   exit 1
 fi
 echo "L image=$image"

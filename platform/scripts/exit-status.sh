@@ -17,7 +17,7 @@
 # Line 6 scans every `image:` value in manifests/*.yaml and helm-values/*.yaml. Three values
 # are not images: an empty one, a Helm template (`{{`), and a value the installer substitutes
 # from a pinned manifest at apply time (`__SPARK_IMAGE__` in manifests/spark-demo-sandbox.yaml,
-# replaced by the digest on manifests/spark.yaml's Spark image line in `make install-spark-demo`).
+# replaced by the runtime catalogue's digest in `make install-spark-demo`).
 # They are skipped: the placeholder is checked where the digest it becomes is pinned.
 set -euo pipefail
 

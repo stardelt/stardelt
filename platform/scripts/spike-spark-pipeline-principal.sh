@@ -7,7 +7,7 @@
 # no identity. This run adds the principal and measures the six facts S2c-2 (the run pod) must
 # not guess, each on its own `L` line:
 #
-#   Q1  the pod's shape. A pod in `stardelt` on the image pinned in `manifests/spark.yaml`, the
+#   Q1  the pod's shape. A pod in `stardelt` on the image pinned in the runtime catalogue `chart/files/spark-runtimes.json`, the
 #       graph from a read-only ConfigMap, the sandbox's visitor labels (`component=singleuser-server`
 #       and `stardelt.io/group.visitors=true`, both of which its NetworkPolicy selects), the
 #       principal's Secret only through `secretKeyRef`. Without the labels the Connect Service
@@ -190,9 +190,9 @@ for tool in kubectl curl jq python3 base64; do
 done
 
 # --- the pinned image, the sandbox, the identity endpoint ---------------------------------
-image="$(awk '/^ *image: ghcr\.io\/stardelt\/spark:/{print $2; exit}' manifests/spark.yaml)"
+image="$(grep -oE 'ghcr\.io/stardelt/spark:[^"]+@sha256:[0-9a-f]{64}' chart/files/spark-runtimes.json | head -1)"
 if [ -z "$image" ]; then
-  echo "manifests/spark.yaml names no ghcr.io/stardelt/spark image" >&2
+  echo "chart/files/spark-runtimes.json names no full Spark image" >&2
   exit 1
 fi
 L "image=$image"

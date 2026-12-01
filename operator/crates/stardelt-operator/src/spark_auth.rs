@@ -1,16 +1,14 @@
-//! The token-checking front of Spark Connect (`stardelt/stardelt#231`, D44 twin of
-//! `platform/manifests/spark-connect-auth.yaml`): an Envoy whose `jwt_authn` verifies a
-//! Keycloak-signed access token with audience `spark-connect` before a gRPC frame reaches the
-//! driver (stardelt#84 Q4, spike stardelt#208), and whose `rbac` filter next to it admits only
-//! the groups its caller lists — for the shared front the realm groups `stardelt-users` and
-//! `stardelt-admins`, so a valid token of a `visitors`-only person is refused with
-//! PERMISSION_DENIED (stardelt#404). Since stardelt/stardelt#1826 slice 1 the same builders
-//! render one front per group `SparkCluster` (`spc-<cluster>-auth`), with the cluster's own
-//! upstream and its owner group, viewers and admin group.
+//! The token-checking front of one group `SparkCluster` (stardelt/stardelt#1826 slice 1, from
+//! `stardelt/stardelt#231`): an Envoy whose `jwt_authn` verifies a Keycloak-signed access token
+//! with audience `spark-connect` before a gRPC frame reaches the cluster's driver (stardelt#84
+//! Q4, spike stardelt#208), and whose `rbac` filter next to it admits only the groups the caller
+//! lists — the owner group, `spec.viewers` and the instance's admin group — so a valid token of
+//! somebody else is refused with PERMISSION_DENIED (stardelt#404). The shared front the module
+//! used to build as well is gone (stardelt/stardelt#1829).
 //!
-//! Pure builders, object for object with the platform manifest. The Ingress lives in
-//! [`crate::ingress::spark`]; this module builds the ConfigMap, the Deployment, the Service and
-//! the NetworkPolicy in front of `spark-connect:15002` or `spc-<cluster>-server:15002`.
+//! Pure builders. The Ingress lives in [`crate::ingress::spark_cluster`]; this module builds
+//! the ConfigMap, the Deployment, the Service and the NetworkPolicy in front of
+//! `spc-<cluster>-server:15002`.
 
 use std::collections::BTreeMap;
 
@@ -32,9 +30,6 @@ use k8s_openapi::apimachinery::pkg::{
 };
 use kube::api::ObjectMeta;
 
-/// The name of every object this front builds; the Ingress is named `spark-connect`.
-pub const NAME: &str = "spark-connect-auth";
-
 /// The port the front listens on, and the driver's gRPC port behind it.
 pub const PORT: i32 = 15002;
 
@@ -42,7 +37,7 @@ pub const PORT: i32 = 15002;
 /// where the two service addresses carried `stardelt`).
 pub const ENVOY_CONFIG: &str = include_str!("spark_connect_auth_envoy.yaml");
 
-/// The front's Envoy digest, from `values/spark-connect-auth.yaml` — its own file so the pin
+/// The fronts' Envoy digest, from `values/spark-connect-auth.yaml` — its own file so the pin
 /// check compares one digest with one digest (see the file's comment).
 #[derive(serde::Deserialize)]
 struct Golden {
@@ -57,27 +52,6 @@ fn golden() -> Golden {
 
 pub fn envoy_image() -> String {
     golden().envoy_image
-}
-
-/// The shared front's document: the `spark-connect` Service in the instance's namespace and the
-/// realm groups `stardelt-users` and the instance's admin group.
-pub fn envoy_config(
-    namespace: &str,
-    issuer: &str,
-    jwks_uri: &str,
-    audience: &str,
-    group_claim: &str,
-    admin_group: &str,
-) -> String {
-    envoy_config_for(
-        namespace,
-        &format!("spark-connect.{namespace}.svc.cluster.local"),
-        issuer,
-        jwks_uri,
-        audience,
-        group_claim,
-        &["stardelt-users".to_string(), admin_group.to_string()],
-    )
 }
 
 /// The rendered document: the upstream address, the identity values the instance's mode produced
@@ -171,26 +145,6 @@ fn named_meta(name: &str, namespace: &str) -> ObjectMeta {
 
 /// The shared front's ConfigMap in front of `spark-connect:15002`.
 #[allow(clippy::too_many_arguments)]
-pub fn config_map(
-    namespace: &str,
-    issuer: &str,
-    jwks_uri: &str,
-    audience: &str,
-    group_claim: &str,
-    admin_group: &str,
-) -> ConfigMap {
-    config_map_named(
-        NAME,
-        namespace,
-        &format!("spark-connect.{namespace}.svc.cluster.local"),
-        issuer,
-        jwks_uri,
-        audience,
-        group_claim,
-        &["stardelt-users".to_string(), admin_group.to_string()],
-    )
-}
-
 /// One front's ConfigMap: the Envoy document names `upstream` and admits `groups`.
 #[allow(clippy::too_many_arguments)]
 pub fn config_map_named(
@@ -233,14 +187,8 @@ fn probe(initial_delay_seconds: i32, period_seconds: i32) -> Probe {
     }
 }
 
-/// The front itself: one Envoy container, non-root (the image's own user is 101), a read-only
-/// root filesystem and the ConfigMap mounted at `/etc/envoy`.
-pub fn deployment(namespace: &str) -> Deployment {
-    deployment_named(NAME, namespace, NAME)
-}
-
-/// One front's Deployment; its pods read the ConfigMap `config_map` (its own name, or the
-/// shared front's `spark-connect-auth`).
+/// One front's Deployment; its pods read the ConfigMap `config_map` (its own name,
+/// `spc-<cluster>-auth`).
 pub fn deployment_named(name: &str, namespace: &str, config_map: &str) -> Deployment {
     let selector = LabelSelector {
         match_labels: Some(named_name_labels(name)),
@@ -343,10 +291,6 @@ pub fn deployment_named(name: &str, namespace: &str, config_map: &str) -> Deploy
     }
 }
 
-pub fn service(namespace: &str) -> Service {
-    service_named(NAME, namespace)
-}
-
 pub fn service_named(name: &str, namespace: &str) -> Service {
     Service {
         metadata: named_meta(name, namespace),
@@ -368,10 +312,6 @@ pub fn service_named(name: &str, namespace: &str) -> Service {
 
 /// Who may reach the front: the ingress controller's namespace (`spec.ingress.controllerNamespace`/
 /// `className`) and member notebook pods (the in-cluster path a later slice points the library at).
-pub fn network_policy(namespace: &str, controller_namespace: &str) -> NetworkPolicy {
-    network_policy_named(NAME, namespace, controller_namespace)
-}
-
 pub fn network_policy_named(
     name: &str,
     namespace: &str,
@@ -431,117 +371,6 @@ pub fn network_policy_named(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_envoy_config_follows_the_namespace_and_the_base_domain() {
-        let config = envoy_config(
-            "data",
-            "https://id.lab.example.org/realms/stardelt",
-            "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/certs",
-            "spark-connect",
-            "groups",
-            "stardelt-admins",
-        );
-        assert!(
-            config.contains("spark-connect.data.svc.cluster.local"),
-            "{config}"
-        );
-        assert!(
-            config.contains("keycloak.data.svc.cluster.local"),
-            "{config}"
-        );
-        assert!(
-            config.contains("issuer: https://id.lab.example.org/realms/stardelt"),
-            "{config}"
-        );
-        assert!(
-            config.contains("audiences: [\"spark-connect\"]"),
-            "{config}"
-        );
-        assert!(config.contains("cluster: keycloak"), "{config}");
-        for absent in [
-            "__NAMESPACE__",
-            "__ISSUER_URL__",
-            "__AUDIENCE__",
-            "__JWKS_URI__",
-            "__JWKS_CLUSTER__",
-            "__JWKS_TLS_HOST__",
-            "__GROUP_CLAIM__",
-            "__ADMIN_GROUP__",
-            ".stardelt.svc",
-        ] {
-            assert!(!config.contains(absent), "{absent} left in the document");
-        }
-    }
-
-    #[test]
-    fn the_envoy_config_carries_an_external_provider() {
-        let config = envoy_config(
-            "data",
-            "https://login.example.com/tenant/v2.0",
-            "https://login.example.com/tenant/v2.0/discovery/v2.0/keys",
-            "api://stardelt",
-            "roles",
-            "platform-admins",
-        );
-        for expected in [
-            "issuer: https://login.example.com/tenant/v2.0",
-            "audiences: [\"api://stardelt\"]",
-            "uri: https://login.example.com/tenant/v2.0/discovery/v2.0/keys",
-            "path: [{ key: jwt_payload }, { key: roles }]",
-            "exact: \"platform-admins\"",
-            "cluster: jwks",
-            "sni: login.example.com",
-            "address: login.example.com, port_value: 443",
-        ] {
-            assert!(config.contains(expected), "{expected} missing:\n{config}");
-        }
-        for absent in ["id.", "realms/stardelt"] {
-            assert!(!config.contains(absent), "{absent} left in the document");
-        }
-    }
-
-    #[test]
-    fn the_envoy_config_is_the_platform_manifest() {
-        let manifest = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../platform/manifests/spark-connect-auth.yaml"
-        ));
-        let document = manifest
-            .split("\n---")
-            .find(|document| document.contains("kind: ConfigMap"))
-            .expect("the platform manifest's ConfigMap");
-        let parsed: serde_yaml::Value =
-            serde_yaml::from_str(document).expect("the ConfigMap document parses");
-        let platform = parsed["data"]["envoy.yaml"]
-            .as_str()
-            .expect("data.envoy.yaml");
-        // This is the "a copied script is a dependency" rule (#16 §7): the shipped document is
-        // the platform manifest's, with the shared front's two parameters filled in and nothing
-        // else changed. The split drops the file's final line break, so compare the content, not
-        // that one byte.
-        let shared = ENVOY_CONFIG
-            .replace(
-                "__UPSTREAM__",
-                "spark-connect.__NAMESPACE__.svc.cluster.local",
-            )
-            .replace(
-                "__GROUP_PRINCIPALS__",
-                &group_principals(
-                    "__GROUP_CLAIM__",
-                    &["stardelt-users".to_string(), "__ADMIN_GROUP__".to_string()],
-                ),
-            );
-        assert_eq!(
-            platform
-                .replace(
-                    ".stardelt.svc.cluster.local",
-                    ".__NAMESPACE__.svc.cluster.local"
-                )
-                .trim_end(),
-            shared.trim_end()
-        );
-    }
 
     #[test]
     fn the_cluster_front_names_its_own_upstream_and_groups() {
@@ -661,20 +490,11 @@ mod tests {
                 .expect("labels")["app.kubernetes.io/name"],
             "spc-trial-auth"
         );
-
-        for name in [
-            config.metadata.name.as_deref(),
-            deployment.metadata.name.as_deref(),
-            service.metadata.name.as_deref(),
-            policy.metadata.name.as_deref(),
-        ] {
-            assert_ne!(name, Some(NAME), "the shared front's name is not reused");
-        }
     }
 
     #[test]
     fn the_deployment_runs_the_golden_envoy_image() {
-        let deployment = deployment("data");
+        let deployment = deployment_named("spc-trial-auth", "data", "spc-trial-auth");
         let pod = deployment.spec.template.spec.expect("pod spec");
         let container = &pod.containers[0];
         assert_eq!(container.name, "envoy");
@@ -688,14 +508,14 @@ mod tests {
 
     #[test]
     fn the_service_and_the_policy_point_at_the_front() {
-        let service = service("data");
-        assert_eq!(service.metadata.name.as_deref(), Some(NAME));
+        let service = service_named("spc-trial-auth", "data");
+        assert_eq!(service.metadata.name.as_deref(), Some("spc-trial-auth"));
         assert_eq!(service.metadata.namespace.as_deref(), Some("data"));
         let spec = service.spec.expect("service spec");
         assert_eq!(spec.type_.as_deref(), Some("ClusterIP"));
         assert_eq!(
             spec.selector.as_ref().expect("selector")["app.kubernetes.io/name"],
-            NAME
+            "spc-trial-auth"
         );
         let port = &spec.ports.expect("ports")[0];
         assert_eq!(port.name.as_deref(), Some("connect"));
@@ -705,10 +525,10 @@ mod tests {
             Some(IntOrString::String("connect".into()))
         );
 
-        let policy = network_policy("data", "traefik");
+        let policy = network_policy_named("spc-trial-auth", "data", "traefik");
         assert_eq!(
             policy.metadata.name.as_deref(),
-            Some("spark-connect-auth-ingress")
+            Some("spc-trial-auth-ingress")
         );
         let spec = policy.spec.expect("policy spec");
         assert_eq!(
@@ -718,7 +538,7 @@ mod tests {
                 .match_labels
                 .as_ref()
                 .expect("labels")["app.kubernetes.io/name"],
-            NAME
+            "spc-trial-auth"
         );
         let rules = spec.ingress.expect("ingress rules");
         assert_eq!(rules.len(), 1);

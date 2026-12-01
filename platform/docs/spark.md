@@ -24,10 +24,9 @@ sc://spc-<name>-server.stardelt.svc.cluster.local:15002
 ```
 
 `STARDELT_CLUSTER` names the cluster a kernel uses when the person's group owns more than one.
-The install's own Connect server (`make install-spark`, `manifests/spark.yaml`) is not a default:
-a client that should use it, or a proxy in front of a cluster, sets `SPARK_REMOTE` explicitly.
-Without one, `spark` refuses and names `stardelt.compute.ensure("<your group>")` rather than
-picking a server for the person.
+There is no shared Connect server any more (stardelt/stardelt#1829); a client sets
+`SPARK_REMOTE` to its group cluster's endpoint explicitly. Without one, `spark` refuses and
+names `stardelt.compute.ensure("<your group>")` rather than picking a server for the person.
 
 From a notebook, `spark` is already there: the single-user image installs `python/` (the
 `stardelt` library, from its own commit) into every kernel, and its `spark` opens the session on
@@ -68,21 +67,21 @@ The quickstart notebook's Spark cell asks `stardelt.compute.default()` for the e
 that `spark` and reads back the
 `<catalog>.<schema>.quickstart_smoke` table the Trino cells above wrote, so one run in
 Nova's Notebooks page proves the second engine as well as the first. A member's notebook reaches
-their group cluster; the public demo's visitor pod is refused on 15002 by `manifests/spark.yaml`
-(platform#1097), and the cell reports that instead of failing.
+their group cluster; the public demo's visitor pod is refused on 15002 by the cluster's own
+ingress NetworkPolicy (platform#1097), and the cell reports that instead of failing.
 
 Notebook pods reach the endpoint because the JupyterHub chart's singleuser NetworkPolicy carries
-one egress rule for it (`helm-values/jupyterhub.yaml`): `podSelector:
-app.kubernetes.io/name=spark-connect`, port 15002. The chart default denies **all** private
+one egress rule for it (`helm-values/jupyterhub.yaml`): a podSelector on
+`sparkoperator.k8s.io/connect-name` (the cluster's server), port 15002. The chart default denies **all** private
 addresses, and the one-line alternative (`egressAllowRules.privateIPs: true`) would have opened
 Trino, Lakekeeper, S3 and the Kubernetes API to every user pod for the same feature — the narrow
 rule is the point (stardelt-platform#90). Spark pods are not part of the umbrella chart; when
 they are absent the rule matches nothing.
 
-Egress alone is not the whole gate: the server's own ingress policy (`NetworkPolicy
-spark-connect-ingress` in `manifests/spark.yaml`) admits members' notebook pods on 15002 and the
-server's executor pods, nothing else. The public demo's notebook cannot open a Spark session;
-members can.
+Egress alone is not the whole gate: the cluster's own ingress policy (`NetworkPolicy
+spc-<name>-ingress`, rendered by the operator beside the `SparkCluster`) admits the owner
+group, the cluster's front, Nova, Airflow and the cluster's executors on 15002, nothing else.
+The public demo's notebook cannot open a Spark session; the owner's members can.
 
 The image is `ghcr.io/stardelt/spark` (`images/spark/Dockerfile`): Apache Spark 4.1.4
 plus the Iceberg 1.12 runtime and AWS bundle. The jars are baked in at image build
@@ -136,9 +135,9 @@ numbers: requests, limits and use per pod, the pods above their request (the kub
 evicts those first) and the headroom left. Executors are released after
 `shuffleTracking.timeout` (180 s) plus the idle timeout, so a query leaves the
 node as it was a few minutes later.
-Change the numbers in `manifests/spark.yaml` (ConfigMap `spark-connect-config` +
-the driver's `resources`) and re-run `make install-spark`; the target restarts the
-driver only when the ConfigMap actually changed.
+A cluster's sizes come from its `SparkCluster` size class (small, medium, large —
+`preset()` in `operator/crates/stardelt-operator/src/spark_cluster.rs`); change the preset
+and restart the cluster from Nova.
 
 **What a notebook can do to the driver.** Every notebook shares this one driver
 (`replicas: 1`), so a result that lands in it lands in everyone's way. `collect()` and
@@ -200,8 +199,8 @@ The catalog vends a **table-scoped, short-lived storage credential** on every lo
 data file is read or written with. Neither the shared driver nor its executors
 carry a platform S3 key — no `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` in the
 driver's environment, no `spark.kubernetes.executor.secretKeyRef.*`, and the
-executor admission policy (`spark-connect-pod-guard.yaml`) refuses any pod that
-reads a Secret. The person's token governs the catalog, the catalog governs the
+executor admission policy (`spark-cluster-executor-pods`, the operator's `spark.rs`)
+refuses any pod that reads a Secret. The person's token governs the catalog, the catalog governs the
 files (platform#272, #494).
 
 ## Catalog authorization

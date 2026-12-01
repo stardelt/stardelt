@@ -870,9 +870,9 @@ mod tests {
         );
     }
 
-    /// The front (`spark-connect-auth`, stardelt/stardelt#231) refuses a token whose `aud` has no
-    /// `spark-connect`, so the realm must issue it: a bearer-only client to name as the audience,
-    /// and the mapper on the two clients a person's token comes from (#84 Q4).
+    /// A group SparkCluster's front (`spc-<cluster>-auth`, stardelt/stardelt#1826) refuses a token
+    /// whose `aud` has no `spark-connect`, so the realm must issue it: a bearer-only client to name
+    /// as the audience, and the mapper on the two clients a person's token comes from (#84 Q4).
     #[test]
     fn the_realm_issues_the_spark_connect_audience() {
         let realm = realm_config_map(&spec(Some("data.example.com")))

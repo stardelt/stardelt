@@ -47,13 +47,11 @@ EXECUTOR_FIXTURE = "scripts/fixtures/spark-executor-pod.yaml"
 # The Spark checks start a client pod from the notebook image in the platform namespace
 # (#1397): a heredoc like the buckets, one Pod document each.
 CLIENTS = (
-    "scripts/verify-spark-auth.sh",
     "scripts/verify-spark-cluster-read.sh",
     "scripts/verify-spark-cluster-write.sh",
     "scripts/verify-spark-demo-query.sh",
     "scripts/verify-spark-demo-security.sh",
     "scripts/verify-spark-no-platform-key.sh",
-    "scripts/verify-spark-query.sh",
 )
 
 
@@ -173,7 +171,7 @@ class ProbePodSpecTest(unittest.TestCase):
         with open(os.path.join(ROOT, GUARD), encoding="utf-8") as handle:
             text = handle.read()
         blocks = re.findall(r"kind: Pod\n(.*?)\nEOF\n", text, re.S)
-        self.assertEqual(len(blocks), 8, "the guard no longer applies 8 probe pods")
+        self.assertEqual(len(blocks), 3, "the guard no longer applies 3 probe pods")
         for number, block in enumerate(blocks, start=1):
             document = re.sub(r"\$\{[A-Za-z_]+\}", "x", block)
             spec = yaml.safe_load("kind: Pod\n" + document)["spec"]

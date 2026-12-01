@@ -38,8 +38,8 @@ def default(client=None):
     The library's answer to "which cluster is mine". Only a cluster the caller's own group owns
     (or the caller, when `owner.user` is their sign-in name) counts — never a cluster an
     administrator may act on in another group's name (an administrator reaches such a cluster by
-    naming it with `STARDELT_CLUSTER`), never a Spark server the platform's manifests install
-    (`kind: platform`) and never the `shared` one. Ambiguity is an error, not a guess: a person in
+    naming it with `STARDELT_CLUSTER`) and never a Spark server the platform's manifests install
+    (`kind: platform`). Ambiguity is an error, not a guess: a person in
     two groups that own clusters gets a sentence naming them, so they choose.
     """
     rows = list(client)
