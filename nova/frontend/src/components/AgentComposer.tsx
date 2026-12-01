@@ -7,6 +7,7 @@
  * model picker and **New question** sit beside the field as `children`.
  */
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { Button } from '@/components/ui/button'
 
 /** One line of the field, and the most it shows before it scrolls. */
 const LINE = 24
@@ -65,7 +66,7 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, children,
         {busy ? (
           <button type="button" className="btn-ghost px-2.5 py-2" aria-label="Stop" onClick={onStop}>Stop</button>
         ) : (
-          <button type="submit" className="btn-primary px-2.5 py-2" aria-label="Send the question">↵</button>
+          <Button type="submit" className="px-2.5 py-2" aria-label="Send the question">↵</Button>
         )}
       </div>
       {children != null && (

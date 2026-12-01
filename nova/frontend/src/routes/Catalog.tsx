@@ -15,6 +15,7 @@ import TableFreshness from '../components/TableFreshness'
 import TableHealth from '../components/TableHealth'
 import { formatBytes, formatCount, formatTime, relativeTime, sqlTableRef, rowsLabel, sqlIdent } from '../format'
 import { isAdmin } from '../roles'
+import { Button, buttonVariants } from '@/components/ui/button'
 
 type Sel = { ns: string; tbl: string; kind?: 'table' | 'view' }
 
@@ -256,7 +257,7 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
           )}
         </div>
         <div className="flex gap-2">
-          <Link to={queryHref(`SELECT * FROM ${sqlTableRef(ns, tbl, catalog)} LIMIT 100`)} className="btn-primary">
+          <Link to={queryHref(`SELECT * FROM ${sqlTableRef(ns, tbl, catalog)} LIMIT 100`)} className={buttonVariants()}>
             {isView ? 'Query view' : 'Query table'}
           </Link>
           {lineageHref && (
@@ -558,15 +559,15 @@ function ColumnsTab({ ns, tbl, catalog, fields, docs, onSaved }: {
                       <div className="text-right text-[11px] text-text-mute">{text.length} / 4000</div>
                       {error && <p role="alert" className="text-xs text-bad whitespace-pre-wrap break-words">{error}</p>}
                       <div className="flex flex-wrap gap-2">
-                        <button
+                        <Button
                           type="button"
-                          className="btn-primary py-1 px-2 text-xs"
+                          className="py-1 px-2 text-xs"
                           aria-label={`Save description of ${f.name}`}
                           disabled={saving === f.name}
                           onClick={() => void save()}
                         >
                           {saving === f.name ? 'Saving…' : 'Save'}
-                        </button>
+                        </Button>
                         <button
                           type="button"
                           className="btn-ghost py-1 px-2 text-xs"
@@ -888,13 +889,13 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
             </div>
           )}
           <div className="flex gap-2 mt-4">
-            <button
+            <Button
               disabled={confirmText !== tbl || rollback.isPending}
               onClick={() => rollback.mutate(rollbackTarget)}
-              className="btn-primary disabled:opacity-40"
+              className="disabled:opacity-40"
             >
               {rollback.isPending ? 'Rolling back…' : 'Roll back to this version'}
-            </button>
+            </Button>
             <button onClick={() => { setRollbackTarget(null); setConfirmText(''); rollback.reset() }} className="btn-ghost">
               Cancel
             </button>

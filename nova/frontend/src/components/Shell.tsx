@@ -15,6 +15,7 @@ import ErrorBoundary from './ErrorBoundary'
 import StageBadge from './StageBadge'
 import StageCard from './StageCard'
 import UserMenu from './UserMenu'
+import { buttonVariants } from '@/components/ui/button'
 
 const titles: Record<string, string> = {
   '/': 'Overview',
@@ -261,7 +262,7 @@ export default function Shell() {
       )}
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 btn-primary"
+        className={buttonVariants({ className: 'sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50' })}
         onClick={e => {
           e.preventDefault()
           document.getElementById('main')?.focus()

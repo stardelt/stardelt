@@ -4,6 +4,7 @@ import { CHANGE_WORDS, editorRule, parseDefinition, toUpdateRequest, toValidateR
 import { formatWhen } from '../routes/Pipelines'
 import { toYaml } from '../yaml'
 import ErrorBox from './ErrorBox'
+import { Button } from '@/components/ui/button'
 
 /** How long the text rests before Nova is asked to check it. */
 const CHECK_DELAY_MS = 500
@@ -154,9 +155,9 @@ export default function DefinitionEditor({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-primary py-1.5 text-xs" disabled={!canApply} onClick={() => void apply()}>
+        <Button type="button" className="py-1.5 text-xs" disabled={!canApply} onClick={() => void apply()}>
           {saving ? 'Applying…' : 'Apply changes'}
-        </button>
+        </Button>
         <button type="button" className="btn-ghost py-1.5 text-xs" onClick={onClose}>
           Cancel
         </button>

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, errorMessage, type FreshnessUpdate, type TableFreshness as Freshness } from '../api'
 import { formatTime, relativeTime } from '../format'
+import { Button } from '@/components/ui/button'
 
 /**
  * "Freshness": the promise the table's owner made — a wall-clock deadline in a zone plus a
@@ -162,9 +163,9 @@ export default function TableFreshness({
                   placeholder="on-call"
                 />
               </label>
-              <button type="submit" className="btn-primary py-1.5" disabled={pending}>
+              <Button type="submit" className="py-1.5" disabled={pending}>
                 Set
-              </button>
+              </Button>
               <button type="button" className="btn-ghost py-1.5" disabled={pending} onClick={onRemove}>
                 Remove
               </button>

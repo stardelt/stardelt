@@ -14,6 +14,7 @@ import { SkeletonTable } from '../components/Skeleton'
 import { connectionTypeLabel } from '../connectionTypes'
 import { formatTime, relativeTime } from '../format'
 import { isAdmin } from '../roles'
+import { Button } from '@/components/ui/button'
 
 /**
  * Connections: the credentials for systems outside the platform, listed by scope, and the
@@ -113,10 +114,10 @@ export default function Connections() {
             </p>
           )}
         </div>
-        <button type="button" className="btn-primary" onClick={() => setDialog({ kind: 'new' })}>
+        <Button type="button" onClick={() => setDialog({ kind: 'new' })}>
           <Icon name="plus" className="w-4 h-4" />
           New connection
-        </button>
+        </Button>
       </header>
 
       {notice && <p role="status" className="text-sm text-ok break-words">{notice}</p>}

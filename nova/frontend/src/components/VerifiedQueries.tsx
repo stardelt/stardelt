@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { formatTime, relativeTime } from '../format'
 import ErrorBox from './ErrorBox'
+import { Button } from '@/components/ui/button'
 
 /** Most characters a question may carry; the API's own limit (#1018). */
 const MAX_QUESTION = 500
@@ -261,13 +262,12 @@ export default function VerifiedQueries({
             aria-label="SQL"
           />
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <Button
               type="submit"
-              className="btn-primary"
               disabled={adding || question.trim() === '' || sql.trim() === ''}
             >
               {adding ? 'Adding…' : 'Add verified query'}
-            </button>
+            </Button>
             <button type="button" className="btn-ghost" onClick={closeForm}>
               Cancel
             </button>

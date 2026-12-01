@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { api, errorMessage, type PipelineView, type RunView } from '../api'
+import { Button } from '@/components/ui/button'
 
 /**
  * The one destructive confirmation of the Pipelines page: stopping an active run.
@@ -92,9 +93,9 @@ export default function StopRunDialog({
           )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          <button type="button" className="btn-danger" disabled={submitting} onClick={() => void confirm()}>
+          <Button type="button" variant="destructive" disabled={submitting} onClick={() => void confirm()}>
             {submitting ? 'Stopping…' : 'Stop run'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>
             Cancel
           </button>

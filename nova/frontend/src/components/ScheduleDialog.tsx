@@ -41,6 +41,7 @@ import {
   type WhenPreset,
   type WhenState,
 } from '../schedule'
+import { Button } from '@/components/ui/button'
 
 /**
  * The two dialogs of *Schedule* (stardelt-nova#211): the one that creates or changes a
@@ -771,9 +772,9 @@ export default function ScheduleDialog({
       onClose={onClose}
       footer={
         <>
-          <button type="submit" form={formId} className="btn-primary" disabled={disabled}>
+          <Button type="submit" form={formId} disabled={disabled}>
             {submitting ? (editing ? 'Saving…' : 'Creating…') : submitLabel}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
         </>
       }
@@ -1488,9 +1489,9 @@ export function DeletePipelineDialog({
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="btn-danger" disabled={submitting || !confirm.ok} onClick={() => void remove()}>
+          <Button type="button" variant="destructive" disabled={submitting || !confirm.ok} onClick={() => void remove()}>
             {submitting ? 'Deleting…' : 'Delete pipeline'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>
             Cancel
           </button>

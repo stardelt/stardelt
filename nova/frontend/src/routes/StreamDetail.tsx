@@ -5,6 +5,7 @@ import { api, ApiError, errorMessage, type StreamView } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
 import { formatWhen } from './Pipelines'
+import { Button } from '@/components/ui/button'
 
 const NEUTRAL = 'border-border bg-bg-soft text-text-dim'
 const GOOD = 'border-emerald-400/40 bg-emerald-400/10 text-ok'
@@ -100,9 +101,9 @@ function DeleteStreamDialog({ stream, onClose, onDeleted }: {
         {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
         <div className="flex items-center justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button type="button" className="btn-primary" disabled={deleting} onClick={() => void remove()}>
+          <Button type="button" disabled={deleting} onClick={() => void remove()}>
             {deleting ? 'Deleting…' : 'Delete'}
-          </button>
+          </Button>
         </div>
       </div>
     </dialog>

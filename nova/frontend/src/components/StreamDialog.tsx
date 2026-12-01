@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, ApiError, errorMessage, type StreamView, type StreamWriteBody } from '../api'
+import { Button } from '@/components/ui/button'
 
 /**
  * The create dialog of the Streams page (stardelt/stardelt#1977).
@@ -213,9 +214,9 @@ export function NewStreamDialog({
       onClose={onClose}
       footer={
         <>
-          <button type="submit" form={formId} className="btn-primary" disabled={disabled}>
+          <Button type="submit" form={formId} disabled={disabled}>
             {submitting ? 'Creating…' : 'Create stream'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
         </>
       }

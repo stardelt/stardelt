@@ -10,6 +10,7 @@ import { isAdmin } from '../roles'
 import ErrorBox from './ErrorBox'
 import VerifiedQueries from './VerifiedQueries'
 import MetricDefinitions from './MetricDefinitions'
+import { Button } from '@/components/ui/button'
 
 /** The card's three states, as `useQuery` reports them; the data is optional while a refetch runs. */
 export type DocsState = {
@@ -496,9 +497,9 @@ export default function TableAbout({
           )}
 
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className="btn-primary" disabled={!canSave}>
+            <Button type="submit" disabled={!canSave}>
               {saving ? 'Saving…' : 'Save'}
-            </button>
+            </Button>
             <button type="button" className="btn-ghost" onClick={closeEdit}>Cancel</button>
           </div>
         </form>

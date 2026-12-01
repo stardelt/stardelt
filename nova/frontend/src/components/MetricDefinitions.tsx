@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import { formatTime } from '../format'
 import ErrorBox from './ErrorBox'
+import { Button } from '@/components/ui/button'
 
 /** The API's name rule for a metric: lower-case, digits and underscore, a letter first. */
 const NAME_RE = /^[a-z][a-z0-9_]*$/
@@ -237,13 +238,12 @@ export default function MetricDefinitions({
             aria-label="Dimensions"
           />
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <Button
               type="submit"
-              className="btn-primary"
               disabled={adding || !NAME_RE.test(name.trim()) || expression.trim() === ''}
             >
               {adding ? 'Adding…' : 'Add metric'}
-            </button>
+            </Button>
             <button type="button" className="btn-ghost" onClick={closeForm}>
               Cancel
             </button>

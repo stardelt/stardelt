@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { api, errorMessage, type ComputeCluster, type ComputeSpecBody } from '../api'
+import { Button } from '@/components/ui/button'
 
 /** The same rules the API enforces (`backend/src/compute.rs`), so a refusal is rare. */
 const NAME_RE = /^[a-z][a-z0-9-]{0,39}$/
@@ -693,9 +694,9 @@ export default function ComputeDialog({
           <button type="button" className="btn-ghost" onClick={onClose} disabled={saving || deleting}>
             Cancel
           </button>
-          <button type="submit" className="btn-primary" disabled={!canSave}>
+          <Button type="submit" disabled={!canSave}>
             {saving ? 'Saving…' : 'Save'}
-          </button>
+          </Button>
         </div>
       </form>
     </dialog>

@@ -6,6 +6,7 @@ import { formatBytes, formatTime, shortVersion } from '../format'
 import { EmptyState } from './EmptyState'
 import ErrorBox from './ErrorBox'
 import ScheduleDialog from './ScheduleDialog'
+import { Button } from '@/components/ui/button'
 
 const EMPTY =
   'No notebook is published in your groups yet. Publish one from JupyterLab with stardelt.publish("file.ipynb").'
@@ -231,15 +232,15 @@ function NotebookRow({
             >
               Versions<span className="sr-only"> of {row.name} in {row.group}</span>
             </button>
-            <button
+            <Button
               type="button"
-              className="btn-primary py-1 text-xs"
+              className="py-1 text-xs"
               disabled={!ready}
               aria-describedby={runsAsId}
               onClick={() => onSchedule(row)}
             >
               Schedule<span className="sr-only"> {row.name} in {row.group}</span>
-            </button>
+            </Button>
           </div>
         </td>
       </tr>

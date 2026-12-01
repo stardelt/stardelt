@@ -27,6 +27,7 @@ import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
 import { Markdown } from './Markdown'
 import { SqlRunBlock } from './SqlRunBlock'
+import { Button } from '@/components/ui/button'
 
 /** How many result rows the card shows before **Show all**; a `sql_read` keeps at most 50. */
 const RESULT_ROWS = 10
@@ -272,12 +273,12 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
             <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => void copy(answer.draftSql ?? '')}>
               {copied ? 'Copied' : 'Copy'}
             </button>
-            <button
+            <Button
               type="button"
-              className="btn-primary py-1.5 text-sm"
+              className="py-1.5 text-sm"
               data-testid="ask-draft-open"
               onClick={() => navigate(`/query?sql=${encodeURIComponent(answer.draftSql ?? '')}`)}
-            >Open in SQL editor</button>
+            >Open in SQL editor</Button>
           </div>
         </div>
       )}
@@ -339,9 +340,9 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
           <p className="text-xs text-text-dim">The statement above is stored as this question&rsquo;s verified answer.</p>
           {verifyError && <p className="text-xs text-bad">{verifyError}</p>}
           <div className="flex items-center gap-2">
-            <button type="submit" className="btn-primary py-1.5 px-3 text-sm" disabled={savingVerify || verifyQuestion.trim() === ''}>
+            <Button type="submit" className="py-1.5 px-3 text-sm" disabled={savingVerify || verifyQuestion.trim() === ''}>
               {savingVerify ? 'Saving…' : 'Save verified query'}
-            </button>
+            </Button>
             <button type="button" className="btn-ghost py-1.5 px-3 text-sm" onClick={() => setVerifying(false)}>Cancel</button>
           </div>
         </form>
@@ -510,13 +511,13 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
           <p className="text-xs text-text-dim" data-testid="ask-proposal-outcome">It lasted 15 minutes. Ask again for a new one.</p>
         ) : (
           <div className="flex items-center gap-2">
-            <button
+            <Button
               type="button"
-              className="btn-primary py-1.5 px-3 text-sm"
+              className="py-1.5 px-3 text-sm"
               data-testid="ask-proposal-approve"
               disabled={busy}
               onClick={() => void decide('approve')}
-            >Approve</button>
+            >Approve</Button>
             <button
               type="button"
               className="btn-ghost py-1.5 px-3 text-sm"

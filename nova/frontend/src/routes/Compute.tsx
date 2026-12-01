@@ -9,6 +9,7 @@ import ErrorBox from '../components/ErrorBox'
 import SqlCompute from '../components/SqlCompute'
 import { isAdmin } from '../roles'
 import { formatWhen } from './Pipelines'
+import { Button } from '@/components/ui/button'
 
 const NEUTRAL = 'border-border bg-bg-soft text-text-dim'
 const GOOD = 'border-emerald-400/40 bg-emerald-400/10 text-ok'
@@ -101,9 +102,9 @@ export default function Compute() {
           </p>
         </div>
         {tab === 'spark' && admin && (
-          <button type="button" className="btn-primary" onClick={() => setEditing({ cluster: null })}>
+          <Button type="button" onClick={() => setEditing({ cluster: null })}>
             New cluster
-          </button>
+          </Button>
         )}
       </div>
 
@@ -143,15 +144,14 @@ export default function Compute() {
               </p>
               <div className="flex flex-wrap justify-center gap-2">
                 {me.data.groups.map((group) => (
-                  <button
+                  <Button
                     key={group}
                     type="button"
-                    className="btn-primary"
                     disabled={pending}
                     onClick={() => ensure.mutate(group)}
                   >
                     {ensure.isPending ? 'Creating…' : `Create the ${group} cluster`}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>

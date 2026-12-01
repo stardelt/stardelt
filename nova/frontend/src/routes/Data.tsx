@@ -5,6 +5,7 @@ import { api, allTables, errorMessage, type UploadResult, type TransferResult, t
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { rowsLabel } from '../format'
+import { Button } from '@/components/ui/button'
 
 const SAMPLE_CSV = `vendor_id,pickup_at,dropoff_at,passenger_count,trip_distance,fare_amount,tip_amount,total_amount,payment_type,pickup_borough
 1,2026-10-02 08:00,2026-10-02 08:20,2,3.1,13.0,3.0,18.2,card,Manhattan
@@ -163,14 +164,13 @@ function LoadForm() {
         </Field>
 
         <div className="flex items-center gap-3">
-          <button
-            className="btn-primary"
+          <Button
             disabled={upload.isPending || !namespace.trim() || !table.trim() || !content.trim()}
             onClick={() => upload.mutate({ catalog: catalog || undefined, namespace: namespace.trim(), table: table.trim(), format, content })}
           >
             <Icon name="upload" className="w-4 h-4" />
             {upload.isPending ? 'Loading…' : 'Load into table'}
-          </button>
+          </Button>
           <span className="text-xs text-text-mute">
             Creates or replaces <span className="font-mono">{namespace}.{table}</span>
           </span>
@@ -287,14 +287,13 @@ function TransferForm() {
           </div>
         </Field>
 
-        <button
-          className="btn-primary"
+        <Button
           disabled={transfer.isPending || !source || !targetNs.trim() || !targetTable.trim()}
           onClick={() => transfer.mutate({ catalog: catalog || undefined, source, target: `${targetNs.trim()}.${targetTable.trim()}`, mode })}
         >
           <Icon name="arrow" className="w-4 h-4" />
           {transfer.isPending ? 'Transferring…' : 'Transfer table'}
-        </button>
+        </Button>
 
         {error && <FormError text={error} />}
         {result && (
