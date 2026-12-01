@@ -428,7 +428,7 @@ singleuser:
     # pods are not Deployments, so this pin is not in `make pin-images`:
     # `WRITE_MANIFEST_ONLY=1 ./scripts/pin-image.sh jupyter` moves both pins;
     # `scripts/check-notebook-image-pin.sh` fails the build when they differ.
-    tag: "dev@sha256:d544d295394afc5a2773e10b1423210d3a4828789496242855578ef0012d6397"
+    tag: "dev@sha256:459becab89cee46140c42ed0d85a35879767f497e0bcdde2a8d3034aeebe614a"
     pullSecrets:
       - name: ghcr-creds
   defaultUrl: /lab
