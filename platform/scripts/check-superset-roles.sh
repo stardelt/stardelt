@@ -52,6 +52,10 @@ grep -qF -e 'name: superset-env' "$manifest" || fail "the Job must read the char
 grep -qF -e 'name: superset-secret-key' "$manifest" || fail "the Job must set SUPERSET_SECRET_KEY"
 grep -qF -e 'secretName: superset-config' "$manifest" || fail "the Job must mount the Superset config Secret"
 grep -qF -e '/app/configs/superset-group-roles.py' "$manifest" || fail "the Job must run the chart-mounted script"
+grep -qF -e 'superset-nova-user.py && python' "$manifest" \
+  || fail "the CronJob must converge Nova's service user too"
+grep -qF -e 'name: superset-nova' "$manifest" \
+  || fail "the CronJob must read the superset-nova Secret"
 if grep -qF -e 'placeholder' "$manifest"; then fail "the manifest still carries the placeholder ConfigMap"; fi
 
 hv_digest="$(grep 'tag:' "$file" | grep -o 'sha256:[0-9a-f]\{64\}' | head -1)"
