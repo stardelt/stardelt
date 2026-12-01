@@ -2279,26 +2279,35 @@ mod tests {
         let rules = single["networkPolicy"]["egress"]
             .as_array()
             .expect("egress rules");
-        assert_eq!(rules.len(), 4);
-        assert_eq!(
-            rules[1]["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"],
-            serde_json::json!("spark-connect")
-        );
-        assert_eq!(rules[1]["ports"][0]["port"], serde_json::json!(15002));
-        assert_eq!(
-            rules[2]["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"],
-            serde_json::json!("openbao")
-        );
-        assert_eq!(rules[2]["ports"][0]["port"], serde_json::json!(8200));
+        let labelled = |name: &str| {
+            rules
+                .iter()
+                .find(|rule| {
+                    rule["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"]
+                        == serde_json::json!(name)
+                })
+                .unwrap_or_else(|| panic!("an egress rule for {name}"))
+        };
+        let spark = labelled("spark-connect");
+        assert_eq!(spark["ports"][0]["port"], serde_json::json!(15002));
+        let trino = labelled("trino");
+        assert_eq!(trino["ports"][0]["port"], serde_json::json!(8443));
+        let store = labelled("openbao");
+        assert_eq!(store["ports"][0]["port"], serde_json::json!(8200));
         assert_eq!(
             single["extraEnv"]["STARDELT_NOVA_API_URL"],
             serde_json::json!("http://nova.data.svc.cluster.local:8080")
         );
-        assert_eq!(
-            rules[3]["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"],
-            serde_json::json!("nova")
-        );
-        assert_eq!(rules[3]["ports"][0]["port"], serde_json::json!(8080));
+        let nova = labelled("nova");
+        assert_eq!(nova["ports"][0]["port"], serde_json::json!(8080));
+        let group = rules
+            .iter()
+            .find(|rule| {
+                rule["to"][0]["podSelector"]["matchExpressions"][0]["key"]
+                    == serde_json::json!("sparkoperator.k8s.io/connect-name")
+            })
+            .expect("a rule for a group's Spark cluster");
+        assert_eq!(group["ports"][0]["port"], serde_json::json!(15002));
     }
 
     #[test]

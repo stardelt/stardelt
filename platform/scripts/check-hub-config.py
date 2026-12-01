@@ -15,6 +15,9 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHART = yaml.safe_load((ROOT / "chart/values.yaml").read_text())
 HELM = yaml.safe_load((ROOT / "helm-values/jupyterhub.yaml").read_text())
+OPERATOR = yaml.safe_load(
+    (ROOT / "../operator/crates/stardelt-operator/values/jupyterhub.yaml").read_text()
+)
 NOVA = next(
     d
     for d in yaml.safe_load_all((ROOT / "manifests/nova-deployment.yaml").read_text())
@@ -74,6 +77,26 @@ check(
     "pod.metadata.labels" in hook and "setdefault(" not in hook,
     "found setdefault()" if "setdefault(" in hook else "",
 )
+
+
+def reaches_a_group_spark_server(values):
+    for rule in ((values.get("singleuser") or {}).get("networkPolicy") or {}).get("egress") or []:
+        for peer in rule.get("to") or []:
+            expressions = (peer.get("podSelector") or {}).get("matchExpressions") or []
+            if any(e.get("key") == "sparkoperator.k8s.io/connect-name" and e.get("operator") == "Exists" for e in expressions):
+                return any(port.get("port") == 15002 for port in rule.get("ports") or [])
+    return False
+
+
+for label, values in (
+    ("helm-values/jupyterhub.yaml", HELM),
+    ("chart/values.yaml", (CHART.get("jupyterhub") or {})),
+    ("operator/crates/stardelt-operator/values/jupyterhub.yaml", OPERATOR),
+):
+    check(
+        f"spark egress: a member's notebook pod may reach its group's Spark Connect server ({label})",
+        reaches_a_group_spark_server(values),
+    )
 
 sandbox = next(
     d for d in yaml.safe_load_all((ROOT / "manifests/spark-demo-sandbox.yaml").read_text())
