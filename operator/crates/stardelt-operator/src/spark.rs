@@ -17,15 +17,12 @@ use k8s_openapi::api::{
     batch::v1::{CronJob, CronJobSpec, JobSpec, JobTemplateSpec},
     core::v1::{
         Capabilities, ConfigMap, ConfigMapVolumeSource, Container, EnvVar, EnvVarSource,
-        ObjectFieldSelector,
-        PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, SeccompProfile,
-        SecurityContext, ServiceAccount, Volume, VolumeMount,
+        ObjectFieldSelector, PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements,
+        SeccompProfile, SecurityContext, ServiceAccount, Volume, VolumeMount,
     },
     rbac::v1::{PolicyRule, Role, RoleBinding, RoleRef, Subject},
 };
-use k8s_openapi::apimachinery::pkg::{
-    api::resource::Quantity, apis::meta::v1::LabelSelector,
-};
+use k8s_openapi::apimachinery::pkg::{api::resource::Quantity, apis::meta::v1::LabelSelector};
 use kube::api::ObjectMeta;
 
 /// The ServiceAccount a batch `SparkApplication`'s driver runs as (platform#1208). Never the
@@ -36,7 +33,6 @@ pub const BATCH_DRIVER: &str = "spark-batch-driver";
 /// `stream_job.py` runs in it, which is what makes the `sp-pipeline-*` Secret read on its
 /// executors safe; the shared Connect driver keeps the narrower rule.
 pub const STREAM_DRIVER: &str = "spark-stream-driver";
-
 
 /// The ConfigMap janitor (platform#1173 option A, operator twin of platform#1258): every Spark
 /// Connect session leaves its `spark-exec-<16 hex>-conf-map` behind, and the driver's Role may
@@ -496,7 +492,6 @@ pub fn confmap_janitor_cron_job(namespace: &str) -> CronJob {
         status: None,
     }
 }
-
 
 /// Cluster-scoped policy name for StreamApp executor pods.
 pub const STREAM_POD_GUARD: &str = "spark-stream-executor-pods";

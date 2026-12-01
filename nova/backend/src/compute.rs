@@ -1360,17 +1360,9 @@ mod tests {
         let person = owner_of(&json!({"owner": {"user": "alice"}}));
 
         assert!(may_use(&who("root", &[], true), &group, &[]));
-        assert!(may_use(
-            &who("bob", &["sales"], false),
-            &group,
-            &[]
-        ));
+        assert!(may_use(&who("bob", &["sales"], false), &group, &[]));
         assert!(may_use(&who("alice", &[], false), &person, &[]));
-        assert!(!may_use(
-            &who("bob", &["marketing"], false),
-            &group,
-            &[]
-        ));
+        assert!(!may_use(&who("bob", &["marketing"], false), &group, &[]));
         assert!(!may_use(&who("bob", &[], false), &person, &[]));
     }
 
@@ -1386,11 +1378,7 @@ mod tests {
             &viewers
         ));
         assert!(!may_act(&who("demo", &["visitors"], false), &owner));
-        assert!(!may_use(
-            &who("other", &["other"], false),
-            &owner,
-            &viewers
-        ));
+        assert!(!may_use(&who("other", &["other"], false), &owner, &viewers));
     }
 
     #[test]
@@ -1417,10 +1405,7 @@ mod tests {
         assert!(may_act(&who("root", &[], true), &group));
         assert!(may_act(&who("bob", &["sales"], false), &group));
         assert!(may_act(&who("alice", &[], false), &person));
-        assert!(!may_act(
-            &who("bob", &["marketing"], false),
-            &group
-        ));
+        assert!(!may_act(&who("bob", &["marketing"], false), &group));
         assert!(!may_act(&who("bob", &[], false), &person));
     }
 
@@ -2340,10 +2325,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            body["error"],
-            "a cluster needs an idle stop above 0"
-        );
+        assert_eq!(body["error"], "a cluster needs an idle stop above 0");
         assert!(shared.lock().unwrap().created.is_empty());
     }
 
@@ -2395,6 +2377,4 @@ mod tests {
         );
         assert!(shared.lock().unwrap().patches.is_empty());
     }
-
-
 }

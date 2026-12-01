@@ -367,7 +367,6 @@ pub async fn platform_instance_for_namespace(
         .map(|pi| (*pi).clone()))
 }
 
-
 /// Delete the Keycloak client and the credentials Secret of one principal.
 /// Mirrors `keycloak-sync-principal.sh --delete`: only a client carrying
 /// `stardelt-managed: principal` may be removed; anything else is an error, not a guess.

@@ -104,13 +104,16 @@ mod tests {
 
     #[test]
     fn the_gateway_namespace_is_carried_when_it_is_set() {
-        let route = spark_cluster(&spec(serde_json::json!({
-            "ingress": {
-                "enabled": true,
-                "mode": "gateway",
-                "gateway": { "name": "edge", "namespace": "gateway-system" }
-            }
-        })), "trial")
+        let route = spark_cluster(
+            &spec(serde_json::json!({
+                "ingress": {
+                    "enabled": true,
+                    "mode": "gateway",
+                    "gateway": { "name": "edge", "namespace": "gateway-system" }
+                }
+            })),
+            "trial",
+        )
         .expect("a GRPCRoute");
         assert_eq!(
             route.data["spec"]["parentRefs"],
