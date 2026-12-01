@@ -16546,6 +16546,7 @@
           "idleStopMinutes",
           "canUse",
           "canAct",
+          "ownerMine",
           "viewers",
           "shared",
           "kind"
@@ -16667,6 +16668,10 @@
           },
           "owner": {
             "$ref": "#/components/schemas/ComputeOwner"
+          },
+          "ownerMine": {
+            "type": "boolean",
+            "description": "Whether the cluster belongs to one of the caller's own groups, or to the caller\n(`owner.user` is the sign-in name). An administrator may act on every `SparkCluster`;\nthis says which one is theirs, so a default is never another group's (#2587)."
           },
           "phase": {
             "type": "string"

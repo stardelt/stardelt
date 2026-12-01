@@ -118,6 +118,10 @@ pub struct ComputeCluster {
     /// Whether the caller may start, stop or edit the cluster: an administrator, the owner
     /// group of a `SparkCluster`, its `owner.user`, or an administrator on `shared` (#706).
     pub can_act: bool,
+    /// Whether the cluster belongs to one of the caller's own groups, or to the caller
+    /// (`owner.user` is the sign-in name). An administrator may act on every `SparkCluster`;
+    /// this says which one is theirs, so a default is never another group's (#2587).
+    pub owner_mine: bool,
     /// The groups that may see the cluster without being its owner (`spec.viewers`).
     pub viewers: Vec<String>,
     pub shared: bool,
@@ -267,6 +271,11 @@ fn view(object: &Value, who: &Identity) -> Option<ComputeCluster> {
     }
     let connect = may_connect(who, &name, &owner);
     let act = may_act(who, &name, &owner);
+    let mine = owner
+        .group
+        .as_ref()
+        .is_some_and(|group| who.groups.iter().any(|mine| mine == group))
+        || owner.user.as_deref() == Some(who.display_name.as_str());
     let status = object.get("status").unwrap_or(&Value::Null);
     let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_string);
     let resources = |pointer: &str| {
@@ -317,6 +326,7 @@ fn view(object: &Value, who: &Identity) -> Option<ComputeCluster> {
             .unwrap_or(60),
         can_use: connect,
         can_act: act,
+        owner_mine: mine,
         viewers,
         kind: "cluster".to_string(),
         mode: None,
@@ -482,6 +492,7 @@ fn platform_view(
         idle_stop_minutes: 0,
         can_use: true,
         can_act: false,
+        owner_mine: false,
         viewers: Vec::new(),
         shared: audience.as_deref() == Some("members"),
         kind: "platform".to_string(),
@@ -580,6 +591,7 @@ fn demo_clusters() -> Vec<ComputeCluster> {
         idle_stop_minutes: 0,
         can_use: true,
         can_act: false,
+        owner_mine: false,
         viewers: Vec::new(),
         shared: true,
         kind: "cluster".to_string(),
@@ -1594,6 +1606,27 @@ mod tests {
         assert!(views[0].image.is_none());
         assert!(views[0].env.is_empty());
         assert!(views[0].spark_conf.is_empty());
+    }
+
+    #[test]
+    fn an_administrator_may_act_on_every_cluster_but_owns_only_theirs() {
+        let admin = who("admin", &["stardelt-admins"], true);
+        let views = visible_clusters(
+            &[
+                cluster("demo", json!({"owner": {"group": "demo"}})),
+                cluster(
+                    "stardelt-admins",
+                    json!({"owner": {"group": "stardelt-admins"}}),
+                ),
+            ],
+            &admin,
+        );
+        let owned: Vec<(&str, bool)> = views
+            .iter()
+            .map(|v| (v.name.as_str(), v.owner_mine))
+            .collect();
+        assert_eq!(owned, [("demo", false), ("stardelt-admins", true)]);
+        assert!(views.iter().all(|v| v.can_act));
     }
 
     #[test]

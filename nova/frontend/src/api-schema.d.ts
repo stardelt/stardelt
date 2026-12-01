@@ -3802,6 +3802,12 @@ export interface components {
             mode?: string | null;
             name: string;
             owner: components["schemas"]["ComputeOwner"];
+            /**
+             * @description Whether the cluster belongs to one of the caller's own groups, or to the caller
+             *     (`owner.user` is the sign-in name). An administrator may act on every `SparkCluster`;
+             *     this says which one is theirs, so a default is never another group's (#2587).
+             */
+            ownerMine: boolean;
             phase: string;
             /** @description When a platform server is restarted on a schedule (`daily 03:00 UTC` on the sandbox). */
             resetsAt?: string | null;
