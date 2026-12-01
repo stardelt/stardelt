@@ -63,6 +63,11 @@ export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
       </span>
       {pod?.podName && <span className="text-text-mute">{pod.podName}</span>}
       {pod && <span className="text-text-mute">stops after {pod.idleStopMinutes} min without a call</span>}
+      {phase === 'Running' && (
+        <span className="text-text-mute" data-testid="agent-pod-history-note">
+          answers here are not saved in History
+        </span>
+      )}
       {pod?.message && <span className="text-warn" data-testid="agent-pod-message">{pod.message}</span>}
       {canStart ? (
         <button

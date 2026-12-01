@@ -133,6 +133,8 @@ async function stub(page: Page, options: {
   action?: (route: Route) => void
   /** The managed agent pod: `GET`/`POST /api/agent-pods`, `DELETE /api/agent-pods/{name}`. */
   pod?: (route: Route, method: string) => void
+  /** The questions asked of the pod (`POST /api/agent-pods/{name}/ask`), in order. */
+  podSent?: Array<Record<string, unknown>>
   /** What `GET /api/me` answers; `ME` (a member) by default. */
   me?: unknown
 } = {}) {
@@ -163,6 +165,10 @@ async function stub(page: Page, options: {
     if (/^\/api\/ask\/actions\/[^/]+\/(approve|reject)$/.test(pathname)) {
       if (options.action) return options.action(route)
       return json(route, { status: 'approved', result: { row_count: 1, rows: [[5]] } })
+    }
+    if (/^\/api\/agent-pods\/[^/]+\/ask$/.test(pathname)) {
+      options.podSent?.push(route.request().postDataJSON() as Record<string, unknown>)
+      return stream(route, options.steps ?? STEPS, { text: 'Your pod ran the job.' })
     }
     if (pathname === '/api/agent-pods' || /^\/api\/agent-pods\/[^/]+$/.test(pathname)) {
       if (options.pod) return options.pod(route, route.request().method())
@@ -564,6 +570,38 @@ test('an install without managed pods shows a member nothing', async ({ page }) 
   await expect(page.getByTestId('agent-pod-note')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Start' })).toHaveCount(0)
   await expect(page.getByTestId('agent-pod')).toHaveCount(0)
+})
+
+test('/agent asks the managed pod while it is Running, and says so', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  const podSent: Array<Record<string, unknown>> = []
+  await stub(page, {
+    sent,
+    podSent,
+    pod: route => json(route, [{
+      name: 'alice-pod', phase: 'Running', podName: 'agent-alice-pod',
+      idleStopMinutes: 60, modelEndpoint: 'lab',
+    }]),
+  })
+  await page.goto('/agent')
+  await ask(page, 'run the dbt job')
+
+  const answer = page.getByTestId('agent-answer')
+  await expect(answer).toContainText('Your pod ran the job.')
+  await expect(answer).toContainText('answered by your managed pod')
+  await expect(answer.getByTestId('agent-worked-toggle')).toHaveText('Worked · 2 steps')
+  await expect(page.getByTestId('agent-pod-history-note')).toBeVisible()
+  expect(podSent).toEqual([{ question: 'run the dbt job', thread: [] }])
+  expect(sent).toEqual([])
+})
+
+test('/agent asks Nova when no managed pod is running', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { sent, pod: route => json(route, [{ name: 'alice-pod', phase: 'Stopped', idleStopMinutes: 60, modelEndpoint: 'lab' }]) })
+  await page.goto('/agent')
+  await ask(page, 'where is my shop data?')
+  await expect(page.getByTestId('agent-answer')).toContainText('silver.shop')
+  expect(sent).toHaveLength(1)
 })
 
 test('the empty Agent page says changes run only when approved', async ({ page }) => {
