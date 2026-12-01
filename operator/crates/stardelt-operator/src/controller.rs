@@ -20,9 +20,11 @@ use futures::StreamExt;
 // Not under `k8s_openapi::api` (the rest of the group-version types are); the ticket's step 2
 // put it in that block and it does not resolve there.
 use k8s_openapi::api::{
+    admissionregistration::v1::ValidatingAdmissionPolicyBinding,
     apps::v1::{Deployment, StatefulSet},
     batch::v1::Job,
     core::v1::{ConfigMap, PersistentVolumeClaim, Pod, Secret},
+    rbac::v1::{ClusterRole, ClusterRoleBinding},
 };
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::{
@@ -1489,6 +1491,34 @@ async fn delete_platform(
             return Ok(Action::requeue(Duration::from_secs(30)));
         }
         tracing::info!(instance = %name, component = component.name, "release uninstalled");
+    }
+
+    // The cluster-scoped objects this instance created, whose names carry its namespace. The
+    // guard *policies* are shared by every `PlatformInstance` on the cluster (one policy, one
+    // binding per namespace) and the namespace holds the data: neither is deleted here. The
+    // install script (#2532) removes the policies at the end of an install's life.
+    let reviewer = crate::nova::token_reviewer_name(&namespace);
+    delete_ignoring_not_found(&Api::<ClusterRole>::all(ctx.client.clone()), &reviewer).await?;
+    delete_ignoring_not_found(
+        &Api::<ClusterRoleBinding>::all(ctx.client.clone()),
+        &reviewer,
+    )
+    .await?;
+    for binding in [
+        crate::spark::pod_guard_binding(&namespace),
+        crate::spark::stream_pod_guard_binding(&namespace),
+        crate::spark::stream_config_map_guard_binding(&namespace),
+        crate::spark::batch_pod_guard_binding(&namespace),
+        crate::spark::batch_config_map_guard_binding(&namespace),
+        crate::spark::config_map_guard_binding(&namespace),
+    ] {
+        if let Some(binding) = binding.metadata.name {
+            delete_ignoring_not_found(
+                &Api::<ValidatingAdmissionPolicyBinding>::all(ctx.client.clone()),
+                &binding,
+            )
+            .await?;
+        }
     }
 
     remove_platform_finalizer(ctx, instance).await?;
@@ -3490,6 +3520,13 @@ mod tests {
                         "kind": "Cluster",
                         "metadata": { "name": name, "namespace": "stardelt" }
                     })
+                } else if method == "DELETE" {
+                    json!({
+                        "apiVersion": "v1",
+                        "kind": "Status",
+                        "metadata": {},
+                        "status": "Success"
+                    })
                 } else if method == "PATCH" {
                     json!({
                         "apiVersion": "stardelt.io/v1alpha1",
@@ -4166,6 +4203,38 @@ mod tests {
             patched_finalizers(&requests),
             vec![Vec::<String>::new()],
             "the finalizer is removed once every release is gone"
+        );
+        // The cluster-scoped objects it created go with it; the shared guard policies and the
+        // namespace (the data) stay for `make uninstall` (#2532).
+        assert_eq!(
+            deleted(&requests),
+            vec![
+                "/apis/rbac.authorization.k8s.io/v1/clusterroles/nova-agent-token-reviewer-stardelt".to_string(),
+                "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/nova-agent-token-reviewer-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-connect-executor-pods-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-connect-configmaps-stardelt".to_string(),
+            ]
+        );
+        let requests = requests.lock().expect("requests poisoned");
+        let last_delete = requests
+            .iter()
+            .rposition(|request| request.method == "DELETE")
+            .expect("the cluster objects are deleted");
+        let finalizer = requests
+            .iter()
+            .rposition(|request| {
+                request.method == "PATCH"
+                    && request.path.contains("platforminstances")
+                    && request.body.contains("finalizers")
+            })
+            .expect("the finalizer is patched");
+        assert!(
+            last_delete < finalizer,
+            "the finalizer is removed only after the cluster objects are gone"
         );
     }
 
