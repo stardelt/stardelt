@@ -1905,10 +1905,15 @@ chart-deps: ## Fetch/refresh the umbrella chart's sub-charts (helm dependency up
 chart-template: ## Render the umbrella chart without installing it
 	@helm template stardelt chart --namespace $(NAMESPACE) $(CHART_EXTRA)
 
+# The cluster-scoped token-reviewer pair (`chart/templates/nova.yaml`) has the same name in
+# `manifests/nova-deployment.yaml` and in the operator's provision.rs, and neither path writes
+# Helm's ownership metadata. A chart install over either path therefore fails Helm's ownership
+# check; --take-ownership adopts the existing objects instead (stardelt#2510). Keep this comment
+# out of the recipe: `make -n` prints `@#` recipe lines, which would make the flag look present.
 chart-install: _context ## Install/upgrade the umbrella chart as release `stardelt`
 	@NAMESPACE=$(NAMESPACE) bash scripts/app-secrets.sh
 	@helm upgrade --install stardelt chart \
-	  --namespace $(NAMESPACE) --create-namespace \
+	  --namespace $(NAMESPACE) --create-namespace --take-ownership \
 	  $(CHART_EXTRA)
 	@# identity.mode=platform ships Keycloak; the same import-time drift applies to
 	@# the chart path, so re-apply the Secret afterwards too — the realm admin
