@@ -254,7 +254,14 @@ export default function Agent() {
                       : <div role="alert" className="rounded-[10px] border border-red-400/40 bg-red-400/10 p-3 text-sm text-bad">{turn.error.message}</div>
                   )}
                   {turn.stopped && (
-                    <p className="text-xs text-text-mute" data-testid="agent-stopped">Stopped</p>
+                    <div className="flex items-center gap-3">
+                      <p className="text-xs text-text-mute" data-testid="agent-stopped">Stopped</p>
+                      <button
+                        type="button"
+                        className="btn-ghost px-2 py-1 text-xs"
+                        onClick={() => void send(turn.question)}
+                      >Ask again</button>
+                    </div>
                   )}
                   {(turn.answer || running) && (
                     <AgentAnswer
