@@ -148,6 +148,12 @@
                 "--spark-host"
               ],
               "help": "the Spark Connect host (default spark.<Nova's domain>)"
+            },
+            {
+              "flags": [
+                "--cluster"
+              ],
+              "help": "a group SparkCluster this kernel uses; the host becomes spark-<cluster>.<Nova's domain>"
             }
           ],
           "commands": []

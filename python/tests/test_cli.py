@@ -347,6 +347,21 @@ def test_setup_vscode_takes_the_host_before_the_command(tmp_path):
     assert Path(out.getvalue().strip()).exists()
 
 
+def test_setup_vscode_cluster_uses_the_per_cluster_front(tmp_path):
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io", "--cluster", "analytics"],
+        environ={"JUPYTER_DATA_DIR": str(tmp_path)},
+        stdout=out,
+        stderr=err,
+    )
+    assert (code, err.getvalue()) == (0, "")
+    path = Path(out.getvalue().strip())
+    assert path.parent.name == "stardelt-analytics-alpha-dev-stardelt-io"
+    remote = json.loads(path.read_text())["env"]["SPARK_REMOTE"]
+    assert remote == "sc://spark-analytics.alpha.dev.stardelt.io:443/;use_ssl=true;token=__TOKEN__"
+
+
 def test_bundle_validate_json_prints_one_object(tmp_path):
     bundle.init(tmp_path, "shop-etl", "shop")
     code, out, err, _ = run(["bundle", "validate", str(tmp_path), "--format", "json"])
