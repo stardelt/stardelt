@@ -292,8 +292,8 @@ verify-spark-demo-security: _context ## The demo sandbox's containment: no non-g
 	@NS=$(NAMESPACE) DEMO_NS=stardelt-demo-spark bash scripts/verify-spark-demo-security.sh
 
 .PHONY: verify-spark-auth
-verify-spark-auth: _context ## The shared Connect front: a signed query runs; an unsigned call, a token without the audience and a visitor's token are refused (manual; starts one pod)
-	@NS=$(NAMESPACE) BASE_DOMAIN=$(BASE_DOMAIN) bash scripts/verify-spark-auth.sh
+verify-spark-auth: _context ## A Connect front: a signed query runs; an unsigned call, a token without the audience and a non-member are refused. CLUSTER=<name> checks that cluster's front (manual; starts one pod)
+	@NS=$(NAMESPACE) BASE_DOMAIN=$(BASE_DOMAIN) CLUSTER=$(CLUSTER) bash scripts/verify-spark-auth.sh
 
 .PHONY: verify-demo-visitor
 verify-demo-visitor: _context ## The public demo as a visitor: no leak, the dbt pipeline visible, the sandbox running (read-only requests)

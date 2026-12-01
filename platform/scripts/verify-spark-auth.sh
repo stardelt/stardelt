@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
-# Four measurements through the shared Connect front (stardelt/stardelt#84 Q4, spike #208,
-# front built in stardelt/stardelt#231, authorization added in stardelt/stardelt#404), all with
-# tokens Keycloak really signed:
+# Four measurements through one Connect front (stardelt/stardelt#84 Q4, spike #208, the shared
+# front built in stardelt/stardelt#231, authorization added in stardelt/stardelt#404, one front
+# per group Spark cluster added in stardelt/stardelt#2677), all with tokens Keycloak really
+# signed:
 #
-#   1. a token with `aud spark-connect`, for the real user `analyst`, runs range(10) through
-#      https://spark.<baseDomain> and gets 10;
+#   1. a token with `aud spark-connect`, for the front's signed user, runs range(10) through
+#      https://<front host> and gets 10;
 #   2. a client with no token, same host, is refused with `Jwt is missing`;
 #   3. a token without the audience (admin-cli's password grant) is refused too — the audience
 #      is enforced, not decorative;
-#   4. a token that is signed, carries the audience, and belongs to a person in `visitors` only
-#      is refused with PERMISSION_DENIED — the front checks the `groups` claim, so a valid
-#      token is not yet a member (stardelt/stardelt#404).
+#   4. a token that is signed, carries the audience, and belongs to a person the front's RBAC
+#      does not admit is refused with PERMISSION_DENIED — the front checks the `groups` claim,
+#      so a valid token is not yet a member (stardelt/stardelt#404).
 #
-#   make verify-spark-auth      (NS=…, BASE_DOMAIN=…, SPARK_USER=…, VISITOR_USER=…, TIMEOUT=… to override)
+#   make verify-spark-auth                (the shared front, spark.<baseDomain>)
+#   make verify-spark-auth CLUSTER=demo   (that SparkCluster's own front, spark-demo.<baseDomain>)
+#
+#   NS=…, BASE_DOMAIN=…, CLUSTER=…, SIGNED_USER=…, DENIED_USER=…, TIMEOUT=… to override.
+#
+# The two fronts differ only in whom they admit, so the two roles are parameters:
+#   shared          SIGNED_USER=analyst (`stardelt-users`), DENIED_USER=demo (`visitors` only)
+#   CLUSTER=<name>  SIGNED_USER=demo    (a viewer of that cluster), DENIED_USER=analyst (a non-member)
+# `CLUSTER` names a SparkCluster in $NS: its front is the Ingress and Service `spark-<name>` and
+# `spc-<name>-auth` on `spark-<name>.<baseDomain>` (stardelt/stardelt#2677). A cluster whose
+# operator predates that renders no front: UNVERIFIED, never FAIL.
 #
 # A curl at the ingress only shows the unsigned refusal: a misconfigured JWKS, a wrong issuer,
 # a missing audience and an upstream that downgrades to HTTP/1 all look the same from outside.
@@ -24,34 +35,51 @@
 #     generate-example-access-token` answers a claims JSON object, not a JWS, and Envoy refuses
 #     it. scripts/mint-user-token.py does the OAuth2 device grant on the public client
 #     `stardelt-dev` (PKCE S256 is mandatory on Keycloak 26.8.2).
-#   * the host is `spark.$BASE_DOMAIN`. `$BASE_DOMAIN` alone is Nova: its ingress answers 405
-#     to `/spark.connect.SparkConnectService/Config`.
+#   * the host is the front's own, `spark.$BASE_DOMAIN` or `spark-<cluster>.$BASE_DOMAIN`.
+#     `$BASE_DOMAIN` alone is Nova: its ingress answers 405 to
+#     `/spark.connect.SparkConnectService/Config`.
 #   * `dev-seed-users`' values end with a newline; the minting script strips it, or a correct
 #     password answers `invalid_grant`.
 #
-# The realm user is `SPARK_USER`, not `USER`: the environment's `USER` is the login name of
+# The realm user is `SIGNED_USER`, not `USER`: the environment's `USER` is the login name of
 # whoever runs the check, so it can never default to a realm account.
 #
-# PASS = a signed query ran 10 rows, both negative lines were refused, and the visitors line
-# was refused or skipped (no visitors-only user in the Secret). FAIL = one of the judgements
-# (or a token without the audience, or a visitor's token) did not hold. UNVERIFIED (exit 3) = the
-# check could not run at all (a tool or the Secret is missing, the client pod never started);
-# a check that could not run never prints PASS or FAIL.
+# PASS = a signed query ran 10 rows, both negative lines were refused, and the denied line
+# was refused or skipped (no password for that user). FAIL = one of the judgements (or a token
+# without the audience, or a non-member's token) did not hold. UNVERIFIED (exit 3) = the check
+# could not run at all (a tool, the front or the Secret is missing, the client pod never
+# started); a check that could not run never prints PASS or FAIL.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 NS="${NS:-${NAMESPACE:-stardelt}}"
 BASE_DOMAIN="${BASE_DOMAIN:-alpha.dev.stardelt.io}"
-SPARK_USER="${SPARK_USER:-analyst}"
-# The visitor leg: the public demo's person is `demo`, in `visitors` only. `dev-seed-users` has
-# no key for it (it is created by `scripts/public-demo.sh`, not `make seed-dev-access`), so its
-# published password `demo` is the fallback; `VISITOR_PASSWORD` overrides every source.
-VISITOR_USER="${VISITOR_USER:-demo}"
 TIMEOUT="${TIMEOUT:-300}"
 POD=verify-spark-auth
+
+CLUSTER="${CLUSTER:-}"
+if [ -n "$CLUSTER" ]; then
+  SIGNED_USER="${SIGNED_USER:-demo}"     # a viewer of the cluster
+  DENIED_USER="${DENIED_USER:-analyst}"  # a non-member
+  SPARK_HOST="spark-$CLUSTER.$BASE_DOMAIN"
+else
+  SIGNED_USER="${SIGNED_USER:-analyst}"
+  DENIED_USER="${DENIED_USER:-demo}"
+  SPARK_HOST="spark.$BASE_DOMAIN"
+fi
 
 for tool in kubectl curl python3 base64; do
   command -v "$tool" >/dev/null 2>&1 || { echo "verify-spark-auth: UNVERIFIED ($tool not found)"; exit 3; }
 done
+
+# `CLUSTER` set and no front rendered: UNVERIFIED, never FAIL (a check that could not run says
+# nothing about the authorization it measures).
+if [ -n "$CLUSTER" ]; then
+  if ! kubectl -n "$NS" get ingress "spark-$CLUSTER" >/dev/null 2>&1 \
+     || ! kubectl -n "$NS" get service "spc-$CLUSTER-auth" >/dev/null 2>&1; then
+    echo "verify-spark-auth: UNVERIFIED ($SPARK_HOST is not rendered yet: the operator on this cluster predates stardelt/stardelt#2677)"
+    exit 3
+  fi
+fi
 
 tmp="$(mktemp -d)"
 chmod 700 "$tmp"
@@ -71,37 +99,43 @@ fail() {  # <logs> <reason>: the tail of the pod log, then the judged FAIL line.
   exit 1
 }
 
-# The realm user's password, from the Secret `make seed-dev-access` creates. It never reaches
-# argv or the terminal: kubectl writes it straight into the 0700 temp dir.
-if ! kubectl -n "$NS" get secret dev-seed-users -o jsonpath="{.data.$SPARK_USER}" | base64 -d > "$tmp/pw"; then
-  echo "verify-spark-auth: UNVERIFIED (Secret dev-seed-users has no key $SPARK_USER — run 'make seed-dev-access')"
-  exit 3
-fi
-chmod 600 "$tmp/pw"
-[ -s "$tmp/pw" ] || {
-  echo "verify-spark-auth: UNVERIFIED (Secret dev-seed-users has no key $SPARK_USER — run 'make seed-dev-access')"
-  exit 3
+# <user> <file> [published]: the realm user's password into <file>, from the Secret
+# `make seed-dev-access` creates. `dev-seed-users` has no key for the public demo's `demo`
+# (scripts/public-demo.sh creates it), so that one user falls back to <published> or `demo`.
+# 0 = <file> holds a password, 1 = nowhere to find one. It never reaches argv or the terminal:
+# kubectl writes it straight into the 0700 temp dir.
+password_of() {
+  kubectl -n "$NS" get secret dev-seed-users -o jsonpath="{.data.$1}" | base64 -d > "$2" || true
+  if [ ! -s "$2" ] && [ "$1" = demo ]; then
+    printf '%s' "${3:-demo}" > "$2"
+  fi
+  [ -s "$2" ]
 }
 
 ISSUER="https://id.$BASE_DOMAIN/realms/stardelt"
 
-# 1. A real signed token for the user, from the device grant on `stardelt-dev`.
-if ! out="$(ISSUER="$ISSUER" USER="$SPARK_USER" PASSWORD_FILE="$tmp/pw" \
+# 1. A real signed token for the signed user, from the device grant on `stardelt-dev`.
+if ! password_of "$SIGNED_USER" "$tmp/pw"; then
+  echo "verify-spark-auth: UNVERIFIED (Secret dev-seed-users has no key $SIGNED_USER — run 'make seed-dev-access')"
+  exit 3
+fi
+chmod 600 "$tmp/pw"
+if ! out="$(ISSUER="$ISSUER" USER="$SIGNED_USER" PASSWORD_FILE="$tmp/pw" \
       TOKEN_FILE="$tmp/signed" python3 scripts/mint-user-token.py 2>&1)"; then
   printf '%s\n' "$out" | tail -n 5
-  echo "verify-spark-auth: FAIL (could not mint a token for $SPARK_USER through the device grant)"
+  echo "verify-spark-auth: FAIL (could not mint a token for $SIGNED_USER through the device grant)"
   exit 1
 fi
 printf '%s\n' "$out"
 case "$out" in
   *aud=*spark-connect*) ;;
-  *) echo "verify-spark-auth: FAIL (the token for $SPARK_USER carries no spark-connect audience — run 'make sync-spark-audience' (stardelt#231) and try again)"
+  *) echo "verify-spark-auth: FAIL (the token for $SIGNED_USER carries no spark-connect audience — run 'make sync-spark-audience' (stardelt#231) and try again)"
      exit 1 ;;
 esac
 
 # 2. The control token: same user, but `admin-cli`'s password grant carries no audience for
 #    this API. It must not, or the third measurement proves nothing.
-if ! out="$(ADMIN_PASSWORD_GRANT=1 ISSUER="$ISSUER" USER="$SPARK_USER" PASSWORD_FILE="$tmp/pw" \
+if ! out="$(ADMIN_PASSWORD_GRANT=1 ISSUER="$ISSUER" USER="$SIGNED_USER" PASSWORD_FILE="$tmp/pw" \
       TOKEN_FILE="$tmp/noaud" python3 scripts/mint-user-token.py 2>&1)"; then
   printf '%s\n' "$out" | tail -n 5
   echo "verify-spark-auth: FAIL (could not mint the no-audience control token through admin-cli)"
@@ -119,35 +153,31 @@ case "$out" in
                    exit 1 ;;
 esac
 
-# 3. The visitor leg (stardelt/stardelt#404): a real token for a person who is in `visitors`
-#    only, refused with PERMISSION_DENIED. The password comes from `dev-seed-users` when the
-#    demo seed created that user; the public demo's `demo` has a fixed, published password
-#    (`demo`, the "Try the demo" sign-in) and no key there, so the leg falls back to it.
-#    `VISITOR_PASSWORD` overrides both.
-visitor=skipped
-kubectl -n "$NS" get secret dev-seed-users -o jsonpath="{.data.$VISITOR_USER}" 2>&1 \
-  | base64 -d > "$tmp/visitor-pw" || true
-if [ ! -s "$tmp/visitor-pw" ] && [ "$VISITOR_USER" = demo ]; then
-  printf '%s' "${VISITOR_PASSWORD:-demo}" > "$tmp/visitor-pw"
-fi
-if [ -s "$tmp/visitor-pw" ]; then
-  chmod 600 "$tmp/visitor-pw"
-  if ! out="$(ISSUER="$ISSUER" USER="$VISITOR_USER" PASSWORD_FILE="$tmp/visitor-pw" \
-        TOKEN_FILE="$tmp/visitor" python3 scripts/mint-user-token.py 2>&1)"; then
+# 3. The denied leg (stardelt/stardelt#404): a real token for a person the front's RBAC does
+#    not admit — on the shared front a person in `visitors` only, on a cluster front a
+#    non-member of the cluster — refused with PERMISSION_DENIED. The password comes from
+#    `dev-seed-users` when `make seed-dev-access` created that user; the public demo's `demo`
+#    has a fixed, published password (`demo`, the "Try the demo" sign-in) and no key there, so
+#    the leg falls back to it. `DENIED_PASSWORD` overrides both.
+denied=skipped
+if password_of "$DENIED_USER" "$tmp/denied-pw" "${DENIED_PASSWORD:-}"; then
+  chmod 600 "$tmp/denied-pw"
+  if ! out="$(ISSUER="$ISSUER" USER="$DENIED_USER" PASSWORD_FILE="$tmp/denied-pw" \
+        TOKEN_FILE="$tmp/denied" python3 scripts/mint-user-token.py 2>&1)"; then
     printf '%s\n' "$out" | tail -n 5
-    echo "verify-spark-auth: FAIL (could not mint a token for $VISITOR_USER through the device grant)"
+    echo "verify-spark-auth: FAIL (could not mint a token for $DENIED_USER through the device grant)"
     exit 1
   fi
   printf '%s\n' "$out"
   case "$out" in
-    *aud=*spark-connect*) visitor=token ;;
-    *) echo "verify-spark-auth: FAIL ($VISITOR_USER's token carries no spark-connect audience — run 'make sync-spark-audience' (stardelt#231) and try again)"
+    *aud=*spark-connect*) denied=token ;;
+    *) echo "verify-spark-auth: FAIL ($DENIED_USER's token carries no spark-connect audience — run 'make sync-spark-audience' (stardelt#231) and try again)"
        exit 1 ;;
   esac
 fi
 
 secret_args=(--from-file=signed="$tmp/signed" --from-file=noaud="$tmp/noaud")
-[ "$visitor" = token ] && secret_args+=(--from-file=visitor="$tmp/visitor")
+[ "$denied" = token ] && secret_args+=(--from-file=denied="$tmp/denied")
 kubectl -n "$NS" create secret generic "$POD-token" "${secret_args[@]}" \
   --dry-run=client -o yaml | kubectl apply --server-side --field-manager=stardelt-scripts --force-conflicts -f - >/dev/null
 
@@ -162,18 +192,18 @@ CLIENT_IMAGE="ghcr.io/stardelt/jupyter-singleuser:dev@${client_digest}"
 
 # The client. Both the URL builder and the four lines are the measurement: a token in the URL
 # forces TLS, so all four legs take the same ingress → Envoy path and differ only in the header.
-# (`spark.$BASE_DOMAIN`, never `$BASE_DOMAIN`: that is Nova and answers 405.)
+# (The front's own host, never `$BASE_DOMAIN`: that is Nova and answers 405.)
 cat > "$tmp/client.py" <<'PY'
 import os
 import signal
 
 from pyspark.sql import SparkSession
 
-BASE = os.environ["BASE_DOMAIN"]
+HOST = os.environ["SPARK_HOST"]
 SIGNED = os.environ["SIGNED_TOKEN"]
 NOAUD = os.environ["NOAUD_TOKEN"]
-# Unset when the pod's optional secret key has no value: the visitor leg was skipped.
-VISITOR = os.environ.get("VISITOR_TOKEN") or ""
+# Unset when the pod's optional secret key has no value: the denied leg was skipped.
+DENIED = os.environ.get("DENIED_TOKEN") or ""
 
 
 def first_line(exc):
@@ -207,16 +237,16 @@ def query(url, rows):
         signal.alarm(0)
 
 
-print("unsigned=" + query("sc://spark.%s:443/;use_ssl=true" % BASE, lambda s: s.range(10).count()), flush=True)
-print("signed=" + query("sc://spark.%s:443/;use_ssl=true;token=%s" % (BASE, SIGNED),
+print("unsigned=" + query("sc://%s:443/;use_ssl=true" % HOST, lambda s: s.range(10).count()), flush=True)
+print("signed=" + query("sc://%s:443/;use_ssl=true;token=%s" % (HOST, SIGNED),
                         lambda s: s.range(10).count()), flush=True)
-print("noaud=" + query("sc://spark.%s:443/;use_ssl=true;token=%s" % (BASE, NOAUD),
+print("noaud=" + query("sc://%s:443/;use_ssl=true;token=%s" % (HOST, NOAUD),
                        lambda s: s.range(10).count()), flush=True)
-if VISITOR:
-    print("visitor=" + query("sc://spark.%s:443/;use_ssl=true;token=%s" % (BASE, VISITOR),
-                             lambda s: s.range(10).count()), flush=True)
+if DENIED:
+    print("denied=" + query("sc://%s:443/;use_ssl=true;token=%s" % (HOST, DENIED),
+                            lambda s: s.range(10).count()), flush=True)
 else:
-    print("visitor=skipped (no visitors-only user)", flush=True)
+    print("denied=skipped (no password for the non-member)", flush=True)
 PY
 
 kubectl -n "$NS" create configmap "$POD-script" --from-file=client.py="$tmp/client.py" \
@@ -249,20 +279,20 @@ spec:
       env:
         - name: HOME
           value: /tmp
-        - name: BASE_DOMAIN
-          value: ${BASE_DOMAIN}
+        - name: SPARK_HOST
+          value: ${SPARK_HOST}
         - name: SIGNED_TOKEN
           valueFrom:
             secretKeyRef: { name: ${POD}-token, key: signed }
         - name: NOAUD_TOKEN
           valueFrom:
             secretKeyRef: { name: ${POD}-token, key: noaud }
-        # Optional: the secret has no "visitor" key when the visitors leg was skipped, and the
+        # Optional: the secret has no "denied" key when the denied leg was skipped, and the
         # pod must still start (an env reference to a missing key would hold it in
         # CreateContainerConfigError and turn the whole check into UNVERIFIED).
-        - name: VISITOR_TOKEN
+        - name: DENIED_TOKEN
           valueFrom:
-            secretKeyRef: { name: ${POD}-token, key: visitor, optional: true }
+            secretKeyRef: { name: ${POD}-token, key: denied, optional: true }
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
@@ -314,7 +344,7 @@ logs="$(kubectl -n "$NS" logs "$POD" 2>&1 || true)"
 unsigned="$(printf '%s\n' "$logs" | grep -m1 '^unsigned=' || true)"
 signed="$(printf '%s\n' "$logs" | grep -m1 '^signed=' || true)"
 noaud="$(printf '%s\n' "$logs" | grep -m1 '^noaud=' || true)"
-visitor="$(printf '%s\n' "$logs" | grep -m1 '^visitor=' || true)"
+denied="$(printf '%s\n' "$logs" | grep -m1 '^denied=' || true)"
 
 [ "$signed" = "signed=10" ] || fail "$logs" "a signed query did not run 10 rows: ${signed:-no answer}"
 case "$unsigned" in
@@ -331,18 +361,25 @@ case "$noaud" in
   noaud=refused*) ;;
   *) fail "$logs" "a token without the audience was admitted: ${noaud:-no answer}" ;;
 esac
-# A signed token with the audience, held by a person in `visitors` only: the RBAC filter answers
-# 403, which gRPC maps to PERMISSION_DENIED. A visitor admitted is the finding this leg exists for.
-case "$visitor" in
-  "visitor=skipped (no visitors-only user)") ;;
-  visitor=refused*PERMISSION_DENIED*) ;;
-  visitor=refused*) fail "$logs" "a visitor's token was refused, but not with PERMISSION_DENIED: ${visitor:-no answer}" ;;
-  *) fail "$logs" "a visitor's signed token was admitted: ${visitor:-no answer}" ;;
+# A signed token with the audience, held by a person the front's RBAC does not admit: the RBAC
+# filter answers 403, which gRPC maps to PERMISSION_DENIED. A non-member admitted is the finding
+# this leg exists for.
+case "$denied" in
+  "denied=skipped (no password for the non-member)") ;;
+  denied=refused*PERMISSION_DENIED*) ;;
+  denied=refused*) fail "$logs" "a non-member's token was refused, but not with PERMISSION_DENIED: ${denied:-no answer}" ;;
+  *) fail "$logs" "a non-member's signed token was admitted: ${denied:-no answer}" ;;
 esac
 
-printf '%s\n' "$unsigned" "$signed" "$noaud" "$visitor"
-if [ "$visitor" = "visitor=skipped (no visitors-only user)" ]; then
-  echo "verify-spark-auth: PASS (a signed query ran 10 rows; an unsigned call and a token without the audience were refused; visitor leg skipped: no visitors-only user)"
+printf '%s\n' "$unsigned" "$signed" "$noaud" "$denied"
+if [ "$denied" = "denied=skipped (no password for the non-member)" ]; then
+  if [ -n "$CLUSTER" ]; then
+    echo "verify-spark-auth: PASS ($SPARK_HOST: a viewer's query ran 10 rows; an unsigned call and a token without the audience were refused; non-member leg skipped: no password for $DENIED_USER)"
+  else
+    echo "verify-spark-auth: PASS (a signed query ran 10 rows; an unsigned call and a token without the audience were refused; visitor leg skipped: no visitors-only user)"
+  fi
+elif [ -n "$CLUSTER" ]; then
+  echo "verify-spark-auth: PASS ($SPARK_HOST: a viewer's query ran 10 rows; an unsigned call, a token without the audience and a non-member were refused)"
 else
   echo "verify-spark-auth: PASS (a signed query ran 10 rows; an unsigned call, a token without the audience and a visitor's token were refused)"
 fi
