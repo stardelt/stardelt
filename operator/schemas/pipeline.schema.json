@@ -142,7 +142,7 @@
         "tasks": {
           "description": "Tasks of the pipeline; at least one, at most 30.",
           "items": {
-            "description": "One task of a `Pipeline`. A task starts when every task in `dependsOn` has succeeded.\n\nA `notebook` task names its source in `config`: `notebook` is the `.ipynb`\nfile name and `objectVersion` the immutable published version; `params` is a\nJSON object string that papermill passes to the notebook. Nothing else is\naccepted, so a typo cannot silently become a default.",
+            "description": "One task of a `Pipeline`. A task starts when every task in `dependsOn` has succeeded.\n\nA `notebook` task names its source in `config`: `notebook` is the `.ipynb`\nfile name and `objectVersion` the immutable published version; `params` is a\nJSON object string that papermill passes to the notebook. A `python` task\nnames `config.file`, a published `.py` file, and its `objectVersion` the\nsame way. Nothing else is accepted, so a typo cannot silently become a\ndefault.",
             "properties": {
               "checks": {
                 "description": "A `quality` task's assertions; empty on every other kind.",
@@ -226,7 +226,7 @@
                 "type": "array"
               },
               "kind": {
-                "description": "What a pipeline task does — the task contract behind `Pipeline`\n(master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs\nphases J0 and J1), `dbt`, `quality` and `spark-pipeline` run today;\n`python` alone is refused at admission: nothing runs it in this release (#14).",
+                "description": "What a pipeline task does — the task contract behind `Pipeline`\n(master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs\nphases J0 and J1), `dbt`, `quality` and `spark-pipeline` run today;\n`python` is accepted and validated here, but nothing runs it in this\nrelease (#14).",
                 "enum": [
                   "sql",
                   "notebook",
@@ -292,8 +292,16 @@
             "type": "object",
             "x-kubernetes-validations": [
               {
-                "message": "a python task has no runtime in this release — see stardelt/stardelt#14",
-                "rule": "self.kind != 'python'"
+                "message": "a python task needs config.file (a .py file name) and config.objectVersion (the published version)",
+                "rule": "self.kind != 'python' || (has(self.config) && 'file' in self.config && self.config['file'].matches('^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\\\.py$') && 'objectVersion' in self.config && self.config['objectVersion'].matches('^\\\\S{1,128}$'))"
+              },
+              {
+                "message": "python tasks accept only file, objectVersion and params",
+                "rule": "self.kind != 'python' || !has(self.config) || self.config.all(k, k in ['file', 'objectVersion', 'params'])"
+              },
+              {
+                "message": "python params must be a JSON object string of at most 4096 characters",
+                "rule": "self.kind != 'python' || !has(self.config) || !('params' in self.config) || self.config['params'].size() <= 4096"
               },
               {
                 "message": "a notebook task needs config.notebook (a .ipynb file name) and config.objectVersion (the published version)",
