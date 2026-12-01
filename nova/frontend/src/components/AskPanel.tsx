@@ -344,9 +344,16 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           className="btn-ghost px-2 py-1 text-xs"
           title="Open this conversation on the full page"
           onClick={() => {
+            // A question still running is stopped and carried as stopped (#2592, option b):
+            // the page then shows one conversation with every question answered or stopped.
+            const running = abort.current !== null
+            if (running) abort.current?.abort()
+            const carried = running
+              ? turns.map((turn, i) => (i === turns.length - 1 ? { ...turn, stopped: true } : turn))
+              : turns
             // The turns and their conversation go on in the page (#2467, D6): the same
             // answers, and the page continues the same conversation.
-            carryThread({ conversation, turns })
+            carryThread({ conversation, turns: carried })
             onClose()
             navigate('/agent')
           }}

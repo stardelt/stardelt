@@ -415,6 +415,35 @@ test('Open full screen carries the panel turns to the page', async ({ page }) =>
   expect(sent[1].thread?.[0]).toMatchObject({ question: 'where is my shop data?' })
 })
 
+test('Open full screen stops a running question and offers to ask it again', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { sent, hang: true })
+  // The shell attaches its keydown listener once an endpoint can answer (Shell.tsx), and
+  // `stub` already waits for the Agent button that implies it.
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await expect(panel).toBeVisible()
+
+  await panel.getByRole('textbox', { name: 'Ask the agent a question' }).fill('where is my shop data?')
+  await page.keyboard.press('Enter')
+  await expect(panel.getByTestId('agent-working')).toBeVisible()
+
+  await panel.getByRole('button', { name: 'Open full screen' }).click()
+  await expect(page).toHaveURL(/\/agent$/)
+  // One conversation, the question kept, the turn marked stopped, nothing still working.
+  await expect(page.getByTestId('agent-turn')).toHaveCount(1)
+  await expect(page.getByTestId('agent-stopped')).toHaveText('Stopped')
+  await expect(page.getByTestId('agent-working')).toHaveCount(0)
+  await expect(page.getByTestId('agent-turn')).toContainText('where is my shop data?')
+
+  // The page offers the same question again, and it is the same conversation.
+  await page.getByRole('button', { name: 'Ask again' }).click()
+  await expect.poll(() => sent.length).toBe(2)
+  expect(sent[1].question).toBe('where is my shop data?')
+  await expect(page.getByTestId('agent-turn')).toHaveCount(2)
+  await expect(page.getByTestId('agent-working')).toBeVisible()
+})
+
 test('New question empties the thread the model reads', async ({ page }) => {
   const sent: Array<Record<string, unknown>> = []
   await stub(page, { sent })
