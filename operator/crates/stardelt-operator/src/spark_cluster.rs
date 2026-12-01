@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::controller::Context;
-use crate::crd::{SparkCluster, SparkClusterSize, SparkClusterSpec};
+use crate::crd::{IdentityMode, SparkCluster, SparkClusterSize, SparkClusterSpec};
 use crate::objects::{self, FIELD_MANAGER};
 
 /// The ConfigMap that carries the runtimes the platform ships (slice 4 of internal#161).
@@ -623,6 +623,208 @@ fn endpoint_for(server_name: Option<&str>, name: &str, namespace: &str) -> Strin
     format!("sc://{service}.{namespace}.svc.cluster.local:15002")
 }
 
+/// The per-cluster public front (stardelt/stardelt#1826 slice 1): one token-checking Envoy in
+/// front of the cluster's own server, admitting the owner group, `spec.viewers` and the
+/// instance's admin group. A person-owned cluster, or one whose namespace has no
+/// `PlatformInstance` or an anonymous instance, keeps today's in-cluster-only path.
+#[allow(clippy::too_many_arguments)]
+async fn apply_cluster_front(
+    ctx: &Context,
+    clusters: &Api<SparkCluster>,
+    cluster: &SparkCluster,
+    name: &str,
+    namespace: &str,
+    spec: &SparkClusterSpec,
+    group: &str,
+    generation: Option<i64>,
+) -> Result<Option<Action>, kube::Error> {
+    let instance = crate::principal_keycloak::platform_instance_for_namespace(ctx, namespace)
+        .await
+        .ok()
+        .flatten();
+    let Some(instance) = instance else {
+        tracing::info!(
+            cluster = %name,
+            %namespace,
+            "spark cluster has no platform instance in its namespace; no public front"
+        );
+        return Ok(None);
+    };
+    if instance.spec.identity.mode == IdentityMode::None {
+        tracing::info!(
+            cluster = %name,
+            %namespace,
+            "spark cluster's platform instance has no identity provider; no public front"
+        );
+        return Ok(None);
+    }
+    let issuer = crate::identity::issuer_url(&instance.spec).ok().flatten();
+    let jwks = crate::identity::jwks_uri(&instance.spec).ok().flatten();
+    let (Some(issuer), Some(jwks)) = (issuer, jwks) else {
+        tracing::info!(
+            cluster = %name,
+            %namespace,
+            "spark cluster's platform instance names no issuer or JWKS; no public front"
+        );
+        return Ok(None);
+    };
+    let audience = if instance.spec.identity.mode == IdentityMode::External {
+        instance
+            .spec
+            .identity
+            .api_audience
+            .clone()
+            .unwrap_or_default()
+    } else {
+        "spark-connect".to_string()
+    };
+    // The owner group first, then the viewers, then the admin group, each once.
+    let mut groups: Vec<String> = Vec::new();
+    for candidate in std::iter::once(group.to_string())
+        .chain(spec.viewers.iter().cloned())
+        .chain(std::iter::once(instance.spec.identity.admin_group.clone()))
+    {
+        if !groups.contains(&candidate) {
+            groups.push(candidate);
+        }
+    }
+    let front = format!("spc-{name}-auth");
+    let upstream = format!("spc-{name}-server.{namespace}.svc.cluster.local");
+    let owner = owner_reference(cluster);
+
+    let mut config = crate::spark_auth::config_map_named(
+        &front,
+        namespace,
+        &upstream,
+        &issuer,
+        &jwks,
+        &audience,
+        instance.spec.identity.effective_group_claim(),
+        &groups,
+    );
+    objects::own(&mut config, &owner);
+    if let Err(e) = objects::apply(&ctx.client, namespace, &config, false).await {
+        return fail_apply(
+            clusters,
+            name,
+            generation,
+            "the cluster front's ConfigMap",
+            &e,
+        )
+        .await
+        .map(Some);
+    }
+
+    let mut deployment = crate::spark_auth::deployment_named(&front, namespace, &front);
+    objects::own(&mut deployment, &owner);
+    if let Err(e) = objects::apply(&ctx.client, namespace, &deployment, false).await {
+        return fail_apply(
+            clusters,
+            name,
+            generation,
+            "the cluster front's Deployment",
+            &e,
+        )
+        .await
+        .map(Some);
+    }
+
+    let mut service = crate::spark_auth::service_named(&front, namespace);
+    objects::own(&mut service, &owner);
+    if let Err(e) = objects::apply(&ctx.client, namespace, &service, false).await {
+        return fail_apply(
+            clusters,
+            name,
+            generation,
+            "the cluster front's Service",
+            &e,
+        )
+        .await
+        .map(Some);
+    }
+
+    let mut policy = crate::spark_auth::network_policy_named(
+        &front,
+        namespace,
+        instance.spec.ingress.effective_controller_namespace(),
+    );
+    objects::own(&mut policy, &owner);
+    if let Err(e) = objects::apply(&ctx.client, namespace, &policy, false).await {
+        return fail_apply(
+            clusters,
+            name,
+            generation,
+            "the cluster front's NetworkPolicy",
+            &e,
+        )
+        .await
+        .map(Some);
+    }
+
+    if let Some(mut ingress) = crate::ingress::spark_cluster(&instance.spec, name) {
+        objects::own(&mut ingress, &owner);
+        if let Err(e) = objects::apply(&ctx.client, namespace, &ingress, false).await {
+            return fail_apply(
+                clusters,
+                name,
+                generation,
+                "the cluster front's Ingress",
+                &e,
+            )
+            .await
+            .map(Some);
+        }
+    }
+    if let Some(mut route) = crate::grpc_route::spark_cluster(&instance.spec, name) {
+        route.metadata.owner_references = Some(vec![owner.clone()]);
+        if let Err(e) = objects::apply_dynamic(
+            &ctx.client,
+            namespace,
+            &crate::grpc_route::resource(),
+            &route,
+            false,
+        )
+        .await
+        {
+            return fail_apply(
+                clusters,
+                name,
+                generation,
+                "the cluster front's GRPCRoute",
+                &e,
+            )
+            .await
+            .map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// Patch `Failed` with a front's apply error and say what the reconciler does next.
+async fn fail_apply(
+    clusters: &Api<SparkCluster>,
+    name: &str,
+    generation: Option<i64>,
+    what: &str,
+    error: &kube::Error,
+) -> Result<Action, kube::Error> {
+    patch_status(
+        clusters,
+        name,
+        status_value(
+            "Failed",
+            None,
+            None,
+            None,
+            Some(&format!("{what}: {error}")),
+            generation,
+        ),
+    )
+    .await?;
+    tracing::info!(cluster = %name, error = %error, %what, "spark cluster front not applied");
+    Ok(action_after_failure(error))
+}
+
 pub async fn reconcile_spark_cluster(
     cluster: Arc<SparkCluster>,
     ctx: Arc<Context>,
@@ -975,6 +1177,24 @@ pub async fn reconcile_spark_cluster(
         return Ok(action_after_failure(&e));
     }
 
+    // The group's own public front, one per cluster (#1826 slice 1): the group's VS Code kernel
+    // reaches its own server at `spark-<cluster>.<base domain>` without the shared front.
+    if let Some(group) = spec.owner.group.as_deref()
+        && let Some(action) = apply_cluster_front(
+            ctx.as_ref(),
+            &clusters,
+            &cluster,
+            &name,
+            &namespace,
+            spec,
+            group,
+            generation,
+        )
+        .await?
+    {
+        return Ok(action);
+    }
+
     let (state, server_name, server_pod) = match connects.get(&format!("spc-{name}")).await {
         Ok(live) => (
             live.data
@@ -1273,6 +1493,89 @@ mod tests {
             client,
             Arc::new(crate::helm::testing::RecordingRunner::default()),
         ))
+    }
+
+    /// A context whose platform store holds the `PlatformInstance` for `data`
+    /// (#1826 slice 1 reads it for the cluster's public front).
+    fn ctx_with_platform(client: Client, spec: serde_json::Value) -> Arc<Context> {
+        let (platforms, mut writer) = kube::runtime::reflector::store();
+        let (identity, _identity_writer) = kube::runtime::reflector::store();
+        writer.apply_watcher_event(&kube::runtime::watcher::Event::Init);
+        writer.apply_watcher_event(&kube::runtime::watcher::Event::InitApply(
+            serde_json::from_value(json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "PlatformInstance",
+                "metadata": { "name": "cluster" },
+                "spec": spec,
+            }))
+            .expect("deserialize PlatformInstance"),
+        ));
+        writer.apply_watcher_event(&kube::runtime::watcher::Event::InitDone);
+        drop(writer);
+        Arc::new(Context {
+            client,
+            helm: Arc::new(crate::helm::testing::RecordingRunner::default()),
+            keycloak: Arc::new(crate::principal_keycloak::HttpKeycloakTransport),
+            platforms,
+            identity,
+        })
+    }
+
+    fn platform_spec() -> serde_json::Value {
+        json!({
+            "namespace": "data",
+            "baseDomain": "data.example.com",
+            "identity": { "mode": "platform" },
+            "ingress": { "enabled": true },
+        })
+    }
+
+    /// The mock of a reconcile that applies the cluster's public front: every typed apply
+    /// answers with the kind it was sent.
+    fn front_mock() -> (Client, Arc<Mutex<Vec<String>>>) {
+        mock_client(|method, path, _body| {
+            if method == "GET" && path.contains("/configmaps/stardelt-spark-runtimes") {
+                return (
+                    200,
+                    serde_json::to_string(&catalogue()).expect("catalogue JSON"),
+                );
+            }
+            if method == "GET" && path.contains("/sparkconnects/spc-trial") {
+                return (
+                    404,
+                    r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"not found","reason":"NotFound","code":404}"#.into(),
+                );
+            }
+            let object = if method == "PATCH" && path.contains("/networkpolicies/") {
+                let name = path.rsplit('/').next().unwrap_or("spc-trial-ingress");
+                json!({"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy",
+                       "metadata":{"name":name,"namespace":"data"}})
+            } else if method == "PATCH" && path.contains("/configmaps/spc-trial-auth") {
+                json!({"apiVersion":"v1","kind":"ConfigMap",
+                       "metadata":{"name":"spc-trial-auth","namespace":"data"}})
+            } else if method == "PATCH" && path.contains("/deployments/spc-trial-auth") {
+                json!({"apiVersion":"apps/v1","kind":"Deployment",
+                       "metadata":{"name":"spc-trial-auth","namespace":"data"}})
+            } else if method == "PATCH" && path.contains("/services/spc-trial-auth") {
+                json!({"apiVersion":"v1","kind":"Service",
+                       "metadata":{"name":"spc-trial-auth","namespace":"data"}})
+            } else if method == "PATCH" && path.contains("/ingresses/spark-trial") {
+                json!({"apiVersion":"networking.k8s.io/v1","kind":"Ingress",
+                       "metadata":{"name":"spark-trial","namespace":"data"}})
+            } else if method == "PATCH" && path.contains("/grpcroutes/") {
+                json!({"apiVersion":"gateway.networking.k8s.io/v1","kind":"GRPCRoute",
+                       "metadata":{"name":"spark-trial","namespace":"data"}})
+            } else if method == "PATCH" && path.contains("/sparkclusters/trial/status") {
+                json!({"apiVersion":"stardelt.io/v1alpha1","kind":"SparkCluster",
+                       "metadata":{"name":"trial","namespace":"data"},
+                       "spec":{"owner":{"group":"mobility-analytics"},"runtime":"spark-4.0-py3.12","state":"Running"},
+                       "status":{"phase":"Starting"}})
+            } else {
+                json!({"apiVersion":"sparkoperator.k8s.io/v1alpha1","kind":"SparkConnect",
+                       "metadata":{"name":"spc-trial","namespace":"data"}})
+            };
+            (200, object.to_string())
+        })
     }
 
     /// The ServiceAccount the request applies, echoed back with a uid: a typed server-side apply
@@ -2195,6 +2498,69 @@ mod tests {
         assert!(log.contains("fieldManager=stardelt-operator"), "{log}");
         assert!(log.contains("\"phase\":\"Starting\""), "{log}");
         assert!(log.contains("\"endpoint\":null"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_group_cluster_gets_its_own_public_front() {
+        let mut cluster = cluster(SparkClusterState::Running);
+        cluster.spec.viewers = vec!["shop".into()];
+        let (client, requests) = front_mock();
+        reconcile_spark_cluster(
+            Arc::new(cluster),
+            ctx_with_platform(client, platform_spec()),
+        )
+        .await
+        .expect("reconcile");
+        let log = requests.lock().expect("requests").join("\n");
+        for (path, kind) in [
+            ("/configmaps/spc-trial-auth", "ConfigMap"),
+            ("/deployments/spc-trial-auth", "Deployment"),
+            ("/services/spc-trial-auth", "Service"),
+            ("/networkpolicies/spc-trial-auth-ingress", "NetworkPolicy"),
+            ("/ingresses/spark-trial", "Ingress"),
+        ] {
+            let applied = log
+                .lines()
+                .find(|line| line.starts_with("PATCH") && line.contains(path))
+                .unwrap_or_else(|| panic!("the {kind} {path} is applied: {log}"));
+            assert!(
+                applied.contains("\"kind\":\"SparkCluster\""),
+                "the {kind} is owned by the cluster: {applied}"
+            );
+        }
+        let config = log
+            .lines()
+            .find(|line| line.starts_with("PATCH") && line.contains("/configmaps/spc-trial-auth"))
+            .expect("the ConfigMap apply");
+        for expected in [
+            "spc-trial-server.data.svc.cluster.local",
+            "mobility-analytics",
+            "shop",
+            "stardelt-admins",
+        ] {
+            assert!(config.contains(expected), "{expected} missing: {config}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cluster_without_a_platform_instance_gets_no_public_front() {
+        let (client, requests) = front_mock();
+        reconcile_spark_cluster(Arc::new(cluster(SparkClusterState::Running)), ctx(client))
+            .await
+            .expect("reconcile");
+        let log = requests.lock().expect("requests").join("\n");
+        for path in [
+            "/configmaps/spc-trial-auth",
+            "/deployments/spc-trial-auth",
+            "/services/spc-trial-auth",
+            "/networkpolicies/spc-trial-auth-ingress",
+            "/ingresses/spark-trial",
+        ] {
+            assert!(
+                !log.contains(path),
+                "{path} must not be applied without an instance: {log}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -195,6 +195,9 @@ pub fn spark_connect_ingress(
                         owner_peer,
                         peer(&[("app.kubernetes.io/name", "nova")]),
                         peer(&[("release", "airflow"), ("component", "worker")]),
+                        // The cluster's own public front (stardelt/stardelt#1826 slice 1);
+                        // `spark_auth::network_policy_named` labels its pods with this name.
+                        peer(&[("app.kubernetes.io/name", &format!("spc-{name}-auth"))]),
                     ]),
                     ports: Some(vec![port(SPARK_CONNECT_PORT)]),
                 },
@@ -1116,7 +1119,7 @@ mod tests {
         assert_eq!(ingress.len(), 2);
         assert_eq!(ingress[0].ports.as_ref().unwrap(), &vec![port(15002)]);
         let from = ingress[0].from.as_ref().unwrap();
-        assert_eq!(from.len(), 3, "{from:?}");
+        assert_eq!(from.len(), 4, "{from:?}");
         assert_eq!(
             owner_labels(&from[0]),
             BTreeMap::from([(
@@ -1134,6 +1137,14 @@ mod tests {
                 ("release".to_string(), "airflow".to_string()),
                 ("component".to_string(), "worker".to_string()),
             ])
+        );
+        assert_eq!(
+            owner_labels(&from[3]),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "spc-trial-auth".to_string()
+            )]),
+            "the cluster's own front reaches its server"
         );
         // The cluster's own executors reach the driver's RPC and block-manager ports.
         let executor_from = ingress[1].from.as_ref().unwrap();
