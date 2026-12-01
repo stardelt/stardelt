@@ -65,6 +65,7 @@ from stardelt_pipelines.plan import (  # noqa: E402
     refuse_unrunnable,
 )
 from stardelt_pipelines.principal import principal_pod_override  # noqa: E402
+from stardelt_pipelines.python import PythonPodOperator  # noqa: E402
 from stardelt_pipelines.spark_pipeline import SparkPipelinePodOperator  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -377,6 +378,29 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
             dag=dag,
         )
     for t in p.tasks:
+        if t.kind == "python":
+            # A python task is the notebook pod running the published `.py`: no executed copy,
+            # so the worker signs one GET and no PUT.
+            if p.principal is None:  # the plan refuses this; a silent default would run as nobody
+                raise PlanError(f"python task `{t.name}` has no principal")
+            operators[t.name] = PythonPodOperator(
+                task_id=t.name,
+                pipeline=p.name,
+                owner_group=p.owner_group,
+                python_file=t.python_file,
+                object_version=t.object_version,
+                task_params=dict(t.notebook_params),
+                pipeline_params=p.params,
+                principal_secret=p.principal.secret_name,
+                principal_sa=f"sp-{p.principal.name}",
+                connection_name=t.connection,
+                connection_keys=t.connection_keys,
+                connection_type=t.connection_type,
+                connection_config=t.connection_config,
+                namespace=namespace,
+                dag=dag,
+            )
+            continue
         if t.kind == "notebook":
             # A notebook runs in a pod of its own: the worker only orchestrates it, so the pod
             # override that hands the worker its credentials is not this task's business.

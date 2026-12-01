@@ -95,12 +95,11 @@ def test_a_resource_without_a_name_is_rejected():
         plan({"spec": {"tasks": [sql("a")]}}, "t")
 
 
-@pytest.mark.parametrize("kind", ["python"])
-def test_a_kind_without_a_runtime_is_refused(kind):
-    # The API accepts these kinds ahead of their runtimes; the plan must refuse them so the
-    # loader skips the DAG at parse time instead of failing when the schedule fires.
+def test_an_unknown_kind_is_refused_at_parse_time():
+    # Every kind the API accepts has a runtime now (#2711 moved `python` into the plan); a kind
+    # the loader does not know must still fail at parse time, not when the schedule fires.
     with pytest.raises(PlanError, match="has no runtime yet"):
-        plan(resource(tasks=[{"name": "a", "kind": kind}]), "t")
+        plan(resource(tasks=[{"name": "a", "kind": "spark"}]), "t")
 
 
 @pytest.mark.parametrize("text, seconds", [("30s", 30), ("5m", 300), ("2h", 7200), ("1d", 86400)])
@@ -331,6 +330,54 @@ def test_refuses_notebook_without_owner_group():
         plan(resource(tasks=[notebook()]), "team")
     assert str(error.value) == (
         "a notebook task runs as the group principal of its pipeline: set ownerGroup and runAs"
+    )
+
+
+# --- the python task: a published .py, run as the group's principal -----------------------------
+
+
+def python_task(file="clean.py", version="v1", params=None, **extra):
+    config = {"file": file, "objectVersion": version}
+    if params is not None:
+        config["params"] = params
+    task = {"name": "clean", "kind": "python", "config": config}
+    task.update(extra)
+    return task
+
+
+def test_a_python_task_carries_its_file_version_and_params():
+    p = plan(*owned(python_task(params='{"limit": "5"}')))
+    (clean,) = p.tasks
+    assert clean.kind == "python"
+    assert clean.python_file == "clean.py"
+    assert clean.object_version == "v1"
+    assert clean.notebook_params == (("limit", "5"),)
+
+
+def test_a_python_task_needs_a_principal():
+    with pytest.raises(PlanError) as error:
+        plan(resource(tasks=[python_task()]), "team")
+    assert str(error.value) == (
+        "a python task runs as the group principal of its pipeline: set ownerGroup and runAs"
+    )
+
+
+def test_a_python_file_must_end_in_py():
+    with pytest.raises(PlanError) as error:
+        plan(*owned(python_task(file="clean.ipynb")))
+    assert str(error.value) == (
+        "a python task needs config.file (a .py file name) and config.objectVersion "
+        "(the published version)"
+    )
+
+
+def test_python_params_beyond_4096_characters_are_refused():
+    params = '{"blob": "' + "x" * 4085 + '"}'
+    assert len(params) == 4097
+    with pytest.raises(PlanError) as error:
+        plan(*owned(python_task(params=params)))
+    assert str(error.value) == (
+        "python params must be a JSON object string of string values, at most 4096 characters"
     )
 
 
