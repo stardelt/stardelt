@@ -538,6 +538,55 @@ def _hoist_host(arguments):
     return arguments
 
 
+class _NoHost(Exception):
+    pass
+
+
+class _AuthNeeded(Exception):
+    pass
+
+
+def _nova_client(args, environ, session, stderr):
+    """The shared Nova client most commands use: `(client, host)`.
+
+    Raises `_NoHost` when no address is configured and `_AuthNeeded` when there is no sign-in to
+    send, so each caller prints its own sentence and returns USAGE or AUTH.
+    """
+    stored = login.load(environ)
+    host = (
+        getattr(args, "host", None)
+        or environ.get("STARDELT_NOVA_URL", "")
+        or (stored or {}).get("host")
+        or ""
+    ).strip()
+    if not host:
+        raise _NoHost("no host: pass --host or set STARDELT_NOVA_URL")
+    http = session or requests.Session()
+    token = environ.get("STARDELT_TOKEN", "").strip()
+    if not token:
+        token_file = environ.get("STARDELT_TOKEN_FILE", "").strip()
+        if token_file:
+            token = _token_reader(token_file)
+    if not token:
+        if stored is None:
+            raise _AuthNeeded
+        token = lambda: login.fresh_token(environ, http)  # noqa: E731
+
+    def _warn_on_server_release(server):
+        """One line, once per command, when Nova runs another release (#1773): the install line."""
+        version = server.removeprefix("v")
+        if not version or version == __version__:
+            return
+        stderr.write(
+            f"stardelt: warning: the server runs {server}, this CLI is {__version__}; "
+            'install the client of the same release: pip install "stardelt @ '
+            f"https://github.com/stardelt/stardelt/releases/download/v{version}/"
+            f'stardelt-{version}-py3-none-any.whl"\n'
+        )
+
+    return api.Client(base_url=host, token=token, session=http, on_version=_warn_on_server_release), host
+
+
 def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=None):
     environ = os.environ if environ is None else environ
     stdout = sys.stdout if stdout is None else stdout
@@ -644,11 +693,38 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
     if args.command == "setup":
         from stardelt import vscode_setup
 
+        cluster, host = args.cluster, None
         try:
-            path = vscode_setup.install(environ, host=args.host, spark_host=args.spark_host, cluster=args.cluster)
+            if cluster is None and args.spark_host is None:
+                from stardelt import compute
+
+                nova, host = _nova_client(args, environ, session, stderr)
+                cluster = compute.default(nova)["name"]
+            path = vscode_setup.install(environ, host=args.host, spark_host=args.spark_host, cluster=cluster)
+        except _NoHost as err:
+            stderr.write(f"stardelt: {err}\n")
+            return USAGE
+        except _AuthNeeded:
+            stderr.write(
+                "stardelt: authentication needed: run `stardelt login`, "
+                "or pass --cluster <name> or --spark-host <host>\n"
+            )
+            return AUTH
+        except LookupError as err:
+            stderr.write(f"stardelt: {err}\n")
+            return USAGE
+        except requests.RequestException:  # before OSError: every requests error is one
+            stderr.write(f"stardelt: cannot reach {host}\n")
+            return ERROR
         except (ValueError, OSError) as err:
             stderr.write(f"stardelt: {err}\n")
             return USAGE
+        except api.StardeltApiError as err:
+            if err.status == 401:
+                stderr.write(f"stardelt: authentication needed: {err}\n")
+                return AUTH
+            stderr.write(f"stardelt: {err}\n")
+            return ERROR
         stdout.write(f"{path}\n")
         return OK
 
@@ -706,36 +782,14 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
         stderr.write("stardelt: --ttl needs --preview\n")
         return USAGE
 
-    stored = login.load(environ)
-    host = (args.host or environ.get("STARDELT_NOVA_URL", "") or (stored or {}).get("host") or "").strip()
-    if not host:
-        stderr.write("stardelt: no host: pass --host or set STARDELT_NOVA_URL\n")
+    try:
+        nova, host = _nova_client(args, environ, session, stderr)
+    except _NoHost as err:
+        stderr.write(f"stardelt: {err}\n")
         return USAGE
-    http = session or requests.Session()
-    token = environ.get("STARDELT_TOKEN", "").strip()
-    if not token:
-        token_file = environ.get("STARDELT_TOKEN_FILE", "").strip()
-        if token_file:
-            token = _token_reader(token_file)
-    if not token:
-        if stored is None:
-            stderr.write("stardelt: authentication needed: run `stardelt login` or set STARDELT_TOKEN\n")
-            return AUTH
-        token = lambda: login.fresh_token(environ, http)  # noqa: E731
-
-    def _warn_on_server_release(server):
-        """One line, once per command, when Nova runs another release (#1773): the install line."""
-        version = server.removeprefix("v")
-        if not version or version == __version__:
-            return
-        stderr.write(
-            f"stardelt: warning: the server runs {server}, this CLI is {__version__}; "
-            'install the client of the same release: pip install "stardelt @ '
-            f"https://github.com/stardelt/stardelt/releases/download/v{version}/"
-            f'stardelt-{version}-py3-none-any.whl"\n'
-        )
-
-    nova = api.Client(base_url=host, token=token, session=http, on_version=_warn_on_server_release)
+    except _AuthNeeded:
+        stderr.write("stardelt: authentication needed: run `stardelt login` or set STARDELT_TOKEN\n")
+        return AUTH
 
     try:
         if args.command == "whoami":

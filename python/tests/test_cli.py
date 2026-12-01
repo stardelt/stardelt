@@ -323,28 +323,82 @@ def test_version_prints_the_package_version_and_calls_nothing():
 def test_setup_vscode_prints_the_kernelspec_path(tmp_path):
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(
-        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io"],
+        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io", "--cluster", "analytics"],
         environ={"JUPYTER_DATA_DIR": str(tmp_path)},
         stdout=out,
         stderr=err,
     )
     assert (code, err.getvalue()) == (0, "")
-    assert out.getvalue().endswith("kernels/stardelt-alpha-dev-stardelt-io/kernel.json\n")
+    assert out.getvalue().endswith("kernels/stardelt-analytics-alpha-dev-stardelt-io/kernel.json\n")
     assert Path(out.getvalue().strip()).exists()
 
 
 def test_setup_vscode_takes_the_host_before_the_command(tmp_path):
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(
-        ["--host", "https://partner.example.com", "setup", "vscode"],
+        ["--host", "https://partner.example.com", "setup", "vscode", "--cluster", "analytics"],
         environ={"JUPYTER_DATA_DIR": str(tmp_path)},
         stdout=out,
         stderr=err,
     )
     assert (code, err.getvalue()) == (0, "")
-    slug = "stardelt-partner-example-com"
+    slug = "stardelt-analytics-partner-example-com"
     assert out.getvalue().endswith(f"kernels/{slug}/kernel.json\n")
     assert Path(out.getvalue().strip()).exists()
+
+
+def test_setup_vscode_defaults_to_the_persons_own_cluster(tmp_path):
+    out, err = io.StringIO(), io.StringIO()
+    session = FakeSession(
+        FakeResponse(
+            payload={
+                "clusters": [
+                    {"name": "analytics", "kind": "cluster", "shared": False, "canAct": True, "ownerMine": True}
+                ]
+            }
+        )
+    )
+    code = cli.main(
+        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io"],
+        environ={**ENV, "JUPYTER_DATA_DIR": str(tmp_path)},
+        stdout=out,
+        stderr=err,
+        session=session,
+    )
+    assert (code, err.getvalue()) == (0, "")
+    spec = json.loads(Path(out.getvalue().strip()).read_text())
+    assert spec["env"]["SPARK_REMOTE"] == "sc://spark-analytics.alpha.dev.stardelt.io:443/;use_ssl=true;token=__TOKEN__"
+    assert spec["display_name"] == "stardelt — analytics on alpha.dev.stardelt.io"
+    assert session.calls[0][1] == "https://alpha.dev.stardelt.io/api/compute"
+
+
+def test_setup_vscode_without_a_cluster_of_their_own_names_the_next_command(tmp_path):
+    out, err = io.StringIO(), io.StringIO()
+    session = FakeSession(FakeResponse(payload={"clusters": []}))
+    code = cli.main(
+        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io"],
+        environ={**ENV, "JUPYTER_DATA_DIR": str(tmp_path)},
+        stdout=out,
+        stderr=err,
+        session=session,
+    )
+    assert code == 2 and out.getvalue() == ""
+    assert "stardelt.compute.ensure" in err.getvalue()
+
+
+def test_setup_vscode_without_a_sign_in_asks_for_login_or_a_flag(tmp_path):
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io"],
+        environ={"JUPYTER_DATA_DIR": str(tmp_path)},
+        stdout=out,
+        stderr=err,
+    )
+    assert (code, out.getvalue()) == (3, "")
+    assert err.getvalue() == (
+        "stardelt: authentication needed: run `stardelt login`, "
+        "or pass --cluster <name> or --spark-host <host>\n"
+    )
 
 
 def test_setup_vscode_cluster_uses_the_per_cluster_front(tmp_path):
