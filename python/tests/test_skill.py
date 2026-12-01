@@ -107,3 +107,44 @@ def test_write_installs_the_performance_reference(tmp_path):
 
 def test_the_skill_points_at_the_performance_reference():
     assert "reference/performance.md" in skill.text()
+
+
+def test_write_installs_the_command_reference(tmp_path):
+    skill.write(tmp_path)
+    reference = tmp_path / "stardelt" / "reference" / "cli.md"
+    text = reference.read_text(encoding="utf-8")
+    assert text.startswith("# Command line\n")
+    data = json.loads(
+        (pathlib.Path(skill.__file__).with_name("cli.json")).read_text(encoding="utf-8")
+    )
+    paths = []
+
+    def walk(commands, words=()):
+        for command in commands:
+            path = words + (command["name"],)
+            paths.append(path)
+            walk(command["commands"], path)
+
+    walk(data["commands"])
+    assert len(paths) == 51
+    for path in paths:
+        assert f"| `stardelt {' '.join(path)}` |" in text, path
+
+
+def test_every_command_the_skill_names_exists():
+    data = json.loads(
+        (pathlib.Path(skill.__file__).with_name("cli.json")).read_text(encoding="utf-8")
+    )
+    paths = set()
+
+    def walk(commands, words=()):
+        for command in commands:
+            path = words + (command["name"],)
+            paths.add(" ".join(path))
+            walk(command["commands"], path)
+
+    walk(data["commands"])
+    for match in re.finditer(r"`stardelt ([a-z][a-z0-9_-]*)(?: ([a-z][a-z0-9_-]*))?", skill.text()):
+        first, second = match.group(1), match.group(2)
+        path = f"{first} {second}" if second else first
+        assert path in paths, match.group(0)
