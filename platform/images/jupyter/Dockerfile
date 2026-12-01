@@ -135,6 +135,7 @@ RUN python3 -m pip install --no-cache-dir --upgrade-strategy only-if-needed "/tm
     && rm -rf /tmp/stardelt-python \
     && python3 -c "import stardelt; print('stardelt', stardelt.__version__)" \
     && python3 -c "import stardelt.notebook_run; print('stardelt.notebook_run: the notebook task wrapper is installed')" \
+    && python3 -c "import stardelt.python_run; print('stardelt.python_run: the python task wrapper is installed')" \
     && python3 -c "import sql; print('jupysql', sql.__version__)"
 
 # `%sql` in the first cell (stardelt-nova#288): the `jupyter` extra above brings JupySQL, and this
