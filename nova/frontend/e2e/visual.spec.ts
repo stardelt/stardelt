@@ -1,0 +1,224 @@
+import { test, expect, type Page, type Route } from '@playwright/test'
+
+// The shadcn migration's visual baselines (stardelt/stardelt#2614 phase 0a): twelve screens,
+// two themes. Every later slice of #2614 must show its pixel change here, in its own PR.
+const THEMES = ['graphite', 'light'] as const
+
+// Fixed zone and clock: the run header and the "N d ago" cells are printed text. Without both,
+// a baseline recorded on one day fails the next (and on CI, which runs UTC).
+test.use({ viewport: { width: 1280, height: 800 }, timezoneId: 'UTC' })
+
+const json = (route: Route, body: unknown, status = 200) =>
+  route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+
+const ME = { user: 'e2e', auth_mode: 'static-dev', demo: false, warehouse: 'warehouse' }
+
+/** A ready ask endpoint: without one the shell never offers the Agent button or Ctrl+J. */
+const ENDPOINT = {
+  name: 'lab', model: 'llama-3.3-70b', location: 'on-premise', purposes: ['ask'],
+  sendRows: false, reachable: true, toolCalling: false, jsonOutput: true,
+  contextTokens: 32768, checkedAt: '2026-11-15T09:00:00Z', message: null,
+}
+
+/** The Overview reads `catalogs.some(…)`; an empty list is the no-data state, not `{}`. */
+const METRICS = {
+  catalogs: [],
+  totals: { catalogs: 0, schemas: 0, tables: 0, records: 0, sizeBytes: 0 },
+  generatedAt: 0,
+}
+
+/** Every `/api/**` call the shell and the nine plain pages make. */
+async function stubShell(page: Page) {
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/me') return json(route, ME)
+    if (path === '/api/settings') return json(route, {})
+    if (path === '/api/model-endpoints') return json(route, [ENDPOINT])
+    if (path === '/api/catalog/metrics') return json(route, METRICS)
+    if (path === '/api/catalog/catalogs')
+      return json(route, { catalogs: [{ name: 'warehouse', id: '1', canWrite: false, grants: [] }], default: 'warehouse' })
+    if (path === '/api/catalog/health') return json(route, { checked: 0, tables: [] })
+    if (path === '/api/catalog/namespaces') return json(route, { namespaces: [['sales']] })
+    // The pulse reads these two as page objects (`items`, `runs`); the list fallback below
+    // leaves its two charts in their loading skeleton, then in an error after the retries.
+    if (path === '/api/query-log') return json(route, { items: [], nextCursor: null })
+    if (path === '/api/runs') return json(route, { runs: [], groups: [] })
+    if (path === '/api/catalog/namespaces/sales/tables')
+      return json(route, { identifiers: [{ namespace: ['sales'], name: 'orders' }] })
+    // A list is what a collection endpoint answers, and what a `.filter`/`.length` screen tolerates.
+    return json(route, [])
+  })
+}
+
+const TABLE_UPDATED = Date.parse('2026-11-14T10:00:00Z')
+
+// The table page's stub, from e2e/catalog-table-actions.spec.ts with a fixed `updatedMs`.
+const FIELDS = [
+  { id: 1, name: 'id', required: true, type: 'long' },
+  { id: 2, name: 'note', required: false, type: 'string' },
+]
+
+async function stubTable(page: Page, updatedMs: number) {
+  await page.route('**/api/**', (r) => {
+    const path = new URL(r.request().url()).pathname
+
+    if (path === '/api/me') {
+      return json(r, { user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse', is_admin: false, groups: ['analytics'] })
+    }
+    if (path === '/api/catalog/catalogs') {
+      return json(r, { catalogs: [{ name: 'warehouse', id: '1', canWrite: false, grants: [] }], default: 'warehouse' })
+    }
+    if (path === '/api/catalog/namespaces') return json(r, { namespaces: [['sales']] })
+    if (path === '/api/catalog/namespaces/sales/tables') {
+      return json(r, { identifiers: [{ namespace: ['sales'], name: 'orders' }] })
+    }
+    if (path.startsWith('/api/catalog/tables/')) {
+      if (path.endsWith('/documentation')) {
+        return json(r, { description: null, tags: [], owner: 'analytics', domain: null, columns: [], canEdit: false, editRule: '', canRollback: false, rollbackRule: '' })
+      }
+      if (path.endsWith('/history')) return json(r, { snapshots: [], columns: [], rows: [] })
+      return json(r, {
+        'metadata-location': '',
+        metadata: {
+          'table-uuid': 'u',
+          location: 's3://warehouse/sales/orders',
+          'last-updated-ms': updatedMs,
+          'current-schema-id': 0,
+          schemas: [{ 'schema-id': 0, type: 'struct', fields: FIELDS }],
+          'partition-specs': [],
+        },
+      })
+    }
+    if (path === '/api/query') return json(r, { columns: [], rows: [], row_count: 0 })
+    if (path === '/api/lineage') return json(r, { nodes: [], edges: [], jobs: [], impact: { downstream: 0, upstream: 0, downstreamJobs: 0 } })
+    return json(r, {})
+  })
+}
+
+// The run page's constants, from e2e/run-detail.spec.ts.
+const RUN_ID = 'scheduled__2026-11-14T10:00:00+00:00'
+const NS = 'stardelt'
+const NAME = 'shop'
+
+const PIPELINE = {
+  name: NAME, namespace: NS, ownerGroup: 'finance',
+  canRun: true, canEdit: true,
+  schedule: '0 2 * * *', paused: false, loaded: true, nextRun: null,
+  state: 'failed',
+  lastRun: null, runAs: 'svc-pipeline-finance', concurrency: 'Allow',
+  createdAt: '2026-11-01T09:00:00Z', runtime: 'airflow', env: [],
+  sparkConf: {}, idleStopMinutes: 0,
+  tasks: [
+    { name: 'load', kind: 'sql' },
+    { name: 'transform', kind: 'sql', dependsOn: ['load'] },
+    { name: 'publish', kind: 'notebook', dependsOn: ['load'] },
+  ],
+  runs: [],
+  params: {}, retries: null,
+}
+
+const RUN = {
+  runId: RUN_ID, state: 'failed', type: 'scheduled', logicalDate: null,
+  startedAt: '2026-11-14T10:00:00Z', endedAt: '2026-11-14T10:05:00Z',
+  durationSeconds: 300, triggeredBy: 'rest_api', note: null,
+}
+
+const RUN_DETAIL = {
+  run: RUN,
+  tasks: [
+    {
+      taskId: 'load', state: 'success', tryNumber: 1,
+      startedAt: '2026-11-14T10:00:10Z', endedAt: '2026-11-14T10:02:00Z',
+      durationSeconds: 110, operator: 'SQLExecuteQueryOperator',
+    },
+    {
+      taskId: 'transform', state: 'failed', tryNumber: 1,
+      startedAt: '2026-11-14T10:02:05Z', endedAt: '2026-11-14T10:03:05Z',
+      durationSeconds: 60, operator: 'SQLExecuteQueryOperator',
+    },
+    {
+      taskId: 'publish', state: 'success', tryNumber: 2,
+      startedAt: '2026-11-14T10:03:10Z', endedAt: '2026-11-14T10:04:50Z',
+      durationSeconds: 100, operator: 'PythonOperator',
+    },
+  ],
+}
+
+/** The run page's API: the pipeline, the run, its tasks and an empty query log. */
+async function stubRun(page: Page) {
+  const runPath = `/api/pipelines/${NS}/${NAME}/runs/${RUN_ID}`
+  await page.route('**/api/**', (route) => {
+    const url = new URL(route.request().url())
+    // The run id is a path segment, so the client percent-encodes it; compare decoded.
+    const path = decodeURIComponent(url.pathname)
+    if (url.pathname === '/api/me') return json(route, ME)
+    if (url.pathname === `/api/pipelines/${NS}/${NAME}`) return json(route, PIPELINE)
+    if (path === runPath) return json(route, RUN_DETAIL)
+    if (path === `${runPath}/queries`) return json(route, { queries: [] })
+    return json(route, [])
+  })
+}
+
+type Screen = { name: string; stub?: (page: Page) => Promise<void>; open: (page: Page) => Promise<void> }
+
+const SCREENS: Screen[] = [
+  { name: 'overview', open: async (p) => { await p.goto('/') } },
+  { name: 'catalog-tree', open: async (p) => { await p.goto('/catalog') } },
+  { name: 'table-page', stub: (p) => stubTable(p, TABLE_UPDATED), open: async (p) => {
+      await p.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders')
+    } },
+  { name: 'sql-editor', open: async (p) => { await p.goto('/query') } },
+  { name: 'pipelines', open: async (p) => { await p.goto('/pipelines') } },
+  { name: 'run-page', stub: stubRun, open: async (p) => {
+      await p.goto(`/pipelines/${NS}/${NAME}/runs/${encodeURIComponent(RUN_ID)}`)
+    } },
+  { name: 'agent-page', open: async (p) => { await p.goto('/agent') } },
+  { name: 'preferences', open: async (p) => { await p.goto('/preferences') } },
+  // A native <dialog> the later slices replace (phase 1, last).
+  { name: 'dialog', open: async (p) => {
+      await p.goto('/connections')
+      await p.getByRole('button', { name: 'New connection' }).click()
+      await expect(p.getByRole('dialog')).toBeVisible()
+    } },
+  // The three overlays later slices replace: the Agent panel, the command palette (slice 4)
+  // and the account menu (slice 2).
+  { name: 'ask-panel', open: async (p) => {
+      await p.goto('/')
+      // The endpoint list arrives after the first paint; the shortcut's keydown listener is an
+      // effect that can trail the button by a frame (ask-panel.spec.ts:224-226).
+      await expect(p.getByRole('button', { name: 'Agent: ask about your data' })).toBeVisible()
+      await p.keyboard.press('Control+J')
+      await expect(p.locator('#ask-panel')).toBeVisible()
+    } },
+  { name: 'command-palette', open: async (p) => {
+      await p.goto('/')
+      // The title is set by an effect once `/api/me` resolves: wait so the shell's own
+      // keydown listener is attached before the first key press (command-palette.spec.ts:38).
+      await expect(p).toHaveTitle('Overview · stardelt Nova')
+      await p.keyboard.press('Control+K')
+      await expect(p.getByRole('dialog')).toBeVisible()
+    } },
+  { name: 'account-menu', open: async (p) => {
+      await p.goto('/')
+      await expect(p.getByRole('button', { name: 'Account menu for e2e' })).toBeVisible()
+      await p.getByRole('button', { name: 'Account menu for e2e' }).click()
+      await expect(p.getByRole('menu')).toBeVisible()
+    } },
+]
+
+for (const theme of THEMES) {
+  for (const screen of SCREENS) {
+    test(`${theme} ${screen.name}`, async ({ page }) => {
+      await page.clock.setFixedTime(new Date('2026-11-14T12:00:00Z'))
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.addInitScript((t) => {
+        try { localStorage.setItem('stardelt-nova:theme', t) } catch { /* ignore */ }
+      }, theme)
+      await (screen.stub ?? stubShell)(page)
+      await screen.open(page)
+      // One frame for the fonts and the layout after the last API answer landed.
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+      await expect(page).toHaveScreenshot(`${screen.name}-${theme}.png`)
+    })
+  }
+}

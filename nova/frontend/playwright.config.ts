@@ -37,6 +37,11 @@ export default defineConfig({
       ? { executablePath: process.env.PW_CHROMIUM, args: ['--no-sandbox'] }
       : {},
   },
+  expect: {
+    // The shadcn migration's merge gate (stardelt/stardelt#2614 phase 0a): a changed pixel is
+    // a deliberate change in the same PR, never a surprise in a later one.
+    toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixelRatio: 0.002 },
+  },
   webServer: server(port),
   projects: [
     { name: 'main', use: { baseURL: `http://127.0.0.1:${port}` } },
