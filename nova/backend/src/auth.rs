@@ -65,6 +65,7 @@ const SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const LOGIN_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_PENDING_LOGINS: usize = 10_000;
 const MAX_SESSIONS: usize = 100_000;
+const MAX_SESSIONS_PER_PERSON: usize = 8;
 /// How long before expiry a token is refreshed. Sized down to half the token's own life
 /// for realms that issue short tokens (see `Credentials::refresh_window`).
 const REFRESH_SKEW: Duration = Duration::from_secs(60);
@@ -349,6 +350,8 @@ pub enum AuthError {
     ProviderUnavailable(String),
     #[error("identity provider misconfigured: {0}")]
     Misconfigured(String),
+    #[error("the cluster API did not answer: {0}")]
+    ClusterUnavailable(String),
     #[error("internal error: {0}")]
     Internal(&'static str),
     #[error("this view is for platform administrators")]
@@ -385,7 +388,9 @@ impl IntoResponse for AuthError {
                 })),
             )
                 .into_response(),
-            AuthError::ProviderUnavailable(_) | AuthError::Misconfigured(_) => (
+            AuthError::ProviderUnavailable(_)
+            | AuthError::Misconfigured(_)
+            | AuthError::ClusterUnavailable(_) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(serde_json::json!({ "error": msg })),
             )
@@ -1337,10 +1342,10 @@ struct Session {
 #[derive(Default)]
 pub struct SessionStore {
     inner: Mutex<HashMap<String, Arc<Session>>>,
-    /// `sub` -> the id of that person's most recently created live session. The agent pod
-    /// has no cookie; this is how a token tied to a person finds their session. A hint only:
-    /// `find_by_sub` drops an entry whose session `find` no longer has.
-    subs: Mutex<HashMap<String, String>>,
+    /// `sub` -> that person's session ids, oldest first. The agent pod has no cookie; this is
+    /// how a token tied to a person finds their newest live session. A hint only: an id is
+    /// dropped the first time `find_by_sub` walks past it while `find` no longer has it.
+    subs: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl SessionStore {
@@ -1364,10 +1369,20 @@ impl SessionStore {
                 credentials: tokio::sync::Mutex::new(credentials),
             }),
         );
-        if let Ok(mut subs) = self.subs.lock() {
-            subs.insert(sub, id.clone());
-        }
+        self.remember(&sub, &id);
         Ok(id)
+    }
+
+    /// Record a session id for its person, newest last, keeping the list bounded.
+    fn remember(&self, sub: &str, id: &str) {
+        if let Ok(mut subs) = self.subs.lock() {
+            let ids = subs.entry(sub.to_string()).or_default();
+            ids.push(id.to_string());
+            if ids.len() > MAX_SESSIONS_PER_PERSON {
+                let extra = ids.len() - MAX_SESSIONS_PER_PERSON;
+                ids.drain(..extra);
+            }
+        }
     }
 
     /// Put a session loaded from the state store under the id its cookie carries: no new
@@ -1392,9 +1407,7 @@ impl SessionStore {
             credentials: tokio::sync::Mutex::new(credentials),
         });
         m.insert(id.clone(), session.clone());
-        if let Ok(mut subs) = self.subs.lock() {
-            subs.insert(sub, id);
-        }
+        self.remember(&sub, &id);
         Some(session)
     }
 
@@ -1408,19 +1421,43 @@ impl SessionStore {
         m.get(id).cloned()
     }
 
-    /// The id of the person's live session. Two browsers give two sessions; the newest wins.
+    /// The id of the person's newest live session. Two browsers give two sessions; signing
+    /// out of the newest must not lock the person's agent pod out of the older one.
     fn find_by_sub(&self, sub: &str) -> Option<String> {
-        let id = self.subs.lock().ok()?.get(sub).cloned()?;
-        if self.find(&id).is_some() {
-            return Some(id);
+        // Copy the ids out before `find` locks `inner`: no path holds `subs` and `inner`
+        // at once.
+        let ids = self.subs.lock().ok()?.get(sub).cloned()?;
+        let mut dead = Vec::new();
+        let mut found = None;
+        for id in ids.iter().rev() {
+            if self.find(id).is_some() {
+                found = Some(id.clone());
+                break;
+            }
+            dead.push(id.clone());
         }
-        self.subs.lock().ok()?.remove(sub);
-        None
+        if let Ok(mut subs) = self.subs.lock() {
+            let mut empty = false;
+            if let Some(ids) = subs.get_mut(sub) {
+                ids.retain(|id| !dead.contains(id));
+                empty = ids.is_empty();
+            }
+            if empty {
+                subs.remove(sub);
+            }
+        }
+        found
     }
 
     fn remove(&self, id: &str) {
         if let Ok(mut m) = self.inner.lock() {
             m.remove(id);
+        }
+        if let Ok(mut subs) = self.subs.lock() {
+            for ids in subs.values_mut() {
+                ids.retain(|other| other != id);
+            }
+            subs.retain(|_, ids| !ids.is_empty());
         }
     }
 }
@@ -1878,7 +1915,8 @@ impl AuthState {
     /// live session supplies the identity and the access token the rest of Nova acts with.
     ///
     /// Every refusal is `Unauthenticated` (a 401 the pod relays to its person) and is logged with
-    /// its own reason, never with the token.
+    /// its own reason, never with the token. A cluster API that cannot be asked is
+    /// `ClusterUnavailable` (503): the pod retries, and the person is not told to sign in again.
     pub(crate) async fn authenticate_agent_pod(
         &self,
         token: &str,
@@ -1886,7 +1924,9 @@ impl AuthState {
     ) -> Result<Principal, AuthError> {
         let Some(client) = app.kube.clone() else {
             info!("an agent pod token arrived but Nova has no cluster connection");
-            return Err(AuthError::Unauthenticated);
+            return Err(AuthError::ClusterUnavailable(
+                "Nova has no cluster connection".into(),
+            ));
         };
         let review = k8s_openapi::api::authentication::v1::TokenReview {
             spec: k8s_openapi::api::authentication::v1::TokenReviewSpec {
@@ -1904,7 +1944,9 @@ impl AuthState {
             Ok(answer) => answer,
             Err(e) => {
                 info!(error = %e, "the agent token review could not be asked; refusing the token");
-                return Err(AuthError::Unauthenticated);
+                return Err(AuthError::ClusterUnavailable(format!(
+                    "the token review could not be asked: {e}"
+                )));
             }
         };
         let status = answer.status.ok_or(AuthError::Unauthenticated)?;
@@ -1946,9 +1988,13 @@ impl AuthState {
         );
         let object = match api.get(name).await {
             Ok(object) => object,
-            Err(e) => {
-                info!(agent_pod = %name, error = %e, "an agent pod token names no `AgentPod`; refusing it");
+            Err(kube::Error::Api(answer)) if answer.code == 404 => {
+                info!(agent_pod = %name, "an agent pod token names no `AgentPod`; refusing it");
                 return Err(AuthError::Unauthenticated);
+            }
+            Err(e) => {
+                info!(agent_pod = %name, error = %e, "the agent pod could not be read; the cluster API did not answer");
+                return Err(AuthError::ClusterUnavailable(e.to_string()));
             }
         };
         if object.data["status"]["podName"].as_str() != Some(pod_name.as_str()) {
@@ -2218,8 +2264,23 @@ pub async fn require_auth(State(ctx): State<AuthContext>, req: Request, next: Ne
                 },
             }
         }
-        // `ProviderUnavailable`, `Misconfigured`, `Internal` and `Forbidden` keep their own
-        // status: a CI token is not tried for them.
+        // An identity provider that is down must not lock out the agent pods: the API server
+        // verifies their token, not the IdP. A failed agent check keeps the IdP's own 503.
+        Err(e) if matches!(&e, AuthError::ProviderUnavailable(_)) => {
+            match agent_token(req.headers()) {
+                Some(token) => ctx
+                    .auth
+                    .authenticate_agent_pod(token, ctx.app.as_ref())
+                    .await
+                    .map(|principal| {
+                        let facts = ctx.auth.me_facts(&principal.identity, None);
+                        (principal, facts)
+                    })
+                    .map_err(|_| e),
+                None => Err(e),
+            }
+        }
+        // Misconfigured, Internal and Forbidden keep their own status: no token is tried for them.
         Err(e) => Err(e),
     };
     match authenticated {
@@ -3786,6 +3847,12 @@ mod tests {
                         &ClaimConfig::default(),
                     ),
                     "idp-down" => Err(AuthError::ProviderUnavailable("down".into())),
+                    _ if unverified_claims(token)
+                        .and_then(|c| c.get("sub").and_then(Value::as_str).map(str::to_string))
+                        == Some("idp-down-agent".to_string()) =>
+                    {
+                        Err(AuthError::ProviderUnavailable("down".into()))
+                    }
                     _ => Err(AuthError::InvalidToken("bad signature")),
                 }
             })
@@ -4073,6 +4140,27 @@ mod tests {
         assert_eq!(
             call(&app, "/api/me", &cookie).await.0,
             StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// An identity provider outage does not lock out an agent pod: its token is the API
+    /// server's to verify.
+    #[tokio::test]
+    async fn an_identity_provider_outage_does_not_lock_out_an_agent_pod() {
+        let auth = test_auth();
+        let app = app_with_state(
+            auth.clone(),
+            crate::router_tests::test_state_with_kube(fake_cluster::start().await),
+        );
+        wilmas_session(&auth);
+        let token = sign(
+            &json!({ "aud": AGENT_TOKEN_AUDIENCE, "sub": "idp-down-agent", "exp": now() + 300 }),
+            Some("k1"),
+        );
+        let bearer = vec![(header::AUTHORIZATION, format!("Bearer {token}"))];
+        assert_eq!(
+            call(&app, "/api/me", &bearer).await,
+            (StatusCode::OK, "kc-42".into())
         );
     }
 
@@ -4940,6 +5028,33 @@ mod tests {
         assert!(principal.client_id.is_none());
     }
 
+    /// Signing out of the newest browser session leaves the older live session as the pod's
+    /// identity; it used to answer 401 until the person signed in again.
+    #[tokio::test]
+    async fn a_signed_out_newest_session_leaves_the_older_one_for_the_pod() {
+        let idp = FakeIdp::start().await;
+        let auth = auth_for_idp(&idp);
+        let app = crate::router_tests::test_state_with_kube(fake_cluster::start().await);
+        let claims = json!({ "sub": "kc-42", "preferred_username": "wilma", "groups": ["shop"] });
+        let _older = session_with(
+            &auth,
+            claims.clone(),
+            "the-older-token",
+            None,
+            Duration::from_secs(300),
+        );
+        let newer = session_with(
+            &auth,
+            claims,
+            "the-newer-token",
+            None,
+            Duration::from_secs(300),
+        );
+        auth.sessions.remove(&newer);
+        let principal = auth.authenticate_agent_pod("a-token", &app).await.unwrap();
+        assert_eq!(principal.access_token.unwrap().expose(), "the-older-token");
+    }
+
     /// No sign-in, no door: the pod's person must have a live session.
     #[tokio::test]
     async fn agent_pod_without_a_live_session_is_refused() {
@@ -4999,6 +5114,32 @@ mod tests {
             auth.authenticate_agent_pod("a-token", &app).await,
             Err(AuthError::Unauthenticated)
         ));
+    }
+
+    /// The API server could not be asked: the pod's person is told to retry (503), not to
+    /// sign in again (401).
+    #[tokio::test]
+    async fn an_unreachable_cluster_api_is_a_503_not_a_401() {
+        let idp = FakeIdp::start().await;
+        let auth = auth_for_idp(&idp);
+        // Nothing listens on port 1, so the TokenReview cannot be asked.
+        let client =
+            kube::Client::try_from(kube::Config::new("http://127.0.0.1:1".parse().unwrap()))
+                .expect("a client for a closed port");
+        let app = crate::router_tests::test_state_with_kube(client);
+        match auth.authenticate_agent_pod("a-token", &app).await {
+            Err(error) => {
+                assert!(
+                    matches!(error, AuthError::ClusterUnavailable(_)),
+                    "{error:?}"
+                );
+                assert_eq!(
+                    error.into_response().status(),
+                    StatusCode::SERVICE_UNAVAILABLE
+                );
+            }
+            Ok(_) => panic!("a closed API server must not authenticate an agent pod"),
+        }
     }
 
     /// Only a token that names the agent audience costs a TokenReview; every other bad
