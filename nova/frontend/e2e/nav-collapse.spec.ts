@@ -71,10 +71,11 @@ test('at 1280 px the navigation collapses to a 64 px rail and back, remembered a
   expect(heading!.width).toBeLessThanOrEqual(1)
   await expect(nav.getByRole('link', { name: 'SQL editor' })).toBeVisible()
   await expect(nav.getByRole('link', { name: 'SQL editor' })).toHaveAttribute('title', 'SQL editor')
-  // The footer is gone; the version moved into the toggle's title.
+  // The footer is gone; the version is in the toggle's tooltip.
   await expect(nav.locator('footer')).toBeHidden()
-  await expect(nav.getByRole('button', { name: 'Expand navigation' }))
-    .toHaveAttribute('title', /stardelt v/)
+  await nav.getByRole('button', { name: 'Expand navigation' }).hover()
+  await expect(page.locator('[data-slot=tooltip-content]')).toHaveText(/stardelt v/)
+  await page.mouse.move(0, 0)
 
   // Per person: the choice is written to the personal settings as well as the browser.
   await expect.poll(() => writes).toContainEqual({

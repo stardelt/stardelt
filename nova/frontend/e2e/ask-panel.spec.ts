@@ -254,6 +254,22 @@ test('⌘J opens the panel on the promise and three examples, Escape closes it',
   await expect(panel).toHaveCount(0)
 })
 
+test('the Agent panel close control shows its tooltip on keyboard focus', async ({ page }) => {
+  await stub(page)
+  await page.getByRole('button', { name: 'Agent: ask about your data' }).click()
+  const tooltip = page.locator('[data-slot=tooltip-content]')
+  await expect(tooltip).toHaveCount(0)
+  // Keyboard navigation, not `locator.focus()`: Base UI opens on focus only while the trigger
+  // matches `:focus-visible` (useFocus), and a programmatic focus does not. History sits
+  // directly before Close Agent in the panel header, so one Tab lands on the trigger.
+  await page.getByRole('button', { name: 'History' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Close Agent' })).toBeFocused()
+  await expect(tooltip).toHaveText('Close Agent')
+  await page.keyboard.press('Tab')
+  await expect(tooltip).toHaveCount(0)
+})
+
 test('an answer renders its statement, its check line and its sources', async ({ page }) => {
   await stub(page)
   await view(page, 'dark', 1440, 900)

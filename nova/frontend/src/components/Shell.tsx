@@ -16,6 +16,7 @@ import StageBadge from './StageBadge'
 import StageCard from './StageCard'
 import UserMenu from './UserMenu'
 import { buttonVariants } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const titles: Record<string, string> = {
   '/': 'Overview',
@@ -303,17 +304,25 @@ export default function Shell() {
             ? <img src="/logo.svg" alt="stardelt" className="h-7 w-7" />
             : <><img src="/logo-wordmark.svg" alt="stardelt" className="h-7 w-auto" />
                 <div className="text-[11px] text-text-mute leading-tight">Nova</div></>}
-          <button
-            type="button"
-            onClick={toggleNav}
-            aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
-            aria-expanded={!collapsed}
-            aria-controls="primary-nav"
-            title={collapsed ? `Expand navigation · stardelt v${__APP_VERSION__}` : 'Collapse navigation'}
-            className={['btn-ghost p-1.5 hidden md:inline-flex', collapsed ? '' : 'ml-auto'].join(' ')}
-          >
-            <Icon name={collapsed ? 'panel-left-open' : 'panel-left-close'} className="w-4 h-4" />
-          </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={toggleNav}
+                  aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+                  aria-expanded={!collapsed}
+                  aria-controls="primary-nav"
+                  className={['btn-ghost p-1.5 hidden md:inline-flex', collapsed ? '' : 'ml-auto'].join(' ')}
+                />
+              }
+            >
+              <Icon name={collapsed ? 'panel-left-open' : 'panel-left-close'} className="w-4 h-4" />
+            </TooltipTrigger>
+            <TooltipContent>
+              {collapsed ? `Expand navigation · stardelt v${__APP_VERSION__}` : 'Collapse navigation'}
+            </TooltipContent>
+          </Tooltip>
         </div>
 
         <div className="px-3 pb-3">
@@ -427,14 +436,20 @@ export default function Shell() {
           )}
           <AppSwitcher />
           <UserMenu me={me.data} />
-          <button
-            onClick={toggleTheme}
-            title={`Switch to ${themeLabel(paired)}`}
-            className="btn-ghost px-2.5 py-2"
-            aria-label="Toggle theme"
-          >
-            {darkTheme ? <Icon name="sun" className="w-4 h-4" /> : <Icon name="moon" className="w-4 h-4" />}
-          </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  onClick={toggleTheme}
+                  className="btn-ghost px-2.5 py-2"
+                  aria-label="Toggle theme"
+                />
+              }
+            >
+              {darkTheme ? <Icon name="sun" className="w-4 h-4" /> : <Icon name="moon" className="w-4 h-4" />}
+            </TooltipTrigger>
+            <TooltipContent>{`Switch to ${themeLabel(paired)}`}</TooltipContent>
+          </Tooltip>
         </header>
 
         <div className="flex flex-1 min-h-0">
