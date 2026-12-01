@@ -31,9 +31,9 @@ use crate::auth::{Identity, Principal};
 use crate::error::Fail;
 use crate::pipelines::{ResourceError, answer, no_cluster, resource_fail};
 
-/// The Deployment label that marks a Spark server the manifests install: `shared` for the
-/// members' server, `demo` for the visitors' sandbox (`platform/manifests/spark.yaml`,
-/// `spark-demo-sandbox.yaml`).
+/// The Deployment label that marks a Spark server the manifests install: `demo` for the
+/// visitors' sandbox (`platform/manifests/spark-demo-sandbox.yaml`). The members' shared
+/// server is gone (stardelt/stardelt#1829).
 const PLATFORM_LABEL: &str = "stardelt.io/compute";
 /// The public demo's Spark namespace (`platform/manifests/spark-demo-sandbox.yaml`).
 const DEMO_NAMESPACE: &str = "stardelt-demo-spark";
@@ -116,7 +116,7 @@ pub struct ComputeCluster {
     pub idle_stop_minutes: i64,
     pub can_use: bool,
     /// Whether the caller may start, stop or edit the cluster: an administrator, the owner
-    /// group of a `SparkCluster`, its `owner.user`, or an administrator on `shared` (#706).
+    /// group of a `SparkCluster`, or its `owner.user` (#706).
     pub can_act: bool,
     /// Whether the cluster belongs to one of the caller's own groups, or to the caller
     /// (`owner.user` is the sign-in name). An administrator may act on every `SparkCluster`;
@@ -124,7 +124,6 @@ pub struct ComputeCluster {
     pub owner_mine: bool,
     /// The groups that may see the cluster without being its owner (`spec.viewers`).
     pub viewers: Vec<String>,
-    pub shared: bool,
     /// `cluster` for a `SparkCluster`, `platform` for a Spark server the manifests install.
     pub kind: String,
     /// `kubernetes` (executors are pods) or `local` (the demo sandbox: two threads, none).
@@ -177,12 +176,11 @@ fn viewers_of(spec: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether the caller may see the cluster: an administrator, everyone for `shared`, the
-/// owner's group, or the owner themselves (`owner.user` is the sign-in name) — or one of the
-/// groups in `spec.viewers` (who may use it, not start or stop it).
-fn may_use(who: &Identity, name: &str, owner: &ComputeOwner, viewers: &[String]) -> bool {
+/// Whether the caller may see the cluster: an administrator, the owner's group, or the owner
+/// themselves (`owner.user` is the sign-in name) — or one of the groups in `spec.viewers`
+/// (who may use it, not start or stop it).
+fn may_use(who: &Identity, owner: &ComputeOwner, viewers: &[String]) -> bool {
     who.is_admin
-        || name == "shared"
         || owner
             .group
             .as_ref()
@@ -193,23 +191,22 @@ fn may_use(who: &Identity, name: &str, owner: &ComputeOwner, viewers: &[String])
             .any(|group| who.groups.iter().any(|mine| mine == group))
 }
 
-/// Whether the caller may start or stop the cluster. The shared cluster is always on
-/// (`idleStopMinutes: 0`): only an administrator starts or stops it.
-fn may_act(who: &Identity, name: &str, owner: &ComputeOwner) -> bool {
+/// Whether the caller may start or stop the cluster: an administrator, the owner's group, or
+/// the owner themselves.
+fn may_act(who: &Identity, owner: &ComputeOwner) -> bool {
     who.is_admin
-        || (name != "shared"
-            && (owner
-                .group
-                .as_ref()
-                .is_some_and(|group| who.groups.iter().any(|g| g == group))
-                || owner.user.as_deref() == Some(who.display_name.as_str())))
+        || owner
+            .group
+            .as_ref()
+            .is_some_and(|group| who.groups.iter().any(|g| g == group))
+        || owner.user.as_deref() == Some(who.display_name.as_str())
 }
 
 /// Whether the cluster's Connect endpoint belongs to the caller: an administrator, the owner's
-/// group, the owner themselves, or everyone for `shared`. A group in `spec.viewers` may see the
-/// cluster but not run code on it: the server acts with its owner group's rights (#493, #75).
-fn may_connect(who: &Identity, name: &str, owner: &ComputeOwner) -> bool {
-    may_act(who, name, owner) || name == "shared"
+/// group, or the owner themselves. A group in `spec.viewers` may see the cluster but not run
+/// code on it: the server acts with its owner group's rights (#493, #75).
+fn may_connect(who: &Identity, owner: &ComputeOwner) -> bool {
+    may_act(who, owner)
 }
 
 /// The phase the page shows: the operator's `status.phase` once it has reported, otherwise
@@ -266,11 +263,11 @@ fn view(object: &Value, who: &Identity) -> Option<ComputeCluster> {
     let spec = object.get("spec").unwrap_or(object);
     let owner = owner_of(spec);
     let viewers = viewers_of(spec);
-    if !may_use(who, &name, &owner, &viewers) {
+    if !may_use(who, &owner, &viewers) {
         return None;
     }
-    let connect = may_connect(who, &name, &owner);
-    let act = may_act(who, &name, &owner);
+    let connect = may_connect(who, &owner);
+    let act = may_act(who, &owner);
     let mine = owner
         .group
         .as_ref()
@@ -284,7 +281,6 @@ fn view(object: &Value, who: &Identity) -> Option<ComputeCluster> {
     };
     Some(ComputeCluster {
         display_name: text(spec.get("displayName")),
-        shared: name == "shared",
         name,
         owner,
         size: spec
@@ -409,8 +405,9 @@ fn platform_view(
         .pointer("/metadata/labels/stardelt.io~1compute")
         .and_then(Value::as_str)
     {
+        // The demo sandbox is the only Spark server the platform manifests install any more
+        // (the shared server went in stardelt/stardelt#1829).
         Some("demo") => Some("visitors".to_string()),
-        Some("shared") => Some("members".to_string()),
         _ => None,
     };
     let container = deployment.pointer("/spec/template/spec/containers/0");
@@ -494,23 +491,18 @@ fn platform_view(
         can_act: false,
         owner_mine: false,
         viewers: Vec::new(),
-        shared: audience.as_deref() == Some("members"),
         kind: "platform".to_string(),
         mode: Some(mode.to_string()),
         limits,
         audience: audience.clone(),
         resets_at: visitors.then(|| DEMO_RESET.to_string()),
-        yours: if is_visitor(who) {
-            visitors
-        } else {
-            audience.as_deref() == Some("members")
-        },
+        yours: is_visitor(who) && visitors,
     })
 }
 
 /// What the page shows: every cluster the caller may use, then the visitor rule. A visitor's
-/// `spark` is the demo sandbox (`27-demo-mode`), and `spark-connect-ingress` refuses them on the
-/// shared server — so their page carries the sandbox only. Everyone else sees all.
+/// `spark` is the demo sandbox (`27-demo-mode`), so their page carries the sandbox only.
+/// Everyone else sees all.
 fn visible_to(mut clusters: Vec<ComputeCluster>, who: &Identity) -> Vec<ComputeCluster> {
     if is_visitor(who) {
         clusters.retain(|cluster| {
@@ -564,43 +556,10 @@ async fn platform_servers(state: &AppState, who: &Identity) -> Vec<ComputeCluste
     servers
 }
 
-/// The one row without a cluster (a local run): the shared cluster is always on.
+/// No row without a cluster (a local run): there is no shared server to imply one, and Nova
+/// is not state of its own (#1829).
 fn demo_clusters() -> Vec<ComputeCluster> {
-    vec![ComputeCluster {
-        name: "shared".to_string(),
-        display_name: Some("Shared".to_string()),
-        owner: ComputeOwner {
-            group: Some("stardelt-users".to_string()),
-            user: None,
-        },
-        size: "small".to_string(),
-        runtime: "spark-4.1-py3.13".to_string(),
-        driver: None,
-        executor: None,
-        max_executors: None,
-        image: None,
-        env: Vec::new(),
-        spark_conf: std::collections::BTreeMap::new(),
-        phase: "Running".to_string(),
-        message: None,
-        endpoint: None,
-        started_at: None,
-        driver_service_account: None,
-        workload_identity: None,
-        last_activity_at: None,
-        idle_stop_minutes: 0,
-        can_use: true,
-        can_act: false,
-        owner_mine: false,
-        viewers: Vec::new(),
-        shared: true,
-        kind: "cluster".to_string(),
-        mode: None,
-        limits: None,
-        audience: None,
-        resets_at: None,
-        yours: false,
-    }]
+    Vec::new()
 }
 
 /// The `SparkCluster` resources of Nova's namespace. `None` without a cluster connection.
@@ -669,10 +628,8 @@ async fn set_state(
     };
     let spec = value.get("spec").unwrap_or(&value);
     let owner = owner_of(spec);
-    if !may_act(who, name, &owner) {
-        let sentence = if name == "shared" {
-            "only an administrator may start or stop the shared cluster"
-        } else if viewers_of(spec)
+    if !may_act(who, &owner) {
+        let sentence = if viewers_of(spec)
             .iter()
             .any(|group| who.groups.iter().any(|own| own == group))
         {
@@ -721,7 +678,7 @@ async fn set_state(
     operation_id = "compute_list",
     path = "/api/compute",
     tag = "public",
-    description = "The Spark clusters the caller may use: an administrator sees every `SparkCluster` of the platform namespace, everyone else the ones owned by one of their groups, owned by them (`owner.user` is the sign-in name) and the `shared` one. Each row carries the owner, the class `size`, the `runtime`, the operator's `phase` (`Starting` for a requested `Running` before it has reported, `Stopped` otherwise) and `message`, the operator's reason while a cluster is `Failed` (a refused `SparkConnect`, a runtime that is not in the catalogue, a driver that cannot start), the Connect `endpoint` and `startedAt` while it runs (`endpoint` is absent when the caller reaches the cluster only through `spec.viewers`: such a server acts with its owner group's rights, so Nova issues a viewer no channel — #493), `lastActivityAt` once the operator reports it, `idleStopMinutes` (`0` on the shared cluster), `canUse`, `canAct`, whether the caller may start, stop or edit the cluster, and `shared`. Each `cluster` also carries `driverServiceAccount` and `workloadIdentity`, the ServiceAccount its driver runs as and the catalog principal its projected token becomes (`kubernetes~<uid>`); both are absent on a `platform` server. Next to them the Spark servers the platform's own manifests install appear with `kind: platform` — the shared server and the public demo's sandbox — carrying `mode` (`kubernetes` or `local`), the container `limits`, who shares it (`audience`), when it is restarted (`resetsAt`) and `yours`, whether it is the Spark the caller's own notebook uses. A visitor of the public demo sees the sandbox only: their `spark` is not the shared server. Nothing in Nova is state of its own: the operator translates a `SparkCluster` into the Spark server. Without a cluster connection (a local run) the answer is the one shared cluster. Answers `Cache-Control: no-store`.",
+    description = "The Spark clusters the caller may use: an administrator sees every `SparkCluster` of the platform namespace, everyone else the ones owned by one of their groups or owned by them (`owner.user` is the sign-in name). Each row carries the owner, the class `size`, the `runtime`, the operator's `phase` (`Starting` for a requested `Running` before it has reported, `Stopped` otherwise) and `message`, the operator's reason while a cluster is `Failed` (a refused `SparkConnect`, a runtime that is not in the catalogue, a driver that cannot start), the Connect `endpoint` and `startedAt` while it runs (`endpoint` is absent when the caller reaches the cluster only through `spec.viewers`: such a server acts with its owner group's rights, so Nova issues a viewer no channel — #493), `lastActivityAt` once the operator reports it, `idleStopMinutes`, `canUse`, `canAct`, whether the caller may start, stop or edit the cluster. Each `cluster` also carries `driverServiceAccount` and `workloadIdentity`, the ServiceAccount its driver runs as and the catalog principal its projected token becomes (`kubernetes~<uid>`); both are absent on a `platform` server. Next to them the Spark server the platform's own manifests install appears with `kind: platform` — the public demo's sandbox — carrying `mode` (`kubernetes` or `local`), the container `limits`, who shares it (`audience`), when it is restarted (`resetsAt`) and `yours`, whether it is the Spark the caller's own notebook uses. A visitor of the public demo sees the sandbox only. Nothing in Nova is state of its own: the operator translates a `SparkCluster` into the Spark server. Without a cluster connection (a local run) the answer is an empty list. Answers `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "The caller's clusters, sorted by name", body = ComputeResponse),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
@@ -759,14 +716,14 @@ pub(crate) async fn list(
     operation_id = "compute_start",
     path = "/api/compute/{name}/start",
     tag = "public",
-    description = "Start one Spark cluster by merge-patching `spec.state: Running`; the answer is the updated cluster. Idempotent: a cluster already `Running` answers its view without a patch. A cluster the caller may not use and a name that does not exist both answer the same `404`. A non-administrator on the `shared` cluster answers `403` (it is always on). A cluster the operator is still `Starting` or `Stopping` answers `409`.",
+    description = "Start one Spark cluster by merge-patching `spec.state: Running`; the answer is the updated cluster. Idempotent: a cluster already `Running` answers its view without a patch. A cluster the caller may not use and a name that does not exist both answer the same `404`. A caller outside the owner group answers `403`. A cluster the operator is still `Starting` or `Stopping` answers `409`.",
     params(
         ("name" = String, Path, description = "The cluster's name"),
     ),
     responses(
         (status = 200, description = "The cluster, with `spec.state: Running` applied", body = ComputeCluster),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "A non-administrator on the shared cluster", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "A caller outside the cluster's owner group", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such cluster, or the caller may not use it", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The cluster is starting or stopping", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The cluster did not answer", body = crate::openapi::ErrorResponse),
@@ -788,14 +745,14 @@ pub(crate) async fn start(
     operation_id = "compute_stop",
     path = "/api/compute/{name}/stop",
     tag = "public",
-    description = "Stop one Spark cluster by merge-patching `spec.state: Stopped`; the answer is the updated cluster. Idempotent: a cluster already `Stopped` answers its view without a patch. A cluster the caller may not use and a name that does not exist both answer the same `404`. A non-administrator on the `shared` cluster answers `403` (it is always on). A cluster the operator is still `Starting` or `Stopping` answers `409`.",
+    description = "Stop one Spark cluster by merge-patching `spec.state: Stopped`; the answer is the updated cluster. Idempotent: a cluster already `Stopped` answers its view without a patch. A cluster the caller may not use and a name that does not exist both answer the same `404`. A caller outside the owner group answers `403`. A cluster the operator is still `Starting` or `Stopping` answers `409`.",
     params(
         ("name" = String, Path, description = "The cluster's name"),
     ),
     responses(
         (status = 200, description = "The cluster, with `spec.state: Stopped` applied", body = ComputeCluster),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "A non-administrator on the shared cluster", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "A caller outside the cluster's owner group", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such cluster, or the caller may not use it", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The cluster is starting or stopping", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The cluster did not answer", body = crate::openapi::ErrorResponse),
@@ -1075,8 +1032,8 @@ fn validate_spec(name: &str, body: &ComputeSpecBody) -> Result<(), String> {
     if !(0..=1440).contains(&body.idle_stop_minutes) {
         return Err("idleStopMinutes must be between 0 and 1440".to_string());
     }
-    if body.idle_stop_minutes == 0 && name != "shared" {
-        return Err("only the shared cluster may run without an idle stop".to_string());
+    if body.idle_stop_minutes == 0 {
+        return Err("a cluster needs an idle stop above 0".to_string());
     }
     Ok(())
 }
@@ -1202,13 +1159,13 @@ pub(crate) async fn upsert(
     }
 }
 
-/// `DELETE /api/admin/compute/{name}`: remove one cluster, never the shared one.
+/// `DELETE /api/admin/compute/{name}`: remove one cluster.
 #[utoipa::path(
     delete,
     operation_id = "admin_compute_delete",
     path = "/api/admin/compute/{name}",
     tag = "internal",
-    description = "Delete one `SparkCluster`. Administrator-only (the administrator gate is `main`'s). The `shared` cluster is part of the platform and answers `409`: stop it instead. A name that does not exist answers `404`. Answers `204` with no body. `Cache-Control: no-store`.",
+    description = "Delete one `SparkCluster`. Administrator-only (the administrator gate is `main`'s). A name that does not exist answers `404`. Answers `204` with no body. `Cache-Control: no-store`.",
     params(
         ("name" = String, Path, description = "The cluster's name"),
     ),
@@ -1216,7 +1173,6 @@ pub(crate) async fn upsert(
         (status = 204, description = "The cluster is gone"),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such cluster", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "The shared cluster cannot be deleted", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The cluster did not answer", body = crate::openapi::ErrorResponse),
         (status = 503, description = "No cluster connection", body = crate::openapi::ErrorResponse),
     )
@@ -1226,13 +1182,6 @@ pub(crate) async fn remove(
     _principal: Option<Extension<Principal>>,
     Path(name): Path<String>,
 ) -> Response {
-    if name == "shared" {
-        return Fail::new(
-            StatusCode::CONFLICT,
-            "the shared cluster is part of the platform; stop it instead of deleting it",
-        )
-        .into_response();
-    }
     let api = match compute_api(&state) {
         Ok(api) => api,
         Err(fail) => return fail.into_response(),
@@ -1337,8 +1286,7 @@ async fn ensure_cluster(
     }
 }
 
-/// The caller's cluster owned by `group`, if there is one. The platform's `shared` cluster is
-/// everyone's, so it is never this group's, whatever its owner says.
+/// The caller's cluster owned by `group`, if there is one.
 async fn group_cluster(
     api: &Api<kube::api::DynamicObject>,
     group: &str,
@@ -1351,9 +1299,6 @@ async fn group_cluster(
     for object in objects.items {
         let value = serde_json::to_value(object)
             .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
-        if value.pointer("/metadata/name").and_then(Value::as_str) == Some("shared") {
-            continue;
-        }
         let owner = owner_of(value.get("spec").unwrap_or(&value));
         if owner.group.as_deref() == Some(group) {
             return Ok(view(&value, who));
@@ -1410,27 +1355,15 @@ mod tests {
     }
 
     #[test]
-    fn may_use_admits_the_admin_the_group_the_owner_and_everyone_for_shared() {
+    fn may_use_admits_the_admin_the_group_and_the_owner() {
         let group = owner_of(&json!({"owner": {"group": "sales"}}));
         let person = owner_of(&json!({"owner": {"user": "alice"}}));
-        let shared = owner_of(&json!({"owner": {"group": "stardelt-users"}}));
 
-        assert!(may_use(&who("root", &[], true), "trial", &group, &[]));
-        assert!(may_use(
-            &who("bob", &["sales"], false),
-            "trial",
-            &group,
-            &[]
-        ));
-        assert!(may_use(&who("alice", &[], false), "trial", &person, &[]));
-        assert!(!may_use(
-            &who("bob", &["marketing"], false),
-            "trial",
-            &group,
-            &[]
-        ));
-        assert!(!may_use(&who("bob", &[], false), "trial", &person, &[]));
-        assert!(may_use(&who("bob", &[], false), "shared", &shared, &[]));
+        assert!(may_use(&who("root", &[], true), &group, &[]));
+        assert!(may_use(&who("bob", &["sales"], false), &group, &[]));
+        assert!(may_use(&who("alice", &[], false), &person, &[]));
+        assert!(!may_use(&who("bob", &["marketing"], false), &group, &[]));
+        assert!(!may_use(&who("bob", &[], false), &person, &[]));
     }
 
     #[test]
@@ -1441,17 +1374,11 @@ mod tests {
 
         assert!(may_use(
             &who("demo", &["visitors"], false),
-            "team",
             &owner,
             &viewers
         ));
-        assert!(!may_act(&who("demo", &["visitors"], false), "team", &owner));
-        assert!(!may_use(
-            &who("other", &["other"], false),
-            "team",
-            &owner,
-            &viewers
-        ));
+        assert!(!may_act(&who("demo", &["visitors"], false), &owner));
+        assert!(!may_use(&who("other", &["other"], false), &owner, &viewers));
     }
 
     #[test]
@@ -1471,26 +1398,15 @@ mod tests {
     }
 
     #[test]
-    fn may_act_admits_the_same_set_but_never_a_non_admin_on_shared() {
+    fn may_act_admits_the_admin_the_group_and_the_owner() {
         let group = owner_of(&json!({"owner": {"group": "sales"}}));
         let person = owner_of(&json!({"owner": {"user": "alice"}}));
-        let shared = owner_of(&json!({"owner": {"group": "stardelt-users"}}));
 
-        assert!(may_act(&who("root", &[], true), "trial", &group));
-        assert!(may_act(&who("bob", &["sales"], false), "trial", &group));
-        assert!(may_act(&who("alice", &[], false), "trial", &person));
-        assert!(!may_act(
-            &who("bob", &["marketing"], false),
-            "trial",
-            &group
-        ));
-        assert!(!may_act(&who("bob", &[], false), "trial", &person));
-        assert!(!may_act(
-            &who("bob", &["stardelt-users"], false),
-            "shared",
-            &shared
-        ));
-        assert!(may_act(&who("root", &[], true), "shared", &shared));
+        assert!(may_act(&who("root", &[], true), &group));
+        assert!(may_act(&who("bob", &["sales"], false), &group));
+        assert!(may_act(&who("alice", &[], false), &person));
+        assert!(!may_act(&who("bob", &["marketing"], false), &group));
+        assert!(!may_act(&who("bob", &[], false), &person));
     }
 
     #[test]
@@ -1583,22 +1499,15 @@ mod tests {
                 "zzz-trial",
                 json!({"owner": {"group": "sales"}, "runtime": "spark-4.1-py3.13"}),
             ),
-            cluster(
-                "shared",
-                json!({"owner": {"group": "stardelt-users"}, "idleStopMinutes": 0}),
-            ),
             cluster("aaa-trial", json!({"owner": {"group": "sales"}})),
             cluster("marketing", json!({"owner": {"group": "marketing"}})),
         ];
         let views = visible_clusters(&objects, &who("bob", &["sales"], false));
         let names: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
-        assert_eq!(names, ["aaa-trial", "shared", "zzz-trial"]);
+        assert_eq!(names, ["aaa-trial", "zzz-trial"]);
         assert_eq!(views[0].size, "small");
         assert_eq!(views[0].idle_stop_minutes, 60);
         assert!(views[0].can_use);
-        assert!(!views[0].shared);
-        assert!(views[1].shared);
-        assert_eq!(views[1].idle_stop_minutes, 0);
         // A spec without the editable blocks answers them empty, so the Edit form can prefill.
         assert!(views[0].driver.is_none());
         assert!(views[0].executor.is_none());
@@ -1737,14 +1646,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_shared_cluster_may_run_without_an_idle_stop() {
+    fn every_cluster_needs_an_idle_stop() {
         let mut trial = body();
         trial.idle_stop_minutes = 0;
         assert_eq!(
             validate_spec("trial", &trial),
-            Err("only the shared cluster may run without an idle stop".to_string())
+            Err("a cluster needs an idle stop above 0".to_string())
         );
-        assert_eq!(validate_spec("shared", &trial), Ok(()));
     }
 
     #[test]
@@ -1863,41 +1771,6 @@ mod tests {
         (deployment, configmap)
     }
 
-    /// The shared `spark-connect` Deployment and `spark-connect-config` ConfigMap, as
-    /// `platform/manifests/spark.yaml` writes them.
-    fn shared_server() -> (Value, Value) {
-        let deployment = json!({
-            "metadata": {
-                "name": "spark-connect",
-                "namespace": crate::cluster::namespace(),
-                "labels": {"app.kubernetes.io/name": "spark-connect", "stardelt.io/compute": "shared"}
-            },
-            "spec": {"template": {"spec": {"containers": [{
-                "name": "spark-connect",
-                "image": "ghcr.io/stardelt/spark:dev@sha256:70f9c9f2b40b1e32b4877c31c9af6905989d0944581cd950dd056c07008448d0",
-                "resources": {"limits": {"cpu": "1", "memory": "3Gi"}}
-            }]}}},
-            "status": {"readyReplicas": 2}
-        });
-        let configmap = json!({
-            "metadata": {"name": "spark-connect-config", "namespace": crate::cluster::namespace()},
-            "data": {"spark-defaults.conf": concat!(
-                "# --- Sizing on the shared 16 GB node ---\n",
-                "spark.master                                            k8s://https://kubernetes.default.svc\n",
-                "spark.driver.memory                                     1g\n",
-                "spark.driver.maxResultSize                              512m\n",
-                "spark.executor.memory                                   1g\n",
-                "spark.executor.memoryOverhead                           384m\n",
-                "spark.executor.cores                                    1\n",
-                "spark.dynamicAllocation.minExecutors                    0\n",
-                "spark.dynamicAllocation.maxExecutors                    2\n",
-                "spark.dynamicAllocation.executorIdleTimeout             60s\n",
-                "spark.kubernetes.executor.secretKeyRef.AWS_SECRET_ACCESS_KEY stardelt-s3-creds:secret-key\n",
-            )}
-        });
-        (deployment, configmap)
-    }
-
     #[test]
     fn platform_server_specs_are_read_from_the_deployment_and_configmap() {
         let (deployment, configmap) = demo_server();
@@ -1943,49 +1816,13 @@ mod tests {
         // Local mode has no executors: the page says "local mode, no executors".
         assert!(view.executor.is_none());
         assert_eq!(view.resets_at.as_deref(), Some("daily 03:00 UTC"));
-        assert!(!view.shared);
-    }
-
-    #[test]
-    fn a_platform_response_carries_no_secret() {
-        let (mut deployment, configmap) = shared_server();
-        deployment["spec"]["template"]["spec"]["containers"][0]["env"] = json!([
-            {"name": "AWS_SECRET_ACCESS_KEY",
-             "valueFrom": {"secretKeyRef": {"name": "stardelt-s3-creds", "key": "secret-key"}}}
-        ]);
-        let view = platform_view(&deployment, Some(&configmap), &who("bob", &[], false))
-            .expect("a platform view");
-
-        // The Deployment's `env` is never read: the page shows no environment.
-        assert!(view.env.is_empty());
-        // The ConfigMap's Secret reference and its pod-template path are outside the whitelist.
-        let mut keys: Vec<&str> = view.spark_conf.keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "spark.driver.maxResultSize",
-                "spark.driver.memory",
-                "spark.dynamicAllocation.executorIdleTimeout",
-                "spark.dynamicAllocation.maxExecutors",
-                "spark.dynamicAllocation.minExecutors",
-                "spark.executor.cores",
-                "spark.executor.memory",
-                "spark.master",
-            ]
-        );
-        let text: String = view.spark_conf.values().cloned().collect();
-        assert!(!text.contains("secret-key"));
-        assert!(!text.contains("stardelt-s3-creds"));
     }
 
     #[test]
     fn a_visitor_sees_only_the_sandbox() {
         let visitor = who("demo", &["visitors"], false);
         let (demo, demo_config) = demo_server();
-        let (shared, shared_config) = shared_server();
         let clusters = vec![
-            platform_view(&shared, Some(&shared_config), &visitor).expect("shared"),
             platform_view(&demo, Some(&demo_config), &visitor).expect("demo"),
             // A `SparkCluster` a visitor's group owns is not theirs either: their `spark` is the
             // sandbox.
@@ -2002,36 +1839,6 @@ mod tests {
         let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
         assert_eq!(names, ["spark-demo"]);
         assert!(views[0].yours);
-        assert!(views.iter().all(|view| !view.shared));
-    }
-
-    #[test]
-    fn a_member_sees_the_shared_server() {
-        let member = who("bob", &["stardelt-users"], false);
-        let (demo, demo_config) = demo_server();
-        let (shared, shared_config) = shared_server();
-        let clusters = vec![
-            platform_view(&demo, Some(&demo_config), &member).expect("demo"),
-            platform_view(&shared, Some(&shared_config), &member).expect("shared"),
-        ];
-        let views = visible_to(clusters, &member);
-        let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
-        assert_eq!(names, ["spark-demo", "spark-connect"]);
-        let shared = views
-            .iter()
-            .find(|view| view.name == "spark-connect")
-            .expect("the shared server");
-        assert!(shared.yours);
-        assert!(shared.shared);
-        assert_eq!(shared.audience.as_deref(), Some("members"));
-        assert_eq!(shared.mode.as_deref(), Some("kubernetes"));
-        assert!(shared.resets_at.is_none());
-        let demo = views
-            .iter()
-            .find(|view| view.name == "spark-demo")
-            .expect("the sandbox");
-        // A member's `spark` is the shared server; the sandbox is the visitors'.
-        assert!(!demo.yours);
     }
 
     #[test]
@@ -2417,22 +2224,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_non_admin_on_the_shared_cluster_gets_403() {
-        let items = vec![cluster(
-            "shared",
-            json!({"owner": {"group": "stardelt-users"}, "idleStopMinutes": 0, "state": "Running"}),
-        )];
-        let (app, shared) = app_with(items, Some(who("bob", &["stardelt-users"], false))).await;
-        let (status, body) = call(app, "POST", "/compute/shared/start").await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(
-            body["error"],
-            "only an administrator may start or stop the shared cluster"
-        );
-        assert!(shared.lock().unwrap().patches.is_empty());
-    }
-
-    #[tokio::test]
     async fn a_cluster_that_is_starting_gets_409() {
         let mut object = cluster(
             "trial",
@@ -2503,25 +2294,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_shared_cluster_cannot_be_deleted() {
-        let (app, shared) = app_with(
-            vec![cluster(
-                "shared",
-                json!({"owner": {"group": "stardelt-users"}, "idleStopMinutes": 0}),
-            )],
-            Some(who("root", &[], true)),
-        )
-        .await;
-        let (status, body) = call(app, "DELETE", "/admin/compute/shared").await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(
-            body["error"],
-            "the shared cluster is part of the platform; stop it instead of deleting it"
-        );
-        assert!(shared.lock().unwrap().deleted.is_empty());
-    }
-
-    #[tokio::test]
     async fn deleting_a_missing_cluster_answers_404() {
         let (app, shared) = app_with(vec![], Some(who("root", &[], true))).await;
         let (status, body) = call(app, "DELETE", "/admin/compute/trial").await;
@@ -2553,10 +2325,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            body["error"],
-            "only the shared cluster may run without an idle stop"
-        );
+        assert_eq!(body["error"], "a cluster needs an idle stop above 0");
         assert!(shared.lock().unwrap().created.is_empty());
     }
 
@@ -2576,13 +2345,6 @@ mod tests {
         let owner = view(&object, &who("bob", &["analytics"], false)).expect("the owner sees it");
         assert_eq!(owner.endpoint.as_deref(), Some("sc://team:15002"));
         assert!(owner.can_use);
-
-        let mut shared = cluster("shared", json!({"owner": {"group": "stardelt-users"}}));
-        shared["status"] = json!({"endpoint": "sc://shared:15002"});
-        let anyone =
-            view(&shared, &who("carol", &[], false)).expect("everyone sees the shared one");
-        assert_eq!(anyone.endpoint.as_deref(), Some("sc://shared:15002"));
-        assert!(anyone.can_use);
     }
 
     #[test]
@@ -2598,12 +2360,6 @@ mod tests {
 
         let owner = view(&object, &who("bob", &["analytics"], false)).expect("the owner sees it");
         assert!(owner.can_act);
-
-        let shared = cluster("shared", json!({"owner": {"group": "stardelt-users"}}));
-        let member =
-            view(&shared, &who("carol", &[], false)).expect("everyone sees the shared one");
-        assert!(!member.can_act);
-        assert!(member.can_use);
     }
 
     #[tokio::test]
@@ -2618,22 +2374,6 @@ mod tests {
         assert_eq!(
             body["error"],
             "this cluster belongs to another group: only its owner group starts and stops it, ask them to"
-        );
-        assert!(shared.lock().unwrap().patches.is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_shared_cluster_refuses_a_member_with_the_admin_rule() {
-        let items = vec![cluster(
-            "shared",
-            json!({"owner": {"group": "stardelt-users"}, "idleStopMinutes": 0, "state": "Running"}),
-        )];
-        let (app, shared) = app_with(items, Some(who("bob", &[], false))).await;
-        let (status, body) = call(app, "POST", "/compute/shared/stop").await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(
-            body["error"],
-            "only an administrator may start or stop the shared cluster"
         );
         assert!(shared.lock().unwrap().patches.is_empty());
     }

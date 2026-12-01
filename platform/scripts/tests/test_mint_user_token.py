@@ -2,7 +2,7 @@
 
 Standard library only, like the other tests here: `python3 -m unittest discover -s scripts/tests`
 runs them in CI. No network and no cluster: a synthetic token is written to a temporary file
-and the script is asked to describe it, which is the part `scripts/verify-spark-auth.sh` and a
+and the script is asked to describe it, which is the part a front check and a
 person reading a minted token both depend on.
 """
 import base64

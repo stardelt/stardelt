@@ -19,7 +19,7 @@ spec:
     - name: spark-local-dir-1
       emptyDir: {}
   containers:
-    # The digest is the one in `manifests/spark.yaml`; `scripts/pin-image.sh spark` moves both.
+    # The digest is the one in `chart/files/spark-runtimes.json`; `scripts/pin-image.sh spark` moves both.
     - name: spark-kubernetes-executor
       image: ghcr.io/stardelt/spark:dev@sha256:e1d2b0478fcf8e3c92be8fdb74c1ce9c346aa2698ba4a95f196d0c8a2e6038de
       securityContext:

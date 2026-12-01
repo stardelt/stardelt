@@ -409,9 +409,9 @@ PY
 )"
 catalog_list="$(python3 -c 'import json,sys; print(json.dumps([sys.argv[1]]))' "$CATALOG")"
 
-# The two labels `spark-connect-ingress` selects: `app.kubernetes.io/name=pipeline-spark-pipeline`
-# and the owner group, with no `stardelt.io/group.visitors`. `component=singleuser-server` is the
-# notebook's pair and is not added. A visitors label is not admitted: the policy drops the packet
+# The two labels a group cluster's ingress (`spc-<name>-ingress`) selects for a pipeline task:
+# `app.kubernetes.io/name=pipeline-spark-pipeline` and the owner group, with no
+# `stardelt.io/group.visitors`. `component=singleuser-server` is the notebook's pair and is not added. A visitors label is not admitted: the policy drops the packet
 # silently, so the client hangs in its gRPC connect until this check's timeout (measured #990).
 pod_manifest() {
   cat <<EOF

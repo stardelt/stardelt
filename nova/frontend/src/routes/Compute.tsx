@@ -37,7 +37,6 @@ const SANDBOX_COPY =
   'Demo sandbox · shared by all visitors · local mode · 2 cores · 4 GiB · resets nightly 03:00 UTC'
 
 /** The shared server's line: always on, its executors scale to zero when idle. */
-const SHARED_COPY = 'Shared · always on · scales executors to zero after 60 s idle'
 
 /** A pod shape as the API reports it (`2 cores · 4Gi`), or `not reported`. */
 function shape(spec?: { cores?: number | null; memory?: string | null } | null): string {
@@ -136,14 +135,14 @@ export default function Compute() {
 
       {tab === 'spark' && clusters.data && clusters.data.clusters.length === 0 && (
         <EmptyState icon="spark" title="No compute clusters">
-          {me.data && me.data.groups.length > 0 ? (
+          {(me.data?.groups?.length ?? 0) > 0 ? (
             <div className="flex flex-col items-center gap-3">
               <p>
                 Your group has no Spark cluster yet. One is created the first time it is needed, and stops itself
                 after an hour without a job.
               </p>
               <div className="flex flex-wrap justify-center gap-2">
-                {me.data.groups.map((group) => (
+                {(me.data?.groups ?? []).map((group) => (
                   <Button
                     key={group}
                     type="button"
@@ -222,9 +221,7 @@ export default function Compute() {
                       </>
                     )}
                   </dl>
-                  {c.shared ? (
-                    <p className="text-sm text-text-dim">{SHARED_COPY}</p>
-                  ) : platform ? (
+                  {platform ? (
                     c.audience === 'visitors' && <p className="text-sm text-text-dim">{SANDBOX_COPY}</p>
                   ) : (
                     <>
@@ -274,17 +271,6 @@ export default function Compute() {
                         )}
                       </div>
                     </>
-                  )}
-                  {!platform && c.shared && admin && (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        className="btn-ghost px-2.5 py-1 text-xs"
-                        onClick={() => setEditing({ cluster: c })}
-                      >
-                        Edit
-                      </button>
-                    </div>
                   )}
                 </article>
               )

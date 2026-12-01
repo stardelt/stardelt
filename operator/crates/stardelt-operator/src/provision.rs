@@ -30,7 +30,7 @@ use crate::{
         PlatformInstanceSpec, PrincipalAudience, PrincipalPurpose, SecretsMode, ServicePrincipal,
         StorageImpl,
     },
-    grpc_route, http_route, identity, ingress, kafka, keycloak, network_policy, nova,
+    http_route, identity, ingress, kafka, keycloak, network_policy, nova,
     objects::{
         apply, apply_cluster, apply_dynamic, apply_dynamic_cluster, barman_object_store_resource,
         cert_manager_certificate_resource, cert_manager_issuer_resource, cnpg_cluster_resource,
@@ -48,7 +48,7 @@ use crate::{
         nova_pg_backup, nova_pg_cluster, openfga_pg_backup, openfga_pg_cluster, platform_namespace,
         s3_creds_secret, s3_endpoint, seaweedfs_config_secret,
     },
-    secrets, spark, spark_auth, superset,
+    secrets, spark, superset,
 };
 use k8s_openapi::api::batch::v1::CronJob;
 
@@ -723,15 +723,21 @@ fn kafka_ready(broker: &DynamicObject) -> bool {
         })
 }
 
-/// The Spark Connect endpoint (operator#239's builders, O8 part 4b): applied only with
-/// `spec.compute.spark.enabled`. It reads the Lakehouse's own Secret `stardelt-s3-creds`, so the
-/// step waits for it like the bucket Jobs do.
+/// The Spark runtime a `SparkCluster` and the batch/stream pillars need (stardelt/stardelt#1829):
+/// the executor identity, the batch, stream and cluster driver identities and their RBAC, the
+/// executor and ConfigMap admission policies and the ConfigMap janitor. The shared
+/// `spark-connect` server itself is gone; a group's `SparkCluster` is the Connect server
+/// (`spark_cluster.rs`). Applied only with `spec.compute.spark.enabled`, and it reads the
+/// Lakehouse's own Secret `stardelt-s3-creds`, so the step waits for it like the bucket Jobs do.
+///
+/// The component key stays `spark-connect`: live CRs and their readers key on it, and the step
+/// still provisions the runtime a Connect server needs.
 pub async fn ensure_spark(
     ctx: &Context,
     lh: &Lakehouse,
     namespace: &str,
 ) -> Option<ComponentStatus> {
-    const NAME: &str = spark::NAME;
+    const NAME: &str = "spark-connect";
     if !lh.spec.compute.spark.enabled {
         return None;
     }
@@ -743,16 +749,6 @@ pub async fn ensure_spark(
     }
     let dry_run = lh.spec.dry_run;
     let client = &ctx.client;
-    if let Err(e) = apply::<ServiceAccount>(
-        client,
-        namespace,
-        &spark::service_account(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
     if let Err(e) = apply::<ServiceAccount>(
         client,
         namespace,
@@ -823,19 +819,6 @@ pub async fn ensure_spark(
     {
         return Some(status(NAME, false, e.to_string()));
     }
-    if let Err(e) = apply::<Role>(client, namespace, &spark::role(namespace), dry_run).await {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) =
-        apply::<RoleBinding>(client, namespace, &spark::role_binding(namespace), dry_run).await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) =
-        apply::<ConfigMap>(client, namespace, &spark::config_map(namespace), dry_run).await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
     if let Err(e) = apply::<ServiceAccount>(
         client,
         namespace,
@@ -886,161 +869,6 @@ pub async fn ensure_spark(
     {
         return Some(status(NAME, false, e.to_string()));
     }
-    if let Err(e) = apply::<Service>(client, namespace, &spark::service(namespace), dry_run).await {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<NetworkPolicy>(
-        client,
-        namespace,
-        &network_policy::shared_spark_connect_ingress(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    // The token-checking front (stardelt/stardelt#231, D44 twin): the platform path applies it
-    // whenever the platform IdP exists (`platform/Makefile:703-712`); the operator does the same
-    // for both sign-in modes. The issuer, JWKS URL, audience and group claim come from the
-    // instance's identity contract, so an external provider's tokens are checked against its own
-    // keys and claim (`stardelt#507`).
-    let instance = crate::principal_keycloak::platform_instance_for_namespace(ctx, namespace)
-        .await
-        .ok()
-        .flatten();
-    if let Some(instance) = instance
-        && instance.spec.identity.mode != IdentityMode::None
-    {
-        let issuer = crate::identity::issuer_url(&instance.spec).ok().flatten();
-        let jwks = crate::identity::jwks_uri(&instance.spec).ok().flatten();
-        let audience = if instance.spec.identity.mode == IdentityMode::External {
-            instance
-                .spec
-                .identity
-                .api_audience
-                .clone()
-                .unwrap_or_default()
-        } else {
-            "spark-connect".to_string()
-        };
-        if let (Some(issuer), Some(jwks)) = (issuer, jwks) {
-            if let Err(e) = apply::<ConfigMap>(
-                client,
-                namespace,
-                &spark_auth::config_map(
-                    namespace,
-                    &issuer,
-                    &jwks,
-                    &audience,
-                    instance.spec.identity.effective_group_claim(),
-                    &instance.spec.identity.admin_group,
-                ),
-                dry_run,
-            )
-            .await
-            {
-                return Some(status(NAME, false, e.to_string()));
-            }
-            if let Err(e) = apply::<Deployment>(
-                client,
-                namespace,
-                &spark_auth::deployment(namespace),
-                dry_run,
-            )
-            .await
-            {
-                return Some(status(NAME, false, e.to_string()));
-            }
-            if let Err(e) =
-                apply::<Service>(client, namespace, &spark_auth::service(namespace), dry_run).await
-            {
-                return Some(status(NAME, false, e.to_string()));
-            }
-            if let Err(e) = apply::<NetworkPolicy>(
-                client,
-                namespace,
-                &spark_auth::network_policy(
-                    namespace,
-                    instance.spec.ingress.effective_controller_namespace(),
-                ),
-                dry_run,
-            )
-            .await
-            {
-                return Some(status(NAME, false, e.to_string()));
-            }
-            // The public name comes from the instance's ingress settings, and each mode renders
-            // its own kind: `mode: ingress` an `Ingress` (which honours `className`,
-            // `allowedCidrs` and `tls`), `mode: gateway` a `GRPCRoute` attached to the Gateway in
-            // `spec.ingress.gateway` (the Gateway's listener owns TLS, source filtering and the
-            // request timeouts this gRPC front needs). Both return `None` without
-            // `spec.ingress.enabled` or `spec.baseDomain`.
-            if instance.spec.ingress.mode == IngressMode::Gateway {
-                if let Some(route) = grpc_route::spark(&instance.spec)
-                    && let Err(e) =
-                        apply_dynamic(client, namespace, &grpc_route::resource(), &route, dry_run)
-                            .await
-                {
-                    return Some(status(NAME, false, e.to_string()));
-                }
-            } else {
-                if let Some(route) = ingress::spark(&instance.spec)
-                    && let Err(e) = apply::<Ingress>(client, namespace, &route, dry_run).await
-                {
-                    return Some(status(NAME, false, e.to_string()));
-                }
-                // The reverse direction: a previous `mode: gateway` instance published this front
-                // as a `GRPCRoute`. Nothing in this block carries an owner reference, so the
-                // `part-of` label is the identity that tells our route from somebody else's.
-                if !dry_run {
-                    let routes = Api::<DynamicObject>::namespaced_with(
-                        client.clone(),
-                        namespace,
-                        &grpc_route::resource(),
-                    );
-                    match routes.get_opt("spark-connect").await {
-                        Ok(Some(existing)) => {
-                            let ours = existing
-                                .metadata
-                                .labels
-                                .as_ref()
-                                .map(|labels| {
-                                    labels.get("app.kubernetes.io/part-of").map(String::as_str)
-                                        == Some("stardelt")
-                                })
-                                .unwrap_or(false);
-                            if ours {
-                                match routes
-                                    .delete("spark-connect", &kube::api::DeleteParams::default())
-                                    .await
-                                {
-                                    Ok(_) => {}
-                                    Err(e) if is_not_found(&e) => {}
-                                    Err(e) => return Some(status(NAME, false, e.to_string())),
-                                }
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(e) => return Some(status(NAME, false, e.to_string())),
-                    }
-                }
-            }
-            // Only the platform's own realm has an audience to create; an external provider's
-            // is the customer's to register.
-            if instance.spec.identity.mode == IdentityMode::Platform
-                && let Err(e) =
-                    crate::principal_keycloak::ensure_spark_audience(ctx, namespace).await
-            {
-                return Some(status(NAME, false, e.to_string()));
-            }
-        }
-    }
-    if let Err(e) = apply_cluster(client, &spark::pod_guard_policy(), dry_run).await {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply_cluster(client, &spark::pod_guard_binding(namespace), dry_run).await {
-        return Some(status(NAME, false, e.to_string()));
-    }
     if let Err(e) = apply_cluster(client, &spark::stream_pod_guard_policy(), dry_run).await {
         return Some(status(NAME, false, e.to_string()));
     }
@@ -1080,47 +908,18 @@ pub async fn ensure_spark(
     {
         return Some(status(NAME, false, e.to_string()));
     }
-    if let Err(e) = apply_cluster(client, &spark::config_map_guard_policy(), dry_run).await {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) =
-        apply_cluster(client, &spark::config_map_guard_binding(namespace), dry_run).await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    let applied = match apply::<Deployment>(
-        client,
-        namespace,
-        &spark::deployment(namespace),
-        dry_run,
-    )
-    .await
-    {
-        Ok(applied) => applied,
-        Err(e) => return Some(status(NAME, false, e.to_string())),
-    };
     if dry_run {
         return Some(status(
             NAME,
             false,
-            format!("planned (dry-run): Deployment {}", spark::NAME),
+            "planned (dry-run): Spark runtime identities and guards",
         ));
     }
-    if applied
-        .status
-        .as_ref()
-        .and_then(|s| s.available_replicas)
-        .unwrap_or(0)
-        >= 1
-    {
-        Some(status(NAME, true, "running"))
-    } else {
-        Some(status(
-            NAME,
-            false,
-            "waiting for the Deployment to become ready",
-        ))
-    }
+    Some(status(
+        NAME,
+        true,
+        "executor, driver roles, guards and janitor applied",
+    ))
 }
 
 /// The object-store archive: the destination bucket (a Job, remembered like the notebooks
@@ -4106,31 +3905,6 @@ mod tests {
         )
     }
 
-    /// A context whose platform store holds one `PlatformInstance` for `spec.namespace`, for the
-    /// code paths that read the instance of a namespace instead of listing it (#274 rule 5).
-    fn context_with_platform(client: kube::Client, spec: &PlatformInstanceSpec) -> Context {
-        let (platforms, mut writer) = kube::runtime::reflector::store();
-        let (identity, _identity_writer) = kube::runtime::reflector::store();
-        writer.apply_watcher_event(&kube::runtime::watcher::Event::Init);
-        writer.apply_watcher_event(&kube::runtime::watcher::Event::InitApply(
-            serde_json::from_value(serde_json::json!({
-                "apiVersion": "stardelt.io/v1alpha1",
-                "kind": "PlatformInstance",
-                "metadata": { "name": "cluster" },
-                "spec": spec,
-            }))
-            .expect("deserialize PlatformInstance"),
-        ));
-        writer.apply_watcher_event(&kube::runtime::watcher::Event::InitDone);
-        Context {
-            client,
-            helm: Arc::new(crate::helm::testing::RecordingRunner::default()),
-            keycloak: Arc::new(crate::principal_keycloak::HttpKeycloakTransport),
-            platforms,
-            identity,
-        }
-    }
-
     fn lakehouse() -> Lakehouse {
         serde_json::from_value(serde_json::json!({
             "apiVersion": "stardelt.io/v1alpha1",
@@ -6790,7 +6564,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spark_applies_its_objects_and_reports_the_deployment() {
+    async fn spark_applies_the_runtime_objects_and_no_shared_server() {
         let (client, requests) = mock_client(true);
         let mut lh = lakehouse();
         lh.spec.compute.spark.enabled = true;
@@ -6798,7 +6572,7 @@ mod tests {
             .await
             .expect("a status");
         assert_eq!(status.name, "spark-connect");
-        assert!(!status.ready, "the mock Deployment has no status");
+        assert!(status.ready);
         let paths: Vec<String> = requests
             .lock()
             .expect("requests poisoned")
@@ -6807,7 +6581,6 @@ mod tests {
             .map(|(_, path, _)| path.clone())
             .collect();
         let expected = [
-            "/api/v1/namespaces/data/serviceaccounts/spark-connect",
             "/api/v1/namespaces/data/serviceaccounts/spark-executor",
             "/api/v1/namespaces/data/serviceaccounts/spark-batch-driver",
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-batch-driver",
@@ -6815,18 +6588,11 @@ mod tests {
             "/api/v1/namespaces/data/serviceaccounts/spark-stream-driver",
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-stream-driver",
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-stream-driver",
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-connect",
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-connect",
-            "/api/v1/namespaces/data/configmaps/spark-connect-config",
             "/api/v1/namespaces/data/serviceaccounts/spark-confmap-janitor",
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-confmap-janitor",
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-confmap-janitor",
             "/api/v1/namespaces/data/configmaps/spark-confmap-janitor",
             "/apis/batch/v1/namespaces/data/cronjobs/spark-confmap-janitor",
-            "/api/v1/namespaces/data/services/spark-connect",
-            "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/spark-connect-ingress",
-            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-connect-executor-pods",
-            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-connect-executor-pods-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-stream-executor-pods",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-stream-configmaps",
@@ -6835,53 +6601,21 @@ mod tests {
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-batch-configmaps",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-data",
-            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-connect-configmaps",
-            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-connect-configmaps-data",
-            "/apis/apps/v1/namespaces/data/deployments/spark-connect",
         ];
         assert_eq!(paths, expected);
-    }
-
-    /// The `PlatformInstance` in namespace `data` that `ensure_spark` reads for the public name.
-    fn spark_platform(ingress: serde_json::Value) -> PlatformInstanceSpec {
-        serde_json::from_value(serde_json::json!({
-            "namespace": "data",
-            "baseDomain": "example.com",
-            "identity": { "mode": "platform" },
-            "ingress": ingress,
-        }))
-        .expect("a PlatformInstanceSpec")
-    }
-
-    #[tokio::test]
-    async fn the_spark_connect_ingress_is_not_rendered_in_gateway_mode() {
-        let mut lh = lakehouse();
-        lh.spec.compute.spark.enabled = true;
-        let ingress = "/apis/networking.k8s.io/v1/namespaces/data/ingresses/spark-connect";
-
-        let (client, requests) = mock_client(true);
-        let spec = spark_platform(serde_json::json!({ "enabled": true }));
-        let _ = ensure_spark(&context_with_platform(client, &spec), &lh, "data").await;
-        assert!(
-            applied_paths(&requests).iter().any(|path| path == ingress),
-            "mode: ingress publishes the gRPC front: {:?}",
-            applied_paths(&requests)
-        );
-
-        let (client, requests) = mock_client(true);
-        let spec = spark_platform(serde_json::json!({
-            "enabled": true,
-            "mode": "gateway",
-            "gateway": { "name": "platform" },
-        }));
-        let _ = ensure_spark(&context_with_platform(client, &spec), &lh, "data").await;
-        assert!(
-            !applied_paths(&requests)
-                .iter()
-                .any(|path| path.contains("/ingresses/")),
-            "mode: gateway renders no Ingress, Spark Connect included: {:?}",
-            applied_paths(&requests)
-        );
+        // The shared server's own objects and the front are not applied any more.
+        for path in &paths {
+            assert!(
+                !path.ends_with("/deployments/spark-connect")
+                    && !path.ends_with("/services/spark-connect")
+                    && !path.contains("spark-connect-config")
+                    && !path.contains("spark-connect-executor-pods")
+                    && !path.contains("spark-connect-configmaps")
+                    && !path.contains("spark-connect-ingress")
+                    && !path.contains("spark-connect-auth"),
+                "the shared server's object is still applied: {path}"
+            );
+        }
     }
 
     #[tokio::test]

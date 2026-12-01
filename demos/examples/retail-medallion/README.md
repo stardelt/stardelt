@@ -16,8 +16,9 @@ uploaded to the lab. Uploading the same file again through Nova stores a new ver
 Pipeline has to be applied with that new version (or changed through the pipeline UI), never with
 the literals below.
 
-The demo is currently dark on the lab (platform#1713): `spark-connect-ingress` refuses pipeline
-notebook pods by design, so the `ingest` task fails before the first write.
+The demo is currently dark on the lab (platform#1713): a group SparkCluster's
+`spc-<name>-ingress` refuses pipeline notebook pods by design, so the `ingest` task fails
+before the first write.
 
 Provenance: exported 2026-11-17 from the lab's `notebooks` bucket at versions
 `retail-analytics/retail_spark_ingest.ipynb` = `671ba4bb597f8ed679e5eacad127c706` and

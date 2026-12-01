@@ -56,9 +56,9 @@ class ManifestPodSecurity(unittest.TestCase):
     def test_every_template_declares_the_restricted_fields(self):
         specs = list(pod_specs())
         # #1382: a glob that stops matching or a parse that yields nothing would make every
-        # assertion below run on an empty list. 16 top-level templates + the shared server's
-        # executor pod template in ConfigMap spark-connect-config.
-        self.assertEqual(len(specs), 17, "the scan lost a pod template")
+        # assertion below run on an empty list. 14 top-level templates; the shared server's
+        # executor pod template went with `manifests/spark.yaml` (#1829).
+        self.assertEqual(len(specs), 14, "the scan lost a pod template")
         problems = []
         for where, spec in specs:
             pod = spec.get("securityContext") or {}

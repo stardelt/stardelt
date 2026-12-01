@@ -6,7 +6,7 @@ installed (it does not need a Spark installation) and the person's token in
 `TRINO_TOKEN` (or `SPARK_CATALOG_TOKEN` for the catalog only):
 
     pip install pyspark-client==4.1.4
-    SPARK_REMOTE=sc://spark-connect.stardelt.svc.cluster.local:15002 \
+    SPARK_REMOTE=sc://spc-demo-server.stardelt.svc.cluster.local:15002 \
     TRINO_URL=https://trino.stardelt.svc.cluster.local:8443 \
     REQUESTS_CA_BUNDLE=/etc/stardelt/trino-ca/ca.crt \
     TRINO_TOKEN="$(...)" \
@@ -52,7 +52,7 @@ import ssl
 import sys
 import urllib.request
 
-SPARK_REMOTE = os.environ.get("SPARK_REMOTE", "sc://spark-connect.stardelt.svc.cluster.local:15002")
+SPARK_REMOTE = os.environ.get("SPARK_REMOTE", "sc://spc-demo-server.stardelt.svc.cluster.local:15002")
 TRINO_URL = os.environ.get("TRINO_URL", "http://trino.stardelt.svc.cluster.local:8080").rstrip("/")
 TRINO_USER = os.environ.get("TRINO_USER", "spark-verify")
 TRINO_PASSWORD = os.environ.get("TRINO_PASSWORD", "")

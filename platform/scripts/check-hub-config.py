@@ -88,6 +88,15 @@ def reaches_a_group_spark_server(values):
     return False
 
 
+def reaches_the_shared_spark_server(values):
+    for rule in ((values.get("singleuser") or {}).get("networkPolicy") or {}).get("egress") or []:
+        for peer in rule.get("to") or []:
+            labels = (peer.get("podSelector") or {}).get("matchLabels") or {}
+            if labels.get("app.kubernetes.io/name") == "spark-connect":
+                return True
+    return False
+
+
 for label, values in (
     ("helm-values/jupyterhub.yaml", HELM),
     ("chart/values.yaml", (CHART.get("jupyterhub") or {})),
@@ -96,6 +105,10 @@ for label, values in (
     check(
         f"spark egress: a member's notebook pod may reach its group's Spark Connect server ({label})",
         reaches_a_group_spark_server(values),
+    )
+    check(
+        f"spark egress: no rule targets the removed shared server ({label})",
+        not reaches_the_shared_spark_server(values),
     )
 
 sandbox = next(

@@ -1,10 +1,9 @@
 """The Spark batch driver's pods and ConfigMaps are admission-bounded (platform#1302).
 
 The batch driver runs the pipeline's Spark code, so its `pods/create` and
-`configmaps/create+delete` rights are bounded by copies of the Connect policies
-(`manifests/spark-connect-pod-guard.yaml`). The executor allow-list is pinned to the
-Connect one on purpose: both paths run the same measured executor shape
-(`chart/files/spark-runtimes.json`).
+`configmaps/create+delete` rights are bounded by the executor allow-list every Spark
+driver shares (`chart/files/spark-runtimes.json` and the operator's `spark.rs`). The
+shared Connect server's copy of the rules went with `manifests/spark.yaml` (#1829).
 """
 
 import pathlib
@@ -14,7 +13,20 @@ import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST = REPO_ROOT / "manifests" / "spark-batch-rbac.yaml"
-CONNECT_MANIFEST = REPO_ROOT / "manifests" / "spark-connect-pod-guard.yaml"
+
+# The measured executor shape every Spark driver's policy admits (platform#1096).
+EXPRESSIONS = [
+    "object.spec.serviceAccountName == 'spark-executor'",
+    "!has(object.spec.hostNetwork) || object.spec.hostNetwork == false",
+    "!has(object.spec.hostPID) || object.spec.hostPID == false",
+    "!has(object.spec.hostIPC) || object.spec.hostIPC == false",
+    "!has(object.spec.initContainers) || object.spec.initContainers.size() == 0",
+    "!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.size() == 0",
+    "object.spec.containers.all(c, c.image.startsWith('ghcr.io/stardelt/spark:'))",
+    "object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || c.securityContext.privileged != true)",
+    "object.spec.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))",
+    "!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.configMap) || has(v.emptyDir))",
+]
 
 # The five objects the batch path already owned before the guards were added.
 EXISTING = [
@@ -59,7 +71,6 @@ class SparkBatchGuardTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.objects = _by_identity(MANIFEST)
-        cls.connect = _by_identity(CONNECT_MANIFEST)
 
     def policy(self, name):
         return self.objects[("ValidatingAdmissionPolicy", name)]["spec"]
@@ -98,24 +109,17 @@ class SparkBatchGuardTest(unittest.TestCase):
             self.assertEqual(conditions[0]["name"], "created-by-spark-batch-driver")
             self.assertIn(":spark-batch-driver'", conditions[0]["expression"])
 
-    def test_the_executor_validations_equal_the_connect_ones(self):
-        batch = _plain(self.policy("spark-batch-executor-pods"))
-        connect = _plain(self.connect[("ValidatingAdmissionPolicy",
-                                       "spark-connect-executor-pods")]["spec"])
-        self.assertEqual(batch, connect)
+    def test_the_executor_validations_are_the_measured_shape(self):
+        batch = [expression for expression, _ in
+                 _plain(self.policy("spark-batch-executor-pods"))]
+        self.assertEqual(batch, EXPRESSIONS)
 
     def test_the_secret_rules_keep_the_platform_key_on_the_batch_driver_only(self):
-        # A batch driver still reads the platform key until #494; the shared
-        # Connect driver admits no Secret at all (#75).
+        # A batch driver still reads the platform key until #494.
         batch = _secret(self.policy("spark-batch-executor-pods"))
-        connect = _secret(self.connect[("ValidatingAdmissionPolicy",
-                                        "spark-connect-executor-pods")]["spec"])
         self.assertEqual(len(batch), 2)
-        self.assertEqual(len(connect), 2)
         for expression, _ in batch:
             self.assertIn("stardelt-s3-creds", expression)
-        for expression, _ in connect:
-            self.assertNotIn("stardelt-s3-creds", expression)
 
     def test_no_batch_validation_allows_platform_pipeline_secrets(self):
         for name in ("spark-batch-executor-pods", "spark-batch-configmaps"):

@@ -3,17 +3,16 @@ import { fileURLToPath } from 'node:url'
 import { expect, test, type Route } from '@playwright/test'
 
 // The page against the real backend in its no-cluster dev mode (`playwright.config.ts`):
-// `state.kube` is None, so `GET /api/compute` answers the one synthetic `shared` row.
+// `state.kube` is None, so `GET /api/compute` answers an empty list — there is no shared
+// server to imply a row (stardelt/stardelt#1829).
 
-test('the Compute page lists the shared cluster and offers no buttons for it', async ({ page }) => {
+test('the Compute page says there is no cluster in the no-cluster dev mode', async ({ page }) => {
   await page.goto('/compute')
   // The header names the page (#337): without the map entry it reads "Not found".
   await expect(page.locator('header')).toContainText('Compute')
   const main = page.locator('main')
   await expect(main.getByRole('heading', { name: 'Compute' })).toBeVisible()
-  await expect(main.getByText('Shared', { exact: true })).toBeVisible()
-  // The page's own sentence also says "always on", so the card's line is the assertion.
-  await expect(main.getByText('Shared · always on · scales executors to zero after 60 s idle')).toBeVisible()
+  await expect(main.getByText('No compute clusters')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Start' })).toHaveCount(0)
 })
 
@@ -45,16 +44,6 @@ test('the new-cluster dialog validates the viewers field', async ({ page }) => {
   await dialog.getByLabel('Viewers').fill('visitors, analytics')
   await expect(dialog.getByText(/a group of your sign-in provider/)).toHaveCount(0)
   await page.keyboard.press('Escape')
-})
-
-test('the shared card is editable but not deletable', async ({ page }) => {
-  await page.goto('/compute')
-  await page.getByRole('button', { name: 'Edit' }).click()
-  const dialog = page.locator('dialog')
-  await expect(dialog.getByRole('heading', { name: 'Edit shared' })).toBeVisible()
-  await expect(dialog.getByRole('button', { name: 'Delete' })).toHaveCount(0)
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await expect(dialog).toHaveCount(0)
 })
 
 // Compute → SQL (#605): the class this person's queries run in, and every class the engine

@@ -19,7 +19,7 @@ Part of the [stardelt-platform](../README.md) manual.
 | `import-recovery-secrets` | Restore them with `kubectl apply` into `NAMESPACE` (`CHECK=1` decrypts and lists the names without applying) — first step of a restore |
 | `verify-pgdump` | Run those CronJob(s) once (`PG_DUMP=superset\|airflow\|all`), restore the newest dump into a scratch database with `pg_restore --exit-on-error`, and compare the table count with the live database |
 | `install-notebooks` | JupyterHub (notebooks) |
-| `install-spark` | Spark Connect endpoint (`manifests/spark.yaml`); catalogs are per person in the session (platform#317), no static catalog in the ConfigMap. Restarts the driver only when its ConfigMap changed |
+| `install-spark` | The Spark runtime catalogue (`chart/files/spark-runtimes.json`) plus the stream RBAC and the ConfigMap janitor; a group `SparkCluster` is the Connect server |
 | `openfga` | OpenFGA permission store + its CNPG Postgres (`helm-values/openfga.yaml`, `manifests/openfga-pg.yaml`); not wired to Lakekeeper until the cutover (#302) |
 | `install-identity` | Platform IdP: Keycloak + CNPG Postgres + realm `stardelt`, then the realm-admin sync + guard, the user-management roles/brute-force sync, the client-secret sync + guard, the live-realm Trino client, the Nova and catalog audiences, and the Trino OAuth2 overlay (`BASE_DOMAIN=…`, see [Identity](identity.md#identity-optional-platform-idp)) |
 | `sync-realm-admin` | Point realm `stardelt`'s `admin` at Secret `stardelt-realm-admin` through the master-realm API; idempotent, runs as part of `install-identity`/`chart-install` (#81) |

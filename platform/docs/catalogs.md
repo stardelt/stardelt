@@ -548,7 +548,7 @@ still sees `tpch`.
   of every table in the catalog.
 - **Spark Connect has no authentication of its own.** The endpoint is ClusterIP-only,
   the single-user pods are its clients (the egress rule in `helm-values/jupyterhub.yaml`,
-  `manifests/spark.yaml`), and the notebook's `spark` session hands the person's token to the catalog,
+  the runtime catalogue), and the notebook's `spark` session hands the person's token to the catalog,
   so the *catalog* decides what a Spark session may read (`platform#317`). The Connect
   endpoint itself does not verify who is calling, though: do not expose it beyond the
   namespace, and do not treat a Spark read as an audited read of the same standing as a

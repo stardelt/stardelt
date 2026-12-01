@@ -1682,14 +1682,13 @@ jupyterhub:
     # The chart's default denies egress to every private address
     # (`egressAllowRules.privateIPs: false`), which is right: a user pod has no
     # business reaching arbitrary cluster-internal services. One private
-    # destination belongs to the notebook experience — Spark Connect, the second
-    # engine over the same Iceberg catalog (`manifests/spark.yaml`, ClusterIP-only
-    # because Spark Connect has no authentication of its own). The grant is by
-    # pod label and port, so it follows the Service and opens nothing else;
-    # `privateIPs: true` would open Trino, Lakekeeper, S3 and the Kubernetes API
-    # to every user pod for the same feature. The umbrella chart does not ship
-    # Spark (apply `manifests/spark.yaml` or enable it separately); when the
-    # pods are absent the rule simply matches nothing.
+    # destination belongs to the notebook experience — the member's group Spark
+    # Connect server (a `SparkCluster`, ClusterIP-only because Spark Connect has no
+    # authentication of its own). The grant is by pod label and port, so it follows
+    # the Service and opens nothing else; `privateIPs: true` would open Trino,
+    # Lakekeeper, S3 and the Kubernetes API to every user pod for the same feature.
+    # The umbrella chart does not ship Spark; when no cluster runs the rule simply
+    # matches nothing.
     #
     # Nova's API too (platform#1229): the public origin is unreachable from a
     # visitor's pod, so the notebook calls the Service.
@@ -1704,16 +1703,8 @@ jupyterhub:
         # a public-demo visitor's pod reaches no public address (platform#1101).
         nonPrivateIPs: false
       egress:
-        - to:
-            - podSelector:
-                matchLabels:
-                  app.kubernetes.io/name: spark-connect
-          ports:
-            - port: 15002
-              protocol: TCP
         # A group's Spark Connect server (a SparkCluster, stardelt/stardelt#493): its own ingress
-        # admits only the owner group's pods, so this rule can stay broad — it matches every group
-        # server and never the shared one, which carries no connect-name label
+        # admits only the owner group's pods, so this rule can stay broad
         # (stardelt/stardelt#2587).
         - to:
             - podSelector:

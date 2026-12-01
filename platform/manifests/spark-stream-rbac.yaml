@@ -11,12 +11,10 @@
 #
 # The rules below are `spark-batch-driver`'s (manifests/spark-batch-rbac.yaml)
 # verb for verb — pods plus one ConfigMap, nothing else, and no Secret access for
-# the driver itself. `manifests/spark-connect-pod-guard.yaml` is unchanged: the
-# shared Connect server keeps the `stardelt-s3-creds`-only executor rule.
+# the driver itself.
 #
 # The ConfigMap half of that Role is bounded by `spark-stream-configmaps` below,
-# as the Connect and batch drivers' are by `spark-connect-configmaps` and
-# `spark-batch-configmaps`: without it `create`/`delete` on `configmaps` would
+# as the batch and SparkCluster drivers' are: without it `create`/`delete` on `configmaps` would
 # reach `trino-catalog`, `stardelt-identity`, `spark-confmap-janitor-script` and
 # every other ConfigMap in the namespace.
 apiVersion: v1

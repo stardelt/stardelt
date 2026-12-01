@@ -333,7 +333,7 @@ pub fn spark_application(
                     "cores": 1,
                     "coreRequest": "250m",
                     "instances": 1,
-                    // The admission policy `spark-connect-executor-pods` (platform#1096
+                    // The admission policy `spark-stream-executor-pods` (platform#1096
                     // question 2) admits only executor pods that run as the token-less
                     // `spark-executor` ServiceAccount. Without this line Spark submits the
                     // executor as `default` and the policy refuses every pod: the stream runs

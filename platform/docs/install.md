@@ -187,7 +187,7 @@ and compares it with what the Deployment runs, so it is one request and silent u
 something changed. Ctrl-C stops it; it never writes the repository either.
 
 `make pin-images` does the same and then records the digest in
-`manifests/nova-deployment.yaml` / `manifests/spark.yaml`. That is the state a
+`manifests/nova-deployment.yaml` / the runtime catalogue. That is the state a
 reproducible install carries, and it is a deliberate act: run it when a build is
 worth freezing, not on every merge.
 

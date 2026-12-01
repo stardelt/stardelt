@@ -158,13 +158,6 @@ class PinImageTest(unittest.TestCase):
     def calls(self):
         return self.log.read_text() if self.log.exists() else ""
 
-    def test_spark_targets_the_deployment_it_actually_runs_in(self):
-        self.run_pin("spark", current="ghcr.io/stardelt/spark:dev@sha256:" + "00" * 32)
-        calls = self.calls()
-        self.assertIn("deploy spark-connect", calls)
-        self.assertNotIn("deploy spark ", calls)
-        self.assertIn("set image deploy/spark-connect", calls)
-
     def test_the_reference_keeps_the_tag_like_the_manifests(self):
         self.run_pin("nova", current="ghcr.io/stardelt/nova:dev@sha256:" + "00" * 32)
         self.assertIn("app=ghcr.io/stardelt/nova:dev@" + DIGEST, self.calls())
@@ -211,17 +204,8 @@ class PinImageTest(unittest.TestCase):
         self.assertIn("NotFound", proc.stderr)
 
     def spark_fixtures(self):
-        """The three files a spark pin writes: the manifest, the catalogue and the pod-guard fixture."""
+        """The three files a spark pin writes: the catalogue, the pod-guard fixture and the loader."""
         zero = "00" * 32
-        manifest = self.work / "manifests" / "spark.yaml"
-        manifest.write_text(
-            "    containers:\n"
-            "      - name: app\n"
-            "        image: ghcr.io/stardelt/spark:dev@sha256:" + zero + "\n"
-            "        args:\n"
-            "          - spark.kubernetes.container.image "
-            "ghcr.io/stardelt/spark:dev@sha256:" + zero + "\n"
-        )
         catalogue = self.work / "chart" / "files" / "spark-runtimes.json"
         catalogue.parent.mkdir(parents=True, exist_ok=True)
         catalogue.write_text(
@@ -244,7 +228,7 @@ class PinImageTest(unittest.TestCase):
             "      - name: PIPELINE_SPARK_IMAGE\n"
             "        value: ghcr.io/stardelt/spark:dev@sha256:" + zero + "\n",
         )
-        return manifest, catalogue, fixture, loader
+        return catalogue, fixture, loader
 
     def apply_payloads(self):
         return [
@@ -254,10 +238,11 @@ class PinImageTest(unittest.TestCase):
         ]
 
     def test_a_spark_pin_applies_the_runtime_catalogue_configmap(self):
-        _, catalogue, fixture, loader = self.spark_fixtures()
+        catalogue, fixture, loader = self.spark_fixtures()
         self.run_pin("spark", current="ghcr.io/stardelt/spark:dev@sha256:" + "00" * 32)
         calls = self.calls()
         self.assertIn("get configmap stardelt-spark-runtimes", calls)
+        self.assertNotIn("set image", calls, "there is no shared Deployment left to roll (#1829)")
         payloads = self.apply_payloads()
         self.assertEqual(len(payloads), 1, calls)
         document = json.loads(payloads[0])
@@ -274,10 +259,9 @@ class PinImageTest(unittest.TestCase):
         self.assertIn("ghcr.io/stardelt/spark:dev@" + DIGEST, fixture.read_text())
         # the loader's spark-pipeline pod follows the pin, or check-spark-image-pin fails (#1083)
         self.assertIn("ghcr.io/stardelt/spark:dev@" + DIGEST, loader.read_text())
-        self.assertGreater(calls.index("apply "), calls.rindex("set image"))
 
     def test_a_spark_pin_without_a_cluster_writes_no_configmap(self):
-        _, catalogue, fixture, _ = self.spark_fixtures()
+        catalogue, fixture, _ = self.spark_fixtures()
         self.run_pin(
             "spark",
             current="ghcr.io/stardelt/spark:dev@sha256:" + "00" * 32,

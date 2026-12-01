@@ -101,8 +101,8 @@ export interface paths {
         put: operations["admin_compute_upsert"];
         post?: never;
         /**
-         * `DELETE /api/admin/compute/{name}`: remove one cluster, never the shared one.
-         * @description Delete one `SparkCluster`. Administrator-only (the administrator gate is `main`'s). The `shared` cluster is part of the platform and answers `409`: stop it instead. A name that does not exist answers `404`. Answers `204` with no body. `Cache-Control: no-store`.
+         * `DELETE /api/admin/compute/{name}`: remove one cluster.
+         * @description Delete one `SparkCluster`. Administrator-only (the administrator gate is `main`'s). A name that does not exist answers `404`. Answers `204` with no body. `Cache-Control: no-store`.
          */
         delete: operations["admin_compute_delete"];
         options?: never;
@@ -965,7 +965,7 @@ export interface paths {
         };
         /**
          * `GET /api/compute`: the Spark clusters this caller may use.
-         * @description The Spark clusters the caller may use: an administrator sees every `SparkCluster` of the platform namespace, everyone else the ones owned by one of their groups, owned by them (`owner.user` is the sign-in name) and the `shared` one. Each row carries the owner, the class `size`, the `runtime`, the operator's `phase` (`Starting` for a requested `Running` before it has reported, `Stopped` otherwise) and `message`, the operator's reason while a cluster is `Failed` (a refused `SparkConnect`, a runtime that is not in the catalogue, a driver that cannot start), the Connect `endpoint` and `startedAt` while it runs (`endpoint` is absent when the caller reaches the cluster only through `spec.viewers`: such a server acts with its owner group's rights, so Nova issues a viewer no channel — #493), `lastActivityAt` once the operator reports it, `idleStopMinutes` (`0` on the shared cluster), `canUse`, `canAct`, whether the caller may start, stop or edit the cluster, and `shared`. Each `cluster` also carries `driverServiceAccount` and `workloadIdentity`, the ServiceAccount its driver runs as and the catalog principal its projected token becomes (`kubernetes~<uid>`); both are absent on a `platform` server. Next to them the Spark servers the platform's own manifests install appear with `kind: platform` — the shared server and the public demo's sandbox — carrying `mode` (`kubernetes` or `local`), the container `limits`, who shares it (`audience`), when it is restarted (`resetsAt`) and `yours`, whether it is the Spark the caller's own notebook uses. A visitor of the public demo sees the sandbox only: their `spark` is not the shared server. Nothing in Nova is state of its own: the operator translates a `SparkCluster` into the Spark server. Without a cluster connection (a local run) the answer is the one shared cluster. Answers `Cache-Control: no-store`.
+         * @description The Spark clusters the caller may use: an administrator sees every `SparkCluster` of the platform namespace, everyone else the ones owned by one of their groups or owned by them (`owner.user` is the sign-in name). Each row carries the owner, the class `size`, the `runtime`, the operator's `phase` (`Starting` for a requested `Running` before it has reported, `Stopped` otherwise) and `message`, the operator's reason while a cluster is `Failed` (a refused `SparkConnect`, a runtime that is not in the catalogue, a driver that cannot start), the Connect `endpoint` and `startedAt` while it runs (`endpoint` is absent when the caller reaches the cluster only through `spec.viewers`: such a server acts with its owner group's rights, so Nova issues a viewer no channel — #493), `lastActivityAt` once the operator reports it, `idleStopMinutes`, `canUse`, `canAct`, whether the caller may start, stop or edit the cluster. Each `cluster` also carries `driverServiceAccount` and `workloadIdentity`, the ServiceAccount its driver runs as and the catalog principal its projected token becomes (`kubernetes~<uid>`); both are absent on a `platform` server. Next to them the Spark server the platform's own manifests install appears with `kind: platform` — the public demo's sandbox — carrying `mode` (`kubernetes` or `local`), the container `limits`, who shares it (`audience`), when it is restarted (`resetsAt`) and `yours`, whether it is the Spark the caller's own notebook uses. A visitor of the public demo sees the sandbox only. Nothing in Nova is state of its own: the operator translates a `SparkCluster` into the Spark server. Without a cluster connection (a local run) the answer is an empty list. Answers `Cache-Control: no-store`.
          */
         get: operations["compute_list"];
         put?: never;
@@ -1007,7 +1007,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/compute/{name}/start`: set `spec.state: Running`.
-         * @description Start one Spark cluster by merge-patching `spec.state: Running`; the answer is the updated cluster. Idempotent: a cluster already `Running` answers its view without a patch. A cluster the caller may not use and a name that does not exist both answer the same `404`. A non-administrator on the `shared` cluster answers `403` (it is always on). A cluster the operator is still `Starting` or `Stopping` answers `409`.
+         * @description Start one Spark cluster by merge-patching `spec.state: Running`; the answer is the updated cluster. Idempotent: a cluster already `Running` answers its view without a patch. A cluster the caller may not use and a name that does not exist both answer the same `404`. A caller outside the owner group answers `403`. A cluster the operator is still `Starting` or `Stopping` answers `409`.
          */
         post: operations["compute_start"];
         delete?: never;
@@ -1027,7 +1027,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/compute/{name}/stop`: set `spec.state: Stopped`.
-         * @description Stop one Spark cluster by merge-patching `spec.state: Stopped`; the answer is the updated cluster. Idempotent: a cluster already `Stopped` answers its view without a patch. A cluster the caller may not use and a name that does not exist both answer the same `404`. A non-administrator on the `shared` cluster answers `403` (it is always on). A cluster the operator is still `Starting` or `Stopping` answers `409`.
+         * @description Stop one Spark cluster by merge-patching `spec.state: Stopped`; the answer is the updated cluster. Idempotent: a cluster already `Stopped` answers its view without a patch. A cluster the caller may not use and a name that does not exist both answer the same `404`. A caller outside the owner group answers `403`. A cluster the operator is still `Starting` or `Stopping` answers `409`.
          */
         post: operations["compute_stop"];
         delete?: never;
@@ -3800,7 +3800,7 @@ export interface components {
             audience?: string | null;
             /**
              * @description Whether the caller may start, stop or edit the cluster: an administrator, the owner
-             *     group of a `SparkCluster`, its `owner.user`, or an administrator on `shared` (#706).
+             *     group of a `SparkCluster`, or its `owner.user` (#706).
              */
             canAct: boolean;
             canUse: boolean;
@@ -3842,7 +3842,6 @@ export interface components {
             /** @description When a platform server is restarted on a schedule (`daily 03:00 UTC` on the sandbox). */
             resetsAt?: string | null;
             runtime: string;
-            shared: boolean;
             size: string;
             sparkConf?: {
                 [key: string]: string;
@@ -7047,15 +7046,6 @@ export interface operations {
             };
             /** @description No such cluster */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description The shared cluster cannot be deleted */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10508,7 +10498,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description A non-administrator on the shared cluster */
+            /** @description A caller outside the cluster's owner group */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10585,7 +10575,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description A non-administrator on the shared cluster */
+            /** @description A caller outside the cluster's owner group */
             403: {
                 headers: {
                     [name: string]: unknown;

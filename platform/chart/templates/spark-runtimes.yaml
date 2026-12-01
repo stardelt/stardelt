@@ -3,8 +3,9 @@
 # SparkCluster controller reads this ConfigMap: each data key is a runtime name, each value is
 # JSON {image, sparkVersion, serviceAccount, sparkConf} (stardelt-operator#460).
 #
-# Kept equal to the Makefile path (manifests/spark.yaml) by scripts/check-spark-runtimes.sh;
-# the excluded keys there are the ones SparkConnect owns.
+# The platform's Spark image reference since #1828 and its only one since #1829 deleted the
+# shared server's manifest. scripts/check-spark-runtimes.sh keeps the Spark version in step
+# with images/spark/Dockerfile.
 apiVersion: v1
 kind: ConfigMap
 metadata:

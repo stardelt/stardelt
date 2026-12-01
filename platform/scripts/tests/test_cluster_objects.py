@@ -40,7 +40,7 @@ class ClusterObjectsTest(unittest.TestCase):
         guards = set(
             re.findall(r'pub const \w+_GUARD: &str = "(spark-[^"]+)";', SPARK_RS.read_text())
         )
-        self.assertGreaterEqual(len(guards), 8, guards)
+        self.assertGreaterEqual(len(guards), 6, guards)
         missing = sorted(g for g in guards if g not in self.script)
         self.assertEqual(missing, [], f"remove-cluster-objects.sh does not name {missing}")
 

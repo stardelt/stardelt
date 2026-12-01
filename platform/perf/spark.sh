@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# One Spark Connect workload through the shared server: a session, an aggregate, a shuffle, a
-# join and a write — the fourth Sizing workload (#53 decision 1(d)).
+# One Spark Connect workload through a group cluster's server: a session, an aggregate, a
+# shuffle, a join and a write — the fourth Sizing workload (#53 decision 1(d)).
 #
 #   make perf-spark              (NS=… to override the namespace, TIMEOUT=240s the wait,
-#                                 PERF_SPARK_ROWS=5000000 the row count)
+#                                 PERF_SPARK_ROWS=5000000 the row count,
+#                                 PERF_SPARK_REMOTE=sc://spc-demo-server…:15002 the server,
+#                                 PERF_SPARK_GROUP=demo the cluster's owner group)
 #
-# It is the same client pod `scripts/verify-spark-query.sh` builds, so the same admission rules
-# apply: all three JupyterHub labels, because two NetworkPolicies must both admit it, and only
-# their union gives a client pod a working path to 15002 (see that script's header for the
-# measurement of 2026-11-19). The image comes from helm-values/jupyterhub.yaml, never a literal.
+# It is the same client pod `scripts/verify-spark-no-platform-key.sh` builds, so the same
+# admission rules apply: the JupyterHub labels for DNS and egress, and the cluster's owner-group
+# label for `spark_connect_ingress`. The image comes from helm-values/jupyterhub.yaml, never a
+# literal.
 #
-# The data is generated (`spark.range`): a bare session on the shared server has only
+# The data is generated (`spark.range`): a bare session on a group cluster has only
 # `spark_catalog`, so `gold.shop` is not addressable without the helper's per-catalog config
-# (platform/docs/spark.md, "Catalog wiring"). An Iceberg row belongs to the session-identity
-# work. The write goes to `/tmp/perf-write` inside the Connect server's pod, overwritten each
-# run — never `saveAsTable`, because the session catalog is shared with every notebook there.
+# (platform/docs/spark.md, "Catalog wiring"). The write goes to `/tmp/perf-write` inside the
+# driver's pod, overwritten each run — never `saveAsTable`, because the session catalog belongs
+# to the cluster.
 #
 # PASS = all five operations finished. FAIL = one did not (the verdict names it). UNVERIFIED
 # (exit 3) = the client pod never started or never reached the server, so nothing about the
@@ -39,9 +41,8 @@ trap 'kubectl -n "$NS" delete pod "$POD" --ignore-not-found >/dev/null 2>&1 || t
 trap 'kubectl -n "$NS" delete pod "$POD" --ignore-not-found >/dev/null 2>&1 || true; exit 130' INT
 
 # The labels are the egress and ingress admission rules for 15002, and both policies must admit
-# the pod (see the header): the chart's `singleuser` policy for DNS + 15002, and
-# spark-connect-ingress for `component: singleuser-server`. No `stardelt.io/group.visitors` label
-# may be set (that would be the public demo's pod, which the policy refuses).
+# the pod (see the header): the chart's `singleuser` policy for DNS + 15002, and the cluster's
+# `spark_connect_ingress` for `stardelt.io/group.<owner>`.
 if ! out="$(kubectl -n "$NS" apply -f - 2>&1 <<EOF
 apiVersion: v1
 kind: Pod
@@ -53,6 +54,7 @@ metadata:
     app: jupyterhub
     release: jupyterhub
     component: singleuser-server
+    stardelt.io/group.${SPARK_GROUP}: "true"
 spec:
   restartPolicy: Never
   securityContext:
@@ -71,6 +73,8 @@ spec:
           value: /tmp
         - name: PERF_SPARK_ROWS
           value: "${PERF_SPARK_ROWS:-5000000}"
+        - name: PERF_SPARK_REMOTE
+          value: "${SPARK_REMOTE}"
       resources:
         requests: { cpu: 100m, memory: 256Mi }
         limits: { cpu: 1, memory: 1Gi }
@@ -95,7 +99,7 @@ spec:
 
           t0 = time.time()
           s = SparkSession.builder.remote(
-              "sc://spark-connect.stardelt.svc.cluster.local:15002").getOrCreate()
+              os.environ["PERF_SPARK_REMOTE"]).getOrCreate()
           out.append({"id": "session", "ms": int((time.time() - t0) * 1000), "rows": 1, "ok": True})
           print("perf-row: session %dms" % out[-1]["ms"], flush=True)
 
@@ -112,7 +116,7 @@ spec:
           s.catalog.dropTempView(view)
 
           doc = {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                 "server": "spark-connect.stardelt.svc.cluster.local:15002",
+                 "server": os.environ["PERF_SPARK_REMOTE"].removeprefix("sc://"),
                  "rows": rows, "rowsPerSecond": round(rows / (max(r["ms"] for r in out) / 1000.0), 0)
                  if out else 0, "operations": out}
           print("perf-json: " + json.dumps(doc), flush=True)
@@ -145,7 +149,8 @@ fail() {  # <logs>: the pod's last log lines, then the judged FAIL line
     unreachable="$(kubectl -n "$NS" exec "$POD" -- python3 -c '
 import socket, sys
 try:
-    socket.create_connection(("spark-connect.stardelt.svc.cluster.local", 15002), 5).close()
+    host, _, port = """${SPARK_HOSTPORT}""".partition(":")
+    socket.create_connection((host, int(port or 15002)), 5).close()
 except Exception as e:
     print(repr(e))
     sys.exit(1)
@@ -153,10 +158,10 @@ except Exception as e:
     unreachable="$(printf '%s\n' "$unreachable" | grep -v '^command terminated with exit code' | grep -m1 -E '[^[:space:]]' || true)"
   fi
   if [ -n "$unreachable" ]; then
-    echo "perf-spark: UNVERIFIED (the client pod did not reach spark-connect.stardelt.svc.cluster.local:15002: ${unreachable})"
+    echo "perf-spark: UNVERIFIED (the client pod did not reach ${SPARK_HOSTPORT}: ${unreachable})"
     exit 3
   fi
-  echo "perf-spark: FAIL (the shared Connect server did not run a job: ${first_line})"
+  echo "perf-spark: FAIL (the group cluster's Connect server did not run a job: ${first_line})"
   exit 1
 }
 

@@ -475,8 +475,8 @@ PY
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
   # The labels are the two NetworkPolicies' contract: `component: singleuser-server` +
-  # `app`/`release` jupyterhub is `singleuser` (DNS, 15002 to spark-connect) and, without
-  # `stardelt.io/group.visitors`, `spark-connect-ingress` admits it as a member.
+  # `app`/`release` jupyterhub is `singleuser` (DNS, 15002 to the group cluster), and with
+  # the group label a `SparkCluster`'s own ingress admits it as a member.
   kubectl -n "$NS" delete pod "$POD" --ignore-not-found >/dev/null 2>&1 || true
   if ! kubectl -n "$NS" apply -f - >/dev/null 2>&1 <<EOF
 apiVersion: v1

@@ -1505,12 +1505,10 @@ async fn delete_platform(
     )
     .await?;
     for binding in [
-        crate::spark::pod_guard_binding(&namespace),
         crate::spark::stream_pod_guard_binding(&namespace),
         crate::spark::stream_config_map_guard_binding(&namespace),
         crate::spark::batch_pod_guard_binding(&namespace),
         crate::spark::batch_config_map_guard_binding(&namespace),
-        crate::spark::config_map_guard_binding(&namespace),
     ] {
         if let Some(binding) = binding.metadata.name {
             delete_ignoring_not_found(
@@ -4211,12 +4209,10 @@ mod tests {
             vec![
                 "/apis/rbac.authorization.k8s.io/v1/clusterroles/nova-agent-token-reviewer-stardelt".to_string(),
                 "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/nova-agent-token-reviewer-stardelt".to_string(),
-                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-connect-executor-pods-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-stardelt".to_string(),
-                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-connect-configmaps-stardelt".to_string(),
             ]
         );
         let requests = requests.lock().expect("requests poisoned");

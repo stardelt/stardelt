@@ -498,36 +498,11 @@ def test_spark_tips_output_is_the_measured_text(capsys):
     )
 
 
-def test_performance_rules_quote_the_manifests():
+def test_performance_rules_match_the_operator_presets():
+    # The shared driver's defaults the old limits described are gone (#1829); what remains
+    # checkable in code is the three size classes the operator renders (spark_cluster.rs).
     root = pathlib.Path(__file__).resolve().parents[2]
     limits = _rules_file()["limits"]
-    documents = list(
-        yaml.safe_load_all((root / "platform" / "manifests" / "spark.yaml").read_text(encoding="utf-8"))
-    )
-    config = next(
-        doc
-        for doc in documents
-        if doc and doc.get("kind") == "ConfigMap" and "spark-defaults.conf" in (doc.get("data") or {})
-    )
-    values = {}
-    for line in config["data"]["spark-defaults.conf"].splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, _, value = line.partition(" ")
-        values[key] = value.strip()
-    deployment = next(
-        doc
-        for doc in documents
-        if doc and doc.get("kind") == "Deployment" and doc["metadata"]["name"] == "spark-connect"
-    )
-    assert int(values["spark.driver.memory"].rstrip("g")) == limits["driver_heap_gib"]
-    assert int(values["spark.driver.maxResultSize"].rstrip("m")) == limits["max_result_mib"]
-    assert int(values["spark.executor.cores"]) == limits["executor_cores"]
-    assert int(values["spark.executor.memory"].rstrip("g")) == limits["executor_gib"]
-    assert int(values["spark.dynamicAllocation.maxExecutors"]) == limits["max_executors"]
-    pod = deployment["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"]
-    assert int(pod.rstrip("Gi")) == limits["driver_pod_gib"]
     preset = re.compile(
         r'SparkClusterSize::(Small|Medium|Large) => \((\d+), "(\d+)Gi", (\d+), "(\d+)Gi", (\d+)\)'
     )

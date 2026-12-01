@@ -272,9 +272,8 @@ hub:
           names = {group.name for group in spawner.user.groups}
           if "visitors" in names and not names & {"stardelt-users", "stardelt-admins"}:
               spawner.environment["DEMO_MODE"] = "1"
-              # stardelt/stardelt#201: a visitor's `spark` is the demo sandbox, never the shared server.
-              # `spark-connect-ingress` refuses these pods on the shared server; the sandbox is the one
-              # with the visitor ingress and the 2-core local limit. The Service and namespace come from
+              # stardelt/stardelt#201: a visitor's `spark` is the demo sandbox, the one with the
+              # visitor ingress and the 2-core local limit. The Service and namespace come from
               # `manifests/spark-demo-sandbox.yaml`; `scripts/check-hub-config.py` keeps the two in step.
               spawner.environment["SPARK_REMOTE"] = "sc://spark-demo.stardelt-demo-spark.svc.cluster.local:15002"
 
@@ -529,8 +528,8 @@ singleuser:
   # else:
   #
   #   egress rule                              reaches
-  #   podSelector spark-connect + 15002        Spark Connect, and nothing else on that port
-  #                                            (the server admits members only: manifests/spark.yaml, spark-connect-ingress)
+  #   podSelector connect-name + 15002         the member's group Spark Connect server, and
+  #                                            nothing else on that port
   #   podSelector trino coordinator + 8443     the warehouse's TLS endpoint, nothing else
   #   podSelector openbao + 8200               the secret store, for stardelt.connection()
   #   podSelector nova + 8080                  Nova's API, for stardelt.publish()/stardelt.api
@@ -552,17 +551,9 @@ singleuser:
       # a public-demo visitor's pod reaches no public address (platform#1101).
       nonPrivateIPs: false
     egress:
-      - to:
-          - podSelector:
-              matchLabels:
-                app.kubernetes.io/name: spark-connect
-        ports:
-          - port: 15002
-            protocol: TCP
       # A group's Spark Connect server (a SparkCluster, stardelt/stardelt#493): its own ingress
-      # admits only the owner group's pods, so this rule can stay broad — it matches every group
-      # server and never the shared one, which carries no connect-name label
-      # (stardelt/stardelt#2587).
+      # admits only the owner group's pods, so this rule can stay broad (stardelt/stardelt#2587).
+      # The shared `spark-connect` server's rule went with the server (stardelt/stardelt#1829).
       - to:
           - podSelector:
               matchExpressions:

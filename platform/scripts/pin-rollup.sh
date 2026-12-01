@@ -49,9 +49,9 @@ PY
 }
 
 rewrite_files() {
-  python3 - "$1" "$2" "$3" "$4" "$5" "$6" <<'PY'
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
 import re, sys
-op_path, nova_path, spark_path, op_digest, nova_digest, spark_digest = sys.argv[1:7]
+op_path, nova_path, op_digest, nova_digest = sys.argv[1:5]
 
 # operator: helm-values/operator.yaml, tag: dev@sha256:...
 text = open(op_path).read()
@@ -73,15 +73,6 @@ if n != 1:
     sys.exit(f'expected exactly one nova image line in {nova_path}, found {n}')
 open(nova_path, 'w').write(text)
 
-# spark: manifests/spark.yaml (two lines)
-text = open(spark_path).read()
-text, n = re.subn(
-    r'(ghcr\.io/stardelt/spark:[^\s@]+)@sha256:[0-9a-f]{64}',
-    lambda m: f'{m.group(1)}@{spark_digest}',
-    text)
-if n != 2:
-    sys.exit(f'expected exactly two spark image refs in {spark_path}, found {n}')
-open(spark_path, 'w').write(text)
 PY
 }
 
@@ -90,7 +81,7 @@ short() { printf '%s' "${1#sha256:}" | cut -c1-8; }
 OP_FILE="helm-values/operator.yaml"
 NOVA_FILE="manifests/nova-deployment.yaml"
 OPERATOR_DIR="${OPERATOR_DIR:-../operator}"
-SPARK_FILE="manifests/spark.yaml"
+SPARK_FILE="chart/files/spark-runtimes.json"
 AIRFLOW_FILE="helm-values/airflow.yaml"
 AIRFLOW_GROUP_FILE="manifests/airflow-group-roles.yaml"
 SUPERSET_FILE="helm-values/superset.yaml"
@@ -137,11 +128,10 @@ if [ "${#changes[@]}" -eq 0 ]; then
   exit 0
 fi
 
-rewrite_files "$OP_FILE" "$NOVA_FILE" "$SPARK_FILE" "$operator_digest" "$nova_digest" "$spark_digest"
+rewrite_files "$OP_FILE" "$NOVA_FILE" "$operator_digest" "$nova_digest"
 
-# Spark is pinned in three files (manifest, runtime catalogue, the loader's task pod);
-# its writer lives in pin-image.sh so the manual
-# and the rollup path cannot drift.
+# Spark is pinned in three files (runtime catalogue, executor fixture, the loader's task pod);
+# its writer lives in pin-image.sh so the manual and the rollup path cannot drift.
 if [ "$old_spark" != "$spark_digest" ]; then
   APP=spark WRITE_MANIFEST_ONLY=1 ./scripts/pin-image.sh >/dev/null
 fi

@@ -11,7 +11,7 @@
 #
 # Built by .github/workflows/image.yml; a push to main publishes `dev` and
 # `sha-<short>`. Resolve the tag to a digest when rolling the dev cluster
-# (`make pin-images`, which also updates manifests/spark.yaml).
+# (`make pin-images`, which also updates the runtime catalogue).
 #
 # 4.1.4 is the current Spark 4.1 release and 1.12.0 the Iceberg release that
 # publishes `iceberg-spark-runtime-4.1_2.13`. Renovate updates the base image;
@@ -39,11 +39,11 @@ ADD --checksum=sha256:dd7e49ffa4ac9b215bed846581991259e3aec9bb2fa08d6cec029c46cd
     /opt/spark/jars/iceberg-aws-bundle.jar
 
 # Hadoop's S3A filesystem, so a notebook can read *public* S3 buckets with
-# `s3a://` (and `s3://`, mapped to the same class in manifests/spark.yaml).
+# `s3a://` (and `s3://`, mapped to the same class in the runtime catalogue).
 # The upstream image ships hadoop-client 3.4.2 without hadoop-aws, so
 # org.apache.hadoop.fs.s3a.S3AFileSystem does not exist. hadoop-aws must match
 # that client version exactly. S3A is pinned to the *anonymous* credentials
-# provider in manifests/spark.yaml and never signs with a vended table credential —
+# provider in the runtime catalogue and never signs with a vended table credential —
 # that belongs to Iceberg's S3FileIO, which is a different client.
 #
 # hadoop-aws 3.4.2 needs AWS SDK v2 at the version its pom names
