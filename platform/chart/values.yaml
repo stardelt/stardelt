@@ -1711,6 +1711,18 @@ jupyterhub:
           ports:
             - port: 15002
               protocol: TCP
+        # A group's Spark Connect server (a SparkCluster, stardelt/stardelt#493): its own ingress
+        # admits only the owner group's pods, so this rule can stay broad — it matches every group
+        # server and never the shared one, which carries no connect-name label
+        # (stardelt/stardelt#2587).
+        - to:
+            - podSelector:
+                matchExpressions:
+                  - key: sparkoperator.k8s.io/connect-name
+                    operator: Exists
+          ports:
+            - port: 15002
+              protocol: TCP
         - to:
             - podSelector:
                 matchLabels:
