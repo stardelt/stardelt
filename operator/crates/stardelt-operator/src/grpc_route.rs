@@ -29,12 +29,39 @@ pub fn resource() -> ApiResource {
 /// domain are all set, and never without an identity provider: without the verifier the host
 /// would be anonymous gRPC, the same gate as [`crate::ingress::spark`].
 pub fn spark(spec: &PlatformInstanceSpec) -> Option<DynamicObject> {
+    route(
+        spec,
+        "spark-connect",
+        &ingress::host(spec.base_domain.as_deref()?, "spark"),
+        "spark-connect-auth",
+    )
+}
+
+/// The `GRPCRoute` of one group SparkCluster's front, on `spark-<cluster>.<base domain>`
+/// (stardelt/stardelt#1826 slice 1), with the same gates as [`spark`]. The backend is the
+/// cluster's own front, `spc-<cluster>-auth:15002`.
+pub fn spark_cluster(spec: &PlatformInstanceSpec, cluster: &str) -> Option<DynamicObject> {
+    route(
+        spec,
+        &format!("spark-{cluster}"),
+        &ingress::host(spec.base_domain.as_deref()?, &format!("spark-{cluster}")),
+        &format!("spc-{cluster}-auth"),
+    )
+}
+
+/// The one builder both routes go through: the Gateway parent reference, the host and the one
+/// backend on port 15002.
+fn route(
+    spec: &PlatformInstanceSpec,
+    name: &str,
+    hostname: &str,
+    backend: &str,
+) -> Option<DynamicObject> {
     let settings = &spec.ingress;
     if !settings.enabled || settings.mode != IngressMode::Gateway {
         return None;
     }
     let gateway = settings.gateway.as_ref()?;
-    let hostname = ingress::host(spec.base_domain.as_deref()?, "spark");
     if spec.identity.mode == IdentityMode::None {
         return None;
     }
@@ -48,7 +75,7 @@ pub fn spark(spec: &PlatformInstanceSpec) -> Option<DynamicObject> {
             kind: "GRPCRoute".into(),
         }),
         metadata: ObjectMeta {
-            name: Some("spark-connect".to_string()),
+            name: Some(name.to_string()),
             namespace: Some(spec.namespace.clone()),
             labels: Some(BTreeMap::from([(
                 "app.kubernetes.io/part-of".to_string(),
@@ -60,7 +87,7 @@ pub fn spark(spec: &PlatformInstanceSpec) -> Option<DynamicObject> {
             "parentRefs": [parent_ref],
             "hostnames": [hostname],
             "rules": [{
-                "backendRefs": [{"name": "spark-connect-auth", "port": 15002}],
+                "backendRefs": [{"name": backend, "port": 15002}],
             }],
         }}),
     })
@@ -158,5 +185,38 @@ mod tests {
             "enabled": false, "mode": "gateway", "gateway": { "name": "platform" }
         }}));
         assert!(spark(&off).is_none());
+    }
+
+    #[test]
+    fn a_cluster_route_answers_on_the_clusters_own_subdomain() {
+        let route = spark_cluster(&spec(serde_json::json!({})), "trial").expect("a GRPCRoute");
+        assert_eq!(route.metadata.name.as_deref(), Some("spark-trial"));
+        assert_eq!(
+            route.data["spec"]["hostnames"],
+            json!(["spark-trial.data.example.com"])
+        );
+        assert_eq!(
+            route.data["spec"]["rules"][0]["backendRefs"],
+            json!([{"name": "spc-trial-auth", "port": 15002}])
+        );
+    }
+
+    #[test]
+    fn a_cluster_route_needs_sign_in_a_domain_and_the_gateway_mode() {
+        assert!(
+            spark_cluster(
+                &spec(serde_json::json!({ "identity": { "mode": "none" } })),
+                "trial"
+            )
+            .is_none()
+        );
+        assert!(spark_cluster(&spec(serde_json::json!({ "baseDomain": null })), "trial").is_none());
+        assert!(
+            spark_cluster(
+                &spec(serde_json::json!({ "ingress": { "enabled": true } })),
+                "trial"
+            )
+            .is_none()
+        );
     }
 }

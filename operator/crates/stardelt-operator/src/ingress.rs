@@ -148,9 +148,15 @@ pub fn trino(spec: &PlatformInstanceSpec) -> Option<Ingress> {
     )
 }
 
-/// The token-checking front's public name, `spark.<base domain>` (stardelt/stardelt#231, #84 Q4):
-/// gRPC, so nginx must speak HTTP/2 to the back end, and a query can be silent for as long as an
-/// executor works — the platform manifest's 3600 s read/send timeouts.
+/// The gRPC front's annotations: nginx must speak HTTP/2 to the back end, and a query can be
+/// silent for as long as an executor works — the platform manifest's 3600 s read/send timeouts.
+const SPARK_ANNOTATIONS: &[(&str, &str)] = &[
+    ("nginx.ingress.kubernetes.io/backend-protocol", "GRPC"),
+    ("nginx.ingress.kubernetes.io/proxy-read-timeout", "3600"),
+    ("nginx.ingress.kubernetes.io/proxy-send-timeout", "3600"),
+];
+
+/// The token-checking front's public name, `spark.<base domain>` (stardelt/stardelt#231, #84 Q4).
 pub fn spark(spec: &PlatformInstanceSpec) -> Option<Ingress> {
     if spec.identity.mode == IdentityMode::None {
         return None;
@@ -162,11 +168,26 @@ pub fn spark(spec: &PlatformInstanceSpec) -> Option<Ingress> {
         15002,
         "spark",
         &["/"],
-        &[
-            ("nginx.ingress.kubernetes.io/backend-protocol", "GRPC"),
-            ("nginx.ingress.kubernetes.io/proxy-read-timeout", "3600"),
-            ("nginx.ingress.kubernetes.io/proxy-send-timeout", "3600"),
-        ],
+        SPARK_ANNOTATIONS,
+    )
+}
+
+/// The public name of one group SparkCluster's front, `spark-<cluster>.<base domain>`
+/// (stardelt/stardelt#1826 slice 1). Same gates as [`spark`]: sign-in, ingress enabled, a
+/// base domain and the instance's namespace; a cluster outside the instance's namespace is
+/// never published.
+pub fn spark_cluster(spec: &PlatformInstanceSpec, cluster: &str) -> Option<Ingress> {
+    if spec.identity.mode == IdentityMode::None {
+        return None;
+    }
+    build(
+        spec,
+        &format!("spark-{cluster}"),
+        &format!("spc-{cluster}-auth"),
+        15002,
+        &format!("spark-{cluster}"),
+        &["/"],
+        SPARK_ANNOTATIONS,
     )
 }
 
@@ -627,6 +648,52 @@ mod tests {
             "identity": {"mode": "platform"}
         }));
         assert!(spark(&no_domain).is_none(), "no base domain, no host");
+    }
+
+    #[test]
+    fn a_cluster_front_answers_on_the_clusters_own_subdomain() {
+        let signed_in = spec(serde_json::json!({
+            "identity": {"mode": "platform"},
+            "ingress": { "enabled": true, "tls": { "enabled": true, "issuer": "letsencrypt" } }
+        }));
+        let ingress = spark_cluster(&signed_in, "trial").expect("an Ingress");
+        assert_eq!(ingress.metadata.name.as_deref(), Some("spark-trial"));
+        let (host, paths) = rule_of(&ingress);
+        assert_eq!(host, "spark-trial.data.example.com");
+        assert_eq!(paths, [("/".to_string(), "Prefix".to_string())]);
+        let rule = &ingress.spec.as_ref().unwrap().rules.as_ref().unwrap()[0];
+        let backend = rule.http.as_ref().unwrap().paths[0]
+            .backend
+            .service
+            .as_ref()
+            .unwrap();
+        assert_eq!(backend.name, "spc-trial-auth");
+        assert_eq!(backend.port.as_ref().unwrap().number, Some(15002));
+        let annotations = ingress.metadata.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations["cert-manager.io/cluster-issuer"], "letsencrypt");
+        assert_eq!(
+            annotations["nginx.ingress.kubernetes.io/backend-protocol"],
+            "GRPC"
+        );
+        assert_eq!(
+            annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"],
+            "3600"
+        );
+        assert_eq!(
+            annotations["nginx.ingress.kubernetes.io/proxy-send-timeout"],
+            "3600"
+        );
+    }
+
+    #[test]
+    fn a_cluster_front_needs_sign_in_and_a_base_domain() {
+        let anonymous = spec(serde_json::json!({ "identity": {"mode": "none"} }));
+        assert!(spark_cluster(&anonymous, "trial").is_none());
+        let no_domain = spec(serde_json::json!({
+            "baseDomain": null,
+            "identity": {"mode": "platform"}
+        }));
+        assert!(spark_cluster(&no_domain, "trial").is_none());
     }
 
     fn gateway_spec(allowed_cidrs: serde_json::Value) -> PlatformInstanceSpec {

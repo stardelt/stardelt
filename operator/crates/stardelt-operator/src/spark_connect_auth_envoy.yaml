@@ -67,20 +67,7 @@ static_resources:
                           members:
                             permissions: [{ any: true }]
                             principals:
-                              - metadata:
-                                  filter: envoy.filters.http.jwt_authn
-                                  path: [{ key: jwt_payload }, { key: __GROUP_CLAIM__ }]
-                                  value:
-                                    list_match:
-                                      one_of:
-                                        string_match: { exact: "stardelt-users" }
-                              - metadata:
-                                  filter: envoy.filters.http.jwt_authn
-                                  path: [{ key: jwt_payload }, { key: __GROUP_CLAIM__ }]
-                                  value:
-                                    list_match:
-                                      one_of:
-                                        string_match: { exact: "__ADMIN_GROUP__" }
+__GROUP_PRINCIPALS__
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -101,7 +88,7 @@ static_resources:
           - lb_endpoints:
               - endpoint:
                   address:
-                    socket_address: { address: spark-connect.__NAMESPACE__.svc.cluster.local, port_value: 15002 }
+                    socket_address: { address: __UPSTREAM__, port_value: 15002 }
     - name: keycloak
       connect_timeout: 5s
       type: STRICT_DNS
