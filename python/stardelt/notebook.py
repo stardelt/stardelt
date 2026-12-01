@@ -42,7 +42,9 @@ def _cluster_name():
         _CLUSTER_NAME = compute.default()["name"]
     except LookupError as err:
         text = str(err)
-        if text.startswith("you may act on"):
+        if text.startswith("you may act on") or text.startswith(
+            "no group you are in owns"
+        ):
             print(f"stardelt.spark: {text}", file=sys.stderr)
         print(
             "stardelt.spark: create your group's cluster with "

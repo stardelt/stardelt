@@ -82,7 +82,8 @@ def test_default_answers_the_one_cluster_the_caller_may_act_on():
         "clusters": [
             {"name": "shared", "kind": "cluster", "shared": True, "canUse": True, "canAct": False},
             {"name": "sandbox", "kind": "platform", "shared": False, "canUse": True, "canAct": False},
-            {"name": "demo", "kind": "cluster", "shared": False, "canUse": True, "canAct": True},
+            {"name": "demo", "kind": "cluster", "shared": False, "canUse": True, "canAct": True,
+             "ownerMine": True},
         ]
     }
     c, _ = client(FakeResponse(payload=payload))
@@ -101,11 +102,34 @@ def test_default_refuses_a_viewer_and_a_person_without_a_cluster():
 
 def test_default_names_every_cluster_when_a_person_is_in_several_groups():
     payload = {"clusters": [
-        {"name": "b-team", "kind": "cluster", "shared": False, "canUse": True, "canAct": True},
-        {"name": "a-team", "kind": "cluster", "shared": False, "canUse": True, "canAct": True},
+        {"name": "b-team", "kind": "cluster", "shared": False, "canUse": True, "canAct": True,
+         "ownerMine": True},
+        {"name": "a-team", "kind": "cluster", "shared": False, "canUse": True, "canAct": True,
+         "ownerMine": True},
     ]}
     c, _ = client(FakeResponse(payload=payload))
     with pytest.raises(LookupError, match=r"2 Spark clusters \(a-team, b-team\)"):
+        compute.default(c)
+
+
+def test_default_answers_the_administrators_own_group_cluster_not_another_groups():
+    payload = {"clusters": [
+        {"name": "demo", "kind": "cluster", "shared": False, "canUse": True, "canAct": True,
+         "ownerMine": False},
+        {"name": "stardelt-admins", "kind": "cluster", "shared": False, "canUse": True,
+         "canAct": True, "ownerMine": True},
+    ]}
+    c, _ = client(FakeResponse(payload=payload))
+    assert compute.default(c)["name"] == "stardelt-admins"
+
+
+def test_default_says_no_group_is_yours_when_you_may_act_on_another_groups():
+    payload = {"clusters": [
+        {"name": "demo", "kind": "cluster", "shared": False, "canUse": True, "canAct": True,
+         "ownerMine": False},
+    ]}
+    c, _ = client(FakeResponse(payload=payload))
+    with pytest.raises(LookupError, match=r"no group you are in owns a Spark cluster \(you may act on demo,"):
         compute.default(c)
 
 

@@ -33,32 +33,50 @@ def get(name, client=None):
 
 
 def default(client=None):
-    """The one Spark cluster this person's group owns; `LookupError` naming what they have instead.
+    """The one Spark cluster this person's own group owns; `LookupError` naming what they have instead.
 
-    The library's answer to "which cluster is mine". Only a cluster the caller may act on counts
-    (its owning group, or an administrator), never a Spark server the platform's manifests install
+    The library's answer to "which cluster is mine". Only a cluster the caller's own group owns
+    (or the caller, when `owner.user` is their sign-in name) counts — never a cluster an
+    administrator may act on in another group's name (an administrator reaches such a cluster by
+    naming it with `STARDELT_CLUSTER`), never a Spark server the platform's manifests install
     (`kind: platform`) and never the `shared` one. Ambiguity is an error, not a guess: a person in
     two groups that own clusters gets a sentence naming them, so they choose.
     """
-    clusters = [
+    rows = list(client)
+    mine = [
         cluster
-        for cluster in list(client)
+        for cluster in rows
         if cluster.get("kind", "cluster") == "cluster"
         and not cluster.get("shared")
         and cluster.get("canAct")
+        and cluster.get("ownerMine")
     ]
-    if len(clusters) == 1:
-        return clusters[0]
-    names = ", ".join(sorted(cluster["name"] for cluster in clusters))
-    if not clusters:
+    if len(mine) == 1:
+        return mine[0]
+    if not mine:
+        actable = [
+            cluster
+            for cluster in rows
+            if cluster.get("kind", "cluster") == "cluster"
+            and not cluster.get("shared")
+            and cluster.get("canAct")
+        ]
+        if actable:
+            names = ", ".join(sorted(cluster["name"] for cluster in actable))
+            raise LookupError(
+                f"no group you are in owns a Spark cluster (you may act on {names}, "
+                "but they belong to another group): name one with STARDELT_CLUSTER "
+                "to use it deliberately"
+            )
         raise LookupError(
             'stardelt.compute.ensure("<your group>") creates your group\'s Spark cluster '
             "(you have no Spark cluster of your own: no group you are in owns one); or ask "
             "an administrator for a cluster — a group whose name is not a valid cluster name "
             "is named by them with PUT /api/admin/compute/{name}. %sql needs no Spark at all"
         )
+    names = ", ".join(sorted(cluster["name"] for cluster in mine))
     raise LookupError(
-        f"you may act on {len(clusters)} Spark clusters ({names}): name one with "
+        f"you may act on {len(mine)} Spark clusters ({names}): name one with "
         "STARDELT_CLUSTER, or pass its name to stardelt.compute.get/start"
     )
 
