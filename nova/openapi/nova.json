@@ -1245,6 +1245,99 @@
         }
       }
     },
+    "/api/agent-pods/{name}/ask": {
+      "post": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "`POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.",
+        "description": "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a door that cannot be reached answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.",
+        "operationId": "agent_pods_ask",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The pod's name (`name_for` the caller's subject)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentPodAskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "`step` events as the tools return, then one `answer` event or one `error` event",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The question is empty, too long, or the thread is too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token to sign in with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such pod, or it is not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The pod is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Managed agent pods are not configured, the door cannot be reached, or there is no cluster connection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent-pods/{name}/heartbeat": {
       "post": {
         "tags": [
@@ -14736,6 +14829,26 @@
               "null"
             ],
             "description": "`status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it."
+          }
+        }
+      },
+      "AgentPodAskRequest": {
+        "type": "object",
+        "description": "`POST /api/agent-pods/{name}/ask` body: the question and the conversation so far, as\n`/api/ask` takes them.",
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "The question, 1 to 2000 characters."
+          },
+          "thread": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AskTurn"
+            },
+            "description": "The conversation so far, oldest first, at most 10 turns."
           }
         }
       },
