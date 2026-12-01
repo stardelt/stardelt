@@ -60,6 +60,25 @@ class ClusterObjectsTest(unittest.TestCase):
         self.assertIsNotNone(target, "no uninstall target in platform/Makefile")
         self.assertIn("scripts/remove-cluster-objects.sh", target.group(0))
 
+    def test_chart_install_takes_ownership_of_existing_cluster_objects(self):
+        # The flag must be on the command helm runs, not in a comment: `make -n` prints `@#`
+        # recipe lines, and a trailing `\` joins two physical lines into one command (#2653).
+        target = re.search(r"(?ms)^chart-install:.*?(?=^\S)", self.makefile)
+        self.assertIsNotNone(target, "no chart-install target in platform/Makefile")
+        commands, current = [], ""
+        for line in target.group(0).splitlines()[1:]:
+            line = line.strip().lstrip("@")
+            if line.startswith("#"):
+                continue
+            current = (current + " " + line.removesuffix("\\")).strip()
+            if not line.endswith("\\"):
+                commands.append(current)
+                current = ""
+        helm = [c for c in commands if c.startswith("helm upgrade --install stardelt chart")]
+        self.assertEqual(len(helm), 1, f"chart-install runs {len(helm)} umbrella chart upgrades")
+        self.assertIn("--take-ownership", helm[0])
+        self.assertIn("--create-namespace", helm[0])
+
 
 if __name__ == "__main__":
     unittest.main()
