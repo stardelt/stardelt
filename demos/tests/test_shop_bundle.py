@@ -82,6 +82,22 @@ def test_the_bundle_carries_ten_eval_questions_on_gold():
     assert all(q["question"].strip() and set(q["expected"]) >= {"kind"} for q in questions)
     kinds = {q["expected"]["kind"] for q in questions}
     assert kinds == {"value", "uses"}
+    # The answers of the demo's generators (demos/examples/shop-bundle/sql/06_order_lines.sql, 04_customers.sql,
+    # 05_products.sql, 10_daily_revenue.sql, 11_customer_ltv.sql) with the bundle's default
+    # `scale: 200000`. A generator change moves these numbers; edit this list in the same PR
+    # (stardelt/stardelt#2578 moved five of them and nothing failed).
+    assert [q["expected"] for q in questions] == [
+        {"kind": "value", "value": 365},
+        {"kind": "value", "value": 97},
+        {"kind": "value", "value": 2275},
+        {"kind": "value", "value": 349423},
+        {"kind": "value", "value": 200},
+        {"kind": "value", "value": 67},
+        {"kind": "value", "value": "Customer 001"},
+        {"kind": "value", "value": 10529},
+        {"kind": "uses", "tables": ["shop.daily_revenue"]},
+        {"kind": "uses", "tables": ["shop.customer_ltv"]},
+    ]
 
 
 def test_every_pipeline_is_readable_by_visitors():
