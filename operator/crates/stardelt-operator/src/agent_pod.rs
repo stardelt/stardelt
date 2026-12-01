@@ -1,7 +1,8 @@
 //! The `AgentPod` envelope (#2384 slice 2): one `AgentPod` renders into a ServiceAccount with no
 //! RBAC, a Pod that carries a projected Kubernetes token whose audience is Nova's and runs the
-//! harness's HTTP door, and a NetworkPolicy that lets the pod reach Nova and nothing else and lets
-//! only Nova reach the pod. The controller also
+//! harness's HTTP door, a ClusterIP Service that gives that door the name Nova dials
+//! (`agent-<name>.<namespace>.svc.cluster.local:8080`), and a NetworkPolicy that lets the pod
+//! reach Nova and nothing else and lets only Nova reach the pod. The controller also
 //! owns the idle stop: a pod nobody used for `spec.idleStopMinutes` is deleted, and a stopped
 //! `AgentPod` stays stopped until Nova deletes and recreates it (slice 3).
 //!
@@ -14,8 +15,9 @@ use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EmptyDirVolumeSource, EnvVar, HTTPGetAction, Pod, PodSecurityContext,
-    PodSpec, Probe, ProjectedVolumeSource, SeccompProfile, SecurityContext, ServiceAccount,
-    ServiceAccountTokenProjection, Volume, VolumeMount, VolumeProjection,
+    PodSpec, Probe, ProjectedVolumeSource, SeccompProfile, SecurityContext, Service,
+    ServiceAccount, ServiceAccountTokenProjection, ServicePort, ServiceSpec, Volume, VolumeMount,
+    VolumeProjection,
 };
 use k8s_openapi::api::networking::v1::{
     IPBlock, NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyIngressRule, NetworkPolicyPeer,
@@ -141,6 +143,27 @@ pub fn service_account(pod: &AgentPod, namespace: &str) -> ServiceAccount {
         metadata: meta(pod, namespace),
         automount_service_account_token: Some(false),
         ..ServiceAccount::default()
+    }
+}
+
+/// The ClusterIP Service that gives the pod's door a stable name
+/// (`agent-<name>.<namespace>.svc.cluster.local:8080`): Nova dials it, the NetworkPolicy decides
+/// who may connect, and the pod's `/healthz` readiness probe decides whether it has endpoints.
+pub fn service(pod: &AgentPod, namespace: &str) -> Service {
+    Service {
+        metadata: meta(pod, namespace),
+        spec: Some(ServiceSpec {
+            selector: Some(labels(pod)),
+            ports: Some(vec![ServicePort {
+                name: Some("agent".to_string()),
+                port: AGENT_PORT,
+                target_port: Some(IntOrString::Int(AGENT_PORT)),
+                protocol: Some("TCP".to_string()),
+                ..ServicePort::default()
+            }]),
+            ..ServiceSpec::default()
+        }),
+        ..Service::default()
     }
 }
 
@@ -582,6 +605,7 @@ pub async fn reconcile_agent_pod(
     let account = service_account(&pod, &namespace);
     let rendered = self::pod(&pod, &namespace);
     let policy = network_policy(&pod, &namespace);
+    let door = service(&pod, &namespace);
     let pod_name = rendered.name_any();
 
     // Only a Pod this operator created may carry an agent token, and the API server's UID is what
@@ -737,6 +761,9 @@ pub async fn reconcile_agent_pod(
         Api::<NetworkPolicy>::namespaced(ctx.client.clone(), &namespace)
             .patch(&policy.name_any(), &apply, &Patch::Apply(&policy))
             .await?;
+        Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+            .patch(&door.name_any(), &apply, &Patch::Apply(&door))
+            .await?;
         Ok::<(), kube::Error>(())
     }
     .await;
@@ -887,6 +914,7 @@ mod tests {
         let account = service_account(&pod, "stardelt");
         let rendered = self::pod(&pod, "stardelt");
         let policy = network_policy(&pod, "stardelt");
+        let door = service(&pod, "stardelt");
         let rendered_objects = [
             (
                 account.metadata.name.clone(),
@@ -902,6 +930,11 @@ mod tests {
                 policy.metadata.name.clone(),
                 policy.metadata.labels.clone(),
                 policy.metadata.owner_references.clone(),
+            ),
+            (
+                door.metadata.name.clone(),
+                door.metadata.labels.clone(),
+                door.metadata.owner_references.clone(),
             ),
         ];
         for (name, labels, owners) in rendered_objects {
@@ -973,6 +1006,22 @@ mod tests {
                 .automount_service_account_token,
             Some(false)
         );
+    }
+
+    /// The Nova proxy dials `agent-<name>.<namespace>.svc.cluster.local:<port>`; the selector is
+    /// the pod's own labels, so the endpoints are that one pod and nothing else.
+    #[test]
+    fn the_door_has_one_address() {
+        let pod = agent_pod();
+        let door = service(&pod, "stardelt");
+        assert_eq!(door.metadata.name.as_deref(), Some("agent-p-alice"));
+        let spec = door.spec.expect("a spec");
+        assert_eq!(spec.type_.as_deref(), None, "ClusterIP is the default");
+        assert_eq!(spec.selector.expect("a selector"), labels(&pod));
+        let port = spec.ports.expect("a port").remove(0);
+        assert_eq!(port.name.as_deref(), Some("agent"));
+        assert_eq!(port.port, AGENT_PORT);
+        assert_eq!(port.target_port, Some(IntOrString::Int(AGENT_PORT)));
     }
 
     #[test]
