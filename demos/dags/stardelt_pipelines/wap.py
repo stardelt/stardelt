@@ -33,15 +33,19 @@ def table_parts(table: str) -> tuple[str, str, str]:
     return catalog, schema, name
 
 
+def catalog_base(base_url: str) -> str:
+    """The Iceberg REST root: a base that ends in `/catalog` is the same root (#2696, #2699)."""
+    base = base_url.rstrip("/")
+    return base[: -len("/catalog")] if base.endswith("/catalog") else base
+
+
 def warehouse_prefix(client, base_url: str, catalog: str) -> str:
     """The warehouse's Iceberg REST prefix, which is its id and not its name (#1007).
 
     Lakekeeper answers `{base}/catalog/v1/config?warehouse=<name>` with
     `{"defaults": {"prefix": "<warehouse id>"}}`; every table route takes that id.
     """
-    base = base_url.rstrip("/")
-    if base.endswith("/catalog"):
-        base = base[: -len("/catalog")]
+    base = catalog_base(base_url)
     url = f"{base}/catalog/v1/config?warehouse={catalog}"
     response = client.get(url)
     if response.status_code >= 400:
@@ -58,14 +62,15 @@ def table_url(client, base_url: str, table: str) -> str:
     """The Iceberg REST path of one table: `{base}/catalog/v1/{prefix}/namespaces/{schema}/tables/{name}`."""
     catalog, schema, name = table_parts(table)
     prefix = warehouse_prefix(client, base_url, catalog)
-    return f"{base_url.rstrip('/')}/catalog/v1/{prefix}/namespaces/{schema}/tables/{name}"
+    return f"{catalog_base(base_url)}/catalog/v1/{prefix}/namespaces/{schema}/tables/{name}"
 
 
 def refs(client, base_url: str, table: str) -> dict:
     """The table's `metadata.refs` (one GET with `?snapshots=all`)."""
-    response = client.get(table_url(client, base_url, table) + "?snapshots=all")
+    url = table_url(client, base_url, table) + "?snapshots=all"
+    response = client.get(url)
     if response.status_code >= 400:
-        raise WapError(f"the catalog could not load `{table}` ({response.status_code})")
+        raise WapError(f"the catalog could not load `{table}` ({response.status_code}) at {url}")
     return (response.json().get("metadata") or {}).get("refs") or {}
 
 
