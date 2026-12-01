@@ -424,7 +424,7 @@ a ticket is listed in `frontend/e2e/known.ts`; a new finding fails the run. CI r
 ```bash
 make image
 # or
-docker build -t ghcr.io/stardelt/nova:dev -f image/Dockerfile .
+docker build -t ghcr.io/stardelt/nova:dev --build-context crds=../operator/crates/stardelt-crds -f image/Dockerfile .
 ```
 
 The multi-stage `image/Dockerfile` produces a `debian:bookworm-slim` image

@@ -3344,6 +3344,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "stardelt-crds"
+version = "0.0.0"
+dependencies = [
+ "k8s-openapi",
+ "kube",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "stardelt-nova-backend"
 version = "0.0.4"
 dependencies = [
@@ -3370,6 +3381,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.1",
  "sqlx",
+ "stardelt-crds",
  "thiserror",
  "tokio",
  "tower",

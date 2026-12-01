@@ -11,10 +11,10 @@ name: "nova / Image"
 on:
   push:
     branches: [main]
-    paths: ["nova/**", ".github/workflows/nova-image.yml"]
+    paths: ["nova/**", "operator/crates/stardelt-crds/**", ".github/workflows/nova-image.yml"]
   pull_request:
     branches: [main]
-    paths: ["nova/**", ".github/workflows/nova-image.yml"]
+    paths: ["nova/**", "operator/crates/stardelt-crds/**", ".github/workflows/nova-image.yml"]
   workflow_dispatch:
 
 permissions:
@@ -62,6 +62,10 @@ jobs:
         with:
           context: nova
           file: nova/image/Dockerfile
+          # The shared typed-CRD crate (#1628) lives under operator/, outside the `nova`
+          # context.
+          build-contexts: |
+            crds=operator/crates/stardelt-crds
           push: ${{ github.event_name != 'pull_request' }}
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}

@@ -35,7 +35,7 @@ build:
 	cd frontend && npm run build
 
 image:
-	docker build -t ghcr.io/stardelt/nova:dev -f image/Dockerfile .
+	docker build -t ghcr.io/stardelt/nova:dev --build-context crds=../operator/crates/stardelt-crds -f image/Dockerfile .
 
 clean:
 	cargo clean
