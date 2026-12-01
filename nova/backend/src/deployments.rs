@@ -1101,7 +1101,15 @@ pub async fn rollback(
     let mut refusal: Option<Fail> = None;
     for document in &documents {
         let outcome = match stored_document_kind(document) {
-            "StreamApp" => crate::streams::apply_stream_document(&s, &identity, document).await,
+            "StreamApp" => {
+                crate::streams::apply_stream_document(
+                    &s,
+                    &identity,
+                    caller.access_token.clone(),
+                    document,
+                )
+                .await
+            }
             _ => {
                 crate::pipelines::apply_document(
                     resources.as_ref(),
