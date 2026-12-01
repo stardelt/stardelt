@@ -55,6 +55,15 @@ $ docker buildx imagetools inspect ghcr.io/stardelt/nova:v{version} --format '{{
 """
 
 
+ARCHITECTURE = """\
+## Architecture
+This release's own architecture map is built from the tested commit by `scripts/release/cut.sh` (#1619):
+- [Nova's architecture page]({base}/nova-architecture.html): the modules, their routes and the request flow, as one page;
+- [components.svg]({base}/components.svg) and [request-flow.svg]({base}/request-flow.svg): the same two diagrams as images;
+- `modules.md`, `routes.tsv` and `findings.txt` are in [`releases/v{version}/architecture/`](https://github.com/stardelt/stardelt/tree/main/releases/v{version}/architecture).
+"""
+
+
 def section(changelog: str, version: str) -> str:
     """The `## v<version>` section of `changelog`, heading included, or "".
 
@@ -82,7 +91,12 @@ def notes(version: str, changelog: str) -> str:
     version = version.removeprefix("v")
     found = section(changelog, version)
     head = found if found else FALLBACK
-    return f"{head}\n\n{INSTALL.format(version=version)}\n{CLIENT.format(version=version)}\n{VERIFY.format(version=version)}"
+    base = f"https://github.com/stardelt/stardelt/releases/download/v{version}"
+    return (
+        f"{head}\n\n{INSTALL.format(version=version)}"
+        f"{ARCHITECTURE.format(version=version, base=base)}\n"
+        f"{CLIENT.format(version=version)}\n{VERIFY.format(version=version)}"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

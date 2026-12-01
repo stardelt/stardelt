@@ -67,6 +67,19 @@ class SectionTest(unittest.TestCase):
         self.assertIn("release-publish.yml@refs/heads/main", text)
         self.assertNotIn("identity-regexp", text)
 
+    def test_the_notes_name_the_architecture_map(self) -> None:
+        text = release_notes.notes("0.0.9", "")
+        self.assertIn("## Architecture", text)
+        base = "https://github.com/stardelt/stardelt/releases/download/v0.0.9"
+        for asset in ("nova-architecture.html", "components.svg", "request-flow.svg"):
+            self.assertIn(f"{base}/{asset}", text)
+        self.assertIn(
+            "https://github.com/stardelt/stardelt/tree/main/releases/v0.0.9/architecture", text
+        )
+        self.assertIn("## Install", text)
+        self.assertLess(text.index("## Install"), text.index("## Architecture"))
+        self.assertLess(text.index("## Architecture"), text.index("## Client"))
+
 
 class RepositoryChangelogTest(unittest.TestCase):
     def test_the_root_changelog_carries_the_0_0_4_section(self) -> None:
