@@ -1,9 +1,9 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "description": "A governed folder of files in the object store with an owner group and grants.",
+  "description": "A governed folder of files in the object store with an owner group and grants. Accepted by the release; no controller reads it yet — its gateway API in Nova is stardelt/stardelt#92.",
   "properties": {
     "spec": {
-      "description": "A governed folder of files in the object store with an owner group and grants.",
+      "description": "A governed folder of files in the object store with an owner group and grants. Accepted by the release; no controller reads it yet — its gateway API in Nova is stardelt/stardelt#92.",
       "properties": {
         "catalog": {
           "description": "The catalog (Lakehouse) this volume belongs to; the owner group is inherited.",

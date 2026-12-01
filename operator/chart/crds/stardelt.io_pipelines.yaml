@@ -225,7 +225,7 @@ spec:
                         What a pipeline task does — the task contract behind `Pipeline`
                         (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
                         phases J0 and J1), `dbt`, `quality` and `spark-pipeline` run today;
-                        `python` alone is accepted so a manifest can be written ahead of its runtime.
+                        `python` alone is refused at admission: nothing runs it in this release (#14).
                       enum:
                       - sql
                       - notebook
@@ -286,6 +286,8 @@ spec:
                   - name
                   type: object
                   x-kubernetes-validations:
+                  - message: a python task has no runtime in this release — see stardelt/stardelt#14
+                    rule: self.kind != 'python'
                   - message: a notebook task needs config.notebook (a .ipynb file name) and config.objectVersion (the published version)
                     rule: self.kind != 'notebook' || (has(self.config) && 'notebook' in self.config && self.config['notebook'].matches('^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\.ipynb$') && 'objectVersion' in self.config && self.config['objectVersion'].matches('^\\S{1,128}$'))
                   - message: notebook tasks accept only notebook, objectVersion and params
