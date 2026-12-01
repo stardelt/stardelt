@@ -1066,7 +1066,7 @@ pub enum IngestionDomain {
     Cdc,
 }
 
-/// An ingestion source: one contract, three domain defaults.
+/// An ingestion source. Accepted by the release, but no controller reads it in this release — applying one does nothing (stardelt/stardelt#1896); it is redefined as "connection to bronze table" by D52.
 ///
 /// The source itself is deliberately opaque to the operator. `source` carries the
 /// connector's own key/value parameters (host, port, database, topics, tables, …)
@@ -1080,8 +1080,14 @@ pub enum IngestionDomain {
     namespaced,
     status = "IngestionSourceStatus",
     shortname = "ingest",
-    doc = "An ingestion source: one contract with three domain defaults (saas, enterprise, cdc)."
+    doc = "An ingestion source. Accepted by the release, but no controller reads it in this release — applying one does nothing (stardelt/stardelt#1896); it is redefined as \"connection to bronze table\" by D52."
 )]
+#[schemars(extend("x-kubernetes-validations" = [
+    {
+        "rule": "false",
+        "message": "no controller reads this kind in this release — an IngestionSource does nothing (stardelt/stardelt#1896)"
+    }
+]))]
 pub struct IngestionSourceSpec {
     #[serde(default)]
     pub domain: IngestionDomain,
@@ -1114,7 +1120,7 @@ pub struct IngestionSourceStatus {
 /// What a pipeline task does — the task contract behind `Pipeline`
 /// (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
 /// phases J0 and J1), `dbt`, `quality` and `spark-pipeline` run today;
-/// `python` alone is accepted so a manifest can be written ahead of its runtime.
+/// `python` alone is refused at admission: nothing runs it in this release (#14).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -1123,7 +1129,7 @@ pub enum TaskKind {
     /// Published Jupyter notebook, run with papermill as the run-as principal.
     /// The source is pinned by the object version in `config.objectVersion`.
     Notebook,
-    /// Python transform. Accepted; no runtime yet.
+    /// Python transform. Refused at admission: nothing runs it in this release (#14).
     Python,
     /// dbt-core: `dbt build` of one selector (models and their tests) in the dbt tool image.
     Dbt,
@@ -1210,6 +1216,10 @@ pub enum PipelineRefresh {
 /// accepted, so a typo cannot silently become a default.
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 #[schemars(extend("x-kubernetes-validations" = [
+    {
+        "rule": "self.kind != 'python'",
+        "message": "a python task has no runtime in this release — see stardelt/stardelt#14"
+    },
     {
         "rule": r"self.kind != 'notebook' || (has(self.config) && 'notebook' in self.config && self.config['notebook'].matches('^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\.ipynb$') && 'objectVersion' in self.config && self.config['objectVersion'].matches('^\\S{1,128}$'))",
         "message": "a notebook task needs config.notebook (a .ipynb file name) and config.objectVersion (the published version)"
@@ -1661,6 +1671,12 @@ impl PipelineSpec {
             }
             if task.kind == TaskKind::Notebook {
                 validate_notebook_task(task)?;
+            }
+            if task.kind == TaskKind::Python {
+                return Err(
+                    "a python task has no runtime in this release — see stardelt/stardelt#14"
+                        .to_string(),
+                );
             }
             if let Some(connection) = &task.connection {
                 if !connection_name_ok(connection) {
@@ -2291,7 +2307,7 @@ pub struct VolumeStorage {
     pub external: Option<ExternalStorage>,
 }
 
-/// A governed folder of files in the object store with an owner group and grants.
+/// A governed folder of files in the object store with an owner group and grants. Accepted by the release; no controller reads it yet — its gateway API in Nova is stardelt/stardelt#92.
 #[derive(CustomResource, Serialize, Deserialize, Clone, Debug, JsonSchema)]
 #[kube(
     group = "stardelt.io",
@@ -2300,7 +2316,7 @@ pub struct VolumeStorage {
     namespaced,
     status = "VolumeStatus",
     shortname = "vol",
-    doc = "A governed folder of files in the object store with an owner group and grants."
+    doc = "A governed folder of files in the object store with an owner group and grants. Accepted by the release; no controller reads it yet — its gateway API in Nova is stardelt/stardelt#92."
 )]
 #[schemars(extend("x-kubernetes-validations" = [
     {
@@ -4940,6 +4956,20 @@ mod tests {
     }
 
     #[test]
+    fn ingestion_source_spec_round_trips_unchanged() {
+        // The admission rule and the doc change are schema-only: the wire format is unchanged.
+        let spec = serde_json::json!({
+            "domain": "enterprise",
+            "target": "warehouse.raw.orders",
+            "schedule": "0 * * * *",
+            "source": { "connector": "rest", "endpoint": "/orders" }
+        });
+        let parsed: IngestionSourceSpec =
+            serde_json::from_value(spec.clone()).expect("deserialize IngestionSourceSpec");
+        assert_eq!(serde_json::to_value(&parsed).expect("serialize"), spec);
+    }
+
+    #[test]
     fn ingestion_source_rejects_unknown_domain() {
         let err = serde_json::from_value::<IngestionSourceSpec>(serde_json::json!({
             "domain": "webhook",
@@ -5646,6 +5676,15 @@ mod tests {
     }
 
     #[test]
+    fn a_python_task_has_no_runtime_and_validate_refuses_it() {
+        let spec = spec_of(vec![task("enrich", TaskKind::Python, &[])]);
+        assert_eq!(
+            spec.validate().unwrap_err(),
+            "a python task has no runtime in this release — see stardelt/stardelt#14"
+        );
+    }
+
+    #[test]
     fn sql_tasks_unchanged() {
         // Other kinds keep their free-form config: `params` is a notebook rule only.
         let mut sql = task("load", TaskKind::Sql, &[]);
@@ -5854,6 +5893,7 @@ mod tests {
         assert!(crd.contains("x-kubernetes-validations"));
         assert!(crd.contains("task names must be unique"));
         assert!(crd.contains("a sql task needs a sql statement"));
+        assert!(crd.contains("a python task has no runtime in this release"));
         assert!(crd.contains("a notebook task needs config.notebook"));
         assert!(crd.contains("notebook tasks accept only notebook, objectVersion and params"));
         assert!(crd.contains("a sql task cannot name a connection"));
@@ -5916,6 +5956,19 @@ mod tests {
         let ingest = IngestionSource::crd();
         assert_eq!(ingest.spec.names.kind, "IngestionSource");
         assert_eq!(ingest.spec.scope, "Namespaced");
+        let ingest_yaml =
+            serde_yaml::to_string(&ingest).expect("serialize the IngestionSource CRD");
+        assert!(
+            ingest_yaml.contains(
+                "no controller reads this kind in this release — an IngestionSource does nothing (stardelt/stardelt#1896)"
+            ),
+            "admission refuses every IngestionSource"
+        );
+        assert!(
+            !ingest_yaml.contains("one contract with three domain defaults")
+                && !ingest_yaml.contains("one contract, three domain defaults"),
+            "the CRD no longer promises three working domain defaults"
+        );
         let pipeline = Pipeline::crd();
         assert_eq!(pipeline.spec.names.kind, "Pipeline");
         assert_eq!(pipeline.spec.scope, "Namespaced");

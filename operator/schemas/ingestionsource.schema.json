@@ -1,9 +1,9 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "description": "An ingestion source: one contract with three domain defaults (saas, enterprise, cdc).",
+  "description": "An ingestion source. Accepted by the release, but no controller reads it in this release — applying one does nothing (stardelt/stardelt#1896); it is redefined as \"connection to bronze table\" by D52.",
   "properties": {
     "spec": {
-      "description": "An ingestion source: one contract, three domain defaults.\n\nThe source itself is deliberately opaque to the operator. `source` carries the\nconnector's own key/value parameters (host, port, database, topics, tables, …)\nand is read by the plug (SeaTunnel / NiFi / Debezium), not by the reconciler —\nthat keeps the CRD stable while connectors evolve.",
+      "description": "An ingestion source. Accepted by the release, but no controller reads it in this release — applying one does nothing (stardelt/stardelt#1896); it is redefined as \"connection to bronze table\" by D52.\n\nThe source itself is deliberately opaque to the operator. `source` carries the\nconnector's own key/value parameters (host, port, database, topics, tables, …)\nand is read by the plug (SeaTunnel / NiFi / Debezium), not by the reconciler —\nthat keeps the CRD stable while connectors evolve.",
       "properties": {
         "domain": {
           "default": "saas",
@@ -35,7 +35,13 @@
       "required": [
         "target"
       ],
-      "type": "object"
+      "type": "object",
+      "x-kubernetes-validations": [
+        {
+          "message": "no controller reads this kind in this release — an IngestionSource does nothing (stardelt/stardelt#1896)",
+          "rule": "false"
+        }
+      ]
     },
     "status": {
       "nullable": true,
