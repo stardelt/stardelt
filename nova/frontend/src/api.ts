@@ -1590,16 +1590,8 @@ function queryUsageUrl(p: { scope: 'mine' | 'team' | 'all'; by: UsagePage['by'];
 /** One answer of `PUT /api/settings/{key}`: the value as the store now holds it. */
 export type SettingAnswer = { key: string; value: unknown }
 
-/**
- * `POST /api/ask/stream`: the same question as `api.ask`, answered as it happens
- * (stardelt/stardelt#2418). `fetch` reads the events, because `EventSource` cannot `POST`.
- *
- * Every `step` event is handed to `onStep` the moment it arrives; the `answer` event to
- * `onAnswer`, or the `error` event to `onError` as an `ApiError`. A body that ends before
- * either is an `ApiError` of its own: an answer that stopped is not an answer.
- */
-async function askStream(body: AskStreamBody, handlers: AskStreamHandlers = {}): Promise<void> {
-  const path = '/api/ask/stream'
+/** Read one `text/event-stream` answer: `step`, then `answer` or `error`. */
+async function streamAnswer(path: string, body: unknown, handlers: AskStreamHandlers = {}): Promise<void> {
   const r = await send(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
@@ -1646,6 +1638,28 @@ async function askStream(body: AskStreamBody, handlers: AskStreamHandlers = {}):
     }
   }
   if (!settled) throw new ApiError('The answer stopped before it finished. Try again.', 0)
+}
+
+/**
+ * `POST /api/ask/stream`: the same question as `api.ask`, answered as it happens
+ * (stardelt/stardelt#2418). `fetch` reads the events, because `EventSource` cannot `POST`.
+ *
+ * Every `step` event is handed to `onStep` the moment it arrives; the `answer` event to
+ * `onAnswer`, or the `error` event to `onError` as an `ApiError`. A body that ends before
+ * either is an `ApiError` of its own: an answer that stopped is not an answer.
+ */
+async function askStream(body: AskStreamBody, handlers: AskStreamHandlers = {}): Promise<void> {
+  await streamAnswer('/api/ask/stream', body, handlers)
+}
+
+/** Ask the caller's own managed agent pod (`POST /api/agent-pods/{name}/ask`): the same events,
+ * with the harness's `answer` payload `{ text }` rather than Nova's `AskAnswer`. */
+async function agentPodAskStream(
+  name: string,
+  body: { question: string; thread: AskTurn[] },
+  handlers: AskStreamHandlers = {},
+): Promise<void> {
+  await streamAnswer(`/api/agent-pods/${seg(name)}/ask`, body, handlers)
 }
 
 export const api = {
@@ -1928,6 +1942,7 @@ export const api = {
    * tool returns, then the `answer` — or an `onError` with the status `/api/ask` would use.
    */
   askStream,
+  agentPodAskStream,
   /** The caller's own last 20 Ask conversations, newest first. The body is a bare array. */
   askHistory:   ()                                => jget<AskConversation[]>('/api/ask/history'),
   /** Keep one of the caller's own conversations for good, or let it fall off; the row back. */

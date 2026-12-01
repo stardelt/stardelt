@@ -44,6 +44,16 @@ export default function Agent() {
   const endpoints = askEndpointsOf(endpointsQuery.data)
   const { selected, choose, promise } = useAgentModel(endpoints)
 
+  // The person's managed pod (#2384 slice 4b-ii-b): while it is Running it answers, so a long
+  // task runs in the cluster rather than in this tab. The card above the composer owns the same
+  // query key, so this is one cache entry, not a second poll.
+  const pods = useQuery({
+    queryKey: ['agent-pods'],
+    queryFn: api.agentPods,
+    retry: false,
+  })
+  const pod = pods.data?.find(row => row.phase === 'Running')
+
   // The conversations in History, and the one the page continues (#2466).
   const history = useQuery({
     queryKey: CONVERSATIONS_KEY,
@@ -110,29 +120,63 @@ export default function Agent() {
     // only after one of them arrived, or throws when the stream ended without either.
     let settled: AskAnswer | undefined
     let refusal: ApiError | undefined
+    // A pod answer carries no steps of its own: they are the turn's, taken at settle time (D2).
+    let fromPod = false
     try {
       // The conversation so far, as the model reads it (#2434): every answered turn.
       const thread = turnsToThread(turns)
-      await api.askStream(
-        {
-          question: q,
-          ...(selected === 'auto' ? {} : { endpoint: selected }),
-          ...(thread.length ? { thread } : {}),
-          ...(conversation !== null ? { conversation } : {}),
-        },
-        {
-          signal: controller.signal,
-          onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
-          onAnswer: body => { settled = body },
-          onError: error => { refusal = error },
-        },
-      )
+      if (pod) {
+        fromPod = true
+        await api.agentPodAskStream(
+          pod.name,
+          { question: q, thread },
+          {
+            signal: controller.signal,
+            onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
+            onAnswer: body => {
+              // The harness answers words and steps; the rest of `AskAnswer` is what the pod
+              // cannot produce (no votes, no statement, no proposed change) — D2.
+              settled = {
+                endpoint: 'your managed pod',
+                model: '',
+                tried: [],
+                sql: null,
+                sentence: (body as unknown as { text?: string }).text ?? '',
+                tables: [],
+                explain: 'not_run',
+                error: null,
+                mode: 'agent',
+                text: (body as unknown as { text?: string }).text ?? '',
+                steps: [],
+              }
+            },
+            onError: error => { refusal = error },
+          },
+        )
+      } else {
+        await api.askStream(
+          {
+            question: q,
+            ...(selected === 'auto' ? {} : { endpoint: selected }),
+            ...(thread.length ? { thread } : {}),
+            ...(conversation !== null ? { conversation } : {}),
+          },
+          {
+            signal: controller.signal,
+            onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
+            onAnswer: body => { settled = body },
+            onError: error => { refusal = error },
+          },
+        )
+      }
       if (refusal) throw refusal
       if (!settled) {
         throw new ApiError('The answer stopped before it finished. Try again.', 0)
       }
       const body = settled
-      patchTurn(index, () => ({ answer: body }))
+      // `AgentAnswer` reads `answer.steps` before the live list, so a pod answer takes the
+      // turn's steps here; Nova's answer already carries its own.
+      patchTurn(index, turn => ({ answer: fromPod ? { ...body, steps: turn.steps } : body }))
       // The answer names the conversation it joined; the next question continues it (#2466).
       setConversation(body.conversationId ?? conversation ?? null)
     } catch (e) {
