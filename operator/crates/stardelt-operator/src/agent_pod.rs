@@ -607,6 +607,7 @@ pub async fn reconcile_agent_pod(
     };
     let state = pod_state(recorded_uid.as_deref(), existing.as_ref());
     let mut replace = matches!(state, PodState::Absent | PodState::Unrecorded);
+    let mut deleting_uid: Option<String> = None;
     match state {
         // The idle stop deleted the Pod and its status write was lost, or somebody deleted the
         // Pod: Nova starts a stopped pod by deleting and recreating the resource, so this pass
@@ -638,6 +639,9 @@ pub async fn reconcile_agent_pod(
         // before the status write, or somebody else made it. The name is this AgentPod's slot;
         // replace the Pod and record the new UID. It is never adopted (#2488, #2529 item 3).
         PodState::Unrecorded => {
+            deleting_uid = existing
+                .as_ref()
+                .and_then(|existing| existing.metadata.uid.clone());
             let params = DeleteParams {
                 preconditions: Some(Preconditions {
                     uid: existing
@@ -669,6 +673,7 @@ pub async fn reconcile_agent_pod(
                     }),
                     ..Default::default()
                 };
+                deleting_uid = recorded_uid.clone();
                 match pods.delete(&pod_name, &params).await {
                     Ok(_) => {}
                     Err(error) if is_not_found(&error) => {}
@@ -685,10 +690,14 @@ pub async fn reconcile_agent_pod(
             Ok(created) => created,
             // The name is still taken, by our own Pod on its way out or by somebody else's.
             Err(error) if is_already_exists(&error) => {
-                let ours = matches!(
-                    pods.get(&pod_name).await,
-                    Ok(live) if recorded_pod(recorded_uid.as_deref(), &live)
-                );
+                let ours = match pods.get(&pod_name).await {
+                    Ok(live) => {
+                        recorded_pod(recorded_uid.as_deref(), &live)
+                            || (deleting_uid.is_some()
+                                && live.metadata.uid.as_deref() == deleting_uid.as_deref())
+                    }
+                    Err(_) => false,
+                };
                 if ours {
                     return Ok(Action::requeue(Duration::from_secs(5)));
                 }
@@ -1213,5 +1222,85 @@ mod tests {
             ..Default::default()
         });
         assert!(already_stopped(&pod));
+    }
+
+    use std::sync::Mutex;
+
+    /// A kube client that answers every request from `handler(method, path)` and records the
+    /// requests it saw (#2600).
+    fn mock_pods(
+        handler: fn(&str, &str) -> (u16, String),
+    ) -> (kube::Client, std::sync::Arc<Mutex<Vec<String>>>) {
+        use http_body_util::BodyExt;
+        let requests: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::default();
+        let recorder = requests.clone();
+        let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
+            let recorder = recorder.clone();
+            let method = request.method().to_string();
+            let path = request.uri().path().to_string();
+            async move {
+                let _ = request.into_body().collect().await;
+                recorder
+                    .lock()
+                    .expect("requests poisoned")
+                    .push(format!("{method} {path}"));
+                let (status, document) = handler(&method, &path);
+                Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(kube::client::Body::from(document.into_bytes()))
+                        .expect("valid mock response"),
+                )
+            }
+        });
+        (kube::Client::new(service, "stardelt"), requests)
+    }
+
+    /// #2600: the Pod deleted from `PodState::Unrecorded` keeps the name while it terminates. The
+    /// 409 on the create is our own Pod leaving, not a squatter: requeue, never `Failed`.
+    #[tokio::test]
+    async fn a_pod_on_its_way_out_is_not_foreign() {
+        let (client, requests) = mock_pods(|method, path| {
+            if method == "GET" && path == "/api/v1/namespaces/stardelt/pods/agent-p-alice" {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"agent-p-alice","namespace":"stardelt","uid":"uid-old","deletionTimestamp":"2026-12-01T15:00:00Z"},"status":{"phase":"Running"}}"#.into(),
+                );
+            }
+            if method == "DELETE" && path.ends_with("/pods/agent-p-alice") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.into(),
+                );
+            }
+            if method == "POST" && path == "/api/v1/namespaces/stardelt/pods" {
+                return (
+                    409,
+                    r#"{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"AlreadyExists","code":409}"#.into(),
+                );
+            }
+            (
+                404,
+                r#"{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404}"#.into(),
+            )
+        });
+        let ctx = std::sync::Arc::new(crate::controller::Context::new(
+            client,
+            std::sync::Arc::new(crate::helm::testing::RecordingRunner::default()),
+        ));
+        let mut agent = agent_pod();
+        agent.status = None; // no `podUid`: the crash #2545 recovers from
+
+        let action = reconcile_agent_pod(std::sync::Arc::new(agent), ctx)
+            .await
+            .expect("the reconcile succeeds");
+
+        assert_eq!(action, Action::requeue(Duration::from_secs(5)));
+        let seen = requests.lock().expect("requests poisoned").join("\n");
+        assert!(
+            !seen.contains("Failed"),
+            "the AgentPod must not be reported Failed:\n{seen}"
+        );
     }
 }
