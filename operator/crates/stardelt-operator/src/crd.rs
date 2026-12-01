@@ -1670,14 +1670,12 @@ fn validate_python_task(task: &PipelineTask) -> Result<(), String> {
     if !file_ok || !version_ok {
         return Err(needs.to_string());
     }
-    if let Some(key) = task
+    if task
         .config
         .keys()
-        .find(|key| !PYTHON_CONFIG_KEYS.contains(&key.as_str()))
+        .any(|key| !PYTHON_CONFIG_KEYS.contains(&key.as_str()))
     {
-        return Err(format!(
-            "python tasks accept only file, objectVersion and params (found `{key}`)"
-        ));
+        return Err("python tasks accept only file, objectVersion and params".to_string());
     }
     if task
         .config
@@ -5784,6 +5782,30 @@ mod tests {
     }
 
     #[test]
+    fn a_python_task_refuses_other_config_keys() {
+        let mut t = python_task("enrich.py", "v1");
+        t.config.insert("notebook".into(), "enrich.ipynb".into());
+        assert_eq!(
+            spec_of(vec![t]).validate().unwrap_err(),
+            "python tasks accept only file, objectVersion and params"
+        );
+    }
+
+    #[test]
+    fn python_params_are_bounded_by_the_cel_limit() {
+        let with_params = |params: &str| {
+            let mut t = python_task("enrich.py", "v1");
+            t.config.insert("params".into(), params.into());
+            spec_of(vec![t]).validate()
+        };
+        assert_eq!(with_params(&"é".repeat(4096)), Ok(()));
+        assert_eq!(
+            with_params(&"é".repeat(4097)).unwrap_err(),
+            "python params must be a JSON object string of at most 4096 characters"
+        );
+    }
+
+    #[test]
     fn sql_tasks_unchanged() {
         // Other kinds keep their free-form config: `params` is a notebook rule only.
         let mut sql = task("load", TaskKind::Sql, &[]);
@@ -5993,6 +6015,10 @@ mod tests {
         assert!(crd.contains("task names must be unique"));
         assert!(crd.contains("a sql task needs a sql statement"));
         assert!(crd.contains("a python task needs config.file (a .py file name)"));
+        assert!(crd.contains("python tasks accept only file, objectVersion and params"));
+        assert!(
+            crd.contains("python params must be a JSON object string of at most 4096 characters")
+        );
         assert!(crd.contains("a notebook task needs config.notebook"));
         assert!(crd.contains("notebook tasks accept only notebook, objectVersion and params"));
         assert!(crd.contains("a sql task cannot name a connection"));
