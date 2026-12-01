@@ -3,10 +3,10 @@ name: "demos / CI"
 on:
   push:
     branches: [main]
-    paths: ["demos/**", ".github/workflows/demos-ci.yml"]
+    paths: ["demos/**", "python/**", ".github/workflows/demos-ci.yml"]
   pull_request:
     branches: [main]
-    paths: ["demos/**", ".github/workflows/demos-ci.yml"]
+    paths: ["demos/**", "python/**", ".github/workflows/demos-ci.yml"]
 
 permissions:
   contents: read
