@@ -54,6 +54,20 @@ def test_the_spark_host_can_be_overridden(tmp_path):
     assert spec["env"]["SPARK_REMOTE"] == "sc://spark.elsewhere.example:443/;use_ssl=true;token=__TOKEN__"
 
 
+def test_a_cluster_names_the_per_cluster_front(tmp_path):
+    path = vscode_setup.install(env(tmp_path), host=NOVA, cluster="analytics")
+    assert path == tmp_path / "kernels" / "stardelt-analytics-alpha-dev-stardelt-io" / "kernel.json"
+    spec = json.loads(path.read_text())
+    assert spec["display_name"] == "stardelt — analytics on alpha.dev.stardelt.io"
+    assert spec["env"]["SPARK_REMOTE"] == "sc://spark-analytics.alpha.dev.stardelt.io:443/;use_ssl=true;token=__TOKEN__"
+
+
+def test_a_cluster_name_that_is_not_a_kubernetes_name_is_a_value_error(tmp_path):
+    with pytest.raises(ValueError) as caught:
+        vscode_setup.install(env(tmp_path), host=NOVA, cluster="Analytics/EU")
+    assert "not a Spark cluster name" in str(caught.value)
+
+
 def test_the_extra_declares_ipykernel():
     project = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(project.read_text())

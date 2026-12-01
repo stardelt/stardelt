@@ -111,6 +111,10 @@ def _parser():
         help="Nova's address (default: STARDELT_NOVA_URL or the stored sign-in)",
     )
     editor.add_argument("--spark-host", help="the Spark Connect host (default spark.<Nova's domain>)")
+    editor.add_argument(
+        "--cluster",
+        help="a group SparkCluster this kernel uses; the host becomes spark-<cluster>.<Nova's domain>",
+    )
     sql = commands.add_parser("sql", help="run one statement as you")
     sql.add_argument("statement", nargs="?", help="the SQL text; or use -f")
     sql.add_argument("-f", "--file", help="read the SQL text from this file, or from standard input when it is -")
@@ -641,7 +645,7 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
         from stardelt import vscode_setup
 
         try:
-            path = vscode_setup.install(environ, host=args.host, spark_host=args.spark_host)
+            path = vscode_setup.install(environ, host=args.host, spark_host=args.spark_host, cluster=args.cluster)
         except (ValueError, OSError) as err:
             stderr.write(f"stardelt: {err}\n")
             return USAGE

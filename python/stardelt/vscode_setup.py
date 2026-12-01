@@ -37,13 +37,20 @@ def nova_host(environ, host=None):
     return address.rstrip("/")
 
 
-def spark_host(nova, override=None):
-    """The Spark Connect host: the argument, else Nova's hostname with `nova.` dropped and `spark.` prefixed."""
+def spark_host(nova, override=None, cluster=None):
+    """The Spark Connect host: the argument; else `spark-<cluster>.<Nova's domain>`; else `spark.<Nova's domain>`.
+
+    A group `SparkCluster` gets its own public front from the operator, named for the cluster
+    (stardelt/stardelt#2677, the decision on stardelt/stardelt#1826): `spark-<cluster>.<domain>`.
+    Without a cluster the shared front `spark.<domain>` is the endpoint, as before.
+    """
     if override:
         return override.rstrip("/")
     hostname = nova.split("://", 1)[-1].split("/", 1)[0]
     if hostname.startswith("nova."):
         hostname = hostname[len("nova.") :]
+    if cluster:
+        return f"spark-{cluster}.{hostname}"
     return "spark." + hostname
 
 
@@ -55,23 +62,34 @@ def remote_for(spark):
     return f"sc://{spark}:443/;use_ssl=true;token={TOKEN_PLACEHOLDER}"
 
 
-def name_for(nova):
-    """The kernelspec's directory name: `stardelt-` plus Nova's hostname, with everything else as `-`."""
+def name_for(nova, cluster=None):
+    """The kernelspec's directory name: `stardelt-` plus Nova's hostname, or `stardelt-<cluster>-<hostname>`, with everything else as `-`."""
     hostname = nova.split("://", 1)[-1].split("/", 1)[0]
-    return "stardelt-" + re.sub(r"[^a-z0-9]+", "-", hostname.lower()).strip("-")
+    stem = f"{cluster}-{hostname}" if cluster else hostname
+    return "stardelt-" + re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
 
 
-def install(environ, host=None, spark_host=None):
+def check_cluster(cluster):
+    """A `SparkCluster` name is a Kubernetes name: lowercase letters, digits and `-`, not at either end."""
+    if not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", cluster or ""):
+        raise ValueError(f"not a Spark cluster name: {cluster!r} (lowercase letters, digits and -, not at either end)")
+    return cluster
+
+
+def install(environ, host=None, spark_host=None, cluster=None):
     """Write the kernelspec and return the path of its `kernel.json`."""
     nova = nova_host(environ, host)
-    spark = _spark_host_of(nova, spark_host)
+    cluster = check_cluster(cluster) if cluster else None
+    hostname = nova.split("://", 1)[-1].split("/", 1)[0]
+    spark = _spark_host_of(nova, spark_host, cluster)
+    display = f"stardelt — {cluster} on {hostname}" if cluster else f"stardelt — {hostname}"
     spec = {
         "argv": [sys.executable, "-m", "stardelt.kernel", "-f", "{connection_file}"],
-        "display_name": f"stardelt — {nova.split('://', 1)[-1].split('/', 1)[0]}",
+        "display_name": display,
         "language": "python",
         "env": {"STARDELT_NOVA_URL": nova, "SPARK_REMOTE": remote_for(spark)},
     }
-    path = data_dir(environ) / "kernels" / name_for(nova) / "kernel.json"
+    path = data_dir(environ) / "kernels" / name_for(nova, cluster) / "kernel.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(spec, indent=2) + "\n")
     return path
