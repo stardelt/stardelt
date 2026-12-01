@@ -27,6 +27,7 @@ import { AgentComposer } from './AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 /** What one question left in the panel: a shared [`Turn`], plus the steps it is taking. */
 type PanelTurn = Turn & { steps: AskStep[] }
@@ -365,7 +366,16 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           aria-controls="ask-history"
           onClick={() => setShowHistory(v => !v)}
         >History</button>
-        <button type="button" className="btn-ghost px-2.5 py-2" aria-label="Close Agent" onClick={onClose}>✕</button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button type="button" className="btn-ghost px-2.5 py-2" aria-label="Close Agent" onClick={onClose} />
+            }
+          >
+            ✕
+          </TooltipTrigger>
+          <TooltipContent>Close Agent</TooltipContent>
+        </Tooltip>
       </div>
 
       <div

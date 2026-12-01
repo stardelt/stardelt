@@ -4588,13 +4588,19 @@ test.describe('preferences', () => {
       await page.goto('/')
 
       const toggle = page.getByRole('button', { name: 'Toggle theme' })
-      await expect(toggle).toHaveAttribute('title', `Switch to ${pair.otherLabel}`)
+      const tooltip = page.locator('[data-slot=tooltip-content]')
+      await toggle.hover()
+      await expect(tooltip).toHaveText(`Switch to ${pair.otherLabel}`)
       // Four clicks from each start: the pair alternates, never a third theme.
       for (let click = 0; click < 4; click++) {
         await toggle.click()
         const onOther = click % 2 === 0
         await expect(page.locator('html')).toHaveAttribute('data-theme', onOther ? pair.other : pair.start)
-        await expect(toggle).toHaveAttribute('title', `Switch to ${onOther ? pair.startLabel : pair.otherLabel}`)
+        // The tooltip names the theme a click switches to; a click closes it, so leave and hover again.
+        await page.mouse.move(0, 0)
+        await toggle.hover()
+        await expect(tooltip).toHaveText(`Switch to ${onOther ? pair.startLabel : pair.otherLabel}`)
+        await page.mouse.move(0, 0)
       }
       await context.close()
     }
