@@ -61,6 +61,24 @@ NOTEBOOK_ONLY_KEYS = (
 NOTEBOOK_BAD_PARAMS = (
     "notebook params must be a JSON object string of string values, at most 32 keys"
 )
+# The `python` task's config, the same the operator's CEL rules and `validate_python_task`
+# enforce (stardelt/stardelt#2596). A published .py file, its immutable version and params.
+_PYTHON_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.py$")
+PYTHON_CONFIG_KEYS = ("file", "objectVersion", "params")
+MAX_PYTHON_PARAMS_CHARS = 4096
+PYTHON_NEEDS_PRINCIPAL = (
+    "a python task runs as the group principal of its pipeline: set ownerGroup and runAs"
+)
+PYTHON_NEEDS_FILE = (
+    "a python task needs config.file (a .py file name) and config.objectVersion "
+    "(the published version)"
+)
+PYTHON_ONLY_KEYS = (
+    "python tasks accept only file, objectVersion and params (found `{key}`)"
+)
+PYTHON_BAD_PARAMS = (
+    "python params must be a JSON object string of string values, at most 4096 characters"
+)
 # The `dbt` task's config: a project of the tool image, one selector or a chain of batches, the
 # threads and the dbt `--vars`. The plan mints one task per batch, so `build` with two batches is
 # `build-1` and `build-2` in the DAG.
@@ -212,6 +230,9 @@ class TaskPlan:
     notebook: str | None = None
     object_version: str | None = None
     notebook_params: tuple[tuple[str, str], ...] = ()
+    # `python` tasks only: the published .py file. `object_version` and `notebook_params` above
+    # carry the version and the parameters for both kinds (they never appear together).
+    python_file: str | None = None
     # The `Connection` a task names and the secret keys its pod gets as `CONN_<NAME>_<KEY>`.
     connection: str | None = None
     connection_keys: tuple[str, ...] = ()
@@ -335,19 +356,23 @@ def plan(
             raise PlanError(f"task name `{task_name}` is used twice")
         seen.add(task_name)
         kind = raw.get("kind")
-        if kind not in ("sql", "notebook", "dbt", "quality", "spark-pipeline"):
+        if kind not in ("sql", "notebook", "dbt", "quality", "python", "spark-pipeline"):
             raise PlanError(
                 f"task `{task_name}` has kind `{kind}`, which has no runtime yet "
-                "(only sql, notebook, dbt, quality and spark-pipeline run today)"
+                "(only sql, notebook, dbt, quality, python and spark-pipeline run today)"
             )
         if kind == "sql" and not raw.get("sql"):
             raise PlanError(f"sql task `{task_name}` needs a sql statement")
-        notebook = object_version = None
+        notebook = object_version = python_file = None
         notebook_params: tuple[tuple[str, str], ...] = ()
         if kind == "notebook":
             if not (spec.get("ownerGroup") and spec.get("runAs")):
                 raise PlanError(NOTEBOOK_NEEDS_PRINCIPAL)
             notebook, object_version, notebook_params = _notebook_config(raw.get("config"))
+        if kind == "python":
+            if not (spec.get("ownerGroup") and spec.get("runAs")):
+                raise PlanError(PYTHON_NEEDS_PRINCIPAL)
+            python_file, object_version, notebook_params = _python_config(raw.get("config"))
         dbt_project = None
         dbt_select: tuple[str, ...] = ()
         dbt_threads = "4"
@@ -439,6 +464,7 @@ def plan(
                 notebook=notebook,
                 object_version=object_version,
                 notebook_params=notebook_params,
+                python_file=python_file,
                 connection=connection,
                 connection_keys=connection_keys,
                 connection_type=connection_type,
@@ -526,6 +552,45 @@ def _notebook_config(config: dict | None) -> tuple[str, str, tuple[tuple[str, st
     if not isinstance(version, str) or not _OBJECT_VERSION.match(version):
         raise PlanError(NOTEBOOK_NEEDS_FILE)
     return notebook, version, _notebook_params(config.get("params"))
+
+
+def _python_config(config: dict | None) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+    """The file, object version and parameters of a `python` task, or a `PlanError`.
+
+    The same three sentences the operator uses (stardelt/stardelt#2596): only `file`,
+    `objectVersion` and `params`; the file is a `.py` name, the version a non-empty token
+    without whitespace, and the params a JSON object of string values of at most 4096
+    characters.
+    """
+    if not isinstance(config, dict):
+        raise PlanError(PYTHON_NEEDS_FILE)
+    for key in config:
+        if key not in PYTHON_CONFIG_KEYS:
+            raise PlanError(PYTHON_ONLY_KEYS.format(key=key))
+    python_file = config.get("file")
+    version = config.get("objectVersion")
+    if not isinstance(python_file, str) or not _PYTHON_FILE.match(python_file):
+        raise PlanError(PYTHON_NEEDS_FILE)
+    if not isinstance(version, str) or not _OBJECT_VERSION.match(version):
+        raise PlanError(PYTHON_NEEDS_FILE)
+    return python_file, version, _python_params(config.get("params"))
+
+
+def _python_params(raw: str | None) -> tuple[tuple[str, str], ...]:
+    """The task's parameters as pairs; absent is none, anything else must meet the contract."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, str) or len(raw) > MAX_PYTHON_PARAMS_CHARS:
+        raise PlanError(PYTHON_BAD_PARAMS)
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        raise PlanError(PYTHON_BAD_PARAMS) from None
+    if not isinstance(value, dict) or not all(
+        isinstance(key, str) and isinstance(item, str) for key, item in value.items()
+    ):
+        raise PlanError(PYTHON_BAD_PARAMS)
+    return tuple(value.items())
 
 
 def _dbt_config(config: dict | None) -> tuple[str, tuple[str, ...], str, str | None]:

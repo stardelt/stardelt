@@ -101,6 +101,7 @@ def merged_params(
 
 def pod_env(
     *,
+    prefix: str = "NOTEBOOK",
     run_date: str,
     run_id: str,
     params: Mapping[str, str],
@@ -112,6 +113,9 @@ def pod_env(
     wap_branch: str | None = None,
 ) -> list[k8s.V1EnvVar]:
     """The environment of the notebook pod: the wrapper's contract, and no storage credential.
+
+    `prefix` is the wrapper's variable prefix: `NOTEBOOK` for `stardelt.notebook_run`, `PYTHON`
+    for `stardelt.python_run`, which reads the same three names.
 
     `NOTEBOOK_PARAMS` is the merged parameter object (sorted, so the pod spec is stable);
     the principal's `client-id` and `client-secret` come from its Secret through `secretKeyRef`
@@ -129,9 +133,9 @@ def pod_env(
     catalog's is the kubelet's projected token at `STARDELT_CATALOG_TOKEN_FILE` (#492).
     """
     env = [
-        k8s.V1EnvVar(name="NOTEBOOK_PARAMS", value=json.dumps(dict(params), sort_keys=True)),
-        k8s.V1EnvVar(name="NOTEBOOK_RUN_DATE", value=run_date),
-        k8s.V1EnvVar(name="NOTEBOOK_RUN_ID", value=run_id),
+        k8s.V1EnvVar(name=f"{prefix}_PARAMS", value=json.dumps(dict(params), sort_keys=True)),
+        k8s.V1EnvVar(name=f"{prefix}_RUN_DATE", value=run_date),
+        k8s.V1EnvVar(name=f"{prefix}_RUN_ID", value=run_id),
         k8s.V1EnvVar(name="TRINO_URL", value=_required("PIPELINE_TRINO_URL")),
         k8s.V1EnvVar(name="REQUESTS_CA_BUNDLE", value=TRINO_CA_FILE),
         k8s.V1EnvVar(name="PIPELINE_TOKEN_URL", value=_required("PIPELINE_TOKEN_URL")),
@@ -198,16 +202,21 @@ def _s3_client(conn_id: str):
     return hook.get_client_type(config=hook.config.merge(Config(signature_version="s3v4")))
 
 
-def _presigned(s3, bucket: str, get_key: str, version: str, put_key: str) -> tuple[str, str]:
+def _presigned(
+    s3, bucket: str, get_key: str, version: str, put_key: str | None
+) -> tuple[str, str | None]:
     """One GET of the pinned version and one PUT of the output key, both short-lived.
 
-    The URLs are credentials; the caller hands them to the pod and never logs them.
+    Without a `put_key` (a `python` task uploads nothing) only the GET is signed, and the second
+    URL is `None`. The URLs are credentials; the caller hands them to the pod and never logs them.
     """
     get_url = s3.generate_presigned_url(
         "get_object",
         Params={"Bucket": bucket, "Key": get_key, "VersionId": version},
         ExpiresIn=SIGNED_URL_TTL_SECONDS,
     )
+    if put_key is None:
+        return get_url, None
     put_url = s3.generate_presigned_url(
         "put_object",
         Params={"Bucket": bucket, "Key": put_key},
@@ -223,6 +232,10 @@ class NotebookPodOperator(KubernetesPodOperator):
     the loader's environment (`PIPELINE_NOTEBOOK_*`), so a DAG still parses on an install that has
     no notebook stack — and the task fails with a sentence instead of a missing image.
     """
+
+    KIND = "notebook"
+    COMMAND_MODULE = "stardelt.notebook_run"
+    ENV_PREFIX = "NOTEBOOK"
 
     def __init__(
         self,
@@ -241,6 +254,7 @@ class NotebookPodOperator(KubernetesPodOperator):
         connection_type: str | None = None,
         connection_config: tuple[tuple[str, str], ...] = (),
         wap: bool = False,
+        executed_copy: bool = True,
         **kwargs,
     ) -> None:
         self.pipeline = pipeline
@@ -256,12 +270,13 @@ class NotebookPodOperator(KubernetesPodOperator):
         self.connection_type = connection_type
         self.connection_config = tuple(connection_config)
         self.wap = wap
+        self.executed_copy = executed_copy
         super().__init__(
             namespace=namespace,
             image=None,  # set in execute from PIPELINE_NOTEBOOK_IMAGE
-            cmds=["python3", "-m", "stardelt.notebook_run"],
+            cmds=["python3", "-m", self.COMMAND_MODULE],
             labels={
-                "app.kubernetes.io/name": "pipeline-notebook",
+                "app.kubernetes.io/name": f"pipeline-{self.KIND}",
                 "stardelt.io/pipeline": pipeline,
                 # The owner group's label: its SparkCluster admits it (stardelt-platform#1425).
                 f"stardelt.io/group.{_segment(owner_group, 'owner group')}": "true",
@@ -304,7 +319,7 @@ class NotebookPodOperator(KubernetesPodOperator):
         return pod
 
     def execute(self, context):
-        """Hand the pod its two pre-signed URLs and the principal's environment, then run it."""
+        """Hand the pod its pre-signed URL(s) and the principal's environment, then run it."""
         self.image = _required(IMAGE_ENV)
         bucket = _required(BUCKET_ENV)
         ca_secret = _required(TRINO_CA_SECRET_ENV)
@@ -344,19 +359,31 @@ class NotebookPodOperator(KubernetesPodOperator):
         run_id = dag_run.run_id
         wap_branch = wap.branch_name(run_id) if self.wap else None
         get_key = source_key(self.owner_group, self.notebook)
-        put_key = output_key(self.owner_group, self.pipeline, run_id, self.task_id)
+        put_key = (
+            output_key(self.owner_group, self.pipeline, run_id, self.task_id)
+            if self.executed_copy
+            else None
+        )
 
         s3 = _s3_client(os.environ.get(S3_CONN_ENV, DEFAULT_S3_CONN))
         get_url, put_url = _presigned(s3, bucket, get_key, self.object_version, put_key)
         # The output key and the version are not credentials; the URLs are, and never appear here.
-        log.info(
-            "notebook `%s` at object version %s; this run writes %s",
-            self.notebook,
-            self.object_version,
-            put_key,
-        )
+        if put_key is None:
+            log.info(
+                "the task's file `%s` at object version %s",
+                self.notebook,
+                self.object_version,
+            )
+        else:
+            log.info(
+                "notebook `%s` at object version %s; this run writes %s",
+                self.notebook,
+                self.object_version,
+                put_key,
+            )
 
         self.env_vars = list(self.env_vars) + pod_env(
+            prefix=self.ENV_PREFIX,
             run_date=run_date,
             run_id=run_id,
             params=merged_params(merged_params(self.pipeline_params, self.task_params), overrides),
@@ -368,7 +395,10 @@ class NotebookPodOperator(KubernetesPodOperator):
             wap_branch=wap_branch,
         )
         self.env_vars += [
-            k8s.V1EnvVar(name="NOTEBOOK_GET_URL", value=get_url),
-            k8s.V1EnvVar(name="NOTEBOOK_PUT_URL", value=put_url),
+            k8s.V1EnvVar(name=f"{self.ENV_PREFIX}_GET_URL", value=get_url),
         ]
+        if put_url is not None:
+            self.env_vars += [
+                k8s.V1EnvVar(name=f"{self.ENV_PREFIX}_PUT_URL", value=put_url),
+            ]
         return super().execute(context)
