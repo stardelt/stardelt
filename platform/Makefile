@@ -1879,6 +1879,9 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@helm uninstall seaweedfs  --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
 	@helm uninstall cnpg       --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
 
+	@echo "› removing cluster-scoped objects"
+	@NAMESPACE=$(NAMESPACE) bash scripts/remove-cluster-objects.sh
+
 	@echo "Uninstall complete. Kept (like PVCs): Secrets keycloak-admin, stardelt-realm-admin,"
 	@echo "stardelt-oidc-clients, trino-internal-secret, trino-password-db, trino-tls-keystore,"
 	@echo "trino-ca, trino-coordinator-tls,"
