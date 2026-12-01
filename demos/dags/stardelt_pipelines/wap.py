@@ -39,9 +39,15 @@ def warehouse_prefix(client, base_url: str, catalog: str) -> str:
     Lakekeeper answers `{base}/catalog/v1/config?warehouse=<name>` with
     `{"defaults": {"prefix": "<warehouse id>"}}`; every table route takes that id.
     """
-    response = client.get(f"{base_url.rstrip('/')}/catalog/v1/config?warehouse={catalog}")
+    base = base_url.rstrip("/")
+    if base.endswith("/catalog"):
+        base = base[: -len("/catalog")]
+    url = f"{base}/catalog/v1/config?warehouse={catalog}"
+    response = client.get(url)
     if response.status_code >= 400:
-        raise WapError(f"the catalog could not resolve warehouse `{catalog}` ({response.status_code})")
+        raise WapError(
+            f"the catalog could not resolve warehouse `{catalog}` ({response.status_code}) at {url}"
+        )
     prefix = ((response.json() or {}).get("defaults") or {}).get("prefix")
     if not isinstance(prefix, str) or not prefix:
         raise WapError(f"the catalog answered no prefix for warehouse `{catalog}`")

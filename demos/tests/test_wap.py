@@ -234,3 +234,25 @@ def test_a_warehouse_without_a_prefix_is_named():
         with pytest.raises(WapError) as error:
             wap.main_snapshot(http, BASE, TABLE)
     assert "the catalog answered no prefix for warehouse `gold`" in str(error.value)
+
+
+def test_a_base_url_that_ends_in_catalog_is_not_doubled():
+    seen = {}
+
+    def handler(request):  # raw transport: `client()` would answer the config GET itself
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"defaults": {"prefix": PREFIX}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        assert wap.warehouse_prefix(http, "https://catalog.test/catalog/", "gold") == PREFIX
+    assert seen["url"] == "https://catalog.test/catalog/v1/config?warehouse=gold"
+
+
+def test_a_missing_warehouse_names_the_url_it_called():
+    def handler(request):  # raw transport: `client()` would answer the config GET itself
+        return httpx.Response(404, json={"error": {"message": "Warehouse not found"}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        with pytest.raises(WapError) as error:
+            wap.warehouse_prefix(http, "https://catalog.test", "playground")
+    assert "https://catalog.test/catalog/v1/config?warehouse=playground" in str(error.value)
