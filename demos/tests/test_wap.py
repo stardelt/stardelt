@@ -256,3 +256,19 @@ def test_a_missing_warehouse_names_the_url_it_called():
         with pytest.raises(WapError) as error:
             wap.warehouse_prefix(http, "https://catalog.test", "playground")
     assert "https://catalog.test/catalog/v1/config?warehouse=playground" in str(error.value)
+
+
+def test_a_catalog_base_url_does_not_double_the_table_route():
+    seen = []
+
+    def handler(request):
+        query = "?" + request.url.query.decode() if request.url.query else ""
+        seen.append(request.url.path + query)
+        if request.url.path == "/catalog/v1/config":
+            return httpx.Response(200, json={"defaults": {"prefix": PREFIX}})
+        return httpx.Response(200, json={"metadata": {"refs": {"main": {"snapshot-id": 7}}}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        assert wap.main_snapshot(http, "https://catalog.test/catalog", TABLE) == 7
+    assert seen[0] == "/catalog/v1/config?warehouse=gold"
+    assert seen[1] == f"/catalog/v1/{PREFIX}/namespaces/shop/tables/t?snapshots=all"
