@@ -36,11 +36,55 @@
   --color-warn: rgb(var(--c-warn));
   --color-bad: rgb(var(--c-bad));
 
+  /* shadcn/ui's colour names, defined from ours (stardelt/stardelt#2614 phase 0d). The
+     components under components/ui/ are written against these; `accent` is deliberately
+     absent: ours is the brand colour, shadcn's is the menu-hover background. */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
+  :root {
+    /* The shadcn variables as raw colours (phase 0d). Declared once on <html>: --c-* is what
+       the four theme blocks below switch, so these follow every theme without a copy each. */
+    --background: rgb(var(--c-bg));
+    --foreground: rgb(var(--c-text));
+    --card: rgb(var(--c-bg-elev));
+    --card-foreground: rgb(var(--c-text));
+    --popover: rgb(var(--c-bg-elev));
+    --popover-foreground: rgb(var(--c-text));
+    --primary: rgb(var(--c-accent-solid));
+    --primary-foreground: rgb(255 255 255);
+    --secondary: rgb(var(--c-bg-soft));
+    --secondary-foreground: rgb(var(--c-text));
+    --muted: rgb(var(--c-bg-soft));
+    --muted-foreground: rgb(var(--c-text-dim));
+    --accent: rgb(var(--c-bg-soft));
+    --accent-foreground: rgb(var(--c-text));
+    --destructive: rgb(var(--c-bad));
+    --destructive-foreground: rgb(255 255 255);
+    --border: rgb(var(--c-border));
+    --input: rgb(var(--c-border));
+    --ring: rgb(var(--c-accent));
+  }
+
   [data-theme='dark'] {
     --c-bg: 11 14 31;
     --c-bg-elev: 17 21 43;
