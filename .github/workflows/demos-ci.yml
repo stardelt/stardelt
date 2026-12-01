@@ -68,7 +68,12 @@ jobs:
     name: The shop bundle passes the released validator
     runs-on: ubuntu-latest
     steps:
+      # The released CLI can only be asked about the bundle it shipped with, so this job
+      # checks out the release tag the wheel pin below belongs to. The tag moves with the
+      # pin at the next release. What the working tree's bundle says is the job after it.
       - uses: actions/checkout@v7
+        with:
+          ref: v0.0.4
 
       - uses: actions/setup-python@v7
         with:
@@ -78,6 +83,22 @@ jobs:
         run: python -m pip install "stardelt @ https://github.com/stardelt/stardelt/releases/download/v0.0.4/stardelt-0.0.4-py3-none-any.whl"
 
       - name: Validate the shop bundle
+        run: python -m stardelt bundle validate examples/shop-bundle
+
+  bundle-validate-main:
+    name: The shop bundle passes the repository's CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the repository's CLI
+        run: python -m pip install ../python
+
+      - name: Validate the shop bundle on main
         run: python -m stardelt bundle validate examples/shop-bundle
 
   image-airflow:
