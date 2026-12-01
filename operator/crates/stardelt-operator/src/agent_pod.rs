@@ -74,6 +74,39 @@ fn recorded_pod(recorded_uid: Option<&str>, live: &Pod) -> bool {
     }
 }
 
+/// What the Pod under the rendered name is, before this pass writes anything (#2529).
+#[derive(Debug, PartialEq, Eq)]
+enum PodState {
+    /// No Pod and no recorded UID: create one and record it.
+    Absent,
+    /// A recorded UID and no Pod behind it: the idle stop's status write was lost, or somebody
+    /// deleted the Pod. `Stopped`, never a new Pod: Nova starts a stopped pod by deleting and
+    /// recreating the resource, and a restart here would only repeat the idle clock.
+    Stopped,
+    /// A Pod exists and no UID is recorded: this operator's own create whose process died before
+    /// the status write, or a Pod somebody else made. Replace it; never adopt it.
+    Unrecorded,
+    /// The Pod whose UID this `AgentPod` recorded: keep it, or replace it on a spec change.
+    Recorded,
+    /// A Pod exists whose UID differs from the recorded one: refuse it and touch nothing.
+    Foreign,
+}
+
+fn pod_state(recorded_uid: Option<&str>, live: Option<&Pod>) -> PodState {
+    match (recorded_uid, live) {
+        (Some(_), None) => PodState::Stopped,
+        (None, None) => PodState::Absent,
+        (None, Some(_)) => PodState::Unrecorded,
+        (Some(recorded), Some(live)) => {
+            if recorded_pod(Some(recorded), live) {
+                PodState::Recorded
+            } else {
+                PodState::Foreign
+            }
+        }
+    }
+}
+
 /// The container image a Pod runs: the one field of a Pod that changes in place.
 fn image_of(pod: &Pod) -> Option<&str> {
     pod.spec.as_ref()?.containers.first()?.image.as_deref()
@@ -572,19 +605,44 @@ pub async fn reconcile_agent_pod(
         // A read that failed is not an absent Pod: let the retry decide.
         Err(error) => return Err(error),
     };
-    let mut replace = existing.is_none();
-    if let Some(existing) = &existing {
-        if !recorded_pod(recorded_uid.as_deref(), existing) {
+    let state = pod_state(recorded_uid.as_deref(), existing.as_ref());
+    let mut replace = matches!(state, PodState::Absent | PodState::Unrecorded);
+    match state {
+        // The idle stop deleted the Pod and its status write was lost, or somebody deleted the
+        // Pod: Nova starts a stopped pod by deleting and recreating the resource, so this pass
+        // stops it instead of starting a new Pod the idle clock would stop again (#2529 item 4).
+        PodState::Stopped => {
+            patch_status(
+                &agent_pods,
+                &pod,
+                json!({
+                    "phase": "Stopped",
+                    "podName": null,
+                    "podUid": null,
+                    "lastUsedAt": pod
+                        .status
+                        .as_ref()
+                        .and_then(|status| status.last_used_at.clone()),
+                    "message": "stopped: its pod is gone; start it again to run",
+                    "observedGeneration": generation,
+                }),
+            )
+            .await?;
+            tracing::info!(agent_pod = %name, %namespace, "agent pod stopped: its pod is gone");
+            return Ok(Action::await_change());
+        }
+        PodState::Foreign => {
             return refuse_foreign_pod(&agent_pods, &pod, &pod_name, generation).await;
         }
-        // The Pod's spec is immutable apart from the container image, and re-applying it would
-        // adopt whatever holds the name. A spec change replaces the Pod instead; the delete names
-        // the UID we recorded, so it can never remove a Pod that only took the name.
-        let spec_changed = matches!((generation, observed), (Some(generation), Some(observed)) if generation > observed);
-        if spec_changed || image_of(existing) != image_of(&rendered) {
+        // A Pod exists whose UID was never recorded: the create succeeded and the process died
+        // before the status write, or somebody else made it. The name is this AgentPod's slot;
+        // replace the Pod and record the new UID. It is never adopted (#2488, #2529 item 3).
+        PodState::Unrecorded => {
             let params = DeleteParams {
                 preconditions: Some(Preconditions {
-                    uid: recorded_uid.clone(),
+                    uid: existing
+                        .as_ref()
+                        .and_then(|existing| existing.metadata.uid.clone()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -594,8 +652,32 @@ pub async fn reconcile_agent_pod(
                 Err(error) if is_not_found(&error) => {}
                 Err(error) => return Err(error),
             }
-            replace = true;
         }
+        PodState::Recorded => {
+            let Some(existing) = &existing else {
+                unreachable!("PodState::Recorded needs a live Pod");
+            };
+            // The Pod's spec is immutable apart from the container image, and re-applying it would
+            // adopt whatever holds the name. A spec change replaces the Pod instead; the delete names
+            // the UID we recorded, so it can never remove a Pod that only took the name.
+            let spec_changed = matches!((generation, observed), (Some(generation), Some(observed)) if generation > observed);
+            if spec_changed || image_of(existing) != image_of(&rendered) {
+                let params = DeleteParams {
+                    preconditions: Some(Preconditions {
+                        uid: recorded_uid.clone(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                match pods.delete(&pod_name, &params).await {
+                    Ok(_) => {}
+                    Err(error) if is_not_found(&error) => {}
+                    Err(error) => return Err(error),
+                }
+                replace = true;
+            }
+        }
+        PodState::Absent => {}
     }
     let mut created_uid = None;
     if replace {
@@ -852,6 +934,20 @@ mod tests {
         let mut anonymous = own.clone();
         anonymous.metadata.uid = None;
         assert!(!recorded_pod(Some("u-pod-1"), &anonymous));
+    }
+
+    /// The reconcile's whole decision, before it writes anything (#2529): a recorded UID with no
+    /// Pod is `Stopped`, an unrecorded Pod is replaced, a foreign UID is refused.
+    #[test]
+    fn the_pod_state_covers_every_case() {
+        let agent = agent_pod();
+        let mut own = self::pod(&agent, "stardelt");
+        own.metadata.uid = Some("u-pod-1".into());
+        assert_eq!(pod_state(None, None), PodState::Absent);
+        assert_eq!(pod_state(Some("u-pod-1"), None), PodState::Stopped);
+        assert_eq!(pod_state(None, Some(&own)), PodState::Unrecorded);
+        assert_eq!(pod_state(Some("u-pod-1"), Some(&own)), PodState::Recorded);
+        assert_eq!(pod_state(Some("u-other"), Some(&own)), PodState::Foreign);
     }
 
     #[test]
