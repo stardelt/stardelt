@@ -742,7 +742,18 @@ pub async fn catalog_can_write(
         // No principal: the dev/static mode, where there is nothing to check against.
         return true;
     };
-    if p.identity.is_admin {
+    identity_can_write_catalog(state, &p.identity, catalog_name).await
+}
+
+/// [`catalog_can_write`] for a caller with an identity but no `Principal` (a stream write's
+/// sink pre-flight): administrators always; everyone else through the `Catalog` object's
+/// grants for one of their groups.
+pub(crate) async fn identity_can_write_catalog(
+    state: &AppState,
+    who: &crate::auth::Identity,
+    catalog_name: &str,
+) -> bool {
+    if who.is_admin {
         return true;
     }
     let Some(client) = state.kube.clone() else {
@@ -766,7 +777,7 @@ pub async fn catalog_can_write(
         let Some(group) = group else { return false };
         let Some(verb) = verb else { return false };
         let writes = matches!(verb, "write" | "create" | "manage");
-        let member = p.identity.groups.iter().any(|pg| group_matches(pg, group));
+        let member = who.groups.iter().any(|pg| group_matches(pg, group));
         writes && member
     })
 }

@@ -680,16 +680,68 @@ fn refused(message: String) -> StreamValidation {
     }
 }
 
-/// Check a write without writing it: every rule, then the group's principal.
+/// The sink pre-flight, read-only: the caller's groups must hold a write grant on the sink
+/// catalog, and the sink table must exist as the caller — one `SELECT 1 … LIMIT 0` through
+/// Trino. Nothing is written. `Ok(Err(sentence))` is a refusal a route answers as a sentence;
+/// `Err` is the engine not answering, which keeps the route's cluster-error behaviour.
+async fn sink_preflight(
+    state: &AppState,
+    who: &Identity,
+    access: Option<crate::auth::Secret>,
+    sink: &StreamSinkBody,
+) -> Result<Result<(), String>, Fail> {
+    if !crate::catalog::identity_can_write_catalog(state, who, &sink.catalog).await {
+        return Ok(Err(format!(
+            "your groups have no write grant on catalog `{}` — the sink table `{}` lives there; ask the catalog owner for a write grant",
+            sink.catalog, sink.table
+        )));
+    }
+    // `check_write` refuses a table that is not `schema.table`, so the split names two parts.
+    let Some((schema, table)) = sink.table.split_once('.') else {
+        return Ok(Err(bad_table()));
+    };
+    let principal = crate::auth::Principal {
+        identity: who.clone(),
+        via: "session",
+        access_token: access,
+        client_id: None,
+    };
+    let sql = format!(
+        "SELECT 1 FROM \"{}\".\"{}\".\"{}\" LIMIT 0",
+        sink.catalog, schema, table
+    );
+    match crate::trino::execute_from(state, sql, Some(&principal), "nova-stream-preflight").await {
+        Ok(_) => Ok(Ok(())),
+        Err(message) => {
+            let status = crate::trino::error_status(&message);
+            if status != StatusCode::BAD_REQUEST {
+                // The engine did not run the statement (502): the route's cluster error, never
+                // a sentence about the sink.
+                return Err(Fail::new(status, message));
+            }
+            Ok(Err(format!(
+                "the sink table `{}` does not exist in catalog `{}` — create it first; the stream writes into it",
+                sink.table, sink.catalog
+            )))
+        }
+    }
+}
+
+/// Check a write without writing it: every rule, then the group's principal, then the sink.
 async fn validate_stream(
     state: &AppState,
     who: &Identity,
+    access: Option<crate::auth::Secret>,
     body: StreamWrite,
 ) -> Result<StreamValidation, Fail> {
     if let Err(message) = check_write(&body.name, &body, who) {
         return Ok(refused(message));
     }
     match principal_ready(state, &body.owner_group).await? {
+        Ok(()) => {}
+        Err(message) => return Ok(refused(message)),
+    }
+    match sink_preflight(state, who, access, &body.sink).await? {
         Ok(()) => Ok(StreamValidation {
             ok: true,
             errors: Vec::new(),
@@ -781,6 +833,7 @@ async fn update_stream(
 pub(crate) async fn put_stream(
     state: &AppState,
     who: &Identity,
+    access: Option<crate::auth::Secret>,
     namespace: &str,
     name: &str,
     body: StreamWrite,
@@ -805,6 +858,12 @@ pub(crate) async fn put_stream(
     match principal_ready(state, &body.owner_group).await? {
         Ok(()) => {}
         Err(message) => return Err(Fail::new(StatusCode::CONFLICT, message)),
+    }
+    // The sink pre-flight: the same read-only checks `streams_validate` runs, after the rules
+    // and the principal, before anything is written.
+    match sink_preflight(state, who, access, &body.sink).await? {
+        Ok(()) => {}
+        Err(message) => return Err(Fail::new(StatusCode::BAD_REQUEST, message)),
     }
     if let Some(existing) = &existing {
         return update_stream(
@@ -851,6 +910,7 @@ pub(crate) async fn put_stream(
 pub(crate) async fn apply_stream_document(
     state: &AppState,
     who: &Identity,
+    access: Option<crate::auth::Secret>,
     document: &Value,
 ) -> Result<&'static str, Fail> {
     let body: StreamWrite = serde_json::from_value(document.clone()).map_err(|e| {
@@ -868,7 +928,15 @@ pub(crate) async fn apply_stream_document(
     // `put_stream` takes the body by value, so the name is cloned first (the pattern at
     // `pipelines.rs:6000`): `&body.name` and a moved `body` in one call is E0505.
     let name = body.name.clone();
-    put_stream(state, who, &crate::cluster::namespace(), &name, body).await?;
+    put_stream(
+        state,
+        who,
+        access,
+        &crate::cluster::namespace(),
+        &name,
+        body,
+    )
+    .await?;
     Ok(if existed { "updated" } else { "created" })
 }
 
@@ -877,7 +945,7 @@ pub(crate) async fn apply_stream_document(
     operation_id = "streams_validate",
     path = "/api/streams/validate",
     tag = "public",
-    description = "Check a stream write without writing it. The body is the body of `streams_put`: the stream's `name`, the `ownerGroup` the caller must belong to, `source` (`topic`, optional `connectionRef` naming a `Connection`) and `sink` (`catalog`, `table` as `schema.table`, `mode` `merge` or `append`, `mergeKeys`, optional `checkpointPrefix`), plus an optional `restartPolicy` (`always` or `on-failure`) and an optional `provenance` (`bundle`, `target`, optional `revision` and `repository`). Every rule a write runs is checked in order — the name, the body's name against the path's, the caller's groups, the provenance, the topic, the connection reference, the catalog, the table, the mode, the merge keys, the checkpoint prefix, the restart policy — and then the group's ready `ServicePrincipal`. `provenance` is the stamp a bundle deploy writes; it is checked with the same rules as a pipeline's, and the answer's `deployment` is what is stored. A rule that refuses is an answer, `ok: false` with one sentence in `errors`, status 200, never a 4xx; nothing is written. A cluster that does not answer is still 502 or 503, as on `pipelines_validate`. Answers `Cache-Control: no-store`.",
+    description = "Check a stream write without writing it. The body is the body of `streams_put`: the stream's `name`, the `ownerGroup` the caller must belong to, `source` (`topic`, optional `connectionRef` naming a `Connection`) and `sink` (`catalog`, `table` as `schema.table`, `mode` `merge` or `append`, `mergeKeys`, optional `checkpointPrefix`), plus an optional `restartPolicy` (`always` or `on-failure`) and an optional `provenance` (`bundle`, `target`, optional `revision` and `repository`). Every rule a write runs is checked in order — the name, the body's name against the path's, the caller's groups, the provenance, the topic, the connection reference, the catalog, the table, the mode, the merge keys, the checkpoint prefix, the restart policy — and then the group's ready `ServicePrincipal`, then the sink pre-flight: a catalog the caller's groups may not write is a sentence with the catalog's name, and a sink table that does not exist is a sentence naming catalog and table (read-only checks; nothing is written). `provenance` is the stamp a bundle deploy writes; it is checked with the same rules as a pipeline's, and the answer's `deployment` is what is stored. A rule that refuses is an answer, `ok: false` with one sentence in `errors`, status 200, never a 4xx; nothing is written. A cluster that does not answer is still 502 or 503, as on `pipelines_validate`. Answers `Cache-Control: no-store`.",
     request_body = StreamWrite,
     responses(
         (status = 200, description = "The verdict: accepted, or the one sentence that refuses it", body = StreamValidation),
@@ -887,7 +955,15 @@ pub(crate) async fn apply_stream_document(
     )
 )]
 pub(crate) async fn validate(signed: SignedIn, ApiJson(body): ApiJson<StreamWrite>) -> Response {
-    answer(validate_stream(signed.state(), signed.identity(), body).await)
+    answer(
+        validate_stream(
+            signed.state(),
+            signed.identity(),
+            signed.access().ok().cloned(),
+            body,
+        )
+        .await,
+    )
 }
 
 #[utoipa::path(
@@ -895,7 +971,7 @@ pub(crate) async fn validate(signed: SignedIn, ApiJson(body): ApiJson<StreamWrit
     operation_id = "streams_put",
     path = "/api/streams/{namespace}/{name}",
     tag = "public",
-    description = "Create or update one stream (`StreamApp`, D42). The body is the body of `streams_validate`; `name` must be the path's name. `provenance` (`bundle`, `target`, optional `revision` and `repository`) is the stamp a bundle deploy writes; it is checked with the same rules as a pipeline's, and the answer's `deployment` is what is stored. Nova writes `runAs: pipeline-<groupId>` itself (never from the body), stamps its own labels and the creator's annotation, and never carries `stopped`: it defaults to `false` on create and an update leaves the stored value alone. Refusals, in this order: a name outside 1 to 40 lower-case letters, digits and dashes starting with a letter, a body name that differs from the path, a group the caller is not a member of, a topic outside 1 to 249 letters, digits, dot, underscore or dash, a bad connection reference, catalog, table, mode, merge key, checkpoint prefix or restart policy, a bundle stamp outside a pipeline's provenance rules — all 400; a group without a ready `ServicePrincipal` 409 with the `principals` route's message; a stream that belongs to another group 404 (the read path's rule, like a stream that does not exist); a body that moves an existing stream to another group 400 \"the group of an existing stream cannot change\"; a stream Nova did not write 409 `this stream was created outside Nova; change it where it was created`; a stream another writer changed between the read and the write 409 `the stream changed while it was being written; retry`. A foreign namespace and a stream that vanished are 404. The answer is the stored stream's view. Answers `Cache-Control: no-store`.",
+    description = "Create or update one stream (`StreamApp`, D42). The body is the body of `streams_validate`; `name` must be the path's name. `provenance` (`bundle`, `target`, optional `revision` and `repository`) is the stamp a bundle deploy writes; it is checked with the same rules as a pipeline's, and the answer's `deployment` is what is stored. Nova writes `runAs: pipeline-<groupId>` itself (never from the body), stamps its own labels and the creator's annotation, and never carries `stopped`: it defaults to `false` on create and an update leaves the stored value alone. Refusals, in this order: a name outside 1 to 40 lower-case letters, digits and dashes starting with a letter, a body name that differs from the path, a group the caller is not a member of, a topic outside 1 to 249 letters, digits, dot, underscore or dash, a bad connection reference, catalog, table, mode, merge key, checkpoint prefix or restart policy, a bundle stamp outside a pipeline's provenance rules — all 400; a group without a ready `ServicePrincipal` 409 with the `principals` route's message; then the sink pre-flight: a catalog the caller's groups may not write, or a sink table that does not exist, 400 with a sentence naming the catalog, or the catalog and the table; a stream that belongs to another group 404 (the read path's rule, like a stream that does not exist); a body that moves an existing stream to another group 400 \"the group of an existing stream cannot change\"; a stream Nova did not write 409 `this stream was created outside Nova; change it where it was created`; a stream another writer changed between the read and the write 409 `the stream changed while it was being written; retry`. A foreign namespace and a stream that vanished are 404. The answer is the stored stream's view. Answers `Cache-Control: no-store`.",
     params(
         ("namespace" = String, Path, description = "The stream's namespace; only Nova's own namespace"),
         ("name" = String, Path, description = "The stream's name"),
@@ -916,7 +992,17 @@ pub(crate) async fn put(
     Path((namespace, name)): Path<(String, String)>,
     ApiJson(body): ApiJson<StreamWrite>,
 ) -> Response {
-    answer(put_stream(signed.state(), signed.identity(), &namespace, &name, body).await)
+    answer(
+        put_stream(
+            signed.state(),
+            signed.identity(),
+            signed.access().ok().cloned(),
+            &namespace,
+            &name,
+            body,
+        )
+        .await,
+    )
 }
 
 #[utoipa::path(
@@ -967,7 +1053,7 @@ mod tests {
     use super::{
         StreamSinkBody, StreamSourceBody, StreamWrite, apply_stream_document, check_write,
         patch_stream, put_stream, remove_stream, stream_resource, stream_spec_digest, stream_view,
-        streams_response, visible_streams,
+        streams_response, validate_stream, visible_streams,
     };
     use crate::auth::Identity;
     use crate::pipelines::{Provenance, deployment_of};
@@ -1462,9 +1548,26 @@ mod tests {
             pub items: Vec<Value>,
             pub patches: Vec<Value>,
             pub deletes: Vec<String>,
+            pub catalogs: Vec<Value>,
         }
 
         type Shared = Arc<Mutex<Fake>>;
+
+        /// A `Catalog` object as the API server hands it over, with the `spec.grants` the sink
+        /// pre-flight reads.
+        pub fn catalog_with_grants(name: &str, grants: &[(&str, &str)]) -> Value {
+            json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "Catalog",
+                "metadata": {"name": name},
+                "spec": {
+                    "grants": grants
+                        .iter()
+                        .map(|(group, verb)| json!({"group": group, "verb": verb}))
+                        .collect::<Vec<_>>(),
+                }
+            })
+        }
 
         fn failure(code: StatusCode, message: &str) -> (StatusCode, Json<Value>) {
             (
@@ -1477,6 +1580,20 @@ mod tests {
                     "code": code.as_u16()
                 })),
             )
+        }
+
+        async fn catalog_one(
+            State(state): State<Shared>,
+            Path((_namespace, name)): Path<(String, String)>,
+        ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+            let state = state.lock().unwrap();
+            state
+                .catalogs
+                .iter()
+                .find(|catalog| catalog["metadata"]["name"] == name)
+                .cloned()
+                .map(Json)
+                .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not found"))
         }
 
         async fn one(
@@ -1541,10 +1658,24 @@ mod tests {
         }
 
         pub async fn start_with_patch(items: Vec<Value>) -> (kube::Client, Shared) {
+            start_with_catalogs(
+                items,
+                vec![catalog_with_grants("shared", &[("sales", "write")])],
+            )
+            .await
+        }
+
+        /// The same fake API server, with the `Catalog` objects the sink pre-flight reads by
+        /// name.
+        pub async fn start_with_catalogs(
+            items: Vec<Value>,
+            catalogs: Vec<Value>,
+        ) -> (kube::Client, Shared) {
             let shared = Arc::new(Mutex::new(Fake {
                 items,
                 patches: Vec::new(),
                 deletes: Vec::new(),
+                catalogs,
             }));
             let app = Router::new()
                 .route(
@@ -1557,6 +1688,10 @@ mod tests {
                 .route(
                     "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/streamapps/{name}",
                     get(one).patch(patch_one).delete(delete_one),
+                )
+                .route(
+                    "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/catalogs/{name}",
+                    get(catalog_one),
                 )
                 .route(
                     "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/serviceprincipals",
@@ -1589,6 +1724,229 @@ mod tests {
             let client = kube::Client::try_from(kube::Config::new(url)).expect("client");
             (client, shared)
         }
+    }
+
+    /// A pretend engine for the sink pre-flight: `POST /v1/statement` answers FINISHED, or
+    /// Trino's `TABLE_NOT_FOUND` when the statement names one of `missing`. It records each
+    /// statement and the `Authorization` header it arrived with.
+    mod fake_trino {
+        use std::sync::{Arc, Mutex};
+
+        use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
+        use serde_json::{Value, json};
+
+        pub struct Fake {
+            missing: Vec<String>,
+            pub statements: Mutex<Vec<String>>,
+            pub authorizations: Mutex<Vec<String>>,
+        }
+
+        async fn statement(
+            State(fake): State<Arc<Fake>>,
+            headers: HeaderMap,
+            body: String,
+        ) -> Json<Value> {
+            fake.statements.lock().unwrap().push(body.clone());
+            if let Some(authorization) = headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+            {
+                fake.authorizations
+                    .lock()
+                    .unwrap()
+                    .push(authorization.to_string());
+            }
+            if fake
+                .missing
+                .iter()
+                .any(|table| body.contains(table.as_str()))
+            {
+                return Json(json!({
+                    "id": "query_1",
+                    "error": {
+                        "errorName": "TABLE_NOT_FOUND",
+                        "message": "line 1:15: Table does not exist"
+                    },
+                    "stats": {"state": "FAILED"}
+                }));
+            }
+            Json(json!({
+                "id": "query_1",
+                "columns": [{"name": "_col0", "type": "integer"}],
+                "data": [],
+                "stats": {"state": "FINISHED"}
+            }))
+        }
+
+        pub async fn start(missing: &[&str]) -> (String, Arc<Fake>) {
+            let fake = Arc::new(Fake {
+                missing: missing.iter().map(|table| table.to_string()).collect(),
+                statements: Mutex::new(Vec::new()),
+                authorizations: Mutex::new(Vec::new()),
+            });
+            let app = Router::new()
+                .route("/v1/statement", post(statement))
+                .with_state(Arc::clone(&fake));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            (format!("http://{addr}"), fake)
+        }
+    }
+
+    /// A state that talks to the fake engine and has a cluster client: the sink pre-flight
+    /// reads the `Catalog` and `ServicePrincipal` resources from the fake API server and the
+    /// table from the fake engine.
+    fn state_with(trino: &str, kube: kube::Client) -> std::sync::Arc<crate::AppState> {
+        let mut state = crate::router_tests::catalog_scope_test_state(trino, "http://127.0.0.1:1");
+        std::sync::Arc::get_mut(&mut state)
+            .expect("a fresh state")
+            .kube = Some(kube);
+        state
+    }
+
+    #[tokio::test]
+    async fn a_missing_sink_table_is_a_sentence_in_the_validate_answer() {
+        let (client, _) = fake_kube::start_with_patch(vec![]).await;
+        let (trino, _) = fake_trino::start(&["pegelonline_measurements"]).await;
+        let state = state_with(&trino, client);
+        let answer = validate_stream(
+            &state,
+            &who("u", &["sales"], false),
+            None,
+            body_named("demo"),
+        )
+        .await
+        .expect("a verdict, not a cluster error");
+        assert!(!answer.ok);
+        assert_eq!(
+            answer.errors[0].message,
+            "the sink table `silver.pegelonline_measurements` does not exist in catalog `shared` — create it first; the stream writes into it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_group_without_a_write_grant_on_the_sink_catalog_is_refused() {
+        let (client, _) = fake_kube::start_with_catalogs(
+            vec![],
+            vec![fake_kube::catalog_with_grants(
+                "shared",
+                &[("analytics", "write")],
+            )],
+        )
+        .await;
+        let (trino, fake) = fake_trino::start(&[]).await;
+        let state = state_with(&trino, client);
+        let answer = validate_stream(
+            &state,
+            &who("u", &["sales"], false),
+            None,
+            body_named("demo"),
+        )
+        .await
+        .expect("a verdict, not a cluster error");
+        assert!(!answer.ok);
+        assert_eq!(
+            answer.errors[0].message,
+            "your groups have no write grant on catalog `shared` — the sink table `silver.pegelonline_measurements` lives there; ask the catalog owner for a write grant"
+        );
+        assert!(
+            fake.statements.lock().unwrap().is_empty(),
+            "a refused grant is asked before the engine"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_granted_group_and_an_existing_sink_table_are_accepted() {
+        let (client, _) = fake_kube::start_with_patch(vec![]).await;
+        let (trino, fake) = fake_trino::start(&[]).await;
+        let state = state_with(&trino, client);
+        let answer = validate_stream(
+            &state,
+            &who("u", &["sales"], false),
+            None,
+            body_named("demo"),
+        )
+        .await
+        .expect("a verdict, not a cluster error");
+        assert!(answer.ok);
+        assert!(answer.errors.is_empty());
+        let statements = fake.statements.lock().unwrap().clone();
+        assert_eq!(statements.len(), 1, "one read-only check");
+        assert_eq!(
+            statements[0],
+            "SELECT 1 FROM \"shared\".\"silver\".\"pegelonline_measurements\" LIMIT 0"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sink_pre_flight_asks_the_engine_as_the_caller() {
+        let (client, _) = fake_kube::start_with_patch(vec![]).await;
+        let (trino, fake) = fake_trino::start(&[]).await;
+        let mut state = state_with(&trino, client);
+        std::sync::Arc::get_mut(&mut state)
+            .expect("a fresh state")
+            .forward_identity = true;
+        let ns = crate::cluster::namespace();
+        put_stream(
+            &state,
+            &who("u", &["sales"], false),
+            Some(crate::auth::Secret::new("caller-token")),
+            &ns,
+            "demo",
+            body_named("demo"),
+        )
+        .await
+        .expect("the table exists and the grant is there");
+        assert_eq!(
+            fake.authorizations.lock().unwrap().clone(),
+            vec!["Bearer caller-token".to_string()],
+            "the engine is asked with the caller's own token"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_does_not_answer_is_502_not_a_sink_sentence() {
+        let (client, _) = fake_kube::start_with_patch(vec![]).await;
+        let state = state_with("http://127.0.0.1:1", client);
+        let err = validate_stream(
+            &state,
+            &who("u", &["sales"], false),
+            None,
+            body_named("demo"),
+        )
+        .await
+        .expect_err("the engine did not answer");
+        assert_eq!(err.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(err.message(), crate::trino::ENGINE_UNREACHABLE);
+    }
+
+    #[tokio::test]
+    async fn a_put_with_a_missing_sink_table_writes_nothing() {
+        let (client, shared) = fake_kube::start_with_patch(vec![]).await;
+        let (trino, _) = fake_trino::start(&["pegelonline_measurements"]).await;
+        let state = state_with(&trino, client);
+        let ns = crate::cluster::namespace();
+        let err = put_stream(
+            &state,
+            &who("u", &["sales"], false),
+            None,
+            &ns,
+            "demo",
+            body_named("demo"),
+        )
+        .await
+        .expect_err("the sink table does not exist");
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            err.message(),
+            "the sink table `silver.pegelonline_measurements` does not exist in catalog `shared` — create it first; the stream writes into it"
+        );
+        let shared = shared.lock().unwrap();
+        assert!(shared.items.is_empty(), "nothing may be created");
+        assert!(shared.patches.is_empty(), "nothing may be patched");
     }
 
     #[tokio::test]
@@ -1664,9 +2022,16 @@ mod tests {
         let ns = crate::cluster::namespace();
         let mut body = body_named("demo");
         body.owner_group = "marketing".to_string();
-        let err = put_stream(&state, &who("u", &["marketing"], false), &ns, "demo", body)
-            .await
-            .expect_err("an outsider may not overwrite the stream");
+        let err = put_stream(
+            &state,
+            &who("u", &["marketing"], false),
+            None,
+            &ns,
+            "demo",
+            body,
+        )
+        .await
+        .expect_err("an outsider may not overwrite the stream");
         assert_eq!(err.status(), StatusCode::NOT_FOUND);
         assert!(
             shared.lock().unwrap().patches.is_empty(),
@@ -1684,6 +2049,7 @@ mod tests {
         let err = put_stream(
             &state,
             &who("u", &["sales", "marketing"], false),
+            None,
             &ns,
             "demo",
             body,
@@ -1701,11 +2067,13 @@ mod tests {
     #[tokio::test]
     async fn an_owner_may_overwrite_their_own_stream() {
         let (client, shared) = fake_kube::start_with_patch(vec![app("demo", "sales")]).await;
-        let state = crate::router_tests::test_state_with_kube(client);
+        let (trino, _) = fake_trino::start(&[]).await;
+        let state = state_with(&trino, client);
         let ns = crate::cluster::namespace();
         let view = put_stream(
             &state,
             &who("u", &["sales"], false),
+            None,
             &ns,
             "demo",
             body_named("demo"),
@@ -1735,10 +2103,12 @@ mod tests {
     #[tokio::test]
     async fn a_stored_stream_document_on_an_empty_cluster_is_created() {
         let (client, shared) = fake_kube::start_with_patch(vec![]).await;
-        let state = crate::router_tests::test_state_with_kube(client);
+        let (trino, _) = fake_trino::start(&[]).await;
+        let state = state_with(&trino, client);
         let action = apply_stream_document(
             &state,
             &who("u", &["sales"], false),
+            None,
             &stored_document(body_named("demo")),
         )
         .await
@@ -1753,10 +2123,12 @@ mod tests {
     #[tokio::test]
     async fn a_stored_stream_document_over_an_existing_stream_is_updated() {
         let (client, shared) = fake_kube::start_with_patch(vec![app("demo", "sales")]).await;
-        let state = crate::router_tests::test_state_with_kube(client);
+        let (trino, _) = fake_trino::start(&[]).await;
+        let state = state_with(&trino, client);
         let action = apply_stream_document(
             &state,
             &who("u", &["sales"], false),
+            None,
             &stored_document(body_named("demo")),
         )
         .await
@@ -1777,6 +2149,7 @@ mod tests {
         let err = apply_stream_document(
             &state,
             &who("u", &["sales"], false),
+            None,
             &stored_document(StreamWrite {
                 owner_group: "marketing".to_string(),
                 ..body_named("demo")
@@ -1797,7 +2170,7 @@ mod tests {
         let state = crate::router_tests::test_state_with_kube(client);
         let mut document = stored_document(body_named("demo"));
         document.as_object_mut().unwrap().remove("source");
-        let err = apply_stream_document(&state, &who("u", &["sales"], false), &document)
+        let err = apply_stream_document(&state, &who("u", &["sales"], false), None, &document)
             .await
             .expect_err("a document without a source is refused");
         assert_eq!(err.status(), StatusCode::BAD_REQUEST);
