@@ -17,18 +17,20 @@
 #   preflight          kubectl, curl, jq, python3; the Superset Deployment; the local port
 #   secret             Secret `superset-nova`: non-empty username and password (never the value)
 #   login              POST /api/v1/security/login as that user; the Bearer header in a 0600 file
-#   role               in the pod: `stardelt-nova`'s permission count and its dataset grants
+#   role               in the pod: `stardelt-nova`'s permission count, its dataset grants and
+#                      the instance's dataset count
 #   dashboards         GET /api/v1/dashboard/: the count
 #   export             GET /api/v1/dashboard/export/: status, bytes and the `dashboards/` entry
 #   cleanup            nothing created; the port-forward is gone
 #
 # Exit 0 = PASS, 1 = FAIL, 3 = UNVERIFIED (a tool, the Secret or the Deployment is missing, the
-# instance has no dashboard yet, or the port-forward does not answer).
+# instance has no dashboard or no dataset yet, or the port-forward does not answer).
 #
 # No secret is printed: the username and the password go from the Secret into 0600 files and
 # the JSON login body is built from them by python3; the access token goes into a 0600 header
 # file (`curl -H @file`) and the export into a 0600 file.
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 NS="${NS:-stardelt}"
 PORT="${PORT:-8088}"
@@ -150,6 +152,8 @@ cat > "$tmp/role.py" <<'PY'
 import sys
 
 from superset.app import create_app
+from superset import db
+from sqlalchemy import text
 
 app = create_app()
 with app.app_context():
@@ -161,17 +165,23 @@ with app.app_context():
     else:
         perms = {(p.permission.name, p.view_menu.name) for p in role.permissions}
         datasets = {p for p in perms if p[0] == "datasource_access"}
-        print("role=%s permissions=%d datasets=%d" % (role.name, len(perms), len(datasets)))
+        try:
+            tables = db.session.execute(text("select count(*) from tables")).scalar() or 0
+        except Exception:
+            tables = -1
+        print("role=%s permissions=%d datasets=%d tables=%d" % (role.name, len(perms), len(datasets), tables))
 PY
 role_out="$(kc -n "$NS" exec "deploy/$DEPLOY" -- python -c "$(cat "$tmp/role.py")" "$ROLE" 2>/dev/null \
   | sed '/^Loaded your LOCAL configuration/d' | tail -1 || true)"
 role_perms="$(sed -n 's/.*permissions=\([0-9]*\).*/\1/p' <<<"$role_out")"
 role_datasets="$(sed -n 's/.*datasets=\([0-9]*\).*/\1/p' <<<"$role_out")"
-if [ -z "$role_perms" ] || [ -z "$role_datasets" ] || [ "$role_datasets" -eq 0 ]; then
-  fail role "role $ROLE: ${role_out:-no output} — it must exist and hold datasource_access on the Trino datasets"
-else
-  row role "ok role $ROLE: $role_perms permissions, $role_datasets dataset(s)"
-fi
+role_tables="$(sed -n 's/.*tables=\(-\?[0-9]*\).*/\1/p' <<<"$role_out")"
+read -r role_state role_note <<<"$(python3 scripts/superset_role_state.py "$role_perms" "$role_datasets" "$role_tables")"
+case "$role_state" in
+  ok)         row role "ok role $ROLE: $role_note" ;;
+  unverified) row role "unverified role $ROLE: $role_note"; UNVERIFIED="$role_note" ;;
+  *)          fail role "role $ROLE: ${role_out:-no output} — $role_note" ;;
+esac
 
 # --- dashboards -----------------------------------------------------------------------------
 dashboards() { # -> http code on stdout, body in $tmp/dash.json
