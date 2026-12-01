@@ -2337,6 +2337,7 @@ mod tests {
             jobs: Mutex::new(Vec::new()),
             kube: None,
             agent_image: None,
+            agent_door: None,
             workloads: WorkloadCache::default(),
             store: None,
             admin_console_url: None,

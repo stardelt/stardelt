@@ -1061,6 +1061,7 @@ fn test_state_at(
         jobs: Mutex::new(Vec::new()),
         kube,
         agent_image: None,
+        agent_door: None,
         workloads: crate::cluster::WorkloadCache::default(),
         admin_console_url: None,
         db: None,

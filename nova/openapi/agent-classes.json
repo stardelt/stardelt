@@ -53,6 +53,10 @@
       "class": "execute",
       "exposed": true
     },
+    "agent_pods_ask": {
+      "class": "execute",
+      "exposed": false
+    },
     "agent_pods_heartbeat": {
       "class": "metadata",
       "exposed": false

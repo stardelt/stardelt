@@ -264,6 +264,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent-pods/{name}/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.
+         * @description Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{"text": "..."}`, or one `error` event with `{"error": "...", "status": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a door that cannot be reached answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.
+         */
+        post: operations["agent_pods_ask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent-pods/{name}/heartbeat": {
         parameters: {
             query?: never;
@@ -3034,6 +3054,16 @@ export interface components {
             resourceVersion?: string | null;
             /** @description `status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it. */
             warehouseId?: string | null;
+        };
+        /**
+         * @description `POST /api/agent-pods/{name}/ask` body: the question and the conversation so far, as
+         *     `/api/ask` takes them.
+         */
+        AgentPodAskRequest: {
+            /** @description The question, 1 to 2000 characters. */
+            question: string;
+            /** @description The conversation so far, oldest first, at most 10 turns. */
+            thread?: components["schemas"]["AskTurn"][];
         };
         /** @description `POST /api/agent-pods`. */
         AgentPodRequest: {
@@ -7541,6 +7571,78 @@ export interface operations {
                 };
             };
             /** @description Managed agent pods are not configured, or there is no cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_pods_ask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The pod's name (`name_for` the caller's subject) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentPodAskRequest"];
+            };
+        };
+        responses: {
+            /** @description `step` events as the tools return, then one `answer` event or one `error` event */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description The question is empty, too long, or the thread is too long */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such pod, or it is not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The pod is not running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Managed agent pods are not configured, the door cannot be reached, or there is no cluster connection */
             503: {
                 headers: {
                     [name: string]: unknown;

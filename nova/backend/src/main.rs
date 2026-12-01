@@ -292,6 +292,11 @@ pub struct AppState {
     /// The pinned agent harness image the managed agent pods run (`agent_pods.rs`).
     /// `NOVA_AGENT_IMAGE`; `None` means the feature is off and every agent-pod route answers 503.
     pub agent_image: Option<String>,
+    /// `NOVA_AGENT_DOOR_URL`: where a managed agent pod's door is, as a template whose
+    /// `{name}` is the `AgentPod`'s name. Unset on a normal install, where the operator's
+    /// `ClusterIP` Service gives the door `http://agent-<name>.<namespace>.svc.cluster.local:8080`;
+    /// set it when that name is not yours (a service mesh, a fork), and by the tests.
+    pub agent_door: Option<String>,
     pub workloads: cluster::WorkloadCache,
     /// The platform's secret store (`secret_store.rs`). `None` when `NOVA_SECRET_STORE_URL`
     /// is unset: the Connections API then answers 503 and says so, never panics. Its client
@@ -827,6 +832,9 @@ fn api_router() -> Router<Arc<AppState>> {
         )
         .route("/agent-pods/{name}", delete(agent_pods::stop))
         .route("/agent-pods/{name}/heartbeat", post(agent_pods::heartbeat))
+        // The person asks their own running pod (#2384 slice 4b-ii-b-2) and Nova passes the
+        // harness's `text/event-stream` through; somebody else's name is a 404.
+        .route("/agent-pods/{name}/ask", post(agent_pods::ask))
         // A person's own agent trail (stardelt/stardelt#2471, D6): the tool calls the Agent
         // made as them, newest first. Scoped to the caller's `sub`, no administrator needed.
         .route("/agent-calls", get(mcp_audit::mine))
@@ -1441,6 +1449,10 @@ async fn main() -> anyhow::Result<()> {
             .ok()
             .map(|image| image.trim().to_string())
             .filter(|image| !image.is_empty()),
+        agent_door: std::env::var("NOVA_AGENT_DOOR_URL")
+            .ok()
+            .map(|template| template.trim().to_string())
+            .filter(|template| !template.is_empty()),
         workloads: cluster::WorkloadCache::default(),
         admin_console_url: admin_console,
         db,
@@ -1607,6 +1619,14 @@ mod router_tests {
         state
     }
 
+    /// An `AppState` whose agent pod's door is a local server (`agent_pods.rs` proxy tests).
+    pub(crate) fn test_state_with_agent_door(kube: kube::Client, door: &str) -> Arc<AppState> {
+        let image = format!("ghcr.io/stardelt/agent@sha256:{}", "0".repeat(64));
+        let mut state = test_state_with_kube_and_image(kube, Some(image.as_str()));
+        Arc::get_mut(&mut state).expect("a fresh state").agent_door = Some(door.to_string());
+        state
+    }
+
     /// An `AppState` for the catalog-token tests (`catalog_token.rs`): the handlers really
     /// call Lakekeeper, with the fakes' URLs and the service-token client under test (or
     /// `None` for today's unauthenticated behaviour).
@@ -1752,6 +1772,7 @@ mod router_tests {
             jobs: Mutex::new(Vec::new()),
             kube,
             agent_image: None,
+            agent_door: None,
             workloads: cluster::WorkloadCache::default(),
             admin_console_url: admin_console_url("https://id.example.com/realms/stardelt"),
             db,

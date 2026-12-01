@@ -449,6 +449,159 @@ async fn stop_pod(
     Ok(())
 }
 
+/// The port `stardelt agent serve` listens on in the pod, and the Service's port (#2560).
+const AGENT_PORT: i32 = 8080;
+/// The most turns a question may carry, as `/api/ask` allows.
+const MAX_THREAD_TURNS: usize = 10;
+
+/// Where one pod's door is (D5).
+fn door_url(state: &AppState, agent: &str) -> String {
+    match &state.agent_door {
+        Some(template) => template.replace("{name}", agent),
+        None => format!(
+            "http://agent-{agent}.{}.svc.cluster.local:{AGENT_PORT}",
+            crate::cluster::namespace()
+        ),
+    }
+}
+
+/// `POST /api/agent-pods/{name}/ask` body: the question and the conversation so far, as
+/// `/api/ask` takes them.
+#[derive(Deserialize, ToSchema)]
+pub struct AgentPodAskRequest {
+    /// The question, 1 to 2000 characters.
+    pub question: String,
+    /// The conversation so far, oldest first, at most 10 turns.
+    #[serde(default)]
+    pub thread: Vec<crate::ask::AskTurn>,
+}
+
+/// `POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.
+#[utoipa::path(
+    post,
+    operation_id = "agent_pods_ask",
+    path = "/api/agent-pods/{name}/ask",
+    tag = "internal",
+    description = "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a door that cannot be reached answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.",
+    params(
+        ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
+    ),
+    request_body = AgentPodAskRequest,
+    responses(
+        (status = 200, description = "`step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
+        (status = 400, description = "The question is empty, too long, or the thread is too long", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such pod, or it is not the caller's", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "The pod is not running", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Managed agent pods are not configured, the door cannot be reached, or there is no cluster connection", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn ask(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path(name): Path<String>,
+    body: ApiJson<AgentPodAskRequest>,
+) -> Response {
+    match ask_pod(&state, principal, &name, body.0).await {
+        Ok(response) => response,
+        Err(fail) => fail.into_response(),
+    }
+}
+
+async fn ask_pod(
+    state: &AppState,
+    principal: Option<Extension<Principal>>,
+    name: &str,
+    body: AgentPodAskRequest,
+) -> Result<Response, Fail> {
+    agent_image(state)?;
+    if body.question.trim().is_empty() || body.question.chars().count() > 2000 {
+        return Err(Fail::new(
+            StatusCode::BAD_REQUEST,
+            "question must be 1 to 2000 characters",
+        ));
+    }
+    if body.thread.len() > MAX_THREAD_TURNS {
+        return Err(Fail::new(
+            StatusCode::BAD_REQUEST,
+            format!("thread must carry at most {MAX_THREAD_TURNS} turns"),
+        ));
+    }
+    let api = agent_pods_api(state)?;
+    let who = actor(principal.clone(), state);
+    if name != name_for(&who.sub) {
+        return Err(not_found());
+    }
+    let object = api.get(name).await.map_err(|e| match e {
+        kube::Error::Api(er) if er.code == 404 => not_found(),
+        other => unavailable(other),
+    })?;
+    let phase = object
+        .data
+        .pointer("/status/phase")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if phase != "Running" {
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            format!(
+                "your managed pod is {}; start it on the Agent page and ask again",
+                if phase.is_empty() {
+                    "not started"
+                } else {
+                    phase.as_str()
+                }
+            ),
+        ));
+    }
+    heartbeat_pod(state, principal, name).await?;
+    let mut messages = Vec::new();
+    for turn in &body.thread {
+        messages.push(json!({"role": "user", "content": turn.question}));
+        messages.push(json!({"role": "assistant", "content": turn.answer}));
+    }
+    messages.push(json!({"role": "user", "content": body.question}));
+    let url = format!("{}/v1/ask", door_url(state, name));
+    let upstream = state
+        .http
+        .post(&url)
+        .json(&json!({"messages": messages}))
+        .send()
+        .await
+        .map_err(|e| {
+            Fail::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("your managed pod did not answer: {e}"),
+            )
+        })?;
+    let status = upstream.status();
+    if !status.is_success() {
+        let text = upstream.text().await.unwrap_or_default();
+        let sentence: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Err(Fail::new(
+            StatusCode::BAD_GATEWAY,
+            format!(
+                "your managed pod answered HTTP {}: {}",
+                status.as_u16(),
+                sentence.chars().take(200).collect::<String>()
+            ),
+        ));
+    }
+    let stream = upstream.bytes_stream();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from_stream(stream))
+        .map_err(|e| {
+            Fail::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the answer could not be streamed: {e}"),
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
@@ -645,10 +798,8 @@ mod tests {
         })
     }
 
-    /// The agent-pod routes on a test state with a fake API server, Alice signed in.
-    async fn app_with(items: Vec<Value>, image: Option<&str>) -> (axum::Router, fake_kube::Shared) {
-        let (client, shared) = fake_kube::start(items).await;
-        let state = crate::router_tests::test_state_with_kube_and_image(client, image);
+    /// The agent-pod routes on a test state, Alice signed in.
+    fn router_for(state: std::sync::Arc<crate::AppState>) -> axum::Router {
         let identity = crate::auth::Identity {
             sub: SUB.into(),
             display_name: "Alice".into(),
@@ -659,7 +810,7 @@ mod tests {
             groups_overage: false,
             is_admin: false,
         };
-        let router = axum::Router::new()
+        axum::Router::new()
             .route(
                 "/agent-pods",
                 axum::routing::get(super::list).post(super::create),
@@ -669,14 +820,28 @@ mod tests {
                 "/agent-pods/{name}/heartbeat",
                 axum::routing::post(super::heartbeat),
             )
+            .route("/agent-pods/{name}/ask", axum::routing::post(super::ask))
             .with_state(state)
             .layer(axum::Extension(crate::auth::Principal {
                 identity,
                 via: "session",
                 access_token: None,
                 client_id: None,
-            }));
-        (router, shared)
+            }))
+    }
+
+    /// The agent-pod routes on a test state with a fake API server, Alice signed in.
+    async fn app_with(items: Vec<Value>, image: Option<&str>) -> (axum::Router, fake_kube::Shared) {
+        let (client, shared) = fake_kube::start(items).await;
+        let state = crate::router_tests::test_state_with_kube_and_image(client, image);
+        (router_for(state), shared)
+    }
+
+    /// The agent-pod routes on a test state whose pod's door is `door` (`fake_door`).
+    async fn app_with_door(items: Vec<Value>, door: &str) -> (axum::Router, fake_kube::Shared) {
+        let (client, shared) = fake_kube::start(items).await;
+        let state = crate::router_tests::test_state_with_agent_door(client, door);
+        (router_for(state), shared)
     }
 
     async fn call(
@@ -702,6 +867,60 @@ mod tests {
             .unwrap();
         let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         (status, value)
+    }
+
+    /// The status, the headers and the raw body: a `text/event-stream` answer is not JSON.
+    async fn call_stream(
+        app: axum::Router,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        use tower::ServiceExt;
+
+        let builder = axum::http::Request::builder().method(method).uri(uri);
+        let request = match body {
+            Some(body) => builder
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+            None => builder.body(axum::body::Body::empty()).unwrap(),
+        };
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, headers, body)
+    }
+
+    /// The two events the fake door streams, byte for byte: one `step`, one `answer`.
+    const DOOR_STREAM: &str = "event: step\ndata: {\"text\":\"· sql_read {}\"}\n\nevent: answer\ndata: {\"text\":\"two\"}\n\n";
+
+    /// A door that answers one `step` event and one `answer` event, as `stardelt agent serve` does.
+    async fn fake_door() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        use axum::{Router, routing::post};
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+        let recorder = seen.clone();
+        let app = Router::new().route(
+            "/{name}/v1/ask",
+            post(move |axum::Json(body): axum::Json<Value>| {
+                let recorder = recorder.clone();
+                async move {
+                    recorder.lock().expect("seen").push(body);
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        DOOR_STREAM,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}/{{name}}"), seen)
     }
 
     #[test]
@@ -882,5 +1101,79 @@ mod tests {
                 "{method} {uri} says how to configure it: {error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn ask_streams_the_pods_door() {
+        let (door, seen) = fake_door().await;
+        let (app, shared) = app_with_door(vec![alice_pod("Running", "default")], &door).await;
+        let (status, headers, body) = call_stream(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "text/event-stream");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(body, DOOR_STREAM.as_bytes(), "the door's bytes, unchanged");
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one request to the door");
+        assert_eq!(
+            seen[0],
+            json!({"messages": [{"role": "user", "content": "how many?"}]}),
+            "the question reaches the harness as one user message"
+        );
+        drop(seen);
+
+        let state = shared.lock().unwrap();
+        assert_eq!(state.patches.len(), 1, "one heartbeat before the stream");
+        assert!(
+            state.patches[0]
+                .pointer("/status/lastUsedAt")
+                .and_then(Value::as_str)
+                .is_some(),
+            "the heartbeat is status.lastUsedAt: {:?}",
+            state.patches[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_refuses_a_pod_that_is_not_running() {
+        let (door, seen) = fake_door().await;
+        let (app, shared) = app_with_door(vec![alice_pod("Stopped", "default")], &door).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(error.contains("Stopped"), "the phase is named: {error}");
+        assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
+        assert!(
+            shared.lock().unwrap().patches.is_empty(),
+            "a stopped pod gets no heartbeat"
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_refuses_a_name_that_is_not_the_callers() {
+        let (door, seen) = fake_door().await;
+        let (app, _shared) = app_with_door(vec![alice_pod("Running", "default")], &door).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            "/agent-pods/somebody-else/ask",
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], json!("not found"));
+        assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
     }
 }
