@@ -7,6 +7,7 @@ from pathlib import Path
 
 PATH = Path(__file__).with_name("SKILL.md")
 RULES = Path(__file__).with_name("performance_rules.json")
+CLI = Path(__file__).with_name("cli.json")
 
 
 def reference_text():
@@ -34,6 +35,32 @@ def reference_text():
     return "\n".join(lines).rstrip() + "\n"
 
 
+def cli_text():
+    """Every command in cli.json, rendered as one Markdown table, for `stardelt skill --write`."""
+    import json
+
+    data = json.loads(CLI.read_text(encoding="utf-8"))
+    lines = [
+        "# Command line",
+        "",
+        f"Rendered from `python/stardelt/cli.json` by `{data['generated_by']}`; "
+        "`stardelt skill --write` installs it beside `SKILL.md`.",
+        "",
+        "| Command | What it does |",
+        "|---|---|",
+    ]
+
+    def walk(commands, words=()):
+        for command in commands:
+            path = words + (command["name"],)
+            yield path, command["help"]
+            yield from walk(command["commands"], path)
+
+    for path, help in walk(data["commands"]):
+        lines.append(f"| `stardelt {' '.join(path)}` | {help} |")
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def text():
     return PATH.read_text(encoding="utf-8")
 
@@ -46,4 +73,5 @@ def write(directory):
     reference = target.parent / "reference" / "performance.md"
     reference.parent.mkdir(parents=True, exist_ok=True)
     reference.write_text(reference_text(), encoding="utf-8")
+    (reference.parent / "cli.md").write_text(cli_text(), encoding="utf-8")
     return target
