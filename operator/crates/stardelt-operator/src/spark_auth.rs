@@ -143,8 +143,6 @@ fn named_meta(name: &str, namespace: &str) -> ObjectMeta {
     }
 }
 
-/// The shared front's ConfigMap in front of `spark-connect:15002`.
-#[allow(clippy::too_many_arguments)]
 /// One front's ConfigMap: the Envoy document names `upstream` and admits `groups`.
 #[allow(clippy::too_many_arguments)]
 pub fn config_map_named(

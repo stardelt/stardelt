@@ -188,11 +188,11 @@ fail() {  # <logs>: the pod's last log lines, then the judged FAIL line
     unreachable="$(kubectl -n "$NS" exec "$POD" -- python3 -c '
 import socket, sys
 try:
-    socket.create_connection(("spc-${CLUSTER}-server.${NS}.svc.cluster.local", 15002), 5).close()
+    socket.create_connection((sys.argv[1], 15002), 5).close()
 except Exception as e:
     print(repr(e))
     sys.exit(1)
-' 2>&1 || true)"
+' "spc-${CLUSTER}-server.${NS}.svc.cluster.local" 2>&1 || true)"
     unreachable="$(printf '%s\n' "$unreachable" | grep -v '^command terminated with exit code' | grep -m1 -E '[^[:space:]]' || true)"
   fi
   if [ -n "$unreachable" ]; then
