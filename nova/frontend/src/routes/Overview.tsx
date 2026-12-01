@@ -15,6 +15,7 @@ import { Skeleton, SkeletonTable } from '../components/Skeleton'
 import { Icon } from '../components/Icon'
 import LayerBadge from '../components/LayerBadge'
 import { isAdmin } from '../roles'
+import { buttonVariants } from '@/components/ui/button'
 
 /** The personal setting that hides the first-run card once a person dismissed it. */
 const FIRST_RUN_KEY = 'first-run-card-dismissed'
@@ -209,7 +210,7 @@ export default function Overview() {
           </p>
         </div>
         <div className="flex gap-2">
-          <Link to="/data" className="btn-primary"><Icon name="upload" />Load data</Link>
+          <Link to="/data" className={buttonVariants()}><Icon name="upload" />Load data</Link>
           <Link to="/query" className="btn-ghost"><Icon name="terminal" />New query</Link>
         </div>
       </header>

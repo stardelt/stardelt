@@ -5,6 +5,7 @@ import { api, runNotebookUrl } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import ExecutedNotebook from '../components/ExecutedNotebook'
 import { PipelineStateBadge, formatWhen, runDuration } from './Pipelines'
+import { Button } from '@/components/ui/button'
 
 /**
  * One run's executed notebook (#683): the copy the run wrote, every cell's output and the
@@ -109,13 +110,13 @@ export default function RunNotebook() {
 
       <div className="flex flex-wrap items-center gap-2">
         {run.data?.run.state === 'failed' && (
-          <button type="button" className="btn-primary py-1.5" onClick={() => void retryFailed()} disabled={retrying}>
+          <Button type="button" className="py-1.5" onClick={() => void retryFailed()} disabled={retrying}>
             Retry failed tasks
-          </button>
+          </Button>
         )}
-        <button type="button" className="btn-primary py-1.5" onClick={() => void again()} disabled={rerunning}>
+        <Button type="button" className="py-1.5" onClick={() => void again()} disabled={rerunning}>
           Run again
-        </button>
+        </Button>
         <a
           className="btn-ghost py-1.5"
           href={runNotebookUrl(namespace, name, runId, taskId, true)}

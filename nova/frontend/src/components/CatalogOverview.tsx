@@ -7,6 +7,7 @@ import EnvironmentBadge from './EnvironmentBadge'
 import LayerBadge from './LayerBadge'
 import ObjectIcon from './ObjectIcon'
 import { formatCount, relativeTime } from '../format'
+import { Button } from '@/components/ui/button'
 
 /** A 403 says no: the person's grants do not change by asking again. */
 function forbidden(error: unknown): boolean {
@@ -154,14 +155,13 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
             ) : null}
             <div className="flex flex-wrap items-center gap-3">
               {canWrite && !loaded && (
-                <button
+                <Button
                   type="button"
-                  className="btn-primary"
                   disabled={loadSample.isPending}
                   onClick={() => loadSample.mutate()}
                 >
                   {loadSample.isPending ? 'Loading the sample…' : 'Load sample data'}
-                </button>
+                </Button>
               )}
               <Link to="/data" className="btn-ghost">Load data</Link>
             </div>

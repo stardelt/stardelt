@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { PipelineDetail, RunStart } from '../api'
+import { Button } from '@/components/ui/button'
 
 /** A `type="date"` value for the person's own today: `toISOString()` would name another day. */
 function localToday(): string {
@@ -117,9 +118,9 @@ export default function RunNowDialog({
           )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          <button type="submit" className="btn-primary" disabled={pending}>
+          <Button type="submit" disabled={pending}>
             {pending ? 'Starting…' : 'Run now'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>
             Cancel
           </button>

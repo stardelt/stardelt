@@ -9,6 +9,7 @@ import RunNowDialog from '../components/RunNowDialog'
 import ScheduleDialog from '../components/ScheduleDialog'
 import { SkeletonTable } from '../components/Skeleton'
 import { formatDurationMs, formatTime, relativeTime } from '../format'
+import { Button } from '@/components/ui/button'
 
 /**
  * Pipelines (J1): the scheduled `Pipeline` resources of the caller's groups, what each
@@ -369,10 +370,10 @@ export default function Pipelines() {
           <h1 className="text-2xl font-bold tracking-tight">Pipelines</h1>
           <p className="text-text-dim text-sm mt-1">Scheduled work you and your groups own.</p>
         </div>
-        <button type="button" className="btn-primary" onClick={() => setScheduling(true)}>
+        <Button type="button" onClick={() => setScheduling(true)}>
           <Icon name="clock" className="w-4 h-4" />
           Schedule a notebook
-        </button>
+        </Button>
       </header>
 
       <PipelineFeedback notice={routedNotice ?? actions.notice} error={actions.error} />

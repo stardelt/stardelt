@@ -11,6 +11,7 @@ import {
 import ErrorBox from '../components/ErrorBox'
 import EnvironmentBadge from '../components/EnvironmentBadge'
 import LayerBadge from '../components/LayerBadge'
+import { Button } from '@/components/ui/button'
 
 // Administrator view of every catalog and its grants (stardelt-nova#251), and the one
 // write (stardelt-nova#253): an administrator changes the owner, managed access and
@@ -218,9 +219,9 @@ export default function AdminCatalogs() {
             Permissions are catalog-wide today.
           </p>
         </div>
-        <button type="button" className="btn-primary" onClick={() => setCreatingTeam(true)}>
+        <Button type="button" onClick={() => setCreatingTeam(true)}>
           New team space
-        </button>
+        </Button>
       </header>
 
       {notice && (
@@ -788,13 +789,12 @@ function EditCatalogDialog({
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button
+          <Button
             type="submit"
-            className="btn-primary"
             disabled={saving || uniqueProblems.length > 0}
           >
             {saving ? 'Saving…' : confirming ? 'Confirm' : 'Save'}
-          </button>
+          </Button>
         </div>
       </form>
     </dialog>
@@ -991,9 +991,9 @@ function NewTeamDialog({
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn-primary" disabled={creating || !canCreate}>
+          <Button type="submit" disabled={creating || !canCreate}>
             {creating ? 'Creating…' : 'Create'}
-          </button>
+          </Button>
         </div>
       </form>
     </dialog>

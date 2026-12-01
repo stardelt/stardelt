@@ -7,6 +7,7 @@ import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { NewStreamDialog } from '../components/StreamDialog'
 import { formatWhen } from './Pipelines'
+import { Button } from '@/components/ui/button'
 
 const NEUTRAL = 'border-border bg-bg-soft text-text-dim'
 const GOOD = 'border-emerald-400/40 bg-emerald-400/10 text-ok'
@@ -82,10 +83,10 @@ export default function Streams() {
             Jobs that read a stream topic and write it into a table, without stopping.
           </p>
         </div>
-        <button type="button" className="btn-primary" onClick={() => setCreating(true)}>
+        <Button type="button" onClick={() => setCreating(true)}>
           <Icon name="plus" className="w-4 h-4" />
           New stream
-        </button>
+        </Button>
       </header>
 
       {creating && (

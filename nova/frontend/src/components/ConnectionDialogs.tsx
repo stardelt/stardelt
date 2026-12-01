@@ -3,6 +3,7 @@ import { ApiError, api, errorMessage, type BreakGlassAnswer, type Connection, ty
 import { CONNECTION_TYPES, type Field, type TypeSpec } from '../connectionTypes'
 import { isAdmin } from '../roles'
 import { ConfirmNameField, useConfirmName } from './ConfirmName'
+import { Button } from '@/components/ui/button'
 
 /**
  * The four dialogs of the Connections page: create, rotate, delete and break-glass read.
@@ -484,9 +485,9 @@ export function NewConnectionDialog({
       onClose={onClose}
       footer={
         <>
-          <button type="submit" form={formId} className="btn-primary" disabled={disabled}>
+          <Button type="submit" form={formId} disabled={disabled}>
             {submitting ? 'Creating…' : 'Create connection'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
         </>
       }
@@ -823,9 +824,9 @@ export function RotateConnectionDialog({
       onClose={onClose}
       footer={
         <>
-          <button type="submit" form={formId} className="btn-primary" disabled={disabled}>
+          <Button type="submit" form={formId} disabled={disabled}>
             {submitting ? 'Rotating…' : 'Rotate connection'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose} data-autofocus={keys.length === 0 ? '' : undefined}>
             Cancel
           </button>
@@ -916,9 +917,9 @@ export function DeleteConnectionDialog({
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="btn-danger" disabled={submitting || !confirm.ok} onClick={() => void remove()}>
+          <Button type="button" variant="destructive" disabled={submitting || !confirm.ok} onClick={() => void remove()}>
             {submitting ? 'Deleting…' : 'Delete connection'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>Cancel</button>
         </>
       }
@@ -1073,12 +1074,12 @@ export function BreakGlassDialog({
       open={!closed}
       onClose={dropAndClose}
       footer={answer ? (
-        <button type="button" className="btn-primary" autoFocus onClick={dropAndClose}>Close</button>
+        <Button type="button" autoFocus onClick={dropAndClose}>Close</Button>
       ) : (
         <>
-          <button type="submit" form={formId} className="btn-primary" disabled={submitting || tooShort}>
+          <Button type="submit" form={formId} disabled={submitting || tooShort}>
             {submitting ? 'Reading…' : 'Read the credential'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={dropAndClose}>Cancel</button>
         </>
       )}

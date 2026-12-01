@@ -7,6 +7,7 @@ import ErrorBox from '../components/ErrorBox'
 import { SkeletonTable } from '../components/Skeleton'
 import { shortRevision } from '../format'
 import { formatWhen } from './Pipelines'
+import { Button } from '@/components/ui/button'
 
 /**
  * One recorded bundle deploy (stardelt#102, slice 4): what it put on the stage, which pipelines
@@ -337,16 +338,16 @@ export default function DeploymentDetail() {
           </p>
         )}
         {canRollBack && !confirming && (
-          <button
+          <Button
             type="button"
-            className="btn-primary w-fit"
+            className="w-fit"
             onClick={() => {
               rollback.reset()
               setConfirming(true)
             }}
           >
             Roll back
-          </button>
+          </Button>
         )}
         {canRollBack && confirming && (
           <div className="card space-y-3 border-amber-500/40 p-5" role="dialog" aria-label="Confirm rollback">
@@ -358,9 +359,9 @@ export default function DeploymentDetail() {
             </p>
             {rollback.isError && <ErrorBox error={rollback.error} onRetry={() => rollback.mutate()} />}
             <div className="flex gap-2">
-              <button type="button" className="btn-primary" disabled={rollback.isPending} onClick={() => rollback.mutate()}>
+              <Button type="button" disabled={rollback.isPending} onClick={() => rollback.mutate()}>
                 Confirm roll back
-              </button>
+              </Button>
               <button type="button" className="btn-ghost" onClick={() => setConfirming(false)}>
                 Cancel
               </button>

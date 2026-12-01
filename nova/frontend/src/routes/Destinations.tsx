@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, errorMessage, type Destination } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
+import { Button } from '@/components/ui/button'
 
 const EMAIL_NOTE = 'Email needs the platform’s SMTP relay; it is not configured yet.'
 const NO_GROUP = 'You are not in a group, so you cannot add a destination.'
@@ -58,10 +59,10 @@ export default function Destinations() {
         </p>
       </div>
       {!storeMissing && groups.length > 0 && !creating && (
-        <button type="button" className="btn-primary" onClick={() => setCreating(true)}>
+        <Button type="button" onClick={() => setCreating(true)}>
           <Icon name="plus" className="h-4 w-4" />
           New destination
-        </button>
+        </Button>
       )}
     </header>
   )
@@ -272,7 +273,7 @@ function NewDestinationForm({ groups, onClose, onCreated }: {
       </div>
       {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
       <div className="flex items-center gap-2">
-        <button type="submit" className="btn-primary" disabled={saving}>{saving ? 'Saving…' : 'Create destination'}</button>
+        <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Create destination'}</Button>
         <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
       </div>
     </form>
@@ -325,9 +326,9 @@ function DeleteDestinationDialog({ destination, onClose, onDeleted }: {
         {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
         <div className="flex items-center justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button type="button" className="btn-primary" disabled={deleting} onClick={() => void remove()}>
+          <Button type="button" disabled={deleting} onClick={() => void remove()}>
             {deleting ? 'Deleting…' : 'Delete'}
-          </button>
+          </Button>
         </div>
       </div>
     </dialog>

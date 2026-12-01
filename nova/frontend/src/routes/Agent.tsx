@@ -26,6 +26,7 @@ import { AgentComposer } from '../components/AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
 import { AgentPodCard } from '../components/AgentPodCard'
+import { Button } from '@/components/ui/button'
 
 /** One turn of the page: the shared turn, plus the steps the answer is taking. */
 type PageTurn = Turn & { steps: AskStep[] }
@@ -202,9 +203,9 @@ export default function Agent() {
         data-testid="agent-history"
       >
         <div className="flex h-12 shrink-0 items-center border-b border-border px-3">
-          <button type="button" className="btn-primary px-2 py-1 text-xs" onClick={newConversation}>
+          <Button type="button" className="px-2 py-1 text-xs" onClick={newConversation}>
             New conversation
-          </button>
+          </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">{historyList()}</div>
       </aside>
@@ -317,9 +318,9 @@ export default function Agent() {
               <button type="button" className="btn-ghost px-2.5 py-2" aria-label="Close history" onClick={() => setDrawer(false)}>✕</button>
             </div>
             <div className="shrink-0 px-3 py-2">
-              <button type="button" className="btn-primary w-full px-2 py-1 text-xs" onClick={newConversation}>
+              <Button type="button" className="w-full px-2 py-1 text-xs" onClick={newConversation}>
                 New conversation
-              </button>
+              </Button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">{historyList()}</div>
           </aside>

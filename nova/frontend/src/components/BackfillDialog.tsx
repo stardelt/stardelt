@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { api, errorMessage, type BackfillStart, type BackfillView, type PipelineDetail } from '../api'
+import { Button } from '@/components/ui/button'
 
 /** A `type="date"` value for a day relative to the person's own clock. */
 function daysAgo(n: number): string {
@@ -163,9 +164,9 @@ export default function BackfillDialog({
           )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          <button type="submit" className="btn-primary" disabled={start.isPending}>
+          <Button type="submit" disabled={start.isPending}>
             {start.isPending ? 'Starting…' : 'Start backfill'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>
             Cancel
           </button>

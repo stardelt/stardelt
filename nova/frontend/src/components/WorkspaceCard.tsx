@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, errorMessage, type WorkspaceView } from '../api'
 import { getTimeDisplay } from '../format'
+import { Button, buttonVariants } from '@/components/ui/button'
 
 // "My workspace" (stardelt-nova#653): the state of the caller's own JupyterHub server, and
 // the two things a person may do about it — start it, stop it. Opening it is a plain link to
@@ -120,7 +121,7 @@ export default function WorkspaceCard({
       <section aria-label="My workspace" className="card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
         <p className="text-sm text-text-dim">Your workspace is not reported by this installation.</p>
         <div className="flex items-center gap-2">
-          <a href={open} target="_blank" rel="noreferrer" className="btn-primary py-1.5">
+          <a href={open} target="_blank" rel="noreferrer" className={buttonVariants({ className: 'py-1.5' })}>
             Open JupyterLab ↗
           </a>
           <Link to="/profile" className="btn-ghost py-1.5 text-xs">VS Code and tokens</Link>
@@ -164,7 +165,7 @@ export default function WorkspaceCard({
               href={open}
               target="_blank"
               rel="noreferrer"
-              className={state === 'running' ? 'btn-primary py-1.5' : 'btn-ghost py-1.5 text-xs'}
+              className={state === 'running' ? buttonVariants({ className: 'py-1.5' }) : 'btn-ghost py-1.5 text-xs'}
             >
               Open JupyterLab ↗
             </a>
@@ -175,13 +176,13 @@ export default function WorkspaceCard({
             // through the SSO session the visitor already has (nova#808). Without a hub in the
             // app list there is no spawn route, so the API's Start stays as the fallback.
             spawn ? (
-              <a href={spawn} target="_blank" rel="noreferrer" className="btn-primary py-1.5">
+              <a href={spawn} target="_blank" rel="noreferrer" className={buttonVariants({ className: 'py-1.5' })}>
                 Start
               </a>
             ) : (
-              <button type="button" className="btn-primary py-1.5" disabled={pending} onClick={() => start.mutate()}>
+              <Button type="button" className="py-1.5" disabled={pending} onClick={() => start.mutate()}>
                 Start
-              </button>
+              </Button>
             )
           )}
           {(state === 'running' || state === 'starting') && (

@@ -9,6 +9,7 @@ import { formatBytes, formatTime, shortRevision, shortVersion } from '../format'
 import { diffNotebooks } from '../notebookDiff'
 import { renderNotebook } from '../notebookHtml'
 import { RunStateBadge, formatWhen, runDuration } from './Pipelines'
+import { Button } from '@/components/ui/button'
 
 /** Where a version came from (#819): `commit abc1234 · <repository>`, or that it was published
  * by hand. Only an `https://` repository becomes a link — the value is a publisher's claim, so
@@ -122,9 +123,9 @@ export default function NotebookDetail() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
+          <Button
             type="button"
-            className="btn-primary py-1.5"
+            className="py-1.5"
             disabled={versions.isLoading || !latest}
             onClick={() => {
               if (!latest) return
@@ -133,7 +134,7 @@ export default function NotebookDetail() {
             }}
           >
             Schedule latest
-          </button>
+          </Button>
           <Link to="/notebooks" className="btn-ghost py-1.5">Back to notebooks</Link>
         </div>
       </header>

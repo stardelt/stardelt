@@ -1,4 +1,5 @@
 import type { AppEmbed } from '../api'
+import { buttonVariants } from '@/components/ui/button'
 
 /**
  * What the app itself says about being embedded.
@@ -80,7 +81,7 @@ export function SignInNotice({ app, embed, url }: { app: string; embed?: AppEmbe
             <span className="font-mono">{embed.sign_in_host}</span> to sign in — deliberately not
             frameable, so the frame below stays empty until you have signed in once.
           </div>
-          <a href={url} target="_blank" rel="noreferrer" className="btn-primary mt-3">
+          <a href={url} target="_blank" rel="noreferrer" className={buttonVariants({ className: 'mt-3' })}>
             Open {app} in a new tab and sign in ↗
           </a>
         </div>

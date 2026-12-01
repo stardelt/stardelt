@@ -6,6 +6,7 @@ import CatalogSelect from '../components/CatalogSelect'
 import ErrorBox from '../components/ErrorBox'
 import { formatTime, relativeTime } from '../format'
 import { useMe } from '../hooks'
+import { Button } from '@/components/ui/button'
 
 /** The expected answer the form starts with: the smallest of the three shapes. */
 const DEFAULT_EXPECTED = '{"kind":"value","value":0}'
@@ -181,16 +182,16 @@ export default function Evals() {
             </button>
           )}
           {!adding && (
-            <button
+            <Button
               type="button"
-              className="btn-primary py-1.5 px-3 text-sm"
+              className="py-1.5 px-3 text-sm"
               onClick={() => {
                 setFormError(null)
                 setAdding(true)
               }}
             >
               Add eval
-            </button>
+            </Button>
           )}
         </div>
       </header>
@@ -247,9 +248,9 @@ export default function Evals() {
           {formError != null && <ErrorBox error={formError} />}
 
           <div className="flex items-center gap-2">
-            <button type="submit" className="btn-primary py-1.5 px-3 text-sm" disabled={saving}>
+            <Button type="submit" className="py-1.5 px-3 text-sm" disabled={saving}>
               {saving ? 'Saving…' : 'Add eval'}
-            </button>
+            </Button>
             <button
               type="button"
               className="btn-ghost py-1.5 px-3 text-sm"

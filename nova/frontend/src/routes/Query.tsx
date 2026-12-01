@@ -17,6 +17,7 @@ import { formatCount, sqlTableRef } from '../format'
 import { tokenizeSql } from '../sqlHighlight'
 import { splitStatements, statementToRun } from '../sqlStatements'
 import { TOKEN_CLASS } from '../sqlTokens'
+import { Button } from '@/components/ui/button'
 
 const HISTORY_KEY = 'stardelt-nova:history'
 const HISTORY_LIMIT = 50
@@ -136,9 +137,9 @@ function SaveQueryDialog({
             </div>
           )}
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-            <button type="submit" className="btn-primary py-1.5" disabled={blocked || save.isPending}>
+            <Button type="submit" className="py-1.5" disabled={blocked || save.isPending}>
               {save.isPending ? 'Saving…' : 'Save'}
-            </button>
+            </Button>
             <button type="button" className="btn-ghost" onClick={onClose}>
               Cancel
             </button>
@@ -361,9 +362,9 @@ function VerifiedQueryDialog({
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-            <button type="submit" className="btn-primary py-1.5" disabled={blocked || create.isPending}>
+            <Button type="submit" className="py-1.5" disabled={blocked || create.isPending}>
               {create.isPending ? 'Saving…' : 'Save'}
-            </button>
+            </Button>
             <button type="button" className="btn-ghost" onClick={onClose}>
               Cancel
             </button>
@@ -435,14 +436,14 @@ function DeleteQueryDialog({
           )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          <button
+          <Button
             type="button"
-            className="btn-danger"
+            variant="destructive"
             disabled={remove.isPending}
             onClick={() => remove.mutate()}
           >
             {remove.isPending ? 'Deleting…' : 'Delete'}
-          </button>
+          </Button>
           <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>
             Cancel
           </button>
@@ -545,9 +546,9 @@ function ShareQueryDialog({
           )}
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
             {available.length > 0 && (
-              <button type="submit" className="btn-primary py-1.5" disabled={group === '' || share.isPending}>
+              <Button type="submit" className="py-1.5" disabled={group === '' || share.isPending}>
                 {share.isPending ? 'Sharing…' : 'Share'}
-              </button>
+              </Button>
             )}
             <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
               Cancel
@@ -793,10 +794,10 @@ export default function Query() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 mt-2">
-            <button onClick={run} disabled={running} className="btn-primary py-1.5">
+            <Button onClick={run} disabled={running} className="py-1.5">
               <Icon name="terminal" className="w-4 h-4" />
               {running ? 'Running…' : 'Run'}
-            </button>
+            </Button>
             <button onClick={() => setTyped(null)} className="btn-ghost py-1.5">Sample</button>
             <button
               type="button"
