@@ -1845,13 +1845,13 @@ export interface paths {
         get?: never;
         /**
          * `PUT /api/notebooks/{group}/{name}`: validate, strip, store one immutable version.
-         * @description Publish a notebook as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` must match `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.ipynb$` and the body must be an nbformat 4 notebook of at most 5 MiB. Every code cell's `outputs` is emptied and its `execution_count` set to null, and the notebook's widget metadata is removed, before storing — no cell output reaches the object store. A cell of an nbformat 4.5 notebook without an `id` gets one (`cell-<position>`), so the stored notebook stays valid nbformat. `sha256` is of the stored (stripped) bytes. `parameters` are the `name = literal` lines of the first cell tagged `parameters`, at most 32; defaults are text and are never evaluated. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server. A version published with an `X-Stardelt-Viewers` header carries up to 8 group names that may read it without being members; the JSON is stored with the version.
+         * @description Publish a notebook (`.ipynb`) or a python task's script (`.py`) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` must match `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.(ipynb|py)$`; an `.ipynb` body must be an nbformat 4 notebook of at most 5 MiB. A `.py` body is its UTF-8 text; a JSON string body is accepted too, because the CLI sends JSON. A `.py` file is at most 1 MiB and has no parameters: the answer's list is empty. For a notebook, every code cell's `outputs` is emptied and its `execution_count` set to null, and the notebook's widget metadata is removed, before storing — no cell output reaches the object store. A cell of an nbformat 4.5 notebook without an `id` gets one (`cell-<position>`), so the stored notebook stays valid nbformat. `sha256` is of the stored (stripped) bytes. `parameters` are the `name = literal` lines of the first cell tagged `parameters`, at most 32; defaults are text and are never evaluated. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server. A version published with an `X-Stardelt-Viewers` header carries up to 8 group names that may read it without being members; the JSON is stored with the version.
          */
         put: operations["notebooks_publish"];
         post?: never;
         /**
          * `DELETE /api/notebooks/{group}/{name}`: the notebook and every version of it (#298).
-         * @description Delete a published notebook and every version of it from the `notebooks` bucket; the bucket is versioned, so each version is removed by its id and the bytes are gone, not hidden. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). A notebook with no version is 404 `no such notebook`. The answer carries the number of versions removed. A schedule that pinned a deleted version fails its next run. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502 (a retry removes what is left). Each delete writes one audit line with group, name and the number of versions, never content. Answers `Cache-Control: no-store`.
+         * @description Delete a published notebook (`.ipynb`) or python task script (`.py`) and every version of it from the `notebooks` bucket; the bucket is versioned, so each version is removed by its id and the bytes are gone, not hidden. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). A file with no version is 404 `no such notebook`. The answer carries the number of versions removed. A schedule that pinned a deleted version fails its next run. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502 (a retry removes what is left). Each delete writes one audit line with group, name and the number of versions, never content. Answers `Cache-Control: no-store`.
          */
         delete: operations["notebooks_delete"];
         options?: never;
@@ -1869,7 +1869,7 @@ export interface paths {
         /**
          * `GET /api/notebooks/{group}/{name}/content`: one stored version's bytes, as they are,
          *     so the notebook page can preview what a schedule would run (stardelt-nova#684).
-         * @description One published version's stored bytes, answered `application/json` as they are. The bytes are the notebook Nova stored: outputs emptied, `execution_count` null, so a preview of a published version shows source and markdown only. `?version=<id>` names the immutable version; omitted, the latest is read. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). An unknown version is 404 `no such notebook version`. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`.
+         * @description One published version's stored bytes, answered as they are: `application/json` for a notebook (`.ipynb`, whose outputs were emptied before storing, so a preview shows source and markdown only) and `text/x-python; charset=utf-8` for a python task's script (`.py`). `?version=<id>` names the immutable version; omitted, the latest is read. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). An unknown version is 404 `no such notebook version`. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`.
          */
         get: operations["notebooks_content"];
         put?: never;
@@ -1890,7 +1890,7 @@ export interface paths {
         /**
          * `GET /api/notebooks/{group}/{name}/parameters`: the parameters of one version, so the
          *     Schedule dialog can offer the form the notebook declares (stardelt-nova#237).
-         * @description The parameters of one published version of a notebook, read from the stored bytes: the `name = literal` lines of the first cell tagged `parameters`, in order, at most 32, defaults as text and never evaluated. `?version=<id>` names the immutable version; omitted, the latest is read and its id answered. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). An unknown version is 404 `no such notebook version`. The answer carries `parameters` and the `objectVersion` it describes — a schedule pins that id. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`.
+         * @description The parameters of one published version of a notebook (`.ipynb`), read from the stored bytes: the `name = literal` lines of the first cell tagged `parameters`, in order, at most 32, defaults as text and never evaluated. A python task's `.py` file has no parameters: its answer is an empty list and the version, without a parse. `?version=<id>` names the immutable version; omitted, the latest is read and its id answered. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). An unknown version is 404 `no such notebook version`. The answer carries `parameters` and the `objectVersion` it describes — a schedule pins that id. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`.
          */
         get: operations["notebooks_parameters"];
         put?: never;
@@ -1928,7 +1928,7 @@ export interface paths {
         /**
          * `GET /api/notebooks/{group}/{name}/versions`: the versions of one notebook, newest
          *     first, at most 50.
-         * @description The published versions of one notebook, newest first, at most 50. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). Each row carries the immutable `objectVersion`, its size, `uploadedAt` as an RFC 3339 timestamp in UTC (SeaweedFS's RFC 1123 `LastModified` normalised), the publisher's `uploadedBy` and the `sha256` of the stored bytes. A group with no such notebook answers an empty list. Unset `NOVA_S3_*` is 503; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server.
+         * @description The published versions of one notebook (`.ipynb`) or python task script (`.py`), newest first, at most 50. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). Each row carries the immutable `objectVersion`, its size, `uploadedAt` as an RFC 3339 timestamp in UTC (SeaweedFS's RFC 1123 `LastModified` normalised), the publisher's `uploadedBy` and the `sha256` of the stored bytes. A group with no such file answers an empty list. Unset `NOVA_S3_*` is 503; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server.
          */
         get: operations["notebooks_versions"];
         put?: never;
@@ -13737,7 +13737,7 @@ export interface operations {
             path: {
                 /** @description One of the caller's groups */
                 group: string;
-                /** @description Notebook file name, ending in .ipynb */
+                /** @description File name: a notebook ending in .ipynb, or a python task's script ending in .py */
                 name: string;
             };
             cookie?: never;
@@ -13748,7 +13748,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The stored version and its parsed parameters; `unchanged: true` when the newest version already held these bytes; an empty `objectVersion` only on a dry run that would store a new version */
+            /** @description The stored version and its parameters (empty for a .py); `unchanged: true` when the newest version already held these bytes; an empty `objectVersion` only on a dry run that would store a new version */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13757,7 +13757,7 @@ export interface operations {
                     "application/json": components["schemas"]["PublishedNotebook"];
                 };
             };
-            /** @description Bad name or not an nbformat 4 notebook */
+            /** @description Bad name, not an nbformat 4 notebook, or a .py body that is not UTF-8 text */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13784,7 +13784,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Larger than 5 MiB */
+            /** @description Larger than 5 MiB, or larger than 1 MiB for a .py */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -13829,7 +13829,7 @@ export interface operations {
             path: {
                 /** @description One of the caller's groups */
                 group: string;
-                /** @description Notebook file name, ending in .ipynb */
+                /** @description File name: a notebook ending in .ipynb, or a python task's script ending in .py */
                 name: string;
             };
             cookie?: never;
@@ -13910,14 +13910,14 @@ export interface operations {
             path: {
                 /** @description One of the caller's groups */
                 group: string;
-                /** @description Notebook file name, ending in .ipynb */
+                /** @description File name: a notebook ending in .ipynb, or a python task's script ending in .py */
                 name: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The stored notebook bytes */
+            /** @description The stored bytes, as application/json or text/x-python; charset=utf-8 */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13991,7 +13991,7 @@ export interface operations {
             path: {
                 /** @description One of the caller's groups */
                 group: string;
-                /** @description Notebook file name, ending in .ipynb */
+                /** @description File name: a notebook ending in .ipynb, or a python task's script ending in .py */
                 name: string;
             };
             cookie?: never;
@@ -14131,7 +14131,7 @@ export interface operations {
             path: {
                 /** @description One of the caller's groups */
                 group: string;
-                /** @description Notebook file name, ending in .ipynb */
+                /** @description File name: a notebook ending in .ipynb, or a python task's script ending in .py */
                 name: string;
             };
             cookie?: never;

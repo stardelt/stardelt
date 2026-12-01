@@ -78,6 +78,8 @@ use crate::error::Fail;
 /// The largest notebook body Nova accepts, before stripping. A notebook is source
 /// code, not data: 5 MiB is generous for cells and still bounds one request.
 const MAX_NOTEBOOK_BYTES: usize = 5 * 1024 * 1024;
+/// A `python` task's file is plain text, not a notebook: 1 MiB is far more than a task script.
+const MAX_PYTHON_BYTES: usize = 1024 * 1024;
 /// The largest executed run copy Nova answers: a run's copy carries outputs, so it is
 /// bigger than a published notebook. One limit for the store and the route.
 pub(crate) const MAX_RUN_NOTEBOOK_BYTES: usize = 25 * 1024 * 1024;
@@ -100,6 +102,7 @@ const S3_REGION: &str = "us-east-1";
 /// `ListObjects*` pages hold at most 1000 entries. Ten pages bound one listing.
 const MAX_PAGES: usize = 10;
 const NOTEBOOK_CONTENT_TYPE: &str = "application/x-ipynb+json";
+const PYTHON_CONTENT_TYPE: &str = "text/x-python; charset=utf-8";
 const S3_XML_NS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 /// The SHA-256 of an empty body — the value `x-amz-content-sha256` carries on every
 /// request here (nothing this module sends has a body).
@@ -252,6 +255,7 @@ impl NotebookStore {
     /// Write one version and return the version id S3 assigned. Refuses a bucket
     /// without versioning: a schedule must pin bytes, and an unversioned object can
     /// never prove which bytes it was.
+    #[allow(clippy::too_many_arguments)] // the metadata is a fixed set, not a builder
     async fn put(
         &self,
         key: &str,
@@ -260,6 +264,7 @@ impl NotebookStore {
         sha256: &str,
         source: Option<&NotebookSource>,
         viewers: &[String],
+        content_type: &str,
     ) -> Result<String, StoreError> {
         let uploaded_by = metadata_value(uploaded_by);
         let source = source.map(|source| {
@@ -274,7 +279,7 @@ impl NotebookStore {
         // part of the same immutable object version.
         action
             .headers_mut()
-            .insert("content-type", NOTEBOOK_CONTENT_TYPE);
+            .insert("content-type", content_type.to_string());
         action
             .headers_mut()
             .insert("x-amz-meta-uploaded-by", uploaded_by.clone());
@@ -295,7 +300,7 @@ impl NotebookStore {
         let mut request = self
             .http
             .put(url)
-            .header("content-type", NOTEBOOK_CONTENT_TYPE)
+            .header("content-type", content_type)
             .header("x-amz-meta-uploaded-by", uploaded_by.as_str())
             .header("x-amz-meta-sha256", sha256);
         if let Some(source) = source.as_ref() {
@@ -491,10 +496,10 @@ impl NotebookStore {
             let Some(name) = key.strip_prefix(&prefix) else {
                 continue;
             };
-            // Only direct children of the group prefix and only real notebook names:
-            // the bucket is shared with the platform identity, and a key written by
-            // something else must not become a row with a path in it.
-            if name.contains('/') || !valid_name(name) {
+            // Only direct children of the group prefix and only real store names: the
+            // bucket is shared with the platform identity, and a key written by something
+            // else must not become a row with a path in it.
+            if name.contains('/') || !valid_file_name(name) {
                 continue;
             }
             rows.push(NotebookSummary {
@@ -1008,6 +1013,31 @@ pub(crate) fn valid_name(name: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'))
 }
 
+/// `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.py$`, the CRD's and `plan.py`'s rule for a python task.
+pub(crate) fn valid_python_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".py") else {
+        return false;
+    };
+    if stem.is_empty() || stem.len() > 128 {
+        return false;
+    }
+    let mut chars = stem.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return false;
+    }
+    stem.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'))
+}
+
+/// A file of the store: a notebook (`.ipynb`) or a python task's script (`.py`).
+pub(crate) fn valid_file_name(name: &str) -> bool {
+    valid_name(name) || valid_python_name(name)
+}
+
+fn is_python(name: &str) -> bool {
+    name.ends_with(".py")
+}
+
 /// A group name is used as an object key prefix. Groups come from the IdP and are
 /// checked against the caller's groups first; this keeps a group that contains a slash
 /// (some IdPs report full paths) from escaping the prefix.
@@ -1353,19 +1383,19 @@ pub(crate) async fn no_store(request: Request, next: Next) -> Response {
     operation_id = "notebooks_publish",
     path = "/api/notebooks/{group}/{name}",
     tag = "public",
-    description = "Publish a notebook as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` must match `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\.ipynb$` and the body must be an nbformat 4 notebook of at most 5 MiB. Every code cell's `outputs` is emptied and its `execution_count` set to null, and the notebook's widget metadata is removed, before storing — no cell output reaches the object store. A cell of an nbformat 4.5 notebook without an `id` gets one (`cell-<position>`), so the stored notebook stays valid nbformat. `sha256` is of the stored (stripped) bytes. `parameters` are the `name = literal` lines of the first cell tagged `parameters`, at most 32; defaults are text and are never evaluated. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server. A version published with an `X-Stardelt-Viewers` header carries up to 8 group names that may read it without being members; the JSON is stored with the version.",
+    description = "Publish a notebook (`.ipynb`) or a python task's script (`.py`) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` must match `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\.(ipynb|py)$`; an `.ipynb` body must be an nbformat 4 notebook of at most 5 MiB. A `.py` body is its UTF-8 text; a JSON string body is accepted too, because the CLI sends JSON. A `.py` file is at most 1 MiB and has no parameters: the answer's list is empty. For a notebook, every code cell's `outputs` is emptied and its `execution_count` set to null, and the notebook's widget metadata is removed, before storing — no cell output reaches the object store. A cell of an nbformat 4.5 notebook without an `id` gets one (`cell-<position>`), so the stored notebook stays valid nbformat. `sha256` is of the stored (stripped) bytes. `parameters` are the `name = literal` lines of the first cell tagged `parameters`, at most 32; defaults are text and are never evaluated. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server. A version published with an `X-Stardelt-Viewers` header carries up to 8 group names that may read it without being members; the JSON is stored with the version.",
     params(
         ("group" = String, Path, description = "One of the caller's groups"),
-        ("name" = String, Path, description = "Notebook file name, ending in .ipynb"),
+        ("name" = String, Path, description = "File name: a notebook ending in .ipynb, or a python task's script ending in .py"),
         PublishQuery,
     ),
     request_body = serde_json::Value,
     responses(
-        (status = 200, description = "The stored version and its parsed parameters; `unchanged: true` when the newest version already held these bytes; an empty `objectVersion` only on a dry run that would store a new version", body = PublishedNotebook),
-        (status = 400, description = "Bad name or not an nbformat 4 notebook", body = crate::openapi::ErrorResponse),
+        (status = 200, description = "The stored version and its parameters (empty for a .py); `unchanged: true` when the newest version already held these bytes; an empty `objectVersion` only on a dry run that would store a new version", body = PublishedNotebook),
+        (status = 400, description = "Bad name, not an nbformat 4 notebook, or a .py body that is not UTF-8 text", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "Not a member of the group", body = crate::openapi::ErrorResponse),
-        (status = 413, description = "Larger than 5 MiB", body = crate::openapi::ErrorResponse),
+        (status = 413, description = "Larger than 5 MiB, or larger than 1 MiB for a .py", body = crate::openapi::ErrorResponse),
         (status = 429, description = "More than 60 publishes in an hour", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The notebook store did not answer", body = crate::openapi::ErrorResponse),
         (status = 503, description = "Notebook storage is not configured", body = crate::openapi::ErrorResponse),
@@ -1394,7 +1424,7 @@ pub(crate) async fn publish(
         )
         .into_response();
     }
-    if !valid_name(&name) {
+    if !valid_file_name(&name) {
         return bad_name().into_response();
     }
 
@@ -1469,36 +1499,83 @@ pub(crate) async fn publish(
         None => Vec::new(),
     };
 
+    // The header is read before `read_body` consumes the request, as the source header is.
+    let json_body = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+
     let body = match read_body(request).await {
         Ok(body) => body,
         Err(fail) => return fail.into_response(),
     };
-    let mut notebook: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(notebook) => notebook,
-        Err(_) => {
+    let (stored, parameters) = if is_python(&name) {
+        if body.len() > MAX_PYTHON_BYTES {
             return Fail::new(
-                StatusCode::BAD_REQUEST,
-                "the body is not a notebook: it is not valid JSON",
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "a .py file must be 1 MiB or smaller",
             )
             .into_response();
         }
-    };
-    if notebook.get("nbformat").and_then(serde_json::Value::as_u64) != Some(4)
-        || !notebook
-            .get("cells")
-            .is_some_and(serde_json::Value::is_array)
-    {
-        return not_a_notebook().into_response();
-    }
-
-    let parameters = parameters_of(&notebook);
-    strip_outputs(&mut notebook);
-    let stored = match serde_json::to_vec(&notebook) {
-        Ok(stored) => stored,
-        Err(_) => {
-            return Fail::new(StatusCode::BAD_REQUEST, "the notebook cannot be serialized")
+        let text = match std::str::from_utf8(&body) {
+            Ok(text) => text,
+            Err(_) => {
+                return Fail::new(StatusCode::BAD_REQUEST, "a .py file must be UTF-8 text")
+                    .into_response();
+            }
+        };
+        // The CLI sends a JSON string (`"print(1)\n"`, content-type application/json); a raw
+        // `curl --data-binary` sends the text itself. No parse, no stripping, no parameters.
+        let stored = if json_body {
+            match serde_json::from_str::<String>(text) {
+                Ok(decoded) => decoded.into_bytes(),
+                Err(_) => {
+                    return Fail::new(
+                        StatusCode::BAD_REQUEST,
+                        "a .py body sent as application/json must be one JSON string",
+                    )
+                    .into_response();
+                }
+            }
+        } else {
+            body
+        };
+        (stored, Vec::new())
+    } else {
+        let mut notebook: serde_json::Value = match serde_json::from_slice(&body) {
+            Ok(notebook) => notebook,
+            Err(_) => {
+                return Fail::new(
+                    StatusCode::BAD_REQUEST,
+                    "the body is not a notebook: it is not valid JSON",
+                )
                 .into_response();
+            }
+        };
+        if notebook.get("nbformat").and_then(serde_json::Value::as_u64) != Some(4)
+            || !notebook
+                .get("cells")
+                .is_some_and(serde_json::Value::is_array)
+        {
+            return not_a_notebook().into_response();
         }
+
+        let parameters = parameters_of(&notebook);
+        strip_outputs(&mut notebook);
+        let stored = match serde_json::to_vec(&notebook) {
+            Ok(stored) => stored,
+            Err(_) => {
+                return Fail::new(StatusCode::BAD_REQUEST, "the notebook cannot be serialized")
+                    .into_response();
+            }
+        };
+        (stored, parameters)
+    };
+    let content_type = if is_python(&name) {
+        PYTHON_CONTENT_TYPE
+    } else {
+        NOTEBOOK_CONTENT_TYPE
     };
     let sha256 = sha256_hex(&stored);
     let size = stored.len() as u64;
@@ -1551,6 +1628,7 @@ pub(crate) async fn publish(
             &sha256,
             source.as_ref(),
             &viewers,
+            content_type,
         )
         .await
     {
@@ -1640,10 +1718,10 @@ async fn may_view(store: &NotebookStore, principal: &Principal, group: &str, nam
     operation_id = "notebooks_versions",
     path = "/api/notebooks/{group}/{name}/versions",
     tag = "public",
-    description = "The published versions of one notebook, newest first, at most 50. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). Each row carries the immutable `objectVersion`, its size, `uploadedAt` as an RFC 3339 timestamp in UTC (SeaweedFS's RFC 1123 `LastModified` normalised), the publisher's `uploadedBy` and the `sha256` of the stored bytes. A group with no such notebook answers an empty list. Unset `NOVA_S3_*` is 503; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server.",
+    description = "The published versions of one notebook (`.ipynb`) or python task script (`.py`), newest first, at most 50. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). Each row carries the immutable `objectVersion`, its size, `uploadedAt` as an RFC 3339 timestamp in UTC (SeaweedFS's RFC 1123 `LastModified` normalised), the publisher's `uploadedBy` and the `sha256` of the stored bytes. A group with no such file answers an empty list. Unset `NOVA_S3_*` is 503; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server.",
     params(
         ("group" = String, Path, description = "One of the caller's groups"),
-        ("name" = String, Path, description = "Notebook file name, ending in .ipynb"),
+        ("name" = String, Path, description = "File name: a notebook ending in .ipynb, or a python task's script ending in .py"),
     ),
     responses(
         (status = 200, description = "The versions, newest first", body = [NotebookVersion]),
@@ -1675,7 +1753,7 @@ pub(crate) async fn versions(
         )
         .into_response();
     }
-    if !valid_name(&name) {
+    if !valid_file_name(&name) {
         return bad_name().into_response();
     }
 
@@ -1691,10 +1769,10 @@ pub(crate) async fn versions(
     operation_id = "notebooks_delete",
     path = "/api/notebooks/{group}/{name}",
     tag = "public",
-    description = "Delete a published notebook and every version of it from the `notebooks` bucket; the bucket is versioned, so each version is removed by its id and the bytes are gone, not hidden. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). A notebook with no version is 404 `no such notebook`. The answer carries the number of versions removed. A schedule that pinned a deleted version fails its next run. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502 (a retry removes what is left). Each delete writes one audit line with group, name and the number of versions, never content. Answers `Cache-Control: no-store`.",
+    description = "Delete a published notebook (`.ipynb`) or python task script (`.py`) and every version of it from the `notebooks` bucket; the bucket is versioned, so each version is removed by its id and the bytes are gone, not hidden. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). A file with no version is 404 `no such notebook`. The answer carries the number of versions removed. A schedule that pinned a deleted version fails its next run. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502 (a retry removes what is left). Each delete writes one audit line with group, name and the number of versions, never content. Answers `Cache-Control: no-store`.",
     params(
         ("group" = String, Path, description = "One of the caller's groups"),
-        ("name" = String, Path, description = "Notebook file name, ending in .ipynb"),
+        ("name" = String, Path, description = "File name: a notebook ending in .ipynb, or a python task's script ending in .py"),
     ),
     responses(
         (status = 200, description = "The notebook and the number of versions removed", body = DeletedNotebook),
@@ -1727,7 +1805,7 @@ pub(crate) async fn remove(
         )
         .into_response();
     }
-    if !valid_name(&name) {
+    if !valid_file_name(&name) {
         return bad_name().into_response();
     }
 
@@ -1754,10 +1832,10 @@ pub(crate) async fn remove(
     operation_id = "notebooks_parameters",
     path = "/api/notebooks/{group}/{name}/parameters",
     tag = "public",
-    description = "The parameters of one published version of a notebook, read from the stored bytes: the `name = literal` lines of the first cell tagged `parameters`, in order, at most 32, defaults as text and never evaluated. `?version=<id>` names the immutable version; omitted, the latest is read and its id answered. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). An unknown version is 404 `no such notebook version`. The answer carries `parameters` and the `objectVersion` it describes — a schedule pins that id. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`.",
+    description = "The parameters of one published version of a notebook (`.ipynb`), read from the stored bytes: the `name = literal` lines of the first cell tagged `parameters`, in order, at most 32, defaults as text and never evaluated. A python task's `.py` file has no parameters: its answer is an empty list and the version, without a parse. `?version=<id>` names the immutable version; omitted, the latest is read and its id answered. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). An unknown version is 404 `no such notebook version`. The answer carries `parameters` and the `objectVersion` it describes — a schedule pins that id. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`.",
     params(
         ("group" = String, Path, description = "One of the caller's groups"),
-        ("name" = String, Path, description = "Notebook file name, ending in .ipynb"),
+        ("name" = String, Path, description = "File name: a notebook ending in .ipynb, or a python task's script ending in .py"),
         ParametersQuery,
     ),
     responses(
@@ -1792,7 +1870,7 @@ pub(crate) async fn parameters(
         )
         .into_response();
     }
-    if !valid_name(&name) {
+    if !valid_file_name(&name) {
         return bad_name().into_response();
     }
     let version = query
@@ -1813,6 +1891,15 @@ pub(crate) async fn parameters(
         Err(StoreError::Refused(404)) => return no_such_version().into_response(),
         Err(error) => return store_fail(error).into_response(),
     };
+    // A python task's file has no parameters: answer the version and an empty list, never a
+    // parse error over plain text.
+    if is_python(&name) {
+        return Json(NotebookParameters {
+            parameters: Vec::new(),
+            object_version,
+        })
+        .into_response();
+    }
     // The stored bytes are Nova's own compact JSON (outputs already stripped), so this is a
     // parse, not a validation: a key something else wrote is not a notebook here, and the
     // store's answer is what was unexpected.
@@ -1834,14 +1921,14 @@ pub(crate) async fn parameters(
     operation_id = "notebooks_content",
     path = "/api/notebooks/{group}/{name}/content",
     tag = "public",
-    description = "One published version's stored bytes, answered `application/json` as they are. The bytes are the notebook Nova stored: outputs emptied, `execution_count` null, so a preview of a published version shows source and markdown only. `?version=<id>` names the immutable version; omitted, the latest is read. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). An unknown version is 404 `no such notebook version`. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`.",
+    description = "One published version's stored bytes, answered as they are: `application/json` for a notebook (`.ipynb`, whose outputs were emptied before storing, so a preview shows source and markdown only) and `text/x-python; charset=utf-8` for a python task's script (`.py`). `?version=<id>` names the immutable version; omitted, the latest is read. Needs a member of `{group}`, or a person whose groups the newest version names in its viewers (403 `you are not a member of the group <g>`; administrators are not exempt). An unknown version is 404 `no such notebook version`. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Answers `Cache-Control: no-store`.",
     params(
         ("group" = String, Path, description = "One of the caller's groups"),
-        ("name" = String, Path, description = "Notebook file name, ending in .ipynb"),
+        ("name" = String, Path, description = "File name: a notebook ending in .ipynb, or a python task's script ending in .py"),
         ParametersQuery,
     ),
     responses(
-        (status = 200, description = "The stored notebook bytes", body = serde_json::Value),
+        (status = 200, description = "The stored bytes, as application/json or text/x-python; charset=utf-8", body = serde_json::Value),
         (status = 400, description = "Bad name", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "Not a member of the group", body = crate::openapi::ErrorResponse),
@@ -1872,7 +1959,7 @@ pub(crate) async fn content(
         )
         .into_response();
     }
-    if !valid_name(&name) {
+    if !valid_file_name(&name) {
         return bad_name().into_response();
     }
     let version = query
@@ -1895,10 +1982,15 @@ pub(crate) async fn content(
         Err(StoreError::Refused(404)) => return no_such_version().into_response(),
         Err(error) => return store_fail(error).into_response(),
     };
+    let user_content_type = if is_python(&name) {
+        PYTHON_CONTENT_TYPE
+    } else {
+        "application/json"
+    };
     (
         [(
             header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
+            HeaderValue::from_static(user_content_type),
         )],
         bytes,
     )
@@ -2422,6 +2514,43 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    /// A request with raw bytes and an exact `Content-Type`, for a `.py` body that is not
+    /// JSON and for the answer's own bytes and type. Answers the status, the content type
+    /// and the body, so a text answer is not parsed as JSON.
+    async fn send_raw(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> (StatusCode, Option<String>, Vec<u8>) {
+        let request = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", content_type)
+            .body(Body::from(body.to_vec()))
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "every notebook answer is uncacheable"
+        );
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
+            .await
+            .expect("body");
+        (status, content_type, bytes.to_vec())
     }
 
     fn code_cell(source: Value) -> Value {
@@ -3376,6 +3505,151 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(answer["error"], "you are not a member of the group other");
+    }
+
+    /// stardelt/stardelt#2718: the store also takes the plain `.py` file a `python` task pins,
+    /// and keeps its bytes as they are — no notebook parse, no stripping, no parameters.
+    #[tokio::test]
+    async fn a_python_file_is_published_read_back_and_listed() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let alice = app(state, Some(principal("alice", &["analytics"], false)));
+        let text = "print(1)\n";
+
+        // The CLI's form: one JSON string, sent as `application/json`.
+        let json = serde_json::to_string(text).expect("JSON string");
+        let (status, answer) = call(
+            &alice,
+            "PUT",
+            "/notebooks/analytics/job.py",
+            Some(&json),
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["name"], "job.py");
+        assert_eq!(answer["group"], "analytics");
+        assert_eq!(answer["objectVersion"], "v1");
+        assert_eq!(answer["unchanged"], false);
+        assert_eq!(answer["parameters"], json!([]));
+        assert_eq!(answer["size"], text.len());
+
+        let object = s3.object("analytics/job.py");
+        assert_eq!(object.body, text.as_bytes());
+        assert_eq!(object.content_type, PYTHON_CONTENT_TYPE);
+
+        // The stored text as it is, answered as a python file, not as JSON.
+        let (status, content_type, bytes) = send_raw(
+            &alice,
+            "GET",
+            "/notebooks/analytics/job.py/content",
+            b"",
+            "text/plain",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(content_type.as_deref(), Some(PYTHON_CONTENT_TYPE));
+        assert_eq!(bytes, text.as_bytes());
+
+        // The listing carries it beside the notebooks.
+        let (status, rows) = call(&alice, "GET", "/notebooks", None, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let rows = rows.as_array().expect("array");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["name"], "job.py");
+        assert_eq!(rows[0]["objectVersion"], "v1");
+        assert_eq!(rows[0]["size"], text.len());
+
+        // A `curl --data-binary` body is the text itself, with no JSON decoding.
+        let raw = "print(2)\n";
+        let (status, _, _) = send_raw(
+            &alice,
+            "PUT",
+            "/notebooks/analytics/raw.py",
+            raw.as_bytes(),
+            "text/x-python; charset=utf-8",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let object = s3.object("analytics/raw.py");
+        assert_eq!(object.body, raw.as_bytes());
+        assert_eq!(object.content_type, PYTHON_CONTENT_TYPE);
+    }
+
+    #[tokio::test]
+    async fn a_python_file_must_be_utf8_text() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(state, Some(principal("alice", &["analytics"], false)));
+
+        let (status, _, bytes) = send_raw(
+            &app,
+            "PUT",
+            "/notebooks/analytics/broken.py",
+            &[0xFF, 0xFE],
+            "application/octet-stream",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let answer: Value = serde_json::from_slice(&bytes).expect("error JSON");
+        assert_eq!(answer["error"], "a .py file must be UTF-8 text");
+        assert!(s3.is_empty(), "a refused publish stores nothing");
+    }
+
+    #[tokio::test]
+    async fn a_python_file_over_one_mib_is_refused() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(state, Some(principal("alice", &["analytics"], false)));
+        let big = vec![b'#'; MAX_PYTHON_BYTES + 1];
+
+        let (status, _, bytes) = send_raw(
+            &app,
+            "PUT",
+            "/notebooks/analytics/big.py",
+            &big,
+            "text/x-python; charset=utf-8",
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let answer: Value = serde_json::from_slice(&bytes).expect("error JSON");
+        assert_eq!(
+            answer["error"], "a .py file must be 1 MiB or smaller",
+            "the .py limit, not the notebook's 5 MiB sentence"
+        );
+        assert!(s3.is_empty(), "a refused publish stores nothing");
+    }
+
+    #[tokio::test]
+    async fn a_python_file_has_no_parameters() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(state, Some(principal("alice", &["analytics"], false)));
+
+        let json = serde_json::to_string("a = 1\n").expect("JSON string");
+        let (status, published) =
+            call(&app, "PUT", "/notebooks/analytics/job.py", Some(&json), &[]).await;
+        assert_eq!(status, StatusCode::OK, "{published}");
+        assert_eq!(published["parameters"], json!([]));
+        let version = published["objectVersion"]
+            .as_str()
+            .expect("version")
+            .to_string();
+
+        let (status, answer) = call(
+            &app,
+            "GET",
+            "/notebooks/analytics/job.py/parameters",
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer,
+            json!({"parameters": [], "objectVersion": version}),
+            "an empty list and the version, never a parse error over plain text"
+        );
     }
 
     #[tokio::test]
