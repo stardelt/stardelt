@@ -1120,7 +1120,8 @@ pub struct IngestionSourceStatus {
 /// What a pipeline task does — the task contract behind `Pipeline`
 /// (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
 /// phases J0 and J1), `dbt`, `quality` and `spark-pipeline` run today;
-/// `python` alone is refused at admission: nothing runs it in this release (#14).
+/// `python` is accepted and validated here, but nothing runs it in this
+/// release (#14).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -1129,7 +1130,9 @@ pub enum TaskKind {
     /// Published Jupyter notebook, run with papermill as the run-as principal.
     /// The source is pinned by the object version in `config.objectVersion`.
     Notebook,
-    /// Python transform. Refused at admission: nothing runs it in this release (#14).
+    /// Python transform: `config.file` is a published `.py` file pinned by
+    /// `config.objectVersion`. Accepted and validated; nothing runs it in this
+    /// release (#14).
     Python,
     /// dbt-core: `dbt build` of one selector (models and their tests) in the dbt tool image.
     Dbt,
@@ -1212,13 +1215,23 @@ pub enum PipelineRefresh {
 ///
 /// A `notebook` task names its source in `config`: `notebook` is the `.ipynb`
 /// file name and `objectVersion` the immutable published version; `params` is a
-/// JSON object string that papermill passes to the notebook. Nothing else is
-/// accepted, so a typo cannot silently become a default.
+/// JSON object string that papermill passes to the notebook. A `python` task
+/// names `config.file`, a published `.py` file, and its `objectVersion` the
+/// same way. Nothing else is accepted, so a typo cannot silently become a
+/// default.
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 #[schemars(extend("x-kubernetes-validations" = [
     {
-        "rule": "self.kind != 'python'",
-        "message": "a python task has no runtime in this release — see stardelt/stardelt#14"
+        "rule": r"self.kind != 'python' || (has(self.config) && 'file' in self.config && self.config['file'].matches('^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\.py$') && 'objectVersion' in self.config && self.config['objectVersion'].matches('^\\S{1,128}$'))",
+        "message": "a python task needs config.file (a .py file name) and config.objectVersion (the published version)"
+    },
+    {
+        "rule": r"self.kind != 'python' || !has(self.config) || self.config.all(k, k in ['file', 'objectVersion', 'params'])",
+        "message": "python tasks accept only file, objectVersion and params"
+    },
+    {
+        "rule": r"self.kind != 'python' || !has(self.config) || !('params' in self.config) || self.config['params'].size() <= 4096",
+        "message": "python params must be a JSON object string of at most 4096 characters"
     },
     {
         "rule": r"self.kind != 'notebook' || (has(self.config) && 'notebook' in self.config && self.config['notebook'].matches('^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\.ipynb$') && 'objectVersion' in self.config && self.config['objectVersion'].matches('^\\S{1,128}$'))",
@@ -1560,11 +1573,33 @@ const NOTEBOOK_CONFIG_KEYS: [&str; 3] = ["notebook", "objectVersion", "params"];
 /// Most parameters one notebook task may pass to papermill.
 const MAX_NOTEBOOK_PARAMS: usize = 32;
 
+/// The `config` keys a python task accepts.
+const PYTHON_CONFIG_KEYS: [&str; 3] = ["file", "objectVersion", "params"];
+
+/// Most characters of a python task's `params` JSON object string.
+const MAX_PYTHON_PARAMS_CHARS: usize = 4096;
+
 /// A notebook file name: 1 to 128 characters from `[A-Za-z0-9._ -]`, starting
 /// with a letter or digit and ending in `.ipynb`. The task's CEL rule spells the
 /// same regular expression for admission.
 fn notebook_file_ok(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".ipynb") else {
+        return false;
+    };
+    let bytes = stem.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b' ' | b'-'))
+}
+
+/// A python file name: 1 to 128 characters from `[A-Za-z0-9._ -]`, starting
+/// with a letter or digit and ending in `.py`. The task's CEL rule spells the
+/// same regular expression for admission.
+fn python_file_ok(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".py") else {
         return false;
     };
     let bytes = stem.as_bytes();
@@ -1615,6 +1650,41 @@ fn validate_notebook_task(task: &PipelineTask) -> Result<(), String> {
         if parsed.len() > MAX_NOTEBOOK_PARAMS {
             return Err(invalid.to_string());
         }
+    }
+    Ok(())
+}
+
+/// The `python` rules of [`PipelineSpec::validate`], with the same sentences as
+/// the CEL messages: `config.file` is a published `.py` file pinned by an
+/// immutable `config.objectVersion`, and nothing else is accepted (#14).
+fn validate_python_task(task: &PipelineTask) -> Result<(), String> {
+    let needs = "a python task needs config.file (a .py file name) and config.objectVersion (the published version)";
+    let file_ok = task
+        .config
+        .get("file")
+        .is_some_and(|name| python_file_ok(name));
+    let version_ok = task
+        .config
+        .get("objectVersion")
+        .is_some_and(|version| object_version_ok(version));
+    if !file_ok || !version_ok {
+        return Err(needs.to_string());
+    }
+    if task
+        .config
+        .keys()
+        .any(|key| !PYTHON_CONFIG_KEYS.contains(&key.as_str()))
+    {
+        return Err("python tasks accept only file, objectVersion and params".to_string());
+    }
+    if task
+        .config
+        .get("params")
+        .is_some_and(|params| params.chars().count() > MAX_PYTHON_PARAMS_CHARS)
+    {
+        return Err(
+            "python params must be a JSON object string of at most 4096 characters".to_string(),
+        );
     }
     Ok(())
 }
@@ -1673,10 +1743,7 @@ impl PipelineSpec {
                 validate_notebook_task(task)?;
             }
             if task.kind == TaskKind::Python {
-                return Err(
-                    "a python task has no runtime in this release — see stardelt/stardelt#14"
-                        .to_string(),
-                );
+                validate_python_task(task)?;
             }
             if let Some(connection) = &task.connection {
                 if !connection_name_ok(connection) {
@@ -5521,6 +5588,15 @@ mod tests {
 
     const NOTEBOOK_NEEDS: &str = "a notebook task needs config.notebook (a .ipynb file name) and config.objectVersion (the published version)";
 
+    fn python_task(file: &str, version: &str) -> PipelineTask {
+        let mut t = task("enrich", TaskKind::Python, &[]);
+        t.config.insert("file".into(), file.into());
+        t.config.insert("objectVersion".into(), version.into());
+        t
+    }
+
+    const PYTHON_NEEDS: &str = "a python task needs config.file (a .py file name) and config.objectVersion (the published version)";
+
     #[test]
     fn notebook_task_needs_file_and_version() {
         let missing = task("report", TaskKind::Notebook, &[]);
@@ -5676,11 +5752,56 @@ mod tests {
     }
 
     #[test]
-    fn a_python_task_has_no_runtime_and_validate_refuses_it() {
-        let spec = spec_of(vec![task("enrich", TaskKind::Python, &[])]);
+    fn a_python_task_needs_file_and_version() {
+        let missing = task("enrich", TaskKind::Python, &[]);
+        assert_eq!(spec_of(vec![missing]).validate().unwrap_err(), PYTHON_NEEDS);
+
+        let mut no_version = python_task("enrich.py", "v1");
+        no_version.config.remove("objectVersion");
         assert_eq!(
-            spec.validate().unwrap_err(),
-            "a python task has no runtime in this release — see stardelt/stardelt#14"
+            spec_of(vec![no_version]).validate().unwrap_err(),
+            PYTHON_NEEDS
+        );
+
+        for bad in ["enrich.ipynb", "enrich", ".py", "/enrich.py"] {
+            assert_eq!(
+                spec_of(vec![python_task(bad, "v1")])
+                    .validate()
+                    .unwrap_err(),
+                PYTHON_NEEDS,
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_python_task_with_file_version_and_params_validates() {
+        let mut t = python_task("enrich.py", "v1");
+        t.config.insert("params".into(), r#"{"days": "7"}"#.into());
+        assert_eq!(spec_of(vec![t]).validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_python_task_refuses_other_config_keys() {
+        let mut t = python_task("enrich.py", "v1");
+        t.config.insert("notebook".into(), "enrich.ipynb".into());
+        assert_eq!(
+            spec_of(vec![t]).validate().unwrap_err(),
+            "python tasks accept only file, objectVersion and params"
+        );
+    }
+
+    #[test]
+    fn python_params_are_bounded_by_the_cel_limit() {
+        let with_params = |params: &str| {
+            let mut t = python_task("enrich.py", "v1");
+            t.config.insert("params".into(), params.into());
+            spec_of(vec![t]).validate()
+        };
+        assert_eq!(with_params(&"é".repeat(4096)), Ok(()));
+        assert_eq!(
+            with_params(&"é".repeat(4097)).unwrap_err(),
+            "python params must be a JSON object string of at most 4096 characters"
         );
     }
 
@@ -5893,7 +6014,11 @@ mod tests {
         assert!(crd.contains("x-kubernetes-validations"));
         assert!(crd.contains("task names must be unique"));
         assert!(crd.contains("a sql task needs a sql statement"));
-        assert!(crd.contains("a python task has no runtime in this release"));
+        assert!(crd.contains("a python task needs config.file (a .py file name)"));
+        assert!(crd.contains("python tasks accept only file, objectVersion and params"));
+        assert!(
+            crd.contains("python params must be a JSON object string of at most 4096 characters")
+        );
         assert!(crd.contains("a notebook task needs config.notebook"));
         assert!(crd.contains("notebook tasks accept only notebook, objectVersion and params"));
         assert!(crd.contains("a sql task cannot name a connection"));
