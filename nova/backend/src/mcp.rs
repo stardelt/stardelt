@@ -889,9 +889,14 @@ pub(crate) fn tools() -> Value {
 
 /// The caller as the engine sees them: the MCP token is exchanged for the audience Trino
 /// wants (#1442/#1455), exactly as `run_statement` does, so `SHOW CATALOGS` runs as the
-/// person. Without an exchange (off, dev mode, no token) the caller is used as it is.
+/// person. Without an exchange (off, dev mode, no token) the caller is used as it is; the
+/// exchange is resolved here, on first use, so an identity provider that was down at boot is
+/// asked again (#2620).
 async fn engine_caller(state: &Arc<AppState>, caller: &Principal) -> Result<Principal, String> {
-    let Some(exchange) = state.exchange.as_ref() else {
+    let Some(lazy) = state.exchange.as_ref() else {
+        return Ok(caller.clone());
+    };
+    let Some(exchange) = lazy.get().await else {
         return Ok(caller.clone());
     };
     let Some(subject) = caller.access_token.as_ref() else {
@@ -1812,9 +1817,15 @@ pub(crate) async fn run_statement(
     let tags = client_tags(tool, client, agent);
     // Trino wants a token whose audience is `trino`; the MCP token's is `stardelt-mcp`. Mint the
     // engine token by exchange (stardelt/stardelt#1455) and run as that, never forwarding the
-    // MCP token. Without an exchange (off, dev mode, no provider endpoint) nothing changes.
+    // MCP token. The exchange is resolved here, on first use, so an identity provider that was
+    // not up when Nova started is asked again (#2620). Without an exchange (off, dev mode, no
+    // provider endpoint yet) nothing changes.
     let mut minted = None;
-    if let (Some(exchange), Some(p)) = (state.exchange.as_ref(), principal)
+    let exchange = match state.exchange.as_ref() {
+        Some(lazy) => lazy.get().await,
+        None => None,
+    };
+    if let (Some(exchange), Some(p)) = (exchange.as_deref(), principal)
         && let Some(subject) = p.access_token.as_ref()
     {
         minted = Some(exchange.exchange(subject).await.map_err(|e| e.sentence())?);

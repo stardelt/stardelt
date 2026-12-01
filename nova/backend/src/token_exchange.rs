@@ -13,6 +13,9 @@
 //! - The endpoint is the `token_endpoint` of the identity provider's discovery document, so an
 //!   install on any OIDC provider needs no URL; a provider that advertises none leaves the
 //!   exchange off.
+//! - The exchange is resolved on the first MCP tool call, never at startup: a provider that is
+//!   not up yet when Nova boots is asked again on the next call, and only a failure that has
+//!   not been fixed costs the caller's token (stardelt/stardelt#2620).
 //! - One token per subject in memory, reused until 60 s before `exp`; expired entries are
 //!   dropped on every insert, and at 256 entries the cache is cleared.
 //! - Neither the client secret nor a token — the subject's or the minted one — is ever logged,
@@ -94,6 +97,12 @@ impl TokenExchangeEnv {
 
     pub fn from_env() -> Result<Option<Self>, String> {
         Self::from_env_with(|k| std::env::var(k).ok())
+    }
+
+    /// The audience the minted token carries. Readable before the token endpoint is known,
+    /// so startup can say what the exchange will ask for (`main.rs`).
+    pub fn audience(&self) -> &str {
+        &self.audience
     }
 
     /// The finished configuration: the discovered `token_endpoint` (checked `http(s)` + host)
@@ -303,6 +312,99 @@ impl std::fmt::Debug for TokenExchange {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The lazy holder
+// ---------------------------------------------------------------------------
+
+/// The MCP engine-token exchange, resolved on first use (`mcp.rs`). Startup never decides
+/// it: an identity provider that is not up yet at boot must not cost the MCP SQL tools for
+/// the life of the process (stardelt/stardelt#2620). A failed attempt is not cached.
+pub struct LazyExchange {
+    auth: std::sync::Arc<crate::auth::AuthState>,
+    env: TokenExchangeEnv,
+    http: reqwest::Client,
+    resolved: Mutex<Option<std::sync::Arc<TokenExchange>>>,
+}
+
+impl LazyExchange {
+    pub fn new(
+        auth: std::sync::Arc<crate::auth::AuthState>,
+        env: TokenExchangeEnv,
+        http: reqwest::Client,
+    ) -> Self {
+        Self {
+            auth,
+            env,
+            http,
+            resolved: Mutex::new(None),
+        }
+    }
+
+    /// The exchange, or `None` while it cannot be built (the provider is unreachable, or it
+    /// advertises no token endpoint). The next call asks again.
+    pub async fn get(&self) -> Option<std::sync::Arc<TokenExchange>> {
+        if let Some(exchange) = self.resolved.lock().await.as_ref() {
+            return Some(exchange.clone());
+        }
+        let discovery = match self.auth.provider.discovery().await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(reason = %e, "the identity provider is not reachable — the MCP tools forward the caller's token this time");
+                return None;
+            }
+        };
+        let config = match self.env.clone().resolve(
+            Some(discovery.token_endpoint.clone()),
+            self.auth.config.client_id.clone(),
+            self.auth.config.client_secret.clone(),
+        ) {
+            Ok(Some(config)) => config,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!(reason = %e, "the discovered token endpoint cannot be used — the MCP tools forward the caller's token");
+                return None;
+            }
+        };
+        tracing::info!(audience = %config.audience, "MCP engine token exchange configured");
+        let exchange = std::sync::Arc::new(TokenExchange::new(self.http.clone(), config));
+        *self.resolved.lock().await = Some(exchange.clone());
+        Some(exchange)
+    }
+}
+
+/// An exchange that is already built: the tests that point the MCP tools at a fake IdP
+/// (`router_tests::test_state_with_exchange`) then need no discovery document.
+#[cfg(test)]
+impl LazyExchange {
+    pub(crate) fn fixed(exchange: TokenExchange) -> Self {
+        let auth = crate::auth::AuthState::new(
+            crate::auth::OidcConfig {
+                issuer: "http://127.0.0.1:1".into(),
+                client_id: "nova".into(),
+                client_secret: Secret::new("test-client-secret"),
+                scopes: "openid".into(),
+                audiences: vec!["nova".into()],
+                deploy_audiences: vec!["stardelt-deploy".into()],
+                public_url: "http://nova.test".into(),
+                claims: crate::auth::ClaimConfig::default(),
+                session_secret: Secret::new("x".repeat(32)),
+                device_client_id: None,
+            },
+            reqwest::Client::new(),
+            None,
+        );
+        let env = TokenExchangeEnv::from_env_with(|_| None)
+            .expect("the default environment")
+            .expect("the exchange is on unless the variable is explicitly empty");
+        Self {
+            auth,
+            env,
+            http: reqwest::Client::new(),
+            resolved: Mutex::new(Some(std::sync::Arc::new(exchange))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -315,7 +417,9 @@ mod tests {
     use axum::{Json, Router};
     use serde_json::json;
 
-    use super::{Error, Secret, TokenExchange, TokenExchangeConfig};
+    use super::{
+        Error, LazyExchange, Secret, TokenExchange, TokenExchangeConfig, TokenExchangeEnv,
+    };
 
     const CLIENT: &str = "nova";
     const SECRET_CANARY: &str = "client-secret-canary-4d81";
@@ -490,5 +594,84 @@ mod tests {
         let rendered = format!("{:?}", config("https://id.example.test/token"));
         assert!(!rendered.contains(SECRET_CANARY), "{rendered}");
         assert!(rendered.contains("[redacted]"), "{rendered}");
+    }
+
+    /// The point of `LazyExchange` (stardelt/stardelt#2620): a provider that was not up at
+    /// boot is asked again on the next call, and only a success is latched.
+    #[tokio::test]
+    async fn the_exchange_is_built_after_a_provider_that_was_not_up_yet() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let origin = format!("http://{}", listener.local_addr().expect("addr"));
+        // A discovery endpoint that answers 503 once, then the document.
+        let seen = Arc::new(AtomicUsize::new(0));
+        let state = seen.clone();
+        let document = origin.clone();
+        let app = Router::new().route(
+            "/.well-known/openid-configuration",
+            axum::routing::get(move || {
+                let state = state.clone();
+                let document = document.clone();
+                async move {
+                    if state.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return (StatusCode::SERVICE_UNAVAILABLE, String::new());
+                    }
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "issuer": document,
+                            "authorization_endpoint": format!("{document}/authorize"),
+                            "token_endpoint": format!("{document}/token"),
+                            "jwks_uri": format!("{document}/keys"),
+                        })
+                        .to_string(),
+                    )
+                }
+            }),
+        );
+        let auth = crate::auth::AuthState::new(
+            crate::auth::OidcConfig {
+                issuer: origin.clone(),
+                client_id: "nova".into(),
+                client_secret: Secret::new("s"),
+                scopes: "openid".into(),
+                audiences: vec!["nova".into()],
+                deploy_audiences: vec!["stardelt-deploy".into()],
+                public_url: "http://nova.test".into(),
+                claims: crate::auth::ClaimConfig::default(),
+                session_secret: Secret::new("x".repeat(32)),
+                device_client_id: None,
+            },
+            reqwest::Client::new(),
+            None,
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        let env = TokenExchangeEnv::from_env_with(|_| None)
+            .expect("the default environment")
+            .expect("the exchange is on unless the variable is explicitly empty");
+        let lazy = LazyExchange::new(auth, env, reqwest::Client::new());
+
+        // The first discovery answers 503: no exchange, and the failure is not latched.
+        assert!(lazy.get().await.is_none());
+
+        // The provider answers on the next call: the exchange is built from its document.
+        let exchange = lazy
+            .get()
+            .await
+            .expect("an exchange once the provider answers");
+        assert_eq!(exchange.config.token_url, format!("{origin}/token"));
+        assert!(
+            Arc::ptr_eq(
+                &exchange,
+                &lazy.get().await.expect("the exchange, now cached")
+            ),
+            "a later call answers from the latched exchange"
+        );
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            2,
+            "the failed discovery was retried, the success was not"
+        );
     }
 }

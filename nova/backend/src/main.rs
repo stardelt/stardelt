@@ -209,10 +209,11 @@ pub struct AppState {
     pub catalog_token: Option<catalog_token::CatalogToken>,
     /// The engine token the MCP SQL tools run as (`token_exchange.rs`): the caller's MCP token
     /// exchanged for one with `aud: trino`, stardelt/stardelt#1455. Off only when
-    /// `NOVA_MCP_EXCHANGE_AUDIENCE` is explicitly empty; `None` also without MCP, without
-    /// sign-in, or when the provider advertises no token endpoint. Then the caller's token is
-    /// forwarded as before.
-    pub exchange: Option<token_exchange::TokenExchange>,
+    /// `NOVA_MCP_EXCHANGE_AUDIENCE` is explicitly empty; `None` also without MCP or without
+    /// sign-in. The exchange itself is resolved on the first tool call and never latched
+    /// before it succeeds (#2620); while it cannot be built the caller's token is forwarded
+    /// as before.
+    pub exchange: Option<token_exchange::LazyExchange>,
     /// Superset and JupyterHub are embedded in Nova's own UI; Nova reads their
     /// headers (and probes them) where they actually run.
     pub superset_url: String,
@@ -1324,10 +1325,9 @@ async fn main() -> anyhow::Result<()> {
     // one the sign-in provider advertises (stardelt-platform#611). The discovery document
     // is the cached one the block above fetched; nothing is fetched per request. An
     // unreachable provider is not fatal — the service token stays off and Nova serves,
-    // exactly as when the variables are unset. The exchange has no explicit URL variable, so
-    // it needs the same document.
-    let need_discovery =
-        catalog_env.as_ref().is_some_and(|env| !env.has_token_url()) || exchange_env.is_some();
+    // exactly as when the variables are unset. Only the catalog's token needs the document
+    // at startup: the MCP exchange is resolved on its first tool call (#2620).
+    let need_discovery = catalog_env.as_ref().is_some_and(|env| !env.has_token_url());
     let discovery_token_url = match auth.as_ref().filter(|_| need_discovery) {
         Some(a) => match a.provider.discovery().await {
             Ok(d) => Some(d.token_endpoint.clone()),
@@ -1366,36 +1366,14 @@ async fn main() -> anyhow::Result<()> {
 
     // The acting client is Nova's own confidential client (`NOVA_OIDC_CLIENT_ID`/`_SECRET`,
     // the realm client `nova`), already loaded above: a person's MCP token is exchanged for an
-    // engine token *as Nova*. The endpoint is the discovered one; a provider that advertises
-    // none leaves the exchange off.
-    let exchange = match (exchange_env, mcp.is_some()) {
-        (Some(env), true) => match auth
-            .as_ref()
-            .map(|a| (a.config.client_id.clone(), a.config.client_secret.clone()))
-        {
-            Some((client_id, client_secret)) => {
-                match env.resolve(discovery_token_url.clone(), client_id, client_secret) {
-                    Ok(Some(cfg)) => {
-                        info!(audience = %cfg.audience, "MCP engine token exchange configured");
-                        Some(token_exchange::TokenExchange::new(http.clone(), cfg))
-                    }
-                    Ok(None) => {
-                        tracing::warn!(
-                            "the identity provider advertises no token endpoint — MCP statements forward the caller's token"
-                        );
-                        None
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            reason = %e,
-                            "the discovered token endpoint cannot be used — MCP statements forward the caller's token"
-                        );
-                        None
-                    }
-                }
-            }
-            None => None,
-        },
+    // engine token *as Nova*. Startup decides only that an exchange is wanted; the endpoint is
+    // discovered on the first tool call, so a provider that is not up yet at boot does not cost
+    // the MCP SQL tools for the life of the process (#2620).
+    let exchange = match (exchange_env, mcp.is_some(), auth.clone()) {
+        (Some(env), true, Some(auth)) => {
+            tracing::info!(audience = %env.audience(), "MCP engine token exchange resolves on first use");
+            Some(token_exchange::LazyExchange::new(auth, env, http.clone()))
+        }
         _ => None,
     };
 
@@ -1690,7 +1668,7 @@ mod router_tests {
             None,
             None,
             "dev",
-            Some(exchange),
+            Some(token_exchange::LazyExchange::fixed(exchange)),
             "graphite",
         )
     }
@@ -1737,7 +1715,7 @@ mod router_tests {
         kube: Option<kube::Client>,
         stage_name: Option<String>,
         stage_kind: &'static str,
-        exchange: Option<token_exchange::TokenExchange>,
+        exchange: Option<token_exchange::LazyExchange>,
         default_theme: &'static str,
     ) -> Arc<AppState> {
         Arc::new(AppState {
