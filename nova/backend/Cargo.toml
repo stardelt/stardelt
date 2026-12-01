@@ -16,6 +16,7 @@ serde_yaml.workspace = true
 zip.workspace = true
 reqwest.workspace = true
 kube.workspace = true
+stardelt-crds.workspace = true
 k8s-openapi.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -34,9 +34,10 @@ use axum::{
     routing::{get, post},
 };
 use kube::Api;
-use kube::api::{ApiResource, DynamicObject, GroupVersionKind};
+use kube::api::{ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use stardelt_crds::deploy_stage::DeployStage;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -394,11 +395,7 @@ pub(crate) async fn stage_owner_group(
     let api: Api<DynamicObject> = Api::namespaced_with(
         client,
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "DeployStage",
-        )),
+        &ApiResource::erase::<DeployStage>(&()),
     );
     let stage = api.get(stage).await.map_err(|e| match e {
         kube::Error::Api(a) if a.code == 404 => {
@@ -417,11 +414,7 @@ pub(crate) async fn deploy_stages(state: &AppState) -> Result<Vec<serde_json::Va
     let api: Api<DynamicObject> = Api::namespaced_with(
         client,
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "DeployStage",
-        )),
+        &ApiResource::erase::<DeployStage>(&()),
     );
     api.list(&Default::default())
         .await

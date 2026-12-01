@@ -14,6 +14,10 @@ WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock* ./
 COPY backend/Cargo.toml backend/
+# The shared typed-CRD crate (#1628) is Nova's path dependency at
+# ../operator/crates/stardelt-crds. This stage's WORKDIR is /src, so /src/../operator is
+# /operator: the same relative path resolves in the checkout and in the image.
+COPY --from=crds . /operator/crates/stardelt-crds
 RUN mkdir -p backend/src && \
     echo "fn main() {}" > backend/src/main.rs && \
     cargo build --release -p stardelt-nova-backend && \
