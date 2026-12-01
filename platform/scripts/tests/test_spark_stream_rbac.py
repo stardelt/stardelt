@@ -169,7 +169,10 @@ class SparkStreamRbacTest(unittest.TestCase):
         install_spark = makefile.split("install-spark:", 1)[1].split("\n\n", 1)[0]
         self.assertIn("kubectl apply -f manifests/spark-stream-rbac.yaml", install_spark)
         uninstall = makefile.split("uninstall:", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("kubectl delete -f manifests/spark-stream-rbac.yaml --ignore-not-found", uninstall)
+        # The manifest mixes namespaced and cluster-scoped objects, so uninstall does not delete it
+        # as one file any more: scripts/remove-cluster-objects.sh removes both halves and keeps a
+        # shared policy another PlatformInstance still uses (stardelt/stardelt#2685).
+        self.assertNotIn("kubectl delete -f manifests/spark-stream-rbac.yaml", uninstall)
 
 
 if __name__ == "__main__":

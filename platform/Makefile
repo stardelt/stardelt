@@ -1840,8 +1840,6 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@kubectl -n $(NAMESPACE) delete configmap access-sync-script --ignore-not-found
 	@kubectl -n $(NAMESPACE) delete configmap trino-warehouses trino-group-file --ignore-not-found
 	@kubectl delete -f manifests/spark.yaml                   --ignore-not-found
-	@kubectl delete -f manifests/spark-connect-pod-guard.yaml --ignore-not-found
-	@kubectl delete -f manifests/spark-stream-rbac.yaml --ignore-not-found
 	@kubectl delete -f manifests/spark-confmap-janitor.yaml --ignore-not-found
 	@kubectl -n $(NAMESPACE) delete configmap spark-confmap-janitor-script --ignore-not-found
 	@kubectl delete -f manifests/spark-operator-metrics.yaml --ignore-not-found
@@ -1865,7 +1863,6 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@helm uninstall jupyterhub --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
 	@helm uninstall superset   --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
 	@kubectl delete -f manifests/airflow-pipelines.yaml --ignore-not-found
-	@kubectl delete -f manifests/spark-batch-rbac.yaml --ignore-not-found
 	@kubectl delete -f manifests/pipeline-notebook-egress.yaml --ignore-not-found
 	@kubectl delete -f manifests/notebook-public-egress.yaml --ignore-not-found
 	@helm uninstall airflow    --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
