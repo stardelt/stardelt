@@ -70,7 +70,23 @@ __all__ = [
     "connection",
     "mlflow",
     "ConnectionUnavailable",
+    "params",
 ]
+
+PARAM_PREFIX = "PARAM_"
+
+
+def params() -> dict[str, str]:
+    """A python task's parameters: every ``PARAM_<NAME>`` variable, lower-cased.
+
+    ``run_date`` and ``run_id`` are included. Outside a python task pod the dict is empty.
+    """
+    return {
+        name[len(PARAM_PREFIX):].lower(): value
+        for name, value in os.environ.items()
+        if name.startswith(PARAM_PREFIX) and name != PARAM_PREFIX
+    }
+
 
 # write_df refuses more than this many rows: above it the per-batch INSERT
 # path is the wrong tool (slow, one HTTP round trip per batch) and the right
