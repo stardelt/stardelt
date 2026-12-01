@@ -1619,7 +1619,7 @@ jupyterhub:
       # pulls. `make pin-images` only covers Deployments, so spawned single-user
       # pods are pinned here by hand: after a merge publishes a new image,
       # resolve `dev` again and bump the digest.
-      tag: "dev@sha256:871714d29b79c31f0f8cd72f9e493f3c7cd92fdf292245e9305a3db9d62b5c34"
+      tag: "dev@sha256:1ded8b265d9ac08b0aa16363afc73cce62f7aa62821564c82286af05b0272b8d"
       pullSecrets:
         - name: ghcr-creds
     defaultUrl: /lab
