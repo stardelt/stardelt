@@ -1,6 +1,6 @@
-import { copyFileSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Route } from '@playwright/test'
+import { docCopy } from './doc-shot'
 
 // The Platform page shows each class's scale state (stardelt-nova#1061): the page #1059's
 // five-minute error sends an administrator to. The rows come from `status.scale` on
@@ -53,7 +53,6 @@ test('the Platform page shows each class its scale state', async ({ page }) => {
   // The shell scrolls `main` itself, so `fullPage` still shows one viewport: bring the
   // Query engine card into it before the shot.
   await main.getByRole('heading', { name: 'Query engine' }).scrollIntoViewIfNeeded()
-  mkdirSync(here('../../docs/screenshots/1061'), { recursive: true })
   await page.screenshot({ path: here('test-results/platform-warehouses-1280-dark.png'), fullPage: true })
-  copyFileSync(here('test-results/platform-warehouses-1280-dark.png'), here('../../docs/screenshots/1061/platform-warehouses-1280-dark.png'))
+  docCopy('1061/platform-warehouses-1280-dark.png', here('test-results/platform-warehouses-1280-dark.png'))
 })

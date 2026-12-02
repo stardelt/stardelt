@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
+import { docShot } from './doc-shot'
 
 // One run of a pipeline is a page of its own (stardelt-nova#1111): when it started, the
 // timeline on the run's own span, the tasks as a graph laid out from `dependsOn`, and the
@@ -134,7 +135,7 @@ test('one run is a page: header, timeline, graph and the task table', async ({ p
   const transform = tasks.locator('tbody tr', { hasText: 'transform' })
   await expect(transform.getByText('Failed', { exact: true })).toBeVisible()
 
-  await page.screenshot({ path: '../docs/screenshots/1111/run-detail-1440-dark.png' })
+  await docShot(page, '1111/run-detail-1440-dark.png')
 
   // 390 px: the graph is dropped, the table answers.
   await page.setViewportSize({ width: 390, height: 844 })
@@ -142,5 +143,5 @@ test('one run is a page: header, timeline, graph and the task table', async ({ p
   await page.waitForTimeout(300)
   await expect(page.getByTestId('run-graph-node')).toHaveCount(0)
   await expect(page.getByRole('table', { name: 'Task instances of this run.' })).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/1111/run-detail-390-dark.png' })
+  await docShot(page, '1111/run-detail-390-dark.png')
 })

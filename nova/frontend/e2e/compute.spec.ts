@@ -1,6 +1,6 @@
-import { copyFileSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
+import { docCopy } from './doc-shot'
 
 // The page against the real backend in its no-cluster dev mode (`playwright.config.ts`):
 // `state.kube` is None, so `GET /api/compute` answers an empty list — there is no shared
@@ -161,9 +161,8 @@ test('the SQL tab lists the classes, yours first', async ({ page }) => {
   const large = main.getByRole('row', { name: /Large/ })
   await expect(large.getByText('Starting', { exact: true })).toBeVisible()
   await expect(main.getByText('Start now')).toBeVisible()
-  mkdirSync(here('../../docs/screenshots/compute-sql'), { recursive: true })
   await page.screenshot({ path: here('test-results/compute-sql-1280-dark.png'), fullPage: true })
-  copyFileSync(here('test-results/compute-sql-1280-dark.png'), here('../../docs/screenshots/compute-sql/compute-sql-1280-dark.png'))
+  docCopy('compute-sql/compute-sql-1280-dark.png', here('test-results/compute-sql-1280-dark.png'))
 })
 
 test('the sidebar card no longer shows the SQL class', async ({ page }) => {

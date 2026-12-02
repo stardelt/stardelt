@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
+import { docShot } from './doc-shot'
 import { sseEvents } from '../src/sse'
 
 // The Agent page (stardelt/stardelt#2418, stardelt/stardelt#2467): one conversation column
@@ -320,13 +321,13 @@ test('a second question keeps the first answer', async ({ page }) => {
   // The screenshots of #2467: two answers, at 1440 and 390 px.
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.getByTestId('agent-turns').evaluate(el => { el.scrollTop = 0 })
-  await page.screenshot({ path: '../docs/screenshots/2467/agent-two-answers-1440.png' })
+  await docShot(page, '2467/agent-two-answers-1440.png')
   await page.setViewportSize({ width: 390, height: 844 })
   // Let the shell's nav finish its slide, then show the end of the conversation.
   await page.waitForTimeout(500)
   await page.getByTestId('agent-turns').evaluate(el => { el.scrollTop = el.scrollHeight })
   await expect(answers.nth(1)).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/2467/agent-two-answers-390.png' })
+  await docShot(page, '2467/agent-two-answers-390.png')
 })
 
 test('the thread shows no raw Markdown', async ({ page }) => {
@@ -350,7 +351,7 @@ test('Stop ends the running turn as Stopped', async ({ page }) => {
   await expect(working).toContainText('working…')
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
   // The screenshot of #2467: a running turn with Stop, at 1440 px.
-  await page.screenshot({ path: '../docs/screenshots/2467/agent-running-1440.png' })
+  await docShot(page, '2467/agent-running-1440.png')
 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.reload()
@@ -358,7 +359,7 @@ test('Stop ends the running turn as Stopped', async ({ page }) => {
   await expect(working).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
   // The screenshot of #2467: the same, at 390 px.
-  await page.screenshot({ path: '../docs/screenshots/2467/agent-running-390.png' })
+  await docShot(page, '2467/agent-running-390.png')
 
   await page.getByRole('button', { name: 'Stop' }).click()
   await expect(page.getByTestId('agent-stopped')).toHaveText('Stopped')

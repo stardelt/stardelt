@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
+import { docShot } from './doc-shot'
 
 // The Models page (stardelt-nova#1001, this pass #1009): where prompts go, what the probe
 // measured, this month's tokens against each group's quota, and the calls in words. The page
@@ -123,7 +124,7 @@ test('a cloud endpoint warns where its prompts go, and the probe lists its check
   await expect(page.getByText('✓ answers · ✓ tools · ✓ JSON · 32,768 tokens')).toBeVisible()
   await expect(page.getByText('✓ tools')).toBeVisible()
 
-  await page.screenshot({ path: '../docs/screenshots/1009/models-1440-dark.png' })
+  await docShot(page, '1009/models-1440-dark.png')
 })
 
 test('each group row shows its share of the monthly quota, or says there is none', async ({ page }) => {
@@ -159,5 +160,5 @@ test('the page fits a phone', async ({ page }) => {
   await page.goto('/admin/models')
   await expect(page.getByRole('heading', { name: 'Models' })).toBeVisible()
   await expect(page.getByText('⚠ leaves your cluster')).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/1009/models-390-dark.png' })
+  await docShot(page, '1009/models-390-dark.png')
 })
