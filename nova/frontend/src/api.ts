@@ -673,6 +673,12 @@ export type PipelineTaskSpec = {
   notebook?: string | null
   objectVersion?: string | null
   notebookParams?: Record<string, string> | null
+  /** The `.py` file name of a `kind: "python"` task (#14); detail route only. */
+  pythonFile?: string | null
+  /** The immutable object version a python task pins; detail route only. */
+  pythonObjectVersion?: string | null
+  /** The parameters a python task passes; detail route only. */
+  pythonParams?: Record<string, string> | null
   /** The `Connection` a `kind: "notebook"` task names; detail route only. */
   connection?: string | null
   /** The project of a `kind: "dbt"` task (`config.project`); detail route only. */

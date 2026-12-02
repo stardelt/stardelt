@@ -6214,9 +6214,9 @@ export interface components {
             identifiers: components["schemas"]["TableIdentifier"][];
         };
         /**
-         * @description One task as the resource declares it. A `sql` task's statement and a `notebook` task's file
-         *     name, version and parameters are carried only by the detail route (Schedule's edit dialog
-         *     prefills from them).
+         * @description One task as the resource declares it. A `sql` task's statement, a `notebook` task's file
+         *     name, version and parameters, and a `python` task's file, version and parameters are carried
+         *     only by the detail route (Schedule's edit dialog prefills from them).
          */
         TaskSpecView: {
             /**
@@ -6244,6 +6244,14 @@ export interface components {
             objectVersion?: string | null;
             /** @description The bundle directory of a `kind: "spark-pipeline"` task, detail route only. */
             project?: string | null;
+            /** @description The `.py` file name of a `kind: "python"` task (#14), detail route only. */
+            pythonFile?: string | null;
+            /** @description The immutable object version a python task pins (`config.objectVersion`). */
+            pythonObjectVersion?: string | null;
+            /** @description The parameters a python task passes, parsed back from `config.params`. */
+            pythonParams?: {
+                [key: string]: string;
+            } | null;
             /** @description `incremental` or `full` of a `kind: "spark-pipeline"` task, detail route only. */
             refresh?: string | null;
             sql?: string | null;

@@ -7647,6 +7647,36 @@ fn a_dbt_task_reaches_the_detail_view() {
     assert_eq!(listed[0].dbt_select, None, "the list stays small");
 }
 
+#[test]
+fn a_python_task_reaches_the_detail_view() {
+    let spec = json!({
+        "tasks": [{ "name": "enrich", "kind": "python",
+                    "config": { "file": "enrich.py", "objectVersion": "671ba4bb597f8ed679e5eacad127c706",
+                                "params": "{\"day\":\"2026-12-01\"}" } }]
+    });
+    let detailed = task_specs(&spec, true);
+    assert_eq!(detailed[0].python_file.as_deref(), Some("enrich.py"));
+    assert_eq!(
+        detailed[0].python_object_version.as_deref(),
+        Some("671ba4bb597f8ed679e5eacad127c706")
+    );
+    assert_eq!(
+        detailed[0]
+            .python_params
+            .as_ref()
+            .and_then(|params| params.get("day"))
+            .map(String::as_str),
+        Some("2026-12-01")
+    );
+    let listed = task_specs(&spec, false);
+    assert_eq!(listed[0].python_file, None, "the list stays small");
+    assert_eq!(
+        listed[0].python_object_version, None,
+        "the list stays small"
+    );
+    assert_eq!(listed[0].python_params, None, "the list stays small");
+}
+
 #[tokio::test]
 async fn task_list_refusals_name_the_task() {
     let resources = analytics_ready();
@@ -11474,6 +11504,9 @@ async fn detail_returns_notebook_fields() {
             notebook: Some("report.ipynb".into()),
             object_version: Some(version.into()),
             notebook_params: Some(BTreeMap::new()),
+            python_file: None,
+            python_object_version: None,
+            python_params: None,
             connection: None,
             dbt_project: None,
             dbt_select: None,
@@ -11499,6 +11532,9 @@ async fn detail_returns_notebook_fields() {
             notebook: None,
             object_version: None,
             notebook_params: None,
+            python_file: None,
+            python_object_version: None,
+            python_params: None,
             connection: None,
             dbt_project: None,
             dbt_select: None,
@@ -11524,6 +11560,9 @@ async fn detail_returns_notebook_fields() {
             notebook: None,
             object_version: None,
             notebook_params: None,
+            python_file: None,
+            python_object_version: None,
+            python_params: None,
             connection: None,
             dbt_project: None,
             dbt_select: None,

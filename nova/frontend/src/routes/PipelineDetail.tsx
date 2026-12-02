@@ -296,7 +296,8 @@ export default function PipelineDetail() {
         ) : (
           <ul className="mt-3 space-y-2 text-sm">
             {pipeline.tasks.map((task, index) => {
-              const stored = Object.entries(task.notebookParams ?? {}).sort(([a], [b]) => a.localeCompare(b))
+              const params = task.kind === 'python' ? task.pythonParams : task.notebookParams
+              const stored = Object.entries(params ?? {}).sort(([a], [b]) => a.localeCompare(b))
               return (
                 <li key={`${task.name}-${index}`} className="min-w-0">
                   <div className="flex flex-wrap items-baseline gap-2">
@@ -313,6 +314,12 @@ export default function PipelineDetail() {
                           <span className="font-mono text-xs">{task.connection}</span>
                         </>
                       )}
+                    </p>
+                  )}
+                  {task.kind === 'python' && (task.pythonFile || task.pythonObjectVersion) && (
+                    <p className="mt-0.5 text-text-dim break-words">
+                      Python <span className="font-mono text-xs break-all">{task.pythonFile || '—'}</span>
+                      {' · '}version <span className="font-mono text-xs">{shortVersion(task.pythonObjectVersion)}</span>
                     </p>
                   )}
                   {task.kind === 'dbt' && task.dbtProject && (
