@@ -61,8 +61,8 @@
 | `samples.rs` | Catalog | 186 | 49 | 1 | Trino |
 | `lineage_store.rs` | Lineage | 179 | 218 | 0 | PostgreSQL state store |
 | `query_hints.rs` | SQL & query log | 176 | 118 | 0 | - |
-| `volumes.rs` | Catalog | 175 | 97 | 1 | Kubernetes API (CRDs) |
 | `user_settings.rs` | Core & identity | 173 | 14 | 3 | PostgreSQL state store |
+| `volumes.rs` | Catalog | 171 | 164 | 1 | Kubernetes API (CRDs) |
 | `lineage_event.rs` | Lineage | 170 | 0 | 0 | - |
 | `embed.rs` | Core & identity | 153 | 181 | 0 | - |
 | `previews.rs` | Pipelines & delivery | 150 | 74 | 0 | Kubernetes API (CRDs) |
@@ -80,4 +80,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (79 files)** | | **59810** | **52771** | **196** | |
+| **total (79 files)** | | **59806** | **52838** | **196** | |
