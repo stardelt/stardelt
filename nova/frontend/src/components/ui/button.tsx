@@ -7,6 +7,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
+        raised:
+          "shrink whitespace-normal border-border bg-bg-elev/60 text-text-dim transition hover:text-text hover:border-accent/40 disabled:opacity-100",
         default: "border-0 bg-accent-solid text-white hover:opacity-90",
         outline:
           "border-border bg-background shadow-xs hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",

@@ -3,6 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../api'
 import ErrorBox from './ErrorBox'
 import ObjectIcon from './ObjectIcon'
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /** A 403 says no: the person's grants do not change by asking again. */
 function forbidden(error: unknown): boolean {
@@ -36,7 +38,7 @@ export default function SchemaOverview({ catalog, ns }: { catalog: string; ns: s
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">Tables and views ({identifiers.length})</h2>
-        <Link to="/data" className="btn-ghost">Load data</Link>
+        <Link to="/data" className={cn(buttonVariants({ variant: 'raised' }))}>Load data</Link>
       </div>
 
       {tables.isLoading ? (

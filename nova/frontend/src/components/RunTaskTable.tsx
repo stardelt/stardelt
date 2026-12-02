@@ -6,6 +6,8 @@ import { api, type LogLine, type RunQueryView, type TaskView } from '../api'
 import ErrorBox from './ErrorBox'
 import { formatBytes, formatDurationMs, relativeTime } from '../format'
 import { RunStateBadge, formatWhen, runDuration } from '../routes/Pipelines'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * The table of a run's tasks (Task, State, Try, Started, Duration, Kind, Tables, log, notebook) and,
@@ -90,17 +92,18 @@ export default function RunTaskTable({
                     </td>
                     <td className="td px-3">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <button
+                        <Button
                           type="button"
-                          className="btn-ghost py-1 px-2 text-xs"
+                          variant="raised"
+                          className="py-1 px-2 text-xs"
                           aria-label={`View log of ${task.taskId} try ${task.tryNumber}`}
                           onClick={() => setLog({ taskId: task.taskId, tryNumber: task.tryNumber })}
                         >
                           View log
-                        </button>
+                        </Button>
                         {notebookTasks.includes(task.taskId) && (
                           <Link
-                            className="btn-ghost py-1 px-2 text-xs whitespace-nowrap"
+                            className={cn(buttonVariants({ variant: 'raised', className: 'py-1 px-2 text-xs whitespace-nowrap' }))}
                             to={`/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/runs/${encodeURIComponent(runId)}/notebook/${encodeURIComponent(task.taskId)}`}
                           >
                             Open notebook
@@ -217,23 +220,25 @@ function TaskLog({
           Log of <span className="font-mono text-xs">{taskId}</span> · try {tryNumber}
         </span>
         <div className="ml-auto flex items-center gap-2">
-          <button
+          <Button
             type="button"
-            className="btn-ghost py-1 px-2 text-xs"
+            variant="raised"
+            className="py-1 px-2 text-xs"
             disabled={lines.length === 0}
             onClick={() => void copy()}
           >
             Copy
-          </button>
+          </Button>
           {log.hasNextPage && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1 px-2 text-xs"
+              variant="raised"
+              className="py-1 px-2 text-xs"
               disabled={log.isFetchingNextPage}
               onClick={() => void log.fetchNextPage()}
             >
               {log.isFetchingNextPage ? 'Loading…' : 'Load more'}
-            </button>
+            </Button>
           )}
         </div>
       </div>

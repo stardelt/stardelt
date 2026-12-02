@@ -22,6 +22,8 @@ import type { LineageEdgeView, LineageGraphView, LineageNodeView } from '../api'
 import { formatCount, relativeTime } from '../format'
 import { JobPill } from './LineageLists'
 import { runDot, type RunHealth } from './lineageHealth'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * The lineage graph (stardelt-nova#704). React Flow draws one column per step away from the
@@ -634,14 +636,15 @@ function NodePanel({
           <div className="truncate font-mono text-sm font-semibold">{node.name}</div>
           <div className="truncate text-xs text-text-mute">{schema}</div>
         </div>
-        <button
+        <Button
           type="button"
-          className="btn-ghost px-2 py-0.5 text-xs"
+          variant="raised"
+          className="px-2 py-0.5 text-xs"
           onClick={onClose}
           aria-label="Close the table panel"
         >
           Close
-        </button>
+        </Button>
       </div>
 
       <div className="mt-4">
@@ -673,13 +676,13 @@ function NodePanel({
       <div className="mt-4 flex flex-wrap gap-2">
         <Link
           to={`/catalog?${new URLSearchParams({ catalog: tableCatalog, ns: schema, tbl: node.name }).toString()}`}
-          className="btn-ghost"
+          className={cn(buttonVariants({ variant: 'raised' }))}
         >
           Open table
         </Link>
-        <button type="button" className="btn-ghost" onClick={() => onPick(tableCatalog, schema, node.name)}>
+        <Button type="button" variant="raised" onClick={() => onPick(tableCatalog, schema, node.name)}>
           Center here
-        </button>
+        </Button>
       </div>
     </aside>
   )
