@@ -36,7 +36,7 @@
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
 | `openapi.rs` | Core & identity | 533 | 755 | 1 | - |
 | `superset_archive.rs` | Pipelines & delivery | 477 | 550 | 0 | - |
-| `warehouses.rs` | SQL & query log | 477 | 562 | 2 | Kubernetes API (CRDs) |
+| `warehouses.rs` | SQL & query log | 474 | 562 | 2 | Kubernetes API (CRDs) |
 | `pipeline_notice.rs` | Pipelines & delivery | 462 | 332 | 0 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `agent_actions.rs` | AI (Ask, MCP, models) | 460 | 323 | 2 | PostgreSQL state store, Trino |
 | `access_requests.rs` | Catalog | 416 | 232 | 4 | PostgreSQL state store |
@@ -80,4 +80,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (79 files)** | | **59531** | **52047** | **194** | |
+| **total (79 files)** | | **59528** | **52047** | **194** | |

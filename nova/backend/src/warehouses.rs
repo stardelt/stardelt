@@ -40,9 +40,10 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, Patch, PatchParams};
+use kube::api::{Api, ApiResource, DynamicObject, Patch, PatchParams};
 use serde::Serialize;
 use serde_json::Value;
+use stardelt_crds::sql_warehouse::SqlWarehouse as SqlWarehouseKind;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -124,11 +125,7 @@ pub(crate) fn warehouses_api(client: kube::Client) -> Api<DynamicObject> {
     Api::namespaced_with(
         client,
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "SqlWarehouse",
-        )),
+        &ApiResource::erase::<SqlWarehouseKind>(&()),
     )
 }
 
