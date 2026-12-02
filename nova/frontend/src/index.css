@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import 'tw-animate-css';
 
 /* `dark:` follows the chosen theme, not the operating system (stardelt/stardelt#2864):
    `theme.ts` writes `data-theme` on <html>, and a root without the attribute is Graphite,
