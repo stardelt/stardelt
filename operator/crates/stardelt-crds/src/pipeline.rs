@@ -453,8 +453,9 @@ pub struct PipelineSpec {
     pub concurrency: PipelineConcurrency,
     #[serde(default)]
     pub engine: PipelineEngine,
-    /// `direct` (default) or `wap`; `wap` needs a `quality` task with at least one check
-    /// (nova#628 decision 1).
+    /// `direct` (default), `wap` or `proposal`; `wap` and `proposal` need a `quality` task with
+    /// at least one check and a `notebook` or `spark-pipeline` task that writes. `proposal`
+    /// stops after the checks and keeps its audit branch for a person to decide (#123).
     #[serde(default)]
     pub publish: PipelinePublish,
     /// Who to tell when a run ends; names of destinations owned by `ownerGroup`. Optional:
