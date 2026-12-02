@@ -12,9 +12,8 @@ use serde::{Deserialize, Serialize};
 
 /// What a pipeline task does — the task contract behind `Pipeline`
 /// (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
-/// phases J0 and J1), `dbt`, `quality` and `spark-pipeline` run today;
-/// `python` is accepted and validated here, but nothing runs it in this
-/// release (#14).
+/// phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`
+/// and `spark-pipeline` run today.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -24,8 +23,9 @@ pub enum TaskKind {
     /// The source is pinned by the object version in `config.objectVersion`.
     Notebook,
     /// Python transform: `config.file` is a published `.py` file pinned by
-    /// `config.objectVersion`. Accepted and validated; nothing runs it in this
-    /// release (#14).
+    /// `config.objectVersion`. It runs as the run-as principal in a pod of the
+    /// notebook image (#14, #2711); `config.params` arrive as `PARAM_<NAME>`
+    /// environment variables and through `stardelt.params()`.
     Python,
     /// dbt-core: `dbt build` of one selector (models and their tests) in the dbt tool image.
     Dbt,

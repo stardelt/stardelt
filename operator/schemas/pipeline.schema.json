@@ -226,7 +226,7 @@
                 "type": "array"
               },
               "kind": {
-                "description": "What a pipeline task does — the task contract behind `Pipeline`\n(master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs\nphases J0 and J1), `dbt`, `quality` and `spark-pipeline` run today;\n`python` is accepted and validated here, but nothing runs it in this\nrelease (#14).",
+                "description": "What a pipeline task does — the task contract behind `Pipeline`\n(master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs\nphases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`\nand `spark-pipeline` run today.",
                 "enum": [
                   "sql",
                   "notebook",
