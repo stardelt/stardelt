@@ -18,6 +18,8 @@ import StopRunDialog from '../components/StopRunDialog'
 import RunTaskTable from '../components/RunTaskTable'
 import { shortRevision, shortVersion } from '../format'
 import { toYaml } from '../yaml'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 import {
   NOT_LOADED_NOTE,
   PipelineActions,
@@ -114,7 +116,7 @@ export default function PipelineDetail() {
             </p>
           )}
           <div>
-            <Link to="/pipelines" className="btn-ghost w-fit">Back to Pipelines</Link>
+            <Link to="/pipelines" className={cn(buttonVariants({ variant: 'raised', className: 'w-fit' }))}>Back to Pipelines</Link>
           </div>
         </div>
       </div>
@@ -159,7 +161,7 @@ export default function PipelineDetail() {
           {pipeline.tasks.some((task) => task.kind === 'notebook') && (
             <Link
               to={`/reports/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`}
-              className="btn-ghost px-3 py-1.5 text-sm"
+              className={cn(buttonVariants({ variant: 'raised', className: 'px-3 py-1.5 text-sm' }))}
             >
               Report
             </Link>
@@ -173,23 +175,24 @@ export default function PipelineDetail() {
             error={actions.error}
           />
           {pipeline.canEdit && pipeline.schedule && (
-            <button type="button" className="btn-ghost py-1.5 text-xs" onClick={() => setBackfillOpen(true)}>
+            <Button type="button" variant="raised" className="py-1.5 text-xs" onClick={() => setBackfillOpen(true)}>
               Run for a range
-            </button>
+            </Button>
           )}
           {pipeline.canEdit && (
-            <button type="button" className="btn-ghost py-1.5 text-xs" onClick={() => setEditing(true)}>
+            <Button type="button" variant="raised" className="py-1.5 text-xs" onClick={() => setEditing(true)}>
               Edit schedule
-            </button>
+            </Button>
           )}
           {pipeline.canEdit && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1.5 text-xs text-bad"
+              variant="raised"
+              className="py-1.5 text-xs text-bad"
               onClick={() => setDeleting(true)}
             >
               Delete pipeline
-            </button>
+            </Button>
           )}
           {!pipeline.canEdit && (
             <p className="text-text-dim text-sm">
@@ -360,9 +363,10 @@ export default function PipelineDetail() {
             {showDefinition && definition.data ? (definition.data.editable ? ' Press Edit definition to change it.' : ' Read-only here.') : ''}
           </p>
         </div>
-        <button
+        <Button
           type="button"
-          className="btn-ghost py-1.5 text-xs"
+          variant="raised"
+          className="py-1.5 text-xs"
           aria-expanded={showDefinition}
           aria-controls="pipeline-definition"
           onClick={() => {
@@ -371,7 +375,7 @@ export default function PipelineDetail() {
           }}
         >
           {showDefinition ? 'Hide definition' : 'Show definition'}
-        </button>
+        </Button>
       </div>
       {showDefinition && (
         <div id="pipeline-definition" className="mt-3 space-y-2">
@@ -421,9 +425,9 @@ export default function PipelineDetail() {
                     {toYaml(definition.data.document)}
                   </pre>
                   {definition.data.editable && (
-                    <button type="button" className="btn-ghost py-1.5 text-xs" onClick={() => setEditingDefinition(true)}>
+                    <Button type="button" variant="raised" className="py-1.5 text-xs" onClick={() => setEditingDefinition(true)}>
                       Edit definition
-                    </button>
+                    </Button>
                   )}
                 </>
               )}
@@ -585,18 +589,19 @@ function BackfillBanner({
         {view.fromDate} to {view.toDate} · {done ? 'finished' : 'running'}
       </span>
       {!done && (
-        <button
+        <Button
           type="button"
-          className="btn-ghost px-2.5 py-1 text-xs text-bad"
+          variant="raised"
+          className="px-2.5 py-1 text-xs text-bad"
           disabled={cancel.isPending}
           onClick={() => cancel.mutate()}
         >
           Cancel backfill
-        </button>
+        </Button>
       )}
-      <button type="button" className="btn-ghost px-2.5 py-1 text-xs" onClick={onDone}>
+      <Button type="button" variant="raised" className="px-2.5 py-1 text-xs" onClick={onDone}>
         Dismiss
-      </button>
+      </Button>
       {cancel.error && <span className="text-xs text-bad break-words">{errorMessage(cancel.error)}</span>}
     </div>
   )
@@ -653,32 +658,34 @@ function RunRow({
         </td>
         <td className="td px-3">
           <Link
-            className="btn-ghost py-1 px-2 text-xs whitespace-nowrap"
+            className={cn(buttonVariants({ variant: 'raised', className: 'py-1 px-2 text-xs whitespace-nowrap' }))}
             aria-label={`Open run ${run.runId}`}
             to={`/pipelines/${encodeURIComponent(pipeline.namespace)}/${encodeURIComponent(pipeline.name)}/runs/${encodeURIComponent(run.runId)}`}
           >
             Open run
           </Link>
           {active && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1 px-2 text-xs text-bad whitespace-nowrap"
+              variant="raised"
+              className="py-1 px-2 text-xs text-bad whitespace-nowrap"
               aria-label={`Stop run ${run.runId}`}
               onClick={onStop}
             >
               Stop run
-            </button>
+            </Button>
           )}
           {run.state === 'failed' && pipeline.canRun && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1 px-2 text-xs whitespace-nowrap"
+              variant="raised"
+              className="py-1 px-2 text-xs whitespace-nowrap"
               aria-label={`Retry failed tasks of run ${run.runId}`}
               disabled={retrying}
               onClick={onRetry}
             >
               {retrying ? 'Retrying…' : 'Retry failed tasks'}
-            </button>
+            </Button>
           )}
         </td>
       </tr>

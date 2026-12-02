@@ -15,7 +15,8 @@ import { Skeleton, SkeletonTable } from '../components/Skeleton'
 import { Icon } from '../components/Icon'
 import LayerBadge from '../components/LayerBadge'
 import { isAdmin } from '../roles'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /** The personal setting that hides the first-run card once a person dismissed it. */
 const FIRST_RUN_KEY = 'first-run-card-dismissed'
@@ -211,7 +212,7 @@ export default function Overview() {
         </div>
         <div className="flex gap-2">
           <Link to="/data" className={buttonVariants()}><Icon name="upload" />Load data</Link>
-          <Link to="/query" className="btn-ghost"><Icon name="terminal" />New query</Link>
+          <Link to="/query" className={cn(buttonVariants({ variant: 'raised' }))}><Icon name="terminal" />New query</Link>
         </div>
       </header>
 
@@ -324,9 +325,9 @@ export default function Overview() {
           {failed.map(source => (
             <p key={source.key} className="text-xs text-text-dim mt-2 flex items-center gap-2">
               <span>Could not read {source.label}.</span>
-              <button type="button" className="btn-ghost px-2 py-0.5 text-xs" onClick={() => void source.query.refetch()}>
+              <Button type="button" variant="raised" className="px-2 py-0.5 text-xs" onClick={() => void source.query.refetch()}>
                 Retry
-              </button>
+              </Button>
             </p>
           ))}
         </div>
@@ -410,9 +411,9 @@ function PulseCard({ queries, runs, queryCounts, queryDays, runBuckets, runDays 
             {queries.isError ? (
               <p className="text-xs text-text-dim mt-2 flex items-center gap-2">
                 <span>Could not read queries.</span>
-                <button type="button" className="btn-ghost px-2 py-0.5 text-xs" onClick={() => void queries.refetch()}>
+                <Button type="button" variant="raised" className="px-2 py-0.5 text-xs" onClick={() => void queries.refetch()}>
                   Retry
-                </button>
+                </Button>
               </p>
             ) : queries.data === undefined ? (
               <div className="mt-2"><SkeletonTable rows={2} /></div>
@@ -431,9 +432,9 @@ function PulseCard({ queries, runs, queryCounts, queryDays, runBuckets, runDays 
             {runs.isError ? (
               <p className="text-xs text-text-dim mt-2 flex items-center gap-2">
                 <span>Could not read runs.</span>
-                <button type="button" className="btn-ghost px-2 py-0.5 text-xs" onClick={() => void runs.refetch()}>
+                <Button type="button" variant="raised" className="px-2 py-0.5 text-xs" onClick={() => void runs.refetch()}>
                   Retry
-                </button>
+                </Button>
               </p>
             ) : runs.data === undefined ? (
               <div className="mt-2"><SkeletonTable rows={2} /></div>
@@ -483,9 +484,9 @@ function CatalogsCard({ metrics, error, denied, admin, pending, refreshing, refr
         </div>
         <div className="flex items-center gap-3">
           {admin && (
-            <button type="button" className="btn-ghost" onClick={onRefresh} disabled={pending || refreshing}>
+            <Button type="button" variant="raised" onClick={onRefresh} disabled={pending || refreshing}>
               {refreshing ? 'Refreshing…' : 'Refresh'}
-            </button>
+            </Button>
           )}
           <Link to="/catalog" className="text-xs text-text-dim hover:text-text">Browse all →</Link>
         </div>
@@ -603,7 +604,7 @@ function FirstRunCard({ group, onDismiss }: { group: string; onDismiss: () => vo
             the same commands run on your laptop and in CI.
           </p>
         </div>
-        <button type="button" className="btn-ghost shrink-0" onClick={onDismiss}>Dismiss</button>
+        <Button type="button" variant="raised" className="shrink-0" onClick={onDismiss}>Dismiss</Button>
       </div>
       <pre className="mt-3 min-w-0 whitespace-pre-wrap wrap-anywhere rounded-[8px] border border-border/70 bg-bg-soft/50 p-3 font-mono text-[11px] select-all">{commands}</pre>
       <p className="text-xs text-text-mute mt-2">

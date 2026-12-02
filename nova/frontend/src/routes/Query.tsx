@@ -134,9 +134,9 @@ function SaveQueryDialog({
               <Button type="submit" className="py-1.5" disabled={blocked || save.isPending}>
                 {save.isPending ? 'Saving…' : 'Save'}
               </Button>
-              <button type="button" className="btn-ghost" onClick={onClose}>
+              <Button type="button" variant="raised" onClick={onClose}>
                 Cancel
-              </button>
+              </Button>
             </DialogFooter>
           </form>
         </div>
@@ -346,9 +346,9 @@ function VerifiedQueryDialog({
               <Button type="submit" className="py-1.5" disabled={blocked || create.isPending}>
                 {create.isPending ? 'Saving…' : 'Save'}
               </Button>
-              <button type="button" className="btn-ghost" onClick={onClose}>
+              <Button type="button" variant="raised" onClick={onClose}>
                 Cancel
-              </button>
+              </Button>
             </DialogFooter>
           </form>
         </div>
@@ -412,9 +412,9 @@ function DeleteQueryDialog({
             >
               {remove.isPending ? 'Deleting…' : 'Delete'}
             </Button>
-            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
+            <Button ref={cancel} type="button" variant="raised" onClick={onClose}>
               Cancel
-            </button>
+            </Button>
           </DialogFooter>
         </div>
       </DialogContent>
@@ -505,9 +505,9 @@ function ShareQueryDialog({
                   {share.isPending ? 'Sharing…' : 'Share'}
                 </Button>
               )}
-              <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
+              <Button ref={cancel} type="button" variant="raised" onClick={onClose}>
                 Cancel
-              </button>
+              </Button>
             </DialogFooter>
           </form>
         </div>
@@ -754,9 +754,10 @@ export default function Query() {
               <Icon name="terminal" className="w-4 h-4" />
               {running ? 'Running…' : 'Run'}
             </Button>
-            <button onClick={() => setTyped(null)} className="btn-ghost py-1.5">Sample</button>
-            <button
+            <Button type="button" variant="raised" onClick={() => setTyped(null)} className="py-1.5">Sample</Button>
+            <Button
               type="button"
+              variant="raised"
               onClick={() => {
                 const area = taRef.current
                 const t = statementToRun(sql, area ? area.selectionStart : sql.length, area ? area.selectionEnd : sql.length)
@@ -771,13 +772,14 @@ export default function Query() {
               disabled={empty}
               title={empty ? 'Write a statement first' : undefined}
               aria-label="Schedule this statement"
-              className="btn-ghost py-1.5"
+              className="py-1.5"
             >
               <Icon name="clock" className="w-4 h-4" />
               Schedule
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="raised"
               onClick={() => {
                 const area = taRef.current
                 const t = statementToRun(sql, area ? area.selectionStart : sql.length, area ? area.selectionEnd : sql.length)
@@ -792,11 +794,11 @@ export default function Query() {
               disabled={empty}
               title={empty ? 'Write a statement first' : undefined}
               aria-label="Save as verified query"
-              className="btn-ghost py-1.5"
+              className="py-1.5"
             >
               <Icon name="spark" className="w-4 h-4" />
               Verify
-            </button>
+            </Button>
             <div className="text-xs text-text-mute ml-auto">⌘/Ctrl+Enter runs the statement at the cursor</div>
             {/* The class the engine will schedule this statement into (#236): the same
                 line the Profile page shows. Nothing while the answer is on its way or the
@@ -874,14 +876,16 @@ export default function Query() {
               <span>{result.row_count} row{result.row_count === 1 ? '' : 's'}</span>
               {elapsed != null && <span>· {(elapsed / 1000).toFixed(2)}s</span>}
               <span className="font-mono truncate">{result.query_id}</span>
-              <button
+              <Button
+                type="button"
+                variant="raised"
                 onClick={() => downloadCsv(`nova-query-${result.query_id ?? 'result'}.csv`, result.columns.map(c => c.name), result.rows)}
-                className="btn-ghost ml-auto py-1 px-2 text-xs"
+                className="ml-auto py-1 px-2 text-xs"
                 title={result.truncated ? 'This CSV holds only the first rows: add a LIMIT or aggregate to see the rest.' : 'Download these rows as CSV'}
               >
-                <Icon name="download" className="w-3.5 h-3.5" />
+                <Icon name="download" className="size-3.5" />
                 CSV
-              </button>
+              </Button>
             </div>
             {result.truncated && (
               <div className="px-4 py-2 text-xs bg-amber-500/10 border-b border-amber-500/40 text-amber-600 dark:text-amber-400">

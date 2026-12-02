@@ -368,13 +368,14 @@ function BreakGlassBanner({
             <span title={reason.full}>{reason.shown}</span>. Consider rotating the credential.
           </p>
           {onRotate && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1 px-2 text-xs"
+              variant="raised"
+              className="py-1 px-2 text-xs"
               onClick={onRotate}
             >
               Rotate secret
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -424,14 +425,15 @@ function UseDisclosure({ row }: { row: Connection }) {
           shows the three lines, not one word per line (rule U4 concerns the page, not the card). */}
       <div className="mt-2 space-y-1">
         <pre className="min-w-[16rem] whitespace-pre-wrap wrap-anywhere rounded-[8px] border border-border/70 bg-bg-soft/50 p-2 font-mono text-[11px] select-all">{snippet}</pre>
-        <button
+        <Button
           type="button"
-          className="btn-ghost py-1 px-2 text-xs"
+          variant="raised"
+          className="py-1 px-2 text-xs"
           aria-label={`Copy the snippet for ${row.name}`}
           onClick={() => void copy()}
         >
           Copy
-        </button>
+        </Button>
         {copyFailed && <p role="alert" className="text-xs text-bad break-words">{COPY_FAILED}</p>}
       </div>
     </details>
@@ -485,33 +487,36 @@ function Row({ row, admin, external, onRotate, onDelete, onBreakGlass }: {
       <td className="td px-3">
         <div className="flex flex-wrap items-center justify-end gap-2">
           {rotatable && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1 px-2 text-xs"
+              variant="raised"
+              className="py-1 px-2 text-xs"
               aria-label={`Rotate secret for ${row.name}`}
               onClick={onRotate}
             >
               Rotate secret
-            </button>
+            </Button>
           )}
-          <button
+          <Button
             type="button"
-            className="btn-ghost py-1 px-2 text-xs text-bad"
+            variant="raised"
+            className="py-1 px-2 text-xs text-bad"
             aria-label={`Delete connection ${row.name}`}
             onClick={onDelete}
           >
             Delete connection
-          </button>
+          </Button>
           {admin && row.scope === 'group' && (
             <div className="border-l border-border/70 pl-2">
-              <button
+              <Button
                 type="button"
-                className="btn-ghost py-1 px-2 text-xs"
+                variant="raised"
+                className="py-1 px-2 text-xs"
                 aria-label={`Read ${row.name} as admin; the read is logged`}
                 onClick={onBreakGlass}
               >
                 Read as admin (logged)
-              </button>
+              </Button>
             </div>
           )}
         </div>

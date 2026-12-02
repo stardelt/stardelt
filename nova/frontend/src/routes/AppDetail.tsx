@@ -4,6 +4,8 @@ import { api, ApiError, type AppFact } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { safeHttpUrl, shortImage, statusLabel } from '../format'
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * Nova's own view of an app's data — the part of "using" the service that Nova
@@ -98,7 +100,7 @@ export default function AppDetail() {
             </span>
           )}
           {externalUrl ? (
-            <a href={externalUrl} target="_blank" rel="noreferrer" className="btn-ghost py-1.5">
+            <a href={externalUrl} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}>
               Open app ↗
             </a>
           ) : (
@@ -160,8 +162,8 @@ export default function AppDetail() {
             {links.map(l => {
               const href = safeHttpUrl(l.url)
               return href ? (
-                <a key={l.url} href={href} target="_blank" rel="noreferrer" className="btn-ghost py-1.5 text-xs">
-                  {l.label} <Icon name="arrow" className="w-3.5 h-3.5" />
+                <a key={l.url} href={href} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5 text-xs' }))}>
+                  {l.label} <Icon name="arrow" className="size-3.5" />
                 </a>
               ) : null
             })}
@@ -182,8 +184,8 @@ export default function AppDetail() {
               <div className="label mb-2">In Nova</div>
               <div className="flex flex-wrap gap-2">
                 {novaRoutes.map(r => (
-                  <Link key={r.to} to={r.to} className="btn-ghost py-1.5 text-xs">
-                    {r.label} <Icon name="arrow" className="w-3.5 h-3.5" />
+                  <Link key={r.to} to={r.to} className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5 text-xs' }))}>
+                    {r.label} <Icon name="arrow" className="size-3.5" />
                   </Link>
                 ))}
               </div>

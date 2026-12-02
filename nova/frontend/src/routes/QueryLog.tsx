@@ -9,6 +9,8 @@ import { formatBytes, formatCount, formatDurationMs, formatTime, relativeTime, r
 import { isAdmin } from '../roles'
 import { QueryUsage } from './QueryUsage'
 import { StorageByCatalog } from '../components/StorageByCatalog'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /** Query log: the queries a person ran, simple by default, every metric one click away. */
 
@@ -247,7 +249,7 @@ export default function QueryLog() {
               }
             }}
           >
-            <summary className="btn-ghost py-1.5 cursor-pointer list-none">Columns</summary>
+            <summary className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5 cursor-pointer list-none' }))}>Columns</summary>
             <div className="absolute right-0 z-10 mt-2 w-48 card p-2 space-y-1 shadow-lg bg-bg-elev">
               {OPTIONAL_COLUMNS.map(c => {
                 const forced = c.id === 'user' && effectiveScope === 'all'
@@ -334,9 +336,9 @@ export default function QueryLog() {
 
           {log.hasNextPage && (
             <div className="flex justify-center">
-              <button type="button" className="btn-ghost" disabled={log.isFetchingNextPage} onClick={() => log.fetchNextPage()}>
+              <Button type="button" variant="raised" disabled={log.isFetchingNextPage} onClick={() => log.fetchNextPage()}>
                 {log.isFetchingNextPage ? 'Loading…' : 'Load more'}
-              </button>
+              </Button>
             </div>
           )}
         </>
@@ -443,10 +445,10 @@ function Details({ id }: { id: string }) {
       <div>
         <div className="flex items-center gap-2 mb-1.5">
           <span className="label">Statement</span>
-          <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => copy(q.sql)}>
+          <Button type="button" variant="raised" className="py-0.5 px-2 text-xs" onClick={() => copy(q.sql)}>
             Copy
-          </button>
-          <Link className="btn-ghost py-0.5 px-2 text-xs" to={`/query?sql=${encodeURIComponent(q.sql)}`}>
+          </Button>
+          <Link className={cn(buttonVariants({ variant: 'raised', className: 'py-0.5 px-2 text-xs' }))} to={`/query?sql=${encodeURIComponent(q.sql)}`}>
             Open in SQL editor
           </Link>
         </div>
