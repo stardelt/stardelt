@@ -308,6 +308,10 @@ export default function CommandPalette({
     onClose()
   }
 
+  // The dialog exists only while it is open: its accessible title is a real heading and
+  // would otherwise sit, sr-only, in every page's outline.
+  if (!open) return null
+
   return (
     <CommandDialog
       open={open}
