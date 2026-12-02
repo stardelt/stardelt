@@ -876,6 +876,50 @@ def test_a_pipeline_with_viewers_publishes_the_notebook_with_them(tmp_path):
     assert publish[2]["headers"]["X-Stardelt-Viewers"] == '["visitors"]'
 
 
+def python_job_bundle(tmp_path):
+    """A bundle with one Python task that names `python/job.py`, a file of the bundle."""
+    manifest = MANIFEST.replace("notebooks/*.ipynb", "notebooks/*.ipynb, python/*.py")
+    task = "python: {file: python/job.py, params: {day: '2026-12-01'}}"
+    return make(tmp_path, manifest=manifest, resources={"job.yaml": f"name: job\nownerGroup: sales\ntasks: [{{name: run, {task}}}]\n"},
+                files={"sql/load.sql": "select 1", "notebooks/explore.ipynb": "{}", "python/job.py": "print('hi')\n"})
+
+
+def test_deploy_publishes_a_python_file_and_pins_its_version(tmp_path):
+    python_job_bundle(tmp_path)
+    new = FakeResponse(payload={"name": "job.py", "group": "sales", "objectVersion": "", "unchanged": False})
+    stored = FakeResponse(payload={"name": "job.py", "group": "sales", "objectVersion": "v3", "unchanged": False})
+    code, out, _, session = run(
+        ["bundle", "deploy", str(tmp_path), "-t", "prod"],
+        ME, new, stored, FakeResponse(payload=CREATE), FakeResponse(payload=PLAN_OK), FakeResponse(payload={"pipelines": []}), FakeResponse(payload={}),
+        FakeResponse(payload={"pipelines": [{"name": "job", "namespace": "stardelt"}]}),
+        FakeResponse(201, {"id": 7, "bundle": "sales-etl", "target": "prod", "status": "applied"}),
+    )
+    assert code == 0
+    publish = [call for call in session.calls if call[0] == "PUT" and "/api/notebooks/" in call[1]][-1]
+    assert publish[1].endswith("/api/notebooks/sales/job.py")
+    assert publish[2]["json"] == "print('hi')\n", "a .py body is the file's text, one JSON string"
+    check = next(call for call in session.calls if call[0] == "POST" and call[1].endswith("/api/pipelines/validate"))
+    assert check[2]["json"]["tasks"][0]["python"] == {"file": "job.py", "objectVersion": "v3", "params": {"day": "2026-12-01"}}
+    assert json.loads(out.splitlines()[0]) == {
+        "action": "published", "name": "job", "python": "sales/job.py", "objectVersion": "v3", "kind": "Pipeline",
+    }
+
+
+def test_a_refused_python_publish_returns_the_sentence_and_records_failed(tmp_path):
+    python_job_bundle(tmp_path)
+    new = FakeResponse(payload={"name": "job.py", "group": "sales", "objectVersion": "", "unchanged": False})
+    code, _, err, session = run(
+        ["bundle", "deploy", str(tmp_path), "-t", "prod"],
+        ME, new, FakeResponse(403, {"error": "you are not a member of the group sales"}),
+        FakeResponse(payload={"pipelines": []}),
+        FakeResponse(201, {"id": 9, "bundle": "sales-etl", "target": "prod", "status": "failed"}),
+    )
+    assert code == 2
+    assert "job: python/job.py: you are not a member of the group sales (HTTP 403)" in err
+    record = next(call for call in session.calls if call[0] == "POST" and call[1].endswith("/api/deployments"))
+    assert record[2]["json"]["status"] == "failed" and record[2]["json"]["resources"] == []
+
+
 PRODUCTION = {"catalogs": [{"name": "sales", "id": "1", "environment": "production", "canWrite": True}], "default": "sales"}
 
 
