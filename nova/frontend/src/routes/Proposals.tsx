@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api, type RunsListRow } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
+import { useMe } from '../hooks'
 import { RunStateBadge, formatWhen } from './Pipelines'
 
 /**
@@ -13,6 +14,15 @@ import { RunStateBadge, formatWhen } from './Pipelines'
  * may not change the pipeline; an owner approves, and the pipeline's own principal publishes the
  * branch (slice 2b-iii), or rejects with a reason and the branch is dropped (slice 2b-iv).
  */
+
+/** The three views of the one list: what the caller may decide, what they started, all of it. */
+type Filter = 'review' | 'mine' | 'all'
+
+const FILTERS: { value: Filter; label: string }[] = [
+  { value: 'review', label: 'Needs my review' },
+  { value: 'mine', label: 'Mine' },
+  { value: 'all', label: 'All I can see' },
+]
 
 /** The most checks requests one page load makes; `GET /api/runs` answers 100 failed runs. */
 const MAX_CANDIDATES = 20
@@ -28,6 +38,7 @@ function runHref(row: RunsListRow): string {
 export default function Proposals() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const me = useMe()
   const pipelines = useQuery({ queryKey: ['pipelines'], queryFn: api.pipelines })
   // Two queries, not a new API parameter: a proposal is a run in either branching mode — a
   // `wap` run that failed its checks, or a `proposal` run that stopped after them, which
@@ -64,6 +75,8 @@ export default function Proposals() {
   // One rejection form is open at a time: the row it belongs to and its reason.
   const [rejecting, setRejecting] = useState<string | null>(null)
   const [rejectReason, setRejectReason] = useState('')
+  // The default view is the reviewer's: only the changes the caller may decide.
+  const [filter, setFilter] = useState<Filter>('review')
   const reject = useMutation({
     mutationFn: ({ row, reason }: { row: RunsListRow; reason: string }) =>
       api.rejectPipelineRun(row.namespace, row.name, row.runId, reason),
@@ -113,7 +126,16 @@ export default function Proposals() {
       },
     ]
   })
+  // The filter narrows the one list. `all` is every row: `GET /api/runs` already scopes the
+  // list to the caller's pipelines. `review` is the reviewer's default — the rows the caller
+  // may decide — and `mine` is the rows they started.
+  const visible = proposals.filter(({ row }) => {
+    if (filter === 'all') return true
+    if (filter === 'mine') return row.triggeredBy === me.data?.user
+    return mayEdit.get(`${row.namespace}/${row.name}`) === true
+  })
   const loading =
+    me.isLoading ||
     pipelines.isLoading ||
     runs.some((query) => query.isLoading) ||
     checks.some((query) => query.isLoading)
@@ -154,6 +176,43 @@ export default function Proposals() {
         )}
 
       {proposals.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <div role="group" aria-label="Which changes" className="flex flex-wrap gap-1.5">
+            {FILTERS.map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={filter === value}
+                className={`btn-ghost px-2.5 py-1 text-xs ${
+                  filter === value ? 'border-accent/60 bg-accent/15 text-text' : ''
+                }`}
+                onClick={() => setFilter(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="text-sm text-text-mute">
+            {visible.length} of {proposals.length} {proposals.length === 1 ? 'change' : 'changes'}{' '}
+            {visible.length === 1 ? 'waits' : 'wait'} for a person.
+          </p>
+        </div>
+      )}
+
+      {proposals.length > 0 && visible.length === 0 && (
+        <EmptyState
+          icon="circle-check"
+          title={
+            filter === 'mine' ? 'You have not proposed a change' : 'No change is waiting for you'
+          }
+        >
+          {filter === 'mine'
+            ? 'None of these changes was started by you.'
+            : 'None of these changes waits for your decision.'}
+        </EmptyState>
+      )}
+
+      {visible.length > 0 && (
         <div className="card overflow-x-auto">
           <table className="w-full text-sm">
             <caption className="sr-only">The changes waiting for a person.</caption>
@@ -161,6 +220,8 @@ export default function Proposals() {
               <tr>
                 <th scope="col" className="th px-3 py-2.5">Change</th>
                 <th scope="col" className="th px-3 py-2.5">Run</th>
+                <th scope="col" className="th px-3 py-2.5">Started by</th>
+                <th scope="col" className="th px-3 py-2.5">Status</th>
                 <th scope="col" className="th px-3 py-2.5">Checks</th>
                 <th scope="col" className="th px-3 py-2.5">Tables</th>
                 <th scope="col" className="th px-3 py-2.5">Branch</th>
@@ -168,12 +229,22 @@ export default function Proposals() {
               </tr>
             </thead>
             <tbody>
-              {proposals.map(({ row, checks: runChecks, auditBranch, auditedTables }) => {
+              {visible.map(({ row, checks: runChecks, auditBranch, auditedTables }) => {
                 const passed = runChecks.filter((check) => check.passed === true).length
                 const failed = runChecks.filter((check) => check.passed !== true)
                 const failedChecks = runChecks.filter(
                   (check) => check.severity === 'error' && check.passed !== true,
                 )
+                // The status the design's screen names, out of evidence already loaded: a `wap`
+                // run in this list stopped on a failing check; a `proposal` run stopped after
+                // passing its checks.
+                const status = failedChecks.length > 0 ? 'Failed checks' : 'Ready for review'
+                const startedBy =
+                  row.triggeredBy === null
+                    ? '—'
+                    : row.triggeredBy === 'scheduler'
+                      ? 'the schedule'
+                      : row.triggeredBy
                 const key = `${row.namespace}/${row.name}`
                 return (
                   <tr key={`${key}/${row.runId}`}>
@@ -190,6 +261,14 @@ export default function Proposals() {
                         {formatWhen(row.startedAt).text}
                       </Link>{' '}
                       <RunStateBadge state={row.state} />
+                    </td>
+                    <td className="td px-3 whitespace-nowrap">{startedBy}</td>
+                    <td
+                      className={`td px-3 whitespace-nowrap ${
+                        failedChecks.length > 0 ? 'text-bad' : 'text-text-dim'
+                      }`}
+                    >
+                      {status}
                     </td>
                     <td
                       className="td px-3 tabular-nums"

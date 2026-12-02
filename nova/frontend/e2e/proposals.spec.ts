@@ -19,8 +19,14 @@ const DIRECT = 'scheduled__2026-11-29T02:00:00+00:00'
 
 const PIPELINES = {
   pipelines: [
-    { namespace: 'stardelt', name: 'training', ownerGroup: 'sales', publish: 'wap' },
-    { namespace: 'stardelt', name: 'direct-one', ownerGroup: 'sales', publish: 'direct' },
+    { namespace: 'stardelt', name: 'training', ownerGroup: 'sales', publish: 'wap', canEdit: true },
+    {
+      namespace: 'stardelt',
+      name: 'direct-one',
+      ownerGroup: 'sales',
+      publish: 'direct',
+      canEdit: true,
+    },
   ],
 }
 
@@ -139,7 +145,13 @@ const PROPOSAL_RUNS = {
 
 const PROPOSAL_PIPELINES = {
   pipelines: [
-    { namespace: 'stardelt', name: 'proposal-one', ownerGroup: 'sales', publish: 'proposal' },
+    {
+      namespace: 'stardelt',
+      name: 'proposal-one',
+      ownerGroup: 'sales',
+      publish: 'proposal',
+      canEdit: true,
+    },
   ],
 }
 
@@ -347,4 +359,79 @@ test('reject_drops_the_branch_with_a_reason', async ({ page }) => {
   )
   expect(JSON.parse(rejections[0].body)).toEqual({ reason: 'prices are wrong' })
   await expect(page.getByRole('heading', { level: 1 })).toHaveAttribute('title', REJECTED_RUN)
+})
+
+/** The caller's own proposal of `training`: the row the Mine filter keeps. */
+const TRAINING_D = 'scheduled__2026-11-30T20:00:00+00:00'
+
+const MINE_RUNS = {
+  runs: [run('training', TRAINING_A), { ...run('training', TRAINING_D), triggeredBy: 'e2e' }],
+  groups: ['sales'],
+}
+
+const MINE_PIPELINES = {
+  pipelines: [
+    { namespace: 'stardelt', name: 'training', ownerGroup: 'sales', publish: 'wap', canEdit: true },
+  ],
+}
+
+test('the Mine filter keeps the change the caller started', async ({ page }) => {
+  await stub(
+    page,
+    (runId) =>
+      runId === TRAINING_A || runId === TRAINING_D ? PROPOSAL_CHECKS : NO_BRANCH_CHECKS,
+    MINE_RUNS,
+    MINE_PIPELINES,
+  )
+  await page.goto('/proposals')
+
+  const table = page.getByRole('table', { name: 'The changes waiting for a person.' })
+  // The reviewer's default view keeps both: the caller may decide for `training`.
+  await expect(table.getByRole('row')).toHaveCount(3)
+
+  await page.getByRole('button', { name: 'Mine' }).click()
+  await expect(table.getByRole('row')).toHaveCount(2)
+  await expect(
+    page.locator(`a[href="/pipelines/stardelt/training/runs/${encodeURIComponent(TRAINING_D)}"]`),
+  ).toBeVisible()
+  await expect(
+    page.locator(`a[href="/pipelines/stardelt/training/runs/${encodeURIComponent(TRAINING_A)}"]`),
+  ).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'All I can see' }).click()
+  await expect(table.getByRole('row')).toHaveCount(3)
+})
+
+test('the row says whether a proposal is ready or its checks failed', async ({ page }) => {
+  await stub(
+    page,
+    (runId) => (runId === TRAINING_A ? PROPOSAL_CHECKS : PASSING_CHECKS),
+    APPROVE_RUNS,
+    APPROVE_PIPELINES,
+  )
+  await page.goto('/proposals')
+
+  const table = page.getByRole('table', { name: 'The changes waiting for a person.' })
+  const blocking = table.getByRole('row', { name: /audit_abc123/ })
+  await expect(blocking.getByText('Failed checks')).toBeVisible()
+  await expect(blocking.getByText('Ready for review')).toHaveCount(0)
+
+  const passed = table.getByRole('row', { name: /audit_def456/ })
+  await expect(passed.getByText('Ready for review')).toBeVisible()
+  await expect(passed.getByText('Failed checks')).toHaveCount(0)
+})
+
+test('the default filter is Needs my review', async ({ page }) => {
+  await stub(page, (runId) => (runId === TRAINING_A ? PROPOSAL_CHECKS : NO_BRANCH_CHECKS))
+  await page.goto('/proposals')
+
+  await expect(page.getByRole('button', { name: 'Needs my review' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(page.getByRole('button', { name: 'Mine' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByRole('button', { name: 'All I can see' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  )
 })
