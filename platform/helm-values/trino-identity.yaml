@@ -96,7 +96,9 @@ catalogs:
     iceberg.catalog.type=rest
     iceberg.rest-catalog.uri=http://lakekeeper.stardelt.svc.cluster.local:8181/catalog
     iceberg.rest-catalog.warehouse=warehouse
-    iceberg.rest-catalog.vended-credentials-enabled=false
+    # The catalog hands Trino a short-lived S3 credential for each table (#494). The static key
+    # below stays as the fallback outside a table; removing it is the next slice.
+    iceberg.rest-catalog.vended-credentials-enabled=true
     # The caller's own identity: client id and secret come from Secret
     # svc-catalog-trino via the coordinator's and worker's env (helm-values/trino.yaml);
     # each Trino JVM does its own client-credentials exchange and refreshes the token
