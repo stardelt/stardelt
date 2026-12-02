@@ -6,4 +6,5 @@ pub mod connection_key_ref;
 pub mod deploy_stage;
 pub mod model_endpoint;
 pub mod pipeline;
+pub mod service_principal;
 pub mod sql_warehouse;

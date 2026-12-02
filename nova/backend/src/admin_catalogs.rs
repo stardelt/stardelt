@@ -39,6 +39,7 @@ use kube::api::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use stardelt_crds::service_principal::ServicePrincipal;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -605,42 +606,28 @@ fn catalog_api_resource() -> ApiResource {
 
 /// The `ServicePrincipal` resources of Nova's namespace (`pipelines.rs` reads the same
 /// kind). Here only the team space creates one.
-fn principals_api(client: kube::Client) -> Api<DynamicObject> {
-    Api::namespaced_with(
-        client,
-        &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "ServicePrincipal",
-        )),
-    )
+fn principals_api(client: kube::Client) -> Api<ServicePrincipal> {
+    Api::namespaced(client, &crate::cluster::namespace())
 }
 
 /// One `pipeline-<group>` principal: the owner group and the `pipeline` purpose. The
 /// audiences keep the CRD's default (both engines).
-fn principal_resource(name: &str, group: &str) -> DynamicObject {
-    DynamicObject::new(
-        name,
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "ServicePrincipal",
-        )),
-    )
-    .data(json!({
+fn principal_resource(name: &str, group: &str) -> ServicePrincipal {
+    serde_json::from_value::<ServicePrincipal>(json!({
+        "metadata": { "name": name },
         "spec": { "ownerGroup": group, "purpose": "pipeline" }
     }))
+    .expect("a ServicePrincipal literal deserialises")
 }
 
 /// A real create: a name that already exists is an error, never an overwrite. The namespace
 /// is Nova's own, so a team space never lands anywhere else.
-async fn create_object(
-    api: &Api<DynamicObject>,
-    object: &DynamicObject,
-) -> Result<(), kube::Error> {
+async fn create_object<K>(api: &Api<K>, object: &K) -> Result<(), kube::Error>
+where
+    K: kube::Resource + Clone + std::fmt::Debug + serde::Serialize + serde::de::DeserializeOwned,
+{
     let mut object = object.clone();
-    object.metadata.namespace = Some(crate::cluster::namespace());
+    object.meta_mut().namespace = Some(crate::cluster::namespace());
     api.create(&PostParams::default(), &object)
         .await
         .map(|_| ())

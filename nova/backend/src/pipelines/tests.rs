@@ -5484,7 +5484,13 @@ fn service_principal(name: &str, group: &str, ready: Option<bool>) -> Value {
         "apiVersion": "stardelt.io/v1alpha1",
         "kind": "ServicePrincipal",
         "metadata": { "name": name, "namespace": crate::cluster::namespace() },
-        "spec": { "ownerGroup": group },
+        // The CRD defaults `purpose` and `audiences`; the operator writes them out, so the
+        // fixture carries the shapes the API server returns.
+        "spec": {
+            "ownerGroup": group,
+            "purpose": "pipeline",
+            "audiences": ["trino", "lakekeeper"],
+        },
     });
     if let Some(ready) = ready {
         resource["status"] = json!({
@@ -9324,7 +9330,7 @@ async fn service_principals_route_is_group_scoped() {
     assert_eq!(view.name, "pipeline-analytics");
     assert_eq!(view.owner_group, "analytics");
     assert_eq!(view.purpose, "pipeline");
-    assert!(view.audiences.is_empty());
+    assert_eq!(view.audiences, vec!["trino", "lakekeeper"]);
     assert!(view.ready);
     assert_eq!(view.message, None);
     assert_eq!(
