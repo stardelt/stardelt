@@ -6,11 +6,11 @@ import ErrorBox from '../components/ErrorBox'
 import { RunStateBadge, formatWhen } from './Pipelines'
 
 /**
- * Proposals: the changes waiting for a person (stardelt/stardelt#123). A `wap` run that did
- * not publish left its audit branch behind; the branch, its declared checks and the tables it
- * wrote are the evidence a reviewer decides on. The list is read-only for a caller who may not
- * change the pipeline; an owner approves, and the pipeline's own principal publishes the branch
- * (slice 2b-iii). Reject arrives in a later slice.
+ * Proposals: the changes waiting for a person (stardelt/stardelt#123). A checked publishing run
+ * that did not publish left its audit branch behind; the branch, its declared checks and the
+ * tables it wrote are the evidence a reviewer decides on. The list is read-only for a caller who
+ * may not change the pipeline; an owner approves, and the pipeline's own principal publishes the
+ * branch (slice 2b-iii). Reject arrives in a later slice.
  */
 
 /** The most checks requests one page load makes; `GET /api/runs` answers 100 failed runs. */
@@ -28,9 +28,20 @@ export default function Proposals() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const pipelines = useQuery({ queryKey: ['pipelines'], queryFn: api.pipelines })
-  const runs = useQuery({
-    queryKey: ['runs', 'proposals'],
-    queryFn: () => api.runs({ state: 'failed', limit: 100 }),
+  // Two queries, not a new API parameter: a proposal is a run in either branching mode — a
+  // `wap` run that failed its checks, or a `proposal` run that stopped after them, which
+  // Airflow records as `success` (#2822).
+  const runs = useQueries({
+    queries: [
+      {
+        queryKey: ['runs', 'proposals', 'failed'],
+        queryFn: () => api.runs({ state: 'failed', limit: 100 }),
+      },
+      {
+        queryKey: ['runs', 'proposals', 'success'],
+        queryFn: () => api.runs({ state: 'success', limit: 100 }),
+      },
+    ],
   })
   // The list stays read-only for everyone who may not change the pipeline; the decision
   // column only offers a button to an owner group (or an administrator).
@@ -49,13 +60,23 @@ export default function Proposals() {
       navigate(runHref({ ...row, runId: run.runId }))
     },
   })
-  const wap = new Set(
+  const branching = new Set(
     (pipelines.data?.pipelines ?? [])
-      .filter((pipeline) => pipeline.publish === 'wap')
+      .filter((pipeline) => pipeline.publish === 'wap' || pipeline.publish === 'proposal')
       .map((pipeline) => `${pipeline.namespace}/${pipeline.name}`),
   )
-  const candidates = (runs.data?.runs ?? [])
-    .filter((row) => wap.has(`${row.namespace}/${row.name}`))
+  // One row per run even when both queries answer the same run (a stub, or a server that
+  // ignores `state`), newest first before the fan-out.
+  const runsById = new Map(
+    runs
+      .flatMap((query) => query.data?.runs ?? [])
+      .map((row) => [`${row.namespace}/${row.name}/${row.runId}`, row]),
+  )
+  const candidates = [...runsById.values()]
+    .sort(
+      (a, b) => (Date.parse(b.startedAt ?? '') || 0) - (Date.parse(a.startedAt ?? '') || 0),
+    )
+    .filter((row) => branching.has(`${row.namespace}/${row.name}`))
     .slice(0, MAX_CANDIDATES)
   const checks = useQueries({
     queries: candidates.map((row) => ({
@@ -77,8 +98,11 @@ export default function Proposals() {
       },
     ]
   })
-  const loading = pipelines.isLoading || runs.isLoading || checks.some((query) => query.isLoading)
-  const ready = pipelines.data !== undefined && runs.data !== undefined
+  const loading =
+    pipelines.isLoading ||
+    runs.some((query) => query.isLoading) ||
+    checks.some((query) => query.isLoading)
+  const ready = pipelines.data !== undefined && runs.every((query) => query.data !== undefined)
 
   return (
     <div className="max-w-6xl space-y-5">
@@ -95,13 +119,22 @@ export default function Proposals() {
       {pipelines.isError && (
         <ErrorBox error={pipelines.error} onRetry={() => void pipelines.refetch()} />
       )}
-      {runs.isError && <ErrorBox error={runs.error} onRetry={() => void runs.refetch()} />}
-
-      {ready && !loading && !pipelines.isError && !runs.isError && proposals.length === 0 && (
-        <EmptyState icon="circle-check" title="No change is waiting for a person">
-          A failed checked-publishing run leaves its audit branch here until someone decides.
-        </EmptyState>
+      {runs.map(
+        (query, index) =>
+          query.isError && (
+            <ErrorBox key={index} error={query.error} onRetry={() => void query.refetch()} />
+          ),
       )}
+
+      {ready &&
+        !loading &&
+        !pipelines.isError &&
+        runs.every((query) => !query.isError) &&
+        proposals.length === 0 && (
+          <EmptyState icon="circle-check" title="No change is waiting for a person">
+            A checked publishing run that did not publish keeps its audit branch here until someone decides.
+          </EmptyState>
+        )}
 
       {proposals.length > 0 && (
         <div className="card overflow-x-auto">
