@@ -101,7 +101,9 @@ function AppSwitcher() {
 
   const apps = links.data ?? []
   // Nothing to offer (no base domain, or every app is down to zero entries): no button.
-  if (apps.length === 0) return null
+  // The fallback covers a stub or an old backend that answers with an object: the old
+  // inline menu only ever mapped the list once it was open.
+  if (!Array.isArray(apps) || apps.length === 0) return null
 
   return (
     <DropdownMenu>
