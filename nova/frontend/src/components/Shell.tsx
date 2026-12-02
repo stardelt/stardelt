@@ -1,5 +1,5 @@
 import { useMe } from '../hooks'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
@@ -16,6 +16,12 @@ import StageBadge from './StageBadge'
 import StageCard from './StageCard'
 import UserMenu from './UserMenu'
 import { buttonVariants } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const titles: Record<string, string> = {
@@ -91,73 +97,33 @@ function navClass({ isActive }: { isActive: boolean }) {
  * information, and this control is for everyone.
  */
 function AppSwitcher() {
-  const [open, setOpen] = useState(false)
-  const wrapper = useRef<HTMLDivElement>(null)
-  const button = useRef<HTMLButtonElement>(null)
-  const location = useLocation()
   const links = useQuery({ queryKey: ['app-links'], queryFn: api.links, staleTime: 60_000 })
-
-  // Moving to another page is a new context; the menu should not survive it.
-  useEffect(() => setOpen(false), [location.pathname])
-
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false)
-        button.current?.focus()
-      }
-    }
-    const onClick = (e: MouseEvent) => {
-      if (wrapper.current && !wrapper.current.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener('keydown', onKey)
-    document.addEventListener('mousedown', onClick)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('mousedown', onClick)
-    }
-  }, [open])
 
   const apps = links.data ?? []
   // Nothing to offer (no base domain, or every app is down to zero entries): no button.
-  if (apps.length === 0) return null
+  // The fallback covers a stub or an old backend that answers with an object: the old
+  // inline menu only ever mapped the list once it was open.
+  if (!Array.isArray(apps) || apps.length === 0) return null
 
   return (
-    <div ref={wrapper} className="relative">
-      <button
-        ref={button}
-        type="button"
-        className="btn-ghost py-1.5 text-sm"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen(v => !v)}
-      >
+    <DropdownMenu>
+      <DropdownMenuTrigger type="button" className="btn-ghost py-1.5 text-sm">
         <Icon name="grid" className="w-4 h-4" />
         Apps
-      </button>
-      {open && (
-        <div
-          role="menu"
-          aria-label="Open another app"
-          className="absolute right-0 top-full mt-1 z-50 min-w-[14rem] rounded-[12px] border border-border bg-bg-elev shadow-2xl p-1.5"
-        >
-          {apps.map(app => (
-            <a
-              key={app.id}
-              role="menuitem"
-              href={app.external_url}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between gap-6 px-3 py-2 rounded-[8px] text-sm hover:bg-bg-soft"
-            >
-              <span>{app.name}</span>
-              <span className="text-[11px] text-text-mute">{app.category}</span>
-            </a>
-          ))}
-        </div>
-      )}
-    </div>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" aria-label="Open another app" className="min-w-[14rem]">
+        {apps.map((app) => (
+          <DropdownMenuItem
+            key={app.id}
+            className="justify-between gap-6"
+            render={<a href={app.external_url} target="_blank" rel="noreferrer" />}
+          >
+            <span>{app.name}</span>
+            <span className="text-[11px] text-text-mute">{app.category}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

@@ -6156,6 +6156,9 @@ test.describe('person menu', () => {
     await expect(page.getByText(evil, { exact: true }).first()).toBeVisible()
     for (const width of [1280, 360]) {
       await page.setViewportSize({ width, height: 800 })
+      // The menu is portaled and placed by the primitive, so after a viewport change the
+      // old placement stays in the document until its next frame; measure after that.
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
       const s = await page.evaluate(() => ({
         xss: (window as unknown as { __xss: number }).__xss,
         imgs: document.querySelectorAll('img[src="x"]').length,
@@ -6212,6 +6215,74 @@ test.describe('person menu', () => {
     const menu = page.getByRole('menu', { name: 'Account menu' })
     await expect(menu).toBeVisible()
     expect((await auditPage(page)).filter((finding) => finding.rule === 'U5')).toEqual([])
+    await context.close()
+  })
+})
+
+test.describe('stage switcher and apps menu', () => {
+  // The two shell menus that share the account menu's primitive (stardelt/stardelt#2614 phase 1
+  // slice 2). The account menu's own cases are in `person menu` above.
+  const STAGE = {
+    user: 'e2e', auth_mode: 'static-dev', demo: false, warehouse: 'warehouse',
+    stage_name: 'lab', stage_kind: 'test',
+    peers: [
+      { name: 'prod', url: 'https://prod.example' },
+      { name: 'test', url: 'https://test.example' },
+    ],
+  }
+  const APPS = [
+    { id: 'superset', name: 'Superset', category: 'BI', external_url: 'https://superset.example' },
+    { id: 'airflow', name: 'Airflow', category: 'Orchestration', external_url: 'https://airflow.example' },
+  ]
+
+  async function openShell(browser: Browser, links: unknown[]) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+    const page = await context.newPage()
+    await page.route('**/api/**', (r) => {
+      const path = new URL(r.request().url()).pathname
+      if (path === '/api/me') return json(r, STAGE)
+      if (path === '/api/apps/links') return json(r, links)
+      return json(r, [])
+    })
+    await page.goto('/')
+    return { context, page }
+  }
+
+  test('the stage switcher opens with Enter, ArrowDown moves to the second item and Escape returns focus', async ({ browser }) => {
+    const { context, page } = await openShell(browser, [])
+    const trigger = page.locator('button[title="Switch stage"]')
+    await trigger.focus()
+    await expect(trigger).toBeFocused()
+    await page.keyboard.press('Enter')
+    const menu = page.getByRole('menu', { name: 'Switch stage' })
+    await expect(menu).toBeVisible()
+    const items = menu.getByRole('menuitem')
+    await expect(items).toHaveCount(3)
+    await expect(items.nth(0)).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(items.nth(1)).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).not.toBeVisible()
+    await expect(trigger).toBeFocused()
+    await context.close()
+  })
+
+  test('the apps menu opens with Enter, ArrowDown moves to the second item and Escape returns focus', async ({ browser }) => {
+    const { context, page } = await openShell(browser, APPS)
+    const trigger = page.getByRole('button', { name: 'Apps' })
+    await trigger.focus()
+    await expect(trigger).toBeFocused()
+    await page.keyboard.press('Enter')
+    const menu = page.getByRole('menu', { name: 'Open another app' })
+    await expect(menu).toBeVisible()
+    const items = menu.getByRole('menuitem')
+    await expect(items).toHaveCount(2)
+    await expect(items.nth(0)).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(items.nth(1)).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).not.toBeVisible()
+    await expect(trigger).toBeFocused()
     await context.close()
   })
 })
