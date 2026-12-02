@@ -110,7 +110,9 @@ def _parser():
         default=argparse.SUPPRESS,
         help="Nova's address (default: STARDELT_NOVA_URL or the stored sign-in)",
     )
-    editor.add_argument("--spark-host", help="the Spark Connect host (default spark.<Nova's domain>)")
+    editor.add_argument(
+        "--spark-host", help="the Spark Connect host (default spark-<your group's cluster>.<Nova's domain>)"
+    )
     editor.add_argument(
         "--cluster",
         help="a group SparkCluster this kernel uses; the host becomes spark-<cluster>.<Nova's domain>",
