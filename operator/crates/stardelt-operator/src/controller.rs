@@ -44,7 +44,8 @@ use crate::crd::Profile;
 use crate::crd::{
     AgentPod, Catalog, ComponentStatus, ComponentValues, Condition, Connection, DeletionPolicy,
     DeployStage, IdentityMode, Lakehouse, LakehouseStatus, Pipeline, PlatformInstance,
-    PlatformInstanceStatus, ServicePrincipal, SparkCluster, StorageImpl, StreamApp, ValuesSource,
+    PlatformInstanceSpec, PlatformInstanceStatus, SecretsMode, ServicePrincipal, SparkCluster,
+    StorageImpl, StreamApp, ValuesSource,
 };
 use crate::helm::{
     CommandHelmRunner, HelmRelease, HelmRunner, is_deployed, is_owned, last_deployed_revision,
@@ -1120,6 +1121,71 @@ fn pillars_condition(
         generation,
         now,
     ))
+}
+
+/// `IdentityPlugged` and `SecretsPlugged` (stardelt/stardelt#62): `spec.profile: enterprise`
+/// says the enterprise owns sign-in and secrets. Each layer that is not the enterprise's own
+/// gets a `False` condition naming the field to change, so an install says what it is rather
+/// than failing a pod later. `starter` and its deprecated alias `demo` get no condition: their
+/// starters are the platform's own. No cluster is read here; this is the spec's own answer.
+fn plugs_conditions(
+    spec: &PlatformInstanceSpec,
+    existing: &[Condition],
+    generation: Option<i64>,
+    now: &str,
+) -> Vec<Condition> {
+    if !matches!(
+        spec.profile,
+        Profile::Enterprise | Profile::Full | Profile::Airgap
+    ) {
+        return Vec::new();
+    }
+    let identity_plugged = matches!(&spec.identity.mode, IdentityMode::External);
+    let identity = crate::conditions::set_condition(
+        existing,
+        "IdentityPlugged",
+        if identity_plugged { "True" } else { "False" },
+        if identity_plugged {
+            "ExternalProvider"
+        } else {
+            "NotExternal"
+        },
+        Some(if identity_plugged {
+            "sign-in is the enterprise's own OIDC provider (spec.identity.mode: external)"
+                .to_string()
+        } else {
+            "spec.profile enterprise expects spec.identity.mode: external with issuerUrl, \
+             tokenEndpoint and jwksUri; this instance would install and run Keycloak itself"
+                .to_string()
+        }),
+        generation,
+        now,
+    );
+    let secrets_plugged =
+        matches!(&spec.secrets.mode, SecretsMode::External) && spec.secrets.external.is_some();
+    let secrets = crate::conditions::set_condition(
+        existing,
+        "SecretsPlugged",
+        if secrets_plugged { "True" } else { "False" },
+        if secrets_plugged {
+            "ExternalStore"
+        } else {
+            "NotExternal"
+        },
+        Some(if secrets_plugged {
+            "connection credentials come from the enterprise's own store \
+             (spec.secrets.mode: external)"
+                .to_string()
+        } else {
+            "spec.profile enterprise expects spec.secrets.mode: external with \
+             spec.secrets.external.provider; this instance keeps the platform's own store or \
+             plain Kubernetes Secrets"
+                .to_string()
+        }),
+        generation,
+        now,
+    );
+    vec![identity, secrets]
 }
 
 /// Write one Lakehouse status. A merge patch: conditions and components are
@@ -2575,6 +2641,16 @@ fn platform_status(
             now,
         ));
     }
+    conditions.extend(plugs_conditions(
+        &instance.spec,
+        instance
+            .status
+            .as_ref()
+            .map(|s| s.conditions.as_slice())
+            .unwrap_or(&[]),
+        instance.metadata.generation,
+        now,
+    ));
     let previous_monitoring = instance.status.as_ref().and_then(|s| {
         s.conditions
             .iter()
@@ -3309,6 +3385,117 @@ mod tests {
                 "{name}: lastTransitionTime stays put while nothing changes"
             );
         }
+    }
+
+    /// The two `#62` layer conditions for an instance built from JSON, with no previous status.
+    fn plugs_of(
+        profile: &str,
+        identity: serde_json::Value,
+        secrets: serde_json::Value,
+    ) -> Vec<Condition> {
+        let instance: PlatformInstance = serde_json::from_value(json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "PlatformInstance",
+            "metadata": { "name": "cluster", "generation": 3 },
+            "spec": {
+                "dryRun": false,
+                "profile": profile,
+                "identity": identity,
+                "secrets": secrets
+            }
+        }))
+        .expect("deserialize PlatformInstance");
+        plugs_conditions(
+            &instance.spec,
+            &[],
+            instance.metadata.generation,
+            "2026-01-01T00:00:00Z",
+        )
+    }
+
+    fn plugged(conditions: &[Condition], type_: &str) -> Condition {
+        conditions
+            .iter()
+            .find(|c| c.type_ == type_)
+            .unwrap_or_else(|| panic!("a {type_} condition"))
+            .clone()
+    }
+
+    #[test]
+    fn plugs_conditions_of_a_starter_profile_are_empty() {
+        assert!(plugs_of("starter", json!({}), json!({})).is_empty());
+    }
+
+    #[test]
+    fn an_enterprise_profile_with_both_plugs_is_plugged() {
+        let conditions = plugs_of(
+            "enterprise",
+            json!({ "mode": "external" }),
+            json!({ "mode": "external", "external": { "provider": { "vault": {} } } }),
+        );
+        assert_eq!(conditions.len(), 2);
+        let identity = plugged(&conditions, "IdentityPlugged");
+        assert_eq!(identity.status, "True");
+        assert_eq!(identity.reason.as_deref(), Some("ExternalProvider"));
+        let secrets = plugged(&conditions, "SecretsPlugged");
+        assert_eq!(secrets.status, "True");
+        assert_eq!(secrets.reason.as_deref(), Some("ExternalStore"));
+    }
+
+    #[test]
+    fn an_enterprise_profile_that_keeps_its_own_idp_says_so() {
+        let conditions = plugs_of(
+            "enterprise",
+            json!({ "mode": "platform" }),
+            json!({ "mode": "external", "external": { "provider": { "vault": {} } } }),
+        );
+        let identity = plugged(&conditions, "IdentityPlugged");
+        assert_eq!(identity.status, "False");
+        assert_eq!(identity.reason.as_deref(), Some("NotExternal"));
+        let message = identity.message.as_deref().unwrap_or_default();
+        assert!(
+            message.contains("spec.identity.mode: external"),
+            "{message}"
+        );
+        assert_eq!(
+            plugged(&conditions, "SecretsPlugged").status,
+            "True",
+            "SecretsPlugged follows the secrets field"
+        );
+    }
+
+    #[test]
+    fn an_enterprise_profile_without_an_external_secret_store_says_so() {
+        let conditions = plugs_of("enterprise", json!({}), json!({ "mode": "none" }));
+        let secrets = plugged(&conditions, "SecretsPlugged");
+        assert_eq!(secrets.status, "False");
+        assert_eq!(secrets.reason.as_deref(), Some("NotExternal"));
+        let message = secrets.message.as_deref().unwrap_or_default();
+        assert!(message.contains("spec.secrets.mode: external"), "{message}");
+    }
+
+    #[test]
+    fn an_enterprise_profile_without_its_plugs_is_in_the_platform_status() {
+        let instance: PlatformInstance = serde_json::from_value(json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "PlatformInstance",
+            "metadata": { "name": "cluster", "generation": 3 },
+            "spec": { "dryRun": false, "profile": "enterprise" }
+        }))
+        .expect("deserialize PlatformInstance");
+        let core = PlanOutcome {
+            components: vec![],
+            values_resolved: true,
+        };
+        let status = platform_status(&instance, &core, false, &[], "2026-01-01T00:00:00Z");
+        assert_eq!(
+            plugged(&status.conditions, "IdentityPlugged").status,
+            "False"
+        );
+        assert_eq!(
+            plugged(&status.conditions, "SecretsPlugged").status,
+            "False"
+        );
     }
 
     /// `platform_status` for a non-dry-run instance with `core` and `pillars` as they were applied.
