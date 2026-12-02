@@ -124,7 +124,7 @@ export default function WorkspaceCard({
           <a href={open} target="_blank" rel="noreferrer" className={buttonVariants({ className: 'py-1.5' })}>
             Open JupyterLab ↗
           </a>
-          <Link to="/profile" className="btn-ghost py-1.5 text-xs">VS Code and tokens</Link>
+          <Link to="/profile" className={buttonVariants({ variant: 'raised', className: 'py-1.5 text-xs' })}>VS Code and tokens</Link>
         </div>
       </section>
     )
@@ -165,7 +165,7 @@ export default function WorkspaceCard({
               href={open}
               target="_blank"
               rel="noreferrer"
-              className={state === 'running' ? buttonVariants({ className: 'py-1.5' }) : 'btn-ghost py-1.5 text-xs'}
+              className={state === 'running' ? buttonVariants({ className: 'py-1.5' }) : buttonVariants({ variant: 'raised', className: 'py-1.5 text-xs' })}
             >
               Open JupyterLab ↗
             </a>
@@ -186,11 +186,11 @@ export default function WorkspaceCard({
             )
           )}
           {(state === 'running' || state === 'starting') && (
-            <button type="button" className="btn-ghost py-1.5 text-xs" disabled={pending} onClick={() => stop.mutate()}>
+            <Button type="button" variant="raised" className="py-1.5 text-xs" disabled={pending} onClick={() => stop.mutate()}>
               Stop
-            </button>
+            </Button>
           )}
-          <Link to="/profile" className="btn-ghost py-1.5 text-xs">VS Code and tokens</Link>
+          <Link to="/profile" className={buttonVariants({ variant: 'raised', className: 'py-1.5 text-xs' })}>VS Code and tokens</Link>
         </div>
       </div>
       {error && (

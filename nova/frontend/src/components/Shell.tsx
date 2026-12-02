@@ -15,7 +15,7 @@ import ErrorBoundary from './ErrorBoundary'
 import StageBadge from './StageBadge'
 import StageCard from './StageCard'
 import UserMenu from './UserMenu'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -108,7 +108,7 @@ function AppSwitcher() {
 
   return (
     <DropdownMenu onOpenChange={menu.onOpenChange}>
-      <DropdownMenuTrigger type="button" className="btn-ghost py-1.5 text-sm">
+      <DropdownMenuTrigger type="button" className={buttonVariants({ variant: 'raised', className: 'py-1.5 text-sm' })}>
         <Icon name="grid" className="w-4 h-4" />
         Apps
       </DropdownMenuTrigger>
@@ -282,7 +282,7 @@ export default function Shell() {
                   aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
                   aria-expanded={!collapsed}
                   aria-controls="primary-nav"
-                  className={['btn-ghost p-1.5 hidden md:inline-flex', collapsed ? '' : 'ml-auto'].join(' ')}
+                  className={buttonVariants({ variant: 'raised', className: ['p-1.5 hidden md:inline-flex', collapsed ? '' : 'ml-auto'].join(' ') })}
                 />
               }
             >
@@ -364,14 +364,15 @@ export default function Shell() {
 
       <div className="flex flex-col min-w-0 min-h-0">
         <header className="h-14 shrink-0 border-b border-border bg-bg/30 backdrop-blur flex items-center gap-2 sm:gap-4 px-3 sm:px-6">
-          <button
+          <Button
             type="button"
-            className="btn-ghost px-2.5 py-2 md:hidden"
+            variant="raised"
+            className="px-2.5 py-2 md:hidden"
             aria-label="Open menu"
             aria-controls="primary-nav"
             aria-expanded={navOpen}
             onClick={() => setNavOpen(true)}
-          >☰</button>
+          >☰</Button>
           <div className="text-sm font-medium truncate min-w-0 mr-auto">{title}</div>
           <form
             className="relative hidden sm:block"
@@ -391,9 +392,10 @@ export default function Shell() {
           </form>
           <span className="md:hidden"><StageBadge me={me.data} /></span>
           {askReady && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1.5 text-sm"
+              variant="raised"
+              className="py-1.5 text-sm"
               aria-label="Agent: ask about your data"
               aria-expanded={askOpen}
               aria-controls="ask-panel"
@@ -401,7 +403,7 @@ export default function Shell() {
             >
               <Icon name="spark" className="w-4 h-4" />
               <span className="hidden sm:inline">Agent</span>
-            </button>
+            </Button>
           )}
           <AppSwitcher />
           <UserMenu me={me.data} />
@@ -410,7 +412,7 @@ export default function Shell() {
               render={
                 <button
                   onClick={toggleTheme}
-                  className="btn-ghost px-2.5 py-2"
+                  className={buttonVariants({ variant: 'raised', className: 'px-2.5 py-2' })}
                   aria-label="Toggle theme"
                 />
               }

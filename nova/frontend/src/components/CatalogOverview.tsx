@@ -7,7 +7,7 @@ import EnvironmentBadge from './EnvironmentBadge'
 import LayerBadge from './LayerBadge'
 import ObjectIcon from './ObjectIcon'
 import { formatCount, relativeTime } from '../format'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 
 /** A 403 says no: the person's grants do not change by asking again. */
 function forbidden(error: unknown): boolean {
@@ -163,7 +163,7 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
                   {loadSample.isPending ? 'Loading the sample…' : 'Load sample data'}
                 </Button>
               )}
-              <Link to="/data" className="btn-ghost">Load data</Link>
+              <Link to="/data" className={buttonVariants({ variant: 'raised' })}>Load data</Link>
             </div>
             {loadSample.isError && <ErrorBox error={loadSample.error} />}
           </div>

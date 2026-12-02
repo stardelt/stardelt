@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { formatTime, relativeTime } from '../format'
 import ErrorBox from './ErrorBox'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 
 /** Most characters a question may carry; the API's own limit (#1018). */
 const MAX_QUESTION = 500
@@ -149,14 +149,15 @@ export default function VerifiedQueries({
       <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="label">Verified queries</span>
         {items.length >= 2 && (
-          <button
+          <Button
             type="button"
-            className="btn-ghost py-0.5 px-2 text-xs"
+            variant="raised"
+            className="py-0.5 px-2 text-xs"
             disabled={checkingAll}
             onClick={() => void checkAll()}
           >
             {checkingAll ? 'Checking all…' : 'Check all'}
-          </button>
+          </Button>
         )}
         {bulk !== null && (
           <span className={bulk.failed === 0 ? 'text-xs text-ok' : 'text-xs text-bad'}>
@@ -176,15 +177,16 @@ export default function VerifiedQueries({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <p className="min-w-0 text-sm text-text whitespace-normal break-words">{item.question}</p>
                   {canEdit && (
-                    <button
+                    <Button
                       type="button"
-                      className="btn-ghost py-1 px-2.5 text-xs"
+                      variant="raised"
+                      className="py-1 px-2.5 text-xs"
                       aria-label={`Delete the verified query: ${item.question}`}
                       disabled={deleting !== null}
                       onClick={() => void remove(item.id)}
                     >
                       Delete
-                    </button>
+                    </Button>
                   )}
                 </div>
                 <pre className="mt-1.5 max-h-40 overflow-auto rounded-[8px] bg-bg-soft px-2.5 py-2 font-mono text-xs text-text-dim">
@@ -203,15 +205,16 @@ export default function VerifiedQueries({
                     </span>
                   )}
                   {at === null && <span>Not checked yet</span>}
-                  <button
+                  <Button
                     type="button"
-                    className="btn-ghost py-0.5 px-2 text-xs"
+                    variant="raised"
+                    className="py-0.5 px-2 text-xs"
                     disabled={checking !== null}
                     onClick={() => void check(item.id)}
                   >
                     {checking === item.id ? 'Checking…' : 'Check now'}
-                  </button>
-                  <Link className="btn-ghost py-0.5 px-2 text-xs" to={`/query?sql=${encodeURIComponent(item.sql)}`}>
+                  </Button>
+                  <Link className={buttonVariants({ variant: 'raised', className: 'py-0.5 px-2 text-xs' })} to={`/query?sql=${encodeURIComponent(item.sql)}`}>
                     Open in SQL editor
                   </Link>
                 </div>
@@ -238,9 +241,9 @@ export default function VerifiedQueries({
       )}
 
       {canEdit && !formOpen && (
-        <button type="button" className="btn-ghost mt-3 py-1 px-2.5 text-xs" onClick={() => setFormOpen(true)}>
+        <Button type="button" variant="raised" className="mt-3 py-1 px-2.5 text-xs" onClick={() => setFormOpen(true)}>
           + Add a verified query
-        </button>
+        </Button>
       )}
 
       {canEdit && formOpen && (
@@ -268,9 +271,9 @@ export default function VerifiedQueries({
             >
               {adding ? 'Adding…' : 'Add verified query'}
             </Button>
-            <button type="button" className="btn-ghost" onClick={closeForm}>
+            <Button type="button" variant="raised" onClick={closeForm}>
               Cancel
-            </button>
+            </Button>
           </div>
           {addError !== null && <ErrorBox error={addError} />}
         </form>

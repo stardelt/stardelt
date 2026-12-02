@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { isAdmin } from '../roles'
 import type { Me } from '../api'
 import { useMenuFirstItemFocus } from '../hooks'
+import { buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,7 +32,7 @@ export default function UserMenu({ me }: { me?: Me }) {
     <DropdownMenu onOpenChange={menu.onOpenChange}>
       <DropdownMenuTrigger
         type="button"
-        className="btn-ghost py-1.5 text-sm flex items-center gap-2"
+        className={buttonVariants({ variant: 'raised', className: 'py-1.5 text-sm flex items-center gap-2' })}
         aria-label={`Account menu for ${name}`}
       >
         <div className="w-7 h-7 rounded-full bg-accent/20 border border-accent/30 grid place-items-center text-xs font-semibold text-accent">
