@@ -4,3 +4,4 @@ pub mod agent_pod;
 pub mod condition;
 pub mod deploy_stage;
 pub mod pipeline;
+pub mod sql_warehouse;
