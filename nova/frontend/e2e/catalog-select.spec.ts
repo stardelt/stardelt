@@ -30,6 +30,8 @@ test('the catalog switcher opens, groups and chooses with the keyboard alone', a
   await page.goto('/products')
   const trigger = page.getByRole('combobox', { name: 'Catalog' })
   await expect(trigger).toHaveText('warehouse')
+  // The generated `sm` trigger matches the `.input` row it replaced (#2866).
+  await expect(trigger).toHaveCSS('height', '32px')
 
   await trigger.focus()
   await page.keyboard.press('Enter')

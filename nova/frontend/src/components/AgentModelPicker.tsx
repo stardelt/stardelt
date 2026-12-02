@@ -89,7 +89,7 @@ export function AgentModelPicker({ endpoints, selected, onSelect, promise, id }:
         onValueChange={(next) => { if (next !== null) onSelect(next) }}
         items={choices}
       >
-        <SelectTrigger id={id} aria-label="Model" className="input h-auto w-auto max-w-[260px] py-0.5 text-[11px]">
+        <SelectTrigger id={id} aria-label="Model" size="xs" className="w-auto max-w-[260px] text-[11px]">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

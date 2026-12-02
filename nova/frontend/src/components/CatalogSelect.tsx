@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query'
-import { cn } from 'cn'
 import { useSearchParams } from 'react-router-dom'
 import { api, type Catalog, type CatalogList } from '../api'
 import { recall, remember } from '../catalogCache'
@@ -93,7 +92,7 @@ export default function CatalogSelect({ className }: { className?: string }) {
 
   return (
     <Select value={value} onValueChange={(next) => choose(next as string)}>
-      <SelectTrigger aria-label="Catalog" className={cn('input py-1.5', className)}>
+      <SelectTrigger aria-label="Catalog" size="sm" className={className}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
