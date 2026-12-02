@@ -5979,6 +5979,16 @@ test.describe('profile', () => {
 
     await page.getByRole('button', { name: 'Copy your user id' }).click()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(ME.sub)
+
+    // A refused clipboard leaves the instruction on the page, where a person can act on it.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true,
+        value: () => Promise.reject(new Error('denied')),
+      })
+    })
+    await page.getByRole('button', { name: 'Copy your user id' }).click()
+    await expect(main.getByRole('alert')).toHaveText('Copy failed: select the user id and copy it')
     await context.close()
   })
 

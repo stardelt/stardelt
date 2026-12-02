@@ -12,6 +12,7 @@
  */
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 import { api, errorMessage, type QueryResult } from '../api'
 import { cellText } from '../agentThread'
 import { isReadingStatement } from '../sqlKind'
@@ -36,7 +37,6 @@ function isAbort(e: unknown): boolean {
  */
 export function SqlRunBlock({ sql, statementTestId }: { sql: string; statementTestId?: string }) {
   const navigate = useNavigate()
-  const [copied, setCopied] = useState(false)
   const [result, setResult] = useState<QueryResult | null>(null)
   const [elapsed, setElapsed] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -52,8 +52,7 @@ export function SqlRunBlock({ sql, statementTestId }: { sql: string; statementTe
   async function copy() {
     try {
       await navigator.clipboard.writeText(sql)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      toast.success('Copied')
     } catch {
       // Clipboard access can be refused (insecure origin, permissions); nothing to report.
     }
@@ -102,7 +101,7 @@ export function SqlRunBlock({ sql, statementTestId }: { sql: string; statementTe
 
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => void copy()}>
-          {copied ? 'Copied' : 'Copy'}
+          Copy
         </button>
         {reading && (
           <button

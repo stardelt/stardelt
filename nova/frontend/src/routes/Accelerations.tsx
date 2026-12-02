@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { api } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { formatCount, formatDurationMs } from '../format'
@@ -11,7 +12,6 @@ import { formatCount, formatDurationMs } from '../format'
  */
 export default function Accelerations() {
   const [scope, setScope] = useState<'mine' | 'team'>('mine')
-  const [copied, setCopied] = useState<string | null>(null)
   const list = useQuery({
     queryKey: ['repeated-queries', scope],
     queryFn: () => api.repeatedQueries(scope),
@@ -21,10 +21,9 @@ export default function Accelerations() {
   async function copy(row: { sqlFingerprint: string; sql: string }) {
     try {
       await navigator.clipboard.writeText(row.sql)
-      setCopied(row.sqlFingerprint)
-      window.setTimeout(() => setCopied(null), 2000)
+      toast.success('Copied')
     } catch {
-      setCopied(null)
+      // Clipboard access can be refused (insecure origin, permissions); nothing to report.
     }
   }
 
@@ -93,7 +92,7 @@ export default function Accelerations() {
                       className="btn-ghost px-2 py-1 text-xs"
                       onClick={() => void copy(row)}
                     >
-                      {copied === row.sqlFingerprint ? 'Copied.' : 'Copy SQL'}
+                      Copy SQL
                     </button>
                   </td>
                 </tr>

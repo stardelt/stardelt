@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
+import { toast } from 'sonner'
 import { api, type LogLine, type RunQueryView, type TaskView } from '../api'
 import ErrorBox from './ErrorBox'
 import { formatBytes, formatDurationMs, relativeTime } from '../format'
@@ -185,7 +186,6 @@ function TaskLog({
   taskId: string
   tryNumber: number
 }) {
-  const [copied, setCopied] = useState(false)
   const log = useInfiniteQuery({
     queryKey: ['pipeline-log', namespace, name, runId, taskId, tryNumber],
     initialPageParam: undefined as string | undefined,
@@ -204,8 +204,7 @@ function TaskLog({
       .join('\n')
     try {
       await navigator.clipboard.writeText(text)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
+      toast.success('Copied')
     } catch {
       // Clipboard access can be refused (insecure origin, permissions); nothing to report.
     }
@@ -224,7 +223,7 @@ function TaskLog({
             disabled={lines.length === 0}
             onClick={() => void copy()}
           >
-            {copied ? 'Copied' : 'Copy'}
+            Copy
           </button>
           {log.hasNextPage && (
             <button

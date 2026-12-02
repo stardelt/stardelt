@@ -13,6 +13,7 @@
  */
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 import {
   ApiError,
   api,
@@ -170,7 +171,6 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
   live?: AskStep[]
 }) {
   const navigate = useNavigate()
-  const [copied, setCopied] = useState(false)
   const [vote, setVote] = useState<'up' | 'down' | null>(null)
   const [voteError, setVoteError] = useState<string | null>(null)
   const [verifying, setVerifying] = useState(false)
@@ -184,8 +184,7 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
   async function copy(text: string) {
     try {
       await navigator.clipboard.writeText(text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      toast.success('Copied')
     } catch {
       // Clipboard access can be refused (insecure origin, permissions); nothing to report.
     }
@@ -271,7 +270,7 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
           </pre>
           <div className="flex items-center gap-2">
             <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => void copy(answer.draftSql ?? '')}>
-              {copied ? 'Copied' : 'Copy'}
+              Copy
             </button>
             <Button
               type="button"

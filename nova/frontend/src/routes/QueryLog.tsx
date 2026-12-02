@@ -2,6 +2,7 @@ import { useMe, useDebounced } from '../hooks'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
+import { toast } from 'sonner'
 import { api, errorMessage, type QueryLogItem, type QueryProfileOperator } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import { formatBytes, formatCount, formatDurationMs, formatTime, relativeTime, rowsLabel, sourceLabel } from '../format'
@@ -424,13 +425,11 @@ function Status({ state }: { state: string }) {
 
 function Details({ id }: { id: string }) {
   const d = useQuery({ queryKey: ['query-log', 'detail', id], queryFn: () => api.queryLogDetail(id) })
-  const [copied, setCopied] = useState<string | null>(null)
 
-  async function copy(what: string, text: string) {
+  async function copy(text: string) {
     try {
       await navigator.clipboard.writeText(text)
-      setCopied(what)
-      setTimeout(() => setCopied(null), 1500)
+      toast.success('Copied')
     } catch {
       // Clipboard access can be refused (insecure origin, permissions); nothing to report.
     }
@@ -444,8 +443,8 @@ function Details({ id }: { id: string }) {
       <div>
         <div className="flex items-center gap-2 mb-1.5">
           <span className="label">Statement</span>
-          <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => copy('sql', q.sql)}>
-            {copied === 'sql' ? 'Copied' : 'Copy'}
+          <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => copy(q.sql)}>
+            Copy
           </button>
           <Link className="btn-ghost py-0.5 px-2 text-xs" to={`/query?sql=${encodeURIComponent(q.sql)}`}>
             Open in SQL editor
@@ -457,8 +456,8 @@ function Details({ id }: { id: string }) {
       <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-2 text-sm">
         <Fact label="Query id">
           <span className="font-mono text-[11px]">{q.id}</span>{' '}
-          <button type="button" className="underline text-xs text-text-dim" onClick={() => copy('id', q.id)}>
-            {copied === 'id' ? 'copied' : 'copy'}
+          <button type="button" className="underline text-xs text-text-dim" onClick={() => copy(q.id)}>
+            copy
           </button>
         </Fact>
         <Fact label="Started">{formatTime(q.startedAt ?? q.createdAt)}</Fact>
