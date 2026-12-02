@@ -23334,7 +23334,7 @@
       },
       "TaskSpecView": {
         "type": "object",
-        "description": "One task as the resource declares it. A `sql` task's statement and a `notebook` task's file\nname, version and parameters are carried only by the detail route (Schedule's edit dialog\nprefills from them).",
+        "description": "One task as the resource declares it. A `sql` task's statement, a `notebook` task's file\nname, version and parameters, and a `python` task's file, version and parameters are carried\nonly by the detail route (Schedule's edit dialog prefills from them).",
         "required": [
           "name",
           "kind"
@@ -23417,6 +23417,33 @@
               "null"
             ],
             "description": "The bundle directory of a `kind: \"spark-pipeline\"` task, detail route only."
+          },
+          "pythonFile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `.py` file name of a `kind: \"python\"` task (#14), detail route only."
+          },
+          "pythonObjectVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The immutable object version a python task pins (`config.objectVersion`)."
+          },
+          "pythonParams": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The parameters a python task passes, parsed back from `config.params`.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "refresh": {
             "type": [

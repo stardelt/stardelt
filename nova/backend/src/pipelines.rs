@@ -576,7 +576,7 @@ fn dbt_select_of(config: Option<&Value>) -> Option<String> {
 
 /// The task names and kinds the resource declares, in declaration order. `detailed` adds what
 /// only the edit dialog needs — a `sql` task's statement, a notebook task's file name, version
-/// and parameters — so the list stays small.
+/// and parameters, and a python task's file, version and parameters — so the list stays small.
 fn task_specs(spec: &Value, detailed: bool) -> Vec<TaskSpecView> {
     spec.get("tasks")
         .and_then(Value::as_array)
@@ -587,6 +587,7 @@ fn task_specs(spec: &Value, detailed: bool) -> Vec<TaskSpecView> {
                     let kind = task.get("kind").and_then(Value::as_str).unwrap_or_default();
                     let config = task.get("config");
                     let notebook = detailed && kind == "notebook";
+                    let python = detailed && kind == "python";
                     let dbt = detailed && kind == "dbt";
                     let spark = detailed && kind == "spark-pipeline";
                     Some(TaskSpecView {
@@ -614,6 +615,30 @@ fn task_specs(spec: &Value, detailed: bool) -> Vec<TaskSpecView> {
                             None
                         },
                         notebook_params: if notebook {
+                            config
+                                .and_then(|config| config.get("params"))
+                                .and_then(Value::as_str)
+                                .and_then(|params| serde_json::from_str(params).ok())
+                        } else {
+                            None
+                        },
+                        python_file: if python {
+                            config
+                                .and_then(|config| config.get("file"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        } else {
+                            None
+                        },
+                        python_object_version: if python {
+                            config
+                                .and_then(|config| config.get("objectVersion"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        } else {
+                            None
+                        },
+                        python_params: if python {
                             config
                                 .and_then(|config| config.get("params"))
                                 .and_then(Value::as_str)
@@ -3471,9 +3496,9 @@ pub struct ServicePrincipalsResponse {
 // Views (serde camelCase; no raw Airflow field names and no `sources`)
 // ---------------------------------------------------------------------------
 
-/// One task as the resource declares it. A `sql` task's statement and a `notebook` task's file
-/// name, version and parameters are carried only by the detail route (Schedule's edit dialog
-/// prefills from them).
+/// One task as the resource declares it. A `sql` task's statement, a `notebook` task's file
+/// name, version and parameters, and a `python` task's file, version and parameters are carried
+/// only by the detail route (Schedule's edit dialog prefills from them).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSpecView {
@@ -3490,6 +3515,15 @@ pub struct TaskSpecView {
     /// The parameters a notebook task passes, parsed back from `config.params`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notebook_params: Option<BTreeMap<String, String>>,
+    /// The `.py` file name of a `kind: "python"` task (#14), detail route only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_file: Option<String>,
+    /// The immutable object version a python task pins (`config.objectVersion`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_object_version: Option<String>,
+    /// The parameters a python task passes, parsed back from `config.params`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_params: Option<BTreeMap<String, String>>,
     /// The `Connection` a `kind: "notebook"` task names (`tasks[].connection`), detail route
     /// only. Shape-checked by Nova; the loader decides whether the task may use it.
     #[serde(skip_serializing_if = "Option::is_none")]
