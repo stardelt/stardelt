@@ -1,4 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
+import { Button } from '@/components/ui/button'
 
 export type CollapsiblePaneId = 'tables' | 'history'
 
@@ -88,16 +89,16 @@ export default function CollapsiblePane({
       // A 40 px rail inside the grid at `lg`; on a phone it is a compact bar above (or below)
       // the editor, where a 40 px-wide column would only eat the editor's width.
       <aside className="card flex min-h-0 flex-col items-center self-start overflow-hidden py-2 lg:self-stretch">
-        <button
+        <Button variant="raised"
           type="button"
           onClick={() => setPaneOpen(id, true)}
           aria-label={`Show ${title}`}
           aria-expanded="false"
-          className="btn-ghost flex items-center gap-2 border-transparent bg-transparent px-2 py-1 lg:h-full lg:flex-col lg:px-1"
+          className="flex items-center gap-2 border-transparent bg-transparent px-2 py-1 lg:h-full lg:flex-col lg:px-1"
         >
           <span aria-hidden="true">{side === 'left' ? '»' : '«'}</span>
           <span className="label lg:[writing-mode:vertical-rl]">{title}</span>
-        </button>
+        </Button>
       </aside>
     )
   }
@@ -106,15 +107,15 @@ export default function CollapsiblePane({
     <aside className="card flex min-h-0 flex-col overflow-hidden p-3">
       <div className="flex items-center justify-between gap-2 pb-2">
         <h2 className="label">{title}</h2>
-        <button
+        <Button variant="raised"
           type="button"
           onClick={() => setPaneOpen(id, false)}
           aria-label={`Collapse ${title}`}
           aria-expanded="true"
-          className="btn-ghost px-1.5 py-1"
+          className="px-1.5 py-1"
         >
           <span aria-hidden="true">{side === 'left' ? '«' : '»'}</span>
-        </button>
+        </Button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
     </aside>

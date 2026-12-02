@@ -4,6 +4,7 @@ import type { LineageEdgeView, LineageGraphView, LineageJobView, LineageNodeView
 import { formatTime } from '../format'
 import { Icon } from './Icon'
 import { runDot, type RunHealth } from './lineageHealth'
+import { Button } from '@/components/ui/button'
 
 /**
  * The two lists of a table's lineage (stardelt-nova#703): "Made from" on the left, "Used by" on
@@ -206,13 +207,13 @@ function List({
             </ul>
           )}
           {byHand.length > 0 && (
-            <button
+            <Button variant="raised"
               type="button"
-              className="btn-ghost py-1 px-2 text-xs"
+              className="py-1 px-2 text-xs"
               onClick={() => setShowHandMade(v => !v)}
             >
               {showHandMade ? 'Hide tables made by hand' : `＋ ${byHand.length} ${byHand.length === 1 ? 'table' : 'tables'} made by hand`}
-            </button>
+            </Button>
           )}
           {hidden > 0 && (
             <p className="text-xs text-text-mute">{hidden} {hidden === 1 ? 'table' : 'tables'} you cannot see</p>

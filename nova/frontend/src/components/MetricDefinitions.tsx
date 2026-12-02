@@ -140,9 +140,9 @@ export default function MetricDefinitions({
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <p className="min-w-0 text-sm font-medium text-text whitespace-normal break-words">{item.name}</p>
                 {canEdit && (
-                  <button
+                  <Button variant="raised"
                     type="button"
-                    className="btn-ghost py-1 px-2.5 text-xs"
+                    className="py-1 px-2.5 text-xs"
                     aria-label={`Delete the metric ${item.name}`}
                     disabled={deleting !== null}
                     onClick={() => {
@@ -151,7 +151,7 @@ export default function MetricDefinitions({
                     }}
                   >
                     {confirming === item.id ? 'Confirm delete' : 'Delete'}
-                  </button>
+                  </Button>
                 )}
               </div>
               {item.description !== '' && (
@@ -193,9 +193,9 @@ export default function MetricDefinitions({
       )}
 
       {canEdit && !formOpen && (
-        <button type="button" className="btn-ghost mt-3 py-1 px-2.5 text-xs" onClick={() => setFormOpen(true)}>
+        <Button variant="raised" type="button" className="mt-3 py-1 px-2.5 text-xs" onClick={() => setFormOpen(true)}>
           + Add a metric
-        </button>
+        </Button>
       )}
 
       {canEdit && formOpen && (
@@ -244,9 +244,9 @@ export default function MetricDefinitions({
             >
               {adding ? 'Adding…' : 'Add metric'}
             </Button>
-            <button type="button" className="btn-ghost" onClick={closeForm}>
+            <Button variant="raised" type="button" onClick={closeForm}>
               Cancel
-            </button>
+            </Button>
           </div>
           {addError !== null && <ErrorBox error={addError} />}
         </form>

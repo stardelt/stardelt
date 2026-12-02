@@ -88,9 +88,9 @@ export default function StopRunDialog({
             <Button type="button" variant="destructive" disabled={submitting} onClick={() => void confirm()}>
               {submitting ? 'Stopping…' : 'Stop run'}
             </Button>
-            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
+            <Button variant="raised" ref={cancel} type="button" onClick={onClose}>
               Cancel
-            </button>
+            </Button>
           </DialogFooter>
         </div>
       </DialogContent>

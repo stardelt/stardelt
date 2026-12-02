@@ -150,9 +150,9 @@ function ResultTable({ rows, columns }: { rows: unknown[]; columns?: string[] | 
       </div>
       <div className="flex items-center gap-2">
         {shown < Math.min(rows.length, RESULT_MAX) && (
-          <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => setShown(RESULT_MAX)}>
+          <Button variant="raised" type="button" className="py-0.5 px-2 text-xs" onClick={() => setShown(RESULT_MAX)}>
             Show all
-          </button>
+          </Button>
         )}
         <span className="text-xs text-text-mute">{rows.length} rows</span>
       </div>
@@ -269,9 +269,9 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
             ))}
           </pre>
           <div className="flex items-center gap-2">
-            <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => void copy(answer.draftSql ?? '')}>
+            <Button variant="raised" type="button" className="py-0.5 px-2 text-xs" onClick={() => void copy(answer.draftSql ?? '')}>
               Copy
-            </button>
+            </Button>
             <Button
               type="button"
               className="py-1.5 text-sm"
@@ -342,7 +342,7 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
             <Button type="submit" className="py-1.5 px-3 text-sm" disabled={savingVerify || verifyQuestion.trim() === ''}>
               {savingVerify ? 'Saving…' : 'Save verified query'}
             </Button>
-            <button type="button" className="btn-ghost py-1.5 px-3 text-sm" onClick={() => setVerifying(false)}>Cancel</button>
+            <Button variant="raised" type="button" className="py-1.5 px-3 text-sm" onClick={() => setVerifying(false)}>Cancel</Button>
           </div>
         </form>
       )}
@@ -384,35 +384,35 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
             </details>
           )}
           {answer.sql != null && verifiedOn === null && answer.tables.length > 0 && (
-            <button
+            <Button variant="raised"
               type="button"
-              className="btn-ghost px-2 py-1 text-xs"
+              className="px-2 py-1 text-xs"
               onClick={() => {
                 setVerifyError(null)
                 setVerifyQuestion(question)
                 setVerifyTable(label(answer.tables[0]))
                 setVerifying(true)
               }}
-            >Mark as verified</button>
+            >Mark as verified</Button>
           )}
           {answer.callId != null && (
             <>
-              <button
+              <Button variant="raised"
                 type="button"
-                className="btn-ghost px-2 py-1"
+                className="px-2 py-1"
                 aria-label="This answer helped"
                 aria-pressed={vote === 'up'}
                 disabled={vote != null}
                 onClick={() => void castVote('up')}
-              >👍</button>
-              <button
+              >👍</Button>
+              <Button variant="raised"
                 type="button"
-                className="btn-ghost px-2 py-1"
+                className="px-2 py-1"
                 aria-label="This answer was wrong"
                 aria-pressed={vote === 'down'}
                 disabled={vote != null}
                 onClick={() => void castVote('down')}
-              >👎</button>
+              >👎</Button>
             </>
           )}
           <span className="ml-auto text-text-mute">
@@ -517,13 +517,13 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
               disabled={busy}
               onClick={() => void decide('approve')}
             >Approve</Button>
-            <button
+            <Button variant="raised"
               type="button"
-              className="btn-ghost py-1.5 px-3 text-sm"
+              className="py-1.5 px-3 text-sm"
               data-testid="ask-proposal-reject"
               disabled={busy}
               onClick={() => void decide('reject')}
-            >Reject</button>
+            >Reject</Button>
             <span className="text-xs text-text-mute">expires in {minutes} min</span>
           </div>
         )

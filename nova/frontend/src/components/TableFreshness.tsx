@@ -166,9 +166,9 @@ export default function TableFreshness({
               <Button type="submit" className="py-1.5" disabled={pending}>
                 Set
               </Button>
-              <button type="button" className="btn-ghost py-1.5" disabled={pending} onClick={onRemove}>
+              <Button variant="raised" type="button" className="py-1.5" disabled={pending} onClick={onRemove}>
                 Remove
-              </button>
+              </Button>
             </form>
           )}
           {write.isError && (
