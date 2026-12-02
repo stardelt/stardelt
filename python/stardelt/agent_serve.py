@@ -8,7 +8,8 @@ question and stream the steps back:
 - ``POST /v1/ask`` takes ``{"messages": [{"role": "user", "content": "..."}]}`` and answers
   ``text/event-stream``: one ``step`` event (``{"text": "..."}``) per tool call as it returns,
   then one ``answer`` event (``{"text": "..."}``), or one ``error`` event
-  (``{"error": "...", "status": <code>}``) in place of the answer.
+  (``{"error": "...", "status": <code>}``) in place of the answer. One question at a time:
+  while another question is running the door answers ``429`` before any stream header.
 
 The pod holds no person's token: its Nova client reads the projected ``nova-agent`` token
 from ``STARDELT_TOKEN_FILE`` on every request (``stardelt.cli``), and Nova maps the pod to
@@ -97,12 +98,15 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log, token=""):
                 if not hmac.compare_digest(sent, f"Bearer {token}".encode()):
                     self._json(401, {"error": "the door needs the credential Nova sends"})
                     return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            with ASK_LOCK:
+            if not ASK_LOCK.acquire(blocking=False):
+                self._json(429, {"error": "another question is running on this pod; try again when it finishes"})
+                return
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
                 try:
                     text = agent.ask(
                         nova,
@@ -117,6 +121,8 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log, token=""):
                     self._event("error", {"error": _sentence(error), "status": _status(error)})
                 else:
                     self._event("answer", {"text": text})
+            finally:
+                ASK_LOCK.release()
 
         def _body(self):
             try:

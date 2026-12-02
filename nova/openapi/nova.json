@@ -1241,7 +1241,7 @@
           "internal"
         ],
         "summary": "`POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.",
-        "description": "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential, or a door that cannot be reached, answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.",
+        "description": "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential, or a door that cannot be reached, answers `503`; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
         "operationId": "agent_pods_ask",
         "parameters": [
           {
@@ -1307,6 +1307,16 @@
           },
           "409": {
             "description": "The pod is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another question is already running in the pod",
             "content": {
               "application/json": {
                 "schema": {

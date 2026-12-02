@@ -88,6 +88,19 @@ def test_a_bad_thread_is_a_400_before_the_stream(door):
     assert json.loads(body) == {"error": "messages must be a non-empty list"}
 
 
+def test_a_second_question_is_refused_while_one_runs(door):
+    nova = FakeNova(answer("this answer is never asked for"))
+    port = door(nova)
+    assert agent_serve.ASK_LOCK.acquire(blocking=False), "the test holds the one question slot"
+    try:
+        status, content_type, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "hi"}]})
+    finally:
+        agent_serve.ASK_LOCK.release()
+    assert (status, content_type) == (429, "application/json")
+    assert json.loads(body) == {"error": "another question is running on this pod; try again when it finishes"}
+    assert nova.bodies == [], "a fake Nova that would answer is never asked"
+
+
 def test_a_nova_refusal_is_an_error_event_with_its_status(door):
     class Down(FakeNova):
         def _request(self, method, path, **kwargs):
