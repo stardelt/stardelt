@@ -236,33 +236,36 @@ export default function Compute() {
                         {c.canAct ? (
                           <>
                             {(c.phase === 'Stopped' || c.phase === 'Failed') && (
-                              <button
+                              <Button
                                 type="button"
-                                className="btn-ghost px-2.5 py-1 text-xs"
+                                variant="raised"
+                                className="px-2.5 py-1 text-xs"
                                 disabled={pending}
                                 onClick={() => start.mutate(c.name)}
                               >
                                 Start
-                              </button>
+                              </Button>
                             )}
                             {c.phase === 'Running' && (
-                              <button
+                              <Button
                                 type="button"
-                                className="btn-ghost px-2.5 py-1 text-xs"
+                                variant="raised"
+                                className="px-2.5 py-1 text-xs"
                                 disabled={pending}
                                 onClick={() => stop.mutate(c.name)}
                               >
                                 Stop
-                              </button>
+                              </Button>
                             )}
                             {admin && (
-                              <button
+                              <Button
                                 type="button"
-                                className="btn-ghost px-2.5 py-1 text-xs"
+                                variant="raised"
+                                className="px-2.5 py-1 text-xs"
                                 onClick={() => setEditing({ cluster: c })}
                               >
                                 Edit
-                              </button>
+                              </Button>
                             )}
                           </>
                         ) : (

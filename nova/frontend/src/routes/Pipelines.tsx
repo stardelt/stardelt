@@ -265,37 +265,40 @@ export function PipelineActions({
   if (!pipeline.canRun && !pipeline.canEdit) return null
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <button
+      <Button
         type="button"
-        className="btn-ghost py-1.5 text-xs"
+        variant="raised"
+        className="py-1.5 text-xs"
         aria-label={`Run now ${pipeline.name}`}
         disabled={disabled || pipeline.paused}
         title={pipeline.paused ? 'Resume the pipeline first' : undefined}
         onClick={() => (withRunForm ? setAsking(true) : void onAct(pipeline, 'run'))}
       >
-        <Icon name="play" className="w-3.5 h-3.5" />
+        <Icon name="play" className="size-3.5" />
         Run now
-      </button>
+      </Button>
       {pipeline.canEdit && (pipeline.paused ? (
-        <button
+        <Button
           type="button"
-          className="btn-ghost py-1.5 text-xs"
+          variant="raised"
+          className="py-1.5 text-xs"
           aria-label={`Resume ${pipeline.name}`}
           disabled={disabled}
           onClick={() => void onAct(pipeline, 'resume')}
         >
           Resume
-        </button>
+        </Button>
       ) : (
-        <button
+        <Button
           type="button"
-          className="btn-ghost py-1.5 text-xs"
+          variant="raised"
+          className="py-1.5 text-xs"
           aria-label={`Pause ${pipeline.name}`}
           disabled={disabled}
           onClick={() => void onAct(pipeline, 'pause')}
         >
           Pause
-        </button>
+        </Button>
       ))}
       {asking && withRunForm && 'params' in pipeline && onRun && (
         <RunNowDialog

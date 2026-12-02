@@ -172,14 +172,15 @@ export default function Evals() {
         <div className="flex items-center gap-2">
           <CatalogSelect />
           {runnable.length > 0 && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1.5 px-3 text-sm"
+              variant="raised"
+              className="py-1.5 px-3 text-sm"
               disabled={running !== null}
               onClick={() => void runAll()}
             >
               {running === 'all' ? 'Running…' : 'Run all'}
-            </button>
+            </Button>
           )}
           {!adding && (
             <Button
@@ -251,16 +252,17 @@ export default function Evals() {
             <Button type="submit" className="py-1.5 px-3 text-sm" disabled={saving}>
               {saving ? 'Saving…' : 'Add eval'}
             </Button>
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1.5 px-3 text-sm"
+              variant="raised"
+              className="py-1.5 px-3 text-sm"
               onClick={() => {
                 setFormError(null)
                 setAdding(false)
               }}
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </form>
       )}
@@ -321,24 +323,26 @@ export default function Evals() {
                     </td>
                     <td className="td px-3 py-2.5 text-right">
                       {mayRun(row) && (
-                        <button
+                        <Button
                           type="button"
-                          className="btn-ghost mr-1 py-1 px-2.5 text-xs"
+                          variant="raised"
+                          className="mr-1 py-1 px-2.5 text-xs"
                           aria-label={`Run the eval: ${row.question}`}
                           disabled={running !== null}
                           onClick={() => void run(row)}
                         >
                           {running === row.id ? 'Running…' : 'Run'}
-                        </button>
+                        </Button>
                       )}
-                      <button
+                      <Button
                         type="button"
-                        className="btn-ghost py-1 px-2.5 text-xs"
+                        variant="raised"
+                        className="py-1 px-2.5 text-xs"
                         disabled={removing === row.id}
                         onClick={() => void remove(row.id)}
                       >
                         Remove
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
