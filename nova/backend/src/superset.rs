@@ -48,6 +48,8 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -195,11 +197,36 @@ pub struct SupersetDatabase {
     pub name: String,
 }
 
-/// One dashboard in Superset's list: the numeric id and its title.
+/// One dashboard in Superset's list: the numeric id, its title and its uuid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SupersetDashboard {
     pub id: i64,
     pub title: String,
+    pub uuid: String,
+}
+
+/// One owner the dashboard GET names: the numeric user id and the display name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DashboardOwner {
+    pub id: i64,
+    pub first_name: String,
+    pub last_name: String,
+}
+
+/// The dashboard GET's fields the prune rule and the import guard read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DashboardDetail {
+    pub certified_by: String,
+    pub certification_details: String,
+    pub owners: Vec<DashboardOwner>,
+}
+
+/// The numeric id in a compact JWT's `sub` claim. The signature is not verified: Superset
+/// signed the token and Nova only reads the id it signed in as.
+fn jwt_subject(jwt: &str) -> Option<i64> {
+    let payload = jwt.split('.').nth(1)?;
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+    claims["sub"].as_str()?.parse().ok()
 }
 
 impl SupersetClient {
@@ -221,6 +248,14 @@ impl SupersetClient {
             base: base.trim().trim_end_matches('/').to_string(),
             user,
         }
+    }
+
+    /// The service user's numeric Superset id, the `sub` of the login token. A token without
+    /// it is `Transport`, so the import refuses instead of guessing.
+    async fn service_user_id(&self) -> Result<i64, SupersetError> {
+        jwt_subject(&self.login().await?).ok_or_else(|| {
+            SupersetError::Transport("Superset's login token carries no numeric sub".into())
+        })
     }
 
     /// `POST /api/v1/security/login`, answering the `access_token`. The password travels in
@@ -298,9 +333,9 @@ impl SupersetClient {
     }
 
     /// `GET /api/v1/dashboard/{id}`: the dashboard's `certified_by` and
-    /// `certification_details`, each `""` when Superset answers `null`. The prune rule reads
-    /// both (#115 decision 6): the bundle names the dashboard, the group authorises its removal.
-    pub async fn provenance(&self, id: i64) -> Result<(String, String), SupersetError> {
+    /// `certification_details` (each `""` when Superset answers `null`) and its owners. The
+    /// prune rule reads the stamp (#115 decision 6) and the import guard reads the owners.
+    pub async fn detail(&self, id: i64) -> Result<DashboardDetail, SupersetError> {
         let url = format!("{}/api/v1/dashboard/{id}", self.base);
         let mut token = self.login().await?;
         let mut response = self
@@ -335,12 +370,40 @@ impl SupersetClient {
             .await
             .map_err(|e| SupersetError::Transport(e.to_string()))?;
         let text = |key: &str| body["result"][key].as_str().unwrap_or_default().to_string();
-        Ok((text("certified_by"), text("certification_details")))
+        let owners = body["result"]["owners"]
+            .as_array()
+            .map(|owners| {
+                owners
+                    .iter()
+                    .filter_map(|owner| {
+                        Some(DashboardOwner {
+                            id: owner["id"].as_i64()?,
+                            first_name: owner["first_name"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            last_name: owner["last_name"].as_str().unwrap_or_default().to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(DashboardDetail {
+            certified_by: text("certified_by"),
+            certification_details: text("certification_details"),
+            owners,
+        })
+    }
+
+    /// The dashboard's `certified_by` and `certification_details`, the prune rule's pair.
+    pub async fn provenance(&self, id: i64) -> Result<(String, String), SupersetError> {
+        let detail = self.detail(id).await?;
+        Ok((detail.certified_by, detail.certification_details))
     }
 
     /// `GET /api/v1/dashboard/?q=(page_size:100)`: every dashboard the target Superset knows,
-    /// as `(id, title)`. A row without a numeric `id` is skipped and a missing
-    /// `dashboard_title` is `""`; an answer without a `result` array is `Transport`.
+    /// as `(id, title, uuid)`. A row without a numeric `id` is skipped, a missing
+    /// `dashboard_title` and `uuid` are `""`; an answer without a `result` array is `Transport`.
     ///
     /// A `401` means the token from this call expired; Nova signs in once more and repeats the
     /// GET once. Every other non-`200` is Superset's status and message.
@@ -386,6 +449,7 @@ impl SupersetClient {
                         .as_str()
                         .unwrap_or_default()
                         .to_string(),
+                    uuid: row["uuid"].as_str().unwrap_or_default().to_string(),
                 })
             })
             .collect())
@@ -687,13 +751,58 @@ impl SupersetClient {
 // ---------------------------------------------------------------------------
 
 /// Why the import refused: the archive itself (a 400 for the caller), Superset (its own
-/// status and sentence), or a dashboard the archive would overwrite with another bundle's.
+/// status and sentence), a dashboard the archive would overwrite with another bundle's, or
+/// one whose owner list does not carry the service user (a 409).
 #[derive(Debug)]
 pub(crate) enum ImportError {
     Archive(ArchiveError),
     Superset(SupersetError),
     /// A dashboard in the archive is certified by another bundle or group.
     ForeignDashboard(String),
+    /// `overwrite` names a dashboard the service user is not an owner of.
+    NotOwner(String),
+}
+
+/// One owner's display name: `first_name last_name` trimmed, or `user <id>` when unnamed.
+fn owner_name(owner: &DashboardOwner) -> String {
+    let name = format!("{} {}", owner.first_name, owner.last_name);
+    let name = name.trim();
+    if name.is_empty() {
+        format!("user {}", owner.id)
+    } else {
+        name.to_string()
+    }
+}
+
+/// The owners as one phrase: `a`, `a and b`, `a, b and c`.
+fn owner_names(owners: &[DashboardOwner]) -> String {
+    let names: Vec<String> = owners.iter().map(owner_name).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        _ => format!(
+            "{} and {}",
+            names[..names.len() - 1].join(", "),
+            names[names.len() - 1]
+        ),
+    }
+}
+
+/// The sentence a `409` answers: the dashboard that already exists, who owns it, and the two
+/// ways forward (Superset's own refusal is a bare `422`).
+fn not_owner_sentence(title: &str, owners: &[DashboardOwner]) -> String {
+    let subject = if owners.is_empty() {
+        format!("the target's dashboard \"{title}\" has no owner")
+    } else {
+        format!(
+            "the target's dashboard \"{title}\" is owned by {}",
+            owner_names(owners)
+        )
+    };
+    format!(
+        "{subject}; add stardelt-nova as a co-owner in Superset, or delete the dashboard, then import it again"
+    )
 }
 
 impl From<ArchiveError> for ImportError {
@@ -714,6 +823,7 @@ impl std::fmt::Display for ImportError {
             ImportError::Archive(error) => error.fmt(f),
             ImportError::Superset(error) => error.fmt(f),
             ImportError::ForeignDashboard(sentence) => sentence.fmt(f),
+            ImportError::NotOwner(sentence) => sentence.fmt(f),
         }
     }
 }
@@ -739,6 +849,9 @@ impl ImportError {
             ImportError::ForeignDashboard(sentence) => {
                 (StatusCode::FORBIDDEN, Json(json!({ "error": sentence }))).into_response()
             }
+            ImportError::NotOwner(sentence) => {
+                (StatusCode::CONFLICT, Json(json!({ "error": sentence }))).into_response()
+            }
         }
     }
 }
@@ -761,9 +874,13 @@ pub(crate) struct ImportedDashboard {
 ///
 /// Before the write, every dashboard the archive carries is matched by title against the
 /// target's own list and refused when its stamp names another bundle or owner group (#115
-/// decision 6), so an import can never take over another group's certified dashboard. The
-/// list is Superset's first page (100 dashboards), so a target with more than 100 dashboards
-/// is only checked against that first page.
+/// decision 6), so an import can never take over another group's certified dashboard. With
+/// `overwrite`, a dashboard the archive names by uuid is matched the way Superset's importer
+/// does and refused (`409`) when the service user is not one of its owners; without
+/// `overwrite`, Superset keeps the existing dashboard, so the owners are not consulted. The
+/// stamp refusal comes first: another bundle's dashboard is a `403`, not a `409`. The list is
+/// Superset's first page (100 dashboards), so a target with more than 100 dashboards is only
+/// checked against that first page.
 pub(crate) async fn import_archive(
     client: &SupersetClient,
     archive: &[u8],
@@ -772,16 +889,44 @@ pub(crate) async fn import_archive(
 ) -> Result<ImportedDashboard, ImportError> {
     let stems = superset_archive::dataset_databases(archive)?;
     let titles = superset_archive::dashboard_titles(archive)?;
-    if !titles.is_empty() {
+    let uuids = superset_archive::dashboard_uuids(archive)?;
+    if !titles.is_empty() || (overwrite && !uuids.is_empty()) {
+        let mut own_id: Option<i64> = None;
         for listed in client.dashboards().await? {
-            if listed.title.is_empty() || !titles.iter().any(|title| title == &listed.title) {
+            let titled =
+                !listed.title.is_empty() && titles.iter().any(|title| title == &listed.title);
+            let overwriting = overwrite
+                && !listed.uuid.is_empty()
+                && uuids.iter().any(|uuid| uuid == &listed.uuid);
+            if !titled && !overwriting {
                 continue;
             }
-            let (certified, details) = client.provenance(listed.id).await?;
-            if let Some(sentence) =
-                export_stamp_refusal(&certified, &details, stamp.bundle, stamp.owner_group)
+            let detail = client.detail(listed.id).await?;
+            if titled
+                && let Some(sentence) = export_stamp_refusal(
+                    &detail.certified_by,
+                    &detail.certification_details,
+                    stamp.bundle,
+                    stamp.owner_group,
+                )
             {
                 return Err(ImportError::ForeignDashboard(sentence));
+            }
+            if overwriting {
+                let own = match own_id {
+                    Some(id) => id,
+                    None => {
+                        let id = client.service_user_id().await?;
+                        own_id = Some(id);
+                        id
+                    }
+                };
+                if !detail.owners.iter().any(|owner| owner.id == own) {
+                    return Err(ImportError::NotOwner(not_owner_sentence(
+                        &listed.title,
+                        &detail.owners,
+                    )));
+                }
             }
         }
     }
@@ -1449,7 +1594,7 @@ pub struct DashboardImportQuery {
     operation_id = "dashboards_import",
     path = "/api/dashboards/import",
     tag = "public",
-    description = "Import one Superset dashboard archive for a bundle's target: every dataset is remapped onto the target's own `Trino <catalog>` database, the target's `databases/` file is added, every dashboard is stamped `certified_by: stardelt bundle <bundle>` / `certification_details: <target> @ <commit> #<sha256> by <ownerGroup>`, and Superset imports the result. The caller must be a member of the bundle's owner group; a deploy principal may only import to its own stage. An archive is refused when one of its dashboards already exists certified by another bundle or group. The answer is Superset's own import result plus the database stems that were mapped. A bundle belongs to the group that first recorded a deploy of it or imported a dashboard for it; a call that names another group answers 403, an administrator's too.",
+    description = "Import one Superset dashboard archive for a bundle's target: every dataset is remapped onto the target's own `Trino <catalog>` database, the target's `databases/` file is added, every dashboard is stamped `certified_by: stardelt bundle <bundle>` / `certification_details: <target> @ <commit> #<sha256> by <ownerGroup>`, and Superset imports the result. The caller must be a member of the bundle's owner group; a deploy principal may only import to its own stage. An archive is refused when one of its dashboards already exists certified by another bundle or group. With `overwrite`, a dashboard the archive replaces that `stardelt-nova` is not an owner of is refused with 409, naming the owner and the two ways forward. The answer is Superset's own import result plus the database stems that were mapped. A bundle belongs to the group that first recorded a deploy of it or imported a dashboard for it; a call that names another group answers 403, an administrator's too.",
     params(
         ("bundle" = String, Query, description = "The bundle whose dashboards these are"),
         ("ownerGroup" = String, Query, description = "The bundle's owner group"),
@@ -1463,6 +1608,7 @@ pub struct DashboardImportQuery {
         (status = 400, description = "The body is not a dashboard archive, or a field has the wrong shape: `bundle` 3–40 lower-case letters, digits and dashes; `target` and `ownerGroup` 1–64 letters, digits, dots, underscores or dashes; `commit` lower-case hex", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The caller is not a member of the bundle's owner group, a deploy principal names another stage, or a dashboard in the archive is certified by another bundle or owner group, or the bundle belongs to another group", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "`overwrite` names a dashboard that already exists and `stardelt-nova` is not one of its owners", body = crate::openapi::ErrorResponse),
         (status = 413, description = "The archive is larger than 16 MiB", body = crate::openapi::ErrorResponse),
         (status = 422, description = "The target has no database for one of the archive's catalogs", body = crate::openapi::ErrorResponse),
         (status = 502, description = "Superset answered an error, or could not be reached", body = crate::openapi::ErrorResponse),
@@ -1608,7 +1754,10 @@ mod fake {
     use crate::auth::Secret;
 
     pub(super) const PASSWORD: &str = "pw-canary-4e7b";
-    pub(super) const TOKEN: &str = "tok-canary-4e7b";
+    /// A compact JWT whose payload is `{"sub":"15"}`: the service user's numeric id is the
+    /// `sub` claim, the way Superset 6.1.0 signs it.
+    pub(super) const TOKEN: &str = "tok-canary-4e7b.eyJzdWIiOiIxNSJ9.sig";
+    pub(super) const SERVICE_ID: i64 = 15;
     pub(super) const CSRF: &str = "csrf-canary";
     pub(super) const ARCHIVE: &[u8] = b"PK\x03\x04canary";
 
@@ -1652,6 +1801,10 @@ mod fake {
         pub(super) stamps: HashMap<i64, (String, String)>,
         /// The dashboards the list route answers, in this order: `(id, dashboard_title)`.
         pub(super) listed: Vec<(i64, String)>,
+        /// The `uuid` the list route answers per dashboard id; absent is `""`.
+        pub(super) uuids: HashMap<i64, String>,
+        /// The owners the dashboard GET answers per id: `(id, first_name, last_name)`.
+        pub(super) owners: HashMap<i64, Vec<(i64, String, String)>>,
         /// How many more `401` answers to serve on the dashboard GET.
         pub(super) unauthorized_dashboards: usize,
         /// How many more `401` answers to serve on the dashboard DELETE.
@@ -1874,7 +2027,13 @@ mod fake {
         let result: Vec<Value> = state
             .listed
             .iter()
-            .map(|(id, title)| json!({ "id": id, "dashboard_title": title }))
+            .map(|(id, title)| {
+                json!({
+                    "id": id,
+                    "dashboard_title": title,
+                    "uuid": state.uuids.get(id).cloned().unwrap_or_default(),
+                })
+            })
             .collect();
         (StatusCode::OK, Json(json!({ "result": result }))).into_response()
     }
@@ -1909,11 +2068,24 @@ mod fake {
                 .into_response();
         }
         let (certified, details) = stamp_of(&state, id);
+        let owners: Vec<Value> = state
+            .owners
+            .get(&id)
+            .map(|owners| {
+                owners
+                    .iter()
+                    .map(|(id, first, last)| {
+                        json!({ "id": id, "first_name": first, "last_name": last })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         (
             StatusCode::OK,
             Json(json!({ "result": {
                 "certified_by": certified,
                 "certification_details": details,
+                "owners": owners,
             } })),
         )
             .into_response()
@@ -1983,7 +2155,7 @@ mod tests {
     use axum::body::to_bytes;
     use axum::http::StatusCode;
 
-    use super::fake::{self, ARCHIVE, PASSWORD, TOKEN};
+    use super::fake::{self, ARCHIVE, PASSWORD, SERVICE_ID, TOKEN};
     use super::*;
 
     fn person(groups: &[&str], is_admin: bool) -> crate::auth::Identity {
@@ -2142,6 +2314,15 @@ mod tests {
         .into_bytes()
     }
 
+    /// One dashboard member carrying the demo bundle's title and the `uuid` Superset matches
+    /// an existing dashboard by.
+    fn shop_dashboard_with(uuid: &str) -> Vec<u8> {
+        format!(
+            "dashboard_title: \"{SHOP_TITLE}\"\nuuid: {uuid}\ncertified_by: null\ncertification_details: null\n"
+        )
+        .into_bytes()
+    }
+
     /// The demo bundle's archive: one dataset on `gold` and its own dashboard.
     fn shop_archive() -> Vec<u8> {
         zipped(&[
@@ -2151,6 +2332,30 @@ mod tests {
             ),
             ("shop-export/dashboards/Shop.yaml", &shop_dashboard()),
         ])
+    }
+
+    /// The demo bundle's archive whose dashboard carries `uuid`.
+    fn shop_archive_with(uuid: &str) -> Vec<u8> {
+        zipped(&[
+            (
+                "shop-export/datasets/Trino_Gold/orders.yaml",
+                &dataset("gold"),
+            ),
+            (
+                "shop-export/dashboards/Shop.yaml",
+                &shop_dashboard_with(uuid),
+            ),
+        ])
+    }
+
+    /// The stamp the import tests use.
+    fn shop_stamp() -> Stamp<'static> {
+        Stamp {
+            bundle: "shop",
+            target: "prod",
+            commit: "abc",
+            owner_group: "sales",
+        }
     }
 
     /// Serialises the tests that set/remove `NOVA_SUPERSET_*`: the environment is
@@ -2259,6 +2464,14 @@ mod tests {
     }
 
     #[test]
+    fn the_service_user_id_is_the_tokens_subject() {
+        assert_eq!(jwt_subject(TOKEN), Some(SERVICE_ID));
+        assert_eq!(jwt_subject("not-a-jwt"), None);
+        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"admin"}"#);
+        assert_eq!(jwt_subject(&format!("x.{payload}.y")), None);
+    }
+
+    #[test]
     fn the_cli_shapes_pass() {
         for (bundle, target, commit, owner_group) in [
             ("shop", "prod", "abc1234", "demo"),
@@ -2325,6 +2538,34 @@ mod tests {
         let (certified, details) = client.provenance(7).await.unwrap();
         assert_eq!((certified.as_str(), details.as_str()), ("", ""));
         assert!(delete_refusal(&certified, &details, "shop", "shop").is_some());
+    }
+
+    #[tokio::test]
+    async fn the_detail_carries_the_owners() {
+        let (client, fake) = fake::start().await;
+        fake.lock().unwrap().owners.insert(
+            7,
+            vec![
+                (SERVICE_ID, "stardelt".to_string(), "Nova".to_string()),
+                (42, "Ada".to_string(), "Lovelace".to_string()),
+            ],
+        );
+        let detail = client.detail(7).await.expect("the detail");
+        assert_eq!(
+            detail.owners,
+            vec![
+                DashboardOwner {
+                    id: SERVICE_ID,
+                    first_name: "stardelt".to_string(),
+                    last_name: "Nova".to_string(),
+                },
+                DashboardOwner {
+                    id: 42,
+                    first_name: "Ada".to_string(),
+                    last_name: "Lovelace".to_string(),
+                },
+            ]
+        );
     }
 
     #[tokio::test]
@@ -2644,6 +2885,96 @@ mod tests {
         )
         .await
         .expect("an unstamped dashboard is the author's to overwrite");
+    }
+
+    #[tokio::test]
+    async fn an_overwrite_of_a_dashboard_owned_by_someone_else_is_refused() {
+        let (client, fake) = fake::start().await;
+        {
+            let mut state = fake.lock().unwrap();
+            state.listed = vec![(7, SHOP_TITLE.to_string())];
+            state.uuids.insert(7, "shop".to_string());
+            state
+                .owners
+                .insert(7, vec![(1, "stardelt".to_string(), "Admin".to_string())]);
+        }
+        match import_archive(&client, &shop_archive_with("shop"), &shop_stamp(), true).await {
+            Err(ImportError::NotOwner(sentence)) => {
+                assert!(sentence.contains(SHOP_TITLE), "{sentence}");
+                assert!(sentence.contains("stardelt Admin"), "{sentence}");
+                assert!(sentence.contains("co-owner"), "{sentence}");
+                assert!(sentence.contains("delete"), "{sentence}");
+                assert_eq!(
+                    ImportError::NotOwner(sentence).into_response().status(),
+                    StatusCode::CONFLICT
+                );
+            }
+            other => panic!("expected NotOwner, got {other:?}"),
+        }
+        assert!(
+            fake.lock().unwrap().import_body.is_empty(),
+            "a refused import writes nothing: the archive never reached Superset"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overwrite_where_the_service_user_is_a_co_owner_imports() {
+        let (client, fake) = fake::start().await;
+        {
+            let mut state = fake.lock().unwrap();
+            state.listed = vec![(7, SHOP_TITLE.to_string())];
+            state.uuids.insert(7, "shop".to_string());
+            state.owners.insert(
+                7,
+                vec![
+                    (1, "stardelt".to_string(), "Admin".to_string()),
+                    (SERVICE_ID, "stardelt".to_string(), "Nova".to_string()),
+                ],
+            );
+        }
+        import_archive(&client, &shop_archive_with("shop"), &shop_stamp(), true)
+            .await
+            .expect("a co-owner may overwrite");
+        assert!(
+            !fake.lock().unwrap().import_body.is_empty(),
+            "the archive reached Superset"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_import_without_overwrite_does_not_check_the_owners() {
+        let (client, fake) = fake::start().await;
+        {
+            let mut state = fake.lock().unwrap();
+            state.listed = vec![(7, SHOP_TITLE.to_string())];
+            state.uuids.insert(7, "shop".to_string());
+            state
+                .owners
+                .insert(7, vec![(1, "stardelt".to_string(), "Admin".to_string())]);
+        }
+        import_archive(&client, &shop_archive_with("shop"), &shop_stamp(), false)
+            .await
+            .expect("without overwrite Superset keeps the existing dashboard");
+        assert!(
+            !fake.lock().unwrap().import_body.is_empty(),
+            "the archive reached Superset"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dashboard_with_another_uuid_is_not_checked() {
+        let (client, fake) = fake::start().await;
+        {
+            let mut state = fake.lock().unwrap();
+            state.listed = vec![(7, SHOP_TITLE.to_string())];
+            state.uuids.insert(7, "other".to_string());
+            state
+                .owners
+                .insert(7, vec![(1, "stardelt".to_string(), "Admin".to_string())]);
+        }
+        import_archive(&client, &shop_archive_with("shop"), &shop_stamp(), true)
+            .await
+            .expect("another uuid is a new dashboard, not an overwrite");
     }
 
     #[tokio::test]

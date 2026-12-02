@@ -341,6 +341,26 @@ pub fn dashboard_titles(archive: &[u8]) -> Result<Vec<String>, ArchiveError> {
     Ok(titles.into_iter().collect())
 }
 
+/// The `uuid` of every dashboard file in the archive, non-empty and sorted. Superset's
+/// importer matches an existing dashboard by this field, so the import guard reads the same one.
+pub fn dashboard_uuids(archive: &[u8]) -> Result<Vec<String>, ArchiveError> {
+    let members = members(archive)?;
+    let top = top(&members);
+    let mut uuids = BTreeSet::new();
+    for (name, bytes) in &members {
+        let relative = strip_top(name, &top);
+        if !relative.starts_with("dashboards/") || !relative.ends_with(".yaml") {
+            continue;
+        }
+        if let Some(uuid) = value(&String::from_utf8_lossy(bytes), "uuid")
+            && !uuid.is_empty()
+        {
+            uuids.insert(uuid);
+        }
+    }
+    Ok(uuids.into_iter().collect())
+}
+
 /// The single `databases/` member of a database export, as `(stem, bytes)`.
 pub fn database_member(export: &[u8]) -> Result<(String, Vec<u8>), ArchiveError> {
     for (name, bytes) in members(export)? {
@@ -836,6 +856,32 @@ mod tests {
                 "the dashboard lost chart {chart_uuid}"
             );
         }
+    }
+
+    #[test]
+    fn the_dashboard_uuids_are_read() {
+        assert_eq!(
+            dashboard_uuids(&fixture()).expect("the uuids"),
+            vec!["7d8dadaf-457f-4981-96f7-5e19824cae7b".to_string()]
+        );
+
+        // The archive root, so `dashboards/` is not read as a wrapper folder: a metadata
+        // member without a slash keeps `top` empty.
+        let archive = zip_files(&[
+            (member(&["metadata.yaml"]), b"x".to_vec()),
+            (
+                member(&["dashboards", "Shop.yaml"]),
+                b"dashboard_title: Shop\nuuid: \"d1\"\n".to_vec(),
+            ),
+            (
+                member(&["dashboards", "No_uuid.yaml"]),
+                b"dashboard_title: No uuid\n".to_vec(),
+            ),
+        ]);
+        assert_eq!(
+            dashboard_uuids(&archive).expect("the uuids"),
+            vec!["d1".to_string()]
+        );
     }
 
     #[test]
