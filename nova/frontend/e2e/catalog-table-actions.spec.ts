@@ -59,14 +59,15 @@ test('the header copies a query for a notebook and for the CLI', async ({ page }
   await expect(notebook).toBeVisible()
   await expect(cli).toBeVisible()
 
-  await notebook.focus()
-  await page.keyboard.press('Enter')
+  await notebook.click()
   await expect(page.getByText('Copied')).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     '%sql SELECT * FROM warehouse.sales.orders LIMIT 100',
   )
 
-  await cli.click()
+  // The keyboard path still copies too.
+  await cli.focus()
+  await page.keyboard.press('Enter')
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     'stardelt sql "SELECT * FROM warehouse.sales.orders LIMIT 100"',
   )

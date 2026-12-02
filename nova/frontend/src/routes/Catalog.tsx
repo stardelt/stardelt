@@ -342,20 +342,26 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
   )
 }
 
-/** One header button that copies its text; the clipboard may refuse, so failure is a toast. */
+/** One header button that copies its text; a refused clipboard stays on the page as an instruction. */
 function CopyAction({ label, text }: { label: string; text: string }) {
+  const [error, setError] = useState<string | null>(null)
+
   async function copy() {
     try {
       if (!navigator.clipboard) throw new Error('no clipboard')
       await navigator.clipboard.writeText(text)
+      setError(null)
       toast.success('Copied')
     } catch {
-      toast.error('Could not copy.')
+      setError('Could not copy — allow clipboard access and try again.')
     }
   }
 
   return (
-    <button type="button" className="btn-ghost" onClick={() => void copy()}>{label}</button>
+    <>
+      <button type="button" className="btn-ghost" onClick={() => void copy()}>{label}</button>
+      {error && <span role="alert" className="text-bad text-xs self-center">{error}</span>}
+    </>
   )
 }
 
