@@ -270,6 +270,31 @@ test('the Agent panel close control shows its tooltip on keyboard focus', async 
   await expect(tooltip).toHaveCount(0)
 })
 
+test('the model picker opens and chooses with the keyboard alone', async ({ page }) => {
+  const cloud = { ...ENDPOINT, name: 'cloud', model: 'frontier-1', location: 'cloud' }
+  await stub(page, { endpoints: [ENDPOINT, cloud] })
+  await page.goto('/')
+  await expect(page).toHaveTitle('Overview · stardelt Nova')
+  // The shortcut's keydown listener is an effect that can trail the button by a frame
+  // (visual.spec.ts's `ask-panel` screen); wait for the endpoint list to arrive first.
+  await expect(page.getByRole('button', { name: 'Agent: ask about your data' })).toBeVisible()
+  await page.keyboard.press('Control+J')
+
+  const panel = page.locator('#ask-panel')
+  const trigger = panel.getByRole('combobox', { name: 'Model' })
+  await expect(trigger).toBeVisible()
+  await trigger.focus()
+  await page.keyboard.press('Enter')
+  // Auto → cloud → lab; `ENDPOINT` is the on-premise one, and the endpoints are name-sorted.
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+
+  await expect(trigger).toHaveText(/llama-3.3-70b · on-premise/)
+  await expect(panel.getByText('on-premise · prompts stay here')).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('stardelt.ask.endpoint'))).toBe('lab')
+})
+
 test('an answer renders its statement, its check line and its sources', async ({ page }) => {
   await stub(page)
   await view(page, 'dark', 1440, 900)

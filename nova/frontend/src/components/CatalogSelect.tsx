@@ -1,8 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
+import { cn } from 'cn'
 import { useSearchParams } from 'react-router-dom'
 import { api, type Catalog, type CatalogList } from '../api'
 import { recall, remember } from '../catalogCache'
 import { LAYERS, knownLayer, layerLabel } from './LayerBadge'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from './ui/select'
 
 /**
  * The catalogs the person may browse (stardelt-nova#234). One query key, so a page that
@@ -49,7 +51,7 @@ function catalogGroups(catalogs: Catalog[]): CatalogGroup[] | null {
 }
 
 /**
- * The catalog switcher: a native `<select>` naming the catalogs the API says the person
+ * The catalog switcher: a menu naming the catalogs the API says the person
  * may browse. A catalog they may not browse never reaches the list, and Nova does not
  * re-implement that rule (design/multitenant-catalogs.md §5.4).
  *
@@ -88,23 +90,26 @@ export default function CatalogSelect({ className }: { className?: string }) {
   }
 
   const groups = catalogGroups(list)
-  const options = (catalogs: Catalog[]) =>
-    catalogs.map((catalog) => <option key={catalog.name} value={catalog.name}>{catalog.name}</option>)
 
   return (
-    <select
-      aria-label="Catalog"
-      value={value}
-      onChange={(event) => choose(event.target.value)}
-      className={['input py-1.5', className].filter(Boolean).join(' ')}
-    >
-      {groups
-        ? groups.map((group) => (
-          <optgroup key={group.key} label={group.label}>
-            {options(group.catalogs)}
-          </optgroup>
-        ))
-        : options(list)}
-    </select>
+    <Select value={value} onValueChange={(next) => choose(next as string)}>
+      <SelectTrigger aria-label="Catalog" className={cn('input py-1.5', className)}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {groups
+          ? groups.map((group) => (
+            <SelectGroup key={group.key}>
+              <SelectLabel>{group.label}</SelectLabel>
+              {group.catalogs.map((catalog) => (
+                <SelectItem key={catalog.name} value={catalog.name}>{catalog.name}</SelectItem>
+              ))}
+            </SelectGroup>
+          ))
+          : list.map((catalog) => (
+            <SelectItem key={catalog.name} value={catalog.name}>{catalog.name}</SelectItem>
+          ))}
+      </SelectContent>
+    </Select>
   )
 }
