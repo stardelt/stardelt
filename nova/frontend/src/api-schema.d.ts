@@ -10527,7 +10527,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The caller is not a member of the group */
+            /** @description The caller is not a member of the group, or the sign-in is shared (the public demo) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10595,7 +10595,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description A caller outside the cluster's owner group */
+            /** @description A caller outside the cluster's owner group, or a shared sign-in */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10672,7 +10672,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description A caller outside the cluster's owner group */
+            /** @description A caller outside the cluster's owner group, or a shared sign-in */
             403: {
                 headers: {
                     [name: string]: unknown;
