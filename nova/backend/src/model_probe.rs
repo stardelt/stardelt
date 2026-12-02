@@ -1018,6 +1018,43 @@ mod tests {
             );
         }
 
+        /// The typed object: `patch_for` reads the spec's purposes, the previous `Ready`
+        /// condition and `metadata.generation`. As a `DynamicObject` the generation could
+        /// never be read (`metadata` is a named field, not part of `data`), so every probe
+        /// wrote `observedGeneration: null`.
+        #[test]
+        fn patch_for_reads_the_typed_object() {
+            let object: ModelEndpoint = serde_json::from_value(json!({
+                "metadata": {"name": "ernie", "generation": 7},
+                "spec": {
+                    "url": "https://llm.internal.example/v1",
+                    "model": "m",
+                    "purposes": ["ask"]
+                },
+                "status": {
+                    "checkedAt": "2026-11-15T06:00:00Z",
+                    "conditions": [{
+                        "type": "Ready",
+                        "status": "True",
+                        "lastTransitionTime": "2026-11-15T06:00:00Z"
+                    }]
+                }
+            }))
+            .expect("a ModelEndpoint");
+            let patch = outcome(Some(true), None, Some(true)).patch_for(&object, at(9));
+            let condition = &patch["status"]["conditions"][0];
+            assert_eq!(
+                condition["observedGeneration"],
+                json!(7),
+                "the endpoint's generation, as the operator writes it: {condition}"
+            );
+            assert_eq!(
+                condition["lastTransitionTime"],
+                json!("2026-11-15T06:00:00Z"),
+                "the typed previous condition keeps an unchanged status's time: {condition}"
+            );
+        }
+
         #[test]
         fn a_flipped_status_gets_the_new_time() {
             let previous = json!({"type": "Ready", "status": "True", "lastTransitionTime": "2026-11-15T06:00:00Z"});

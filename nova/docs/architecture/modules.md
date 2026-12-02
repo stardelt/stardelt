@@ -31,7 +31,7 @@
 | `connections.rs` | Connections | 632 | 450 | 0 | Secret store (OpenBao) |
 | `audit.rs` | Core & identity | 619 | 82 | 0 | - |
 | `agent_pods.rs` | AI (Ask, MCP, models) | 601 | 583 | 5 | Kubernetes API (CRDs) |
-| `model_probe.rs` | AI (Ask, MCP, models) | 599 | 458 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
+| `model_probe.rs` | AI (Ask, MCP, models) | 599 | 495 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `trino.rs` | SQL & query log | 562 | 431 | 1 | Trino |
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
 | `openapi.rs` | Core & identity | 535 | 755 | 1 | - |
@@ -80,4 +80,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (79 files)** | | **59865** | **52656** | **196** | |
+| **total (79 files)** | | **59865** | **52693** | **196** | |
