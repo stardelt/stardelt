@@ -2,7 +2,7 @@
 
 # stardelt — platform
 
-**Install the open-source data platform you actually own, on any Kubernetes cluster, with one command.**
+**Install the open-source data platform you own outright — on any Kubernetes cluster, with one command.**
 
 SQL over Iceberg tables, notebooks, scheduled pipelines and dashboards behind one sign-in, with table permissions by group. Permissive licences only, no phone-home, no licence server.
 
