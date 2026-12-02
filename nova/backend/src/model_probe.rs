@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
+use stardelt_crds::model_endpoint::ModelEndpoint;
 use tracing::{info, warn};
 
 use crate::AppState;
@@ -66,32 +67,25 @@ impl Outcome {
     /// `spec.purposes` and `metadata.generation`, and keeps the previous condition's
     /// `lastTransitionTime` while the status does not change. A JSON merge patch: the
     /// other status fields keep their keys.
-    pub(crate) fn patch_for(&self, object: &kube::api::DynamicObject, now: DateTime<Utc>) -> Value {
+    pub(crate) fn patch_for(&self, object: &ModelEndpoint, now: DateTime<Utc>) -> Value {
         let purposes: Vec<String> = object
-            .data
-            .pointer("/spec/purposes")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_else(|| DEFAULT_PURPOSES.map(str::to_string).to_vec());
+            .spec
+            .purposes
+            .iter()
+            .map(|purpose| crate::model_endpoints::purpose_name(*purpose).to_string())
+            .collect();
         let previous = object
-            .data
-            .pointer("/status/conditions")
-            .and_then(Value::as_array)
-            .and_then(|list| {
-                list.iter().find(|condition| {
-                    condition.pointer("/type").and_then(Value::as_str) == Some("Ready")
-                })
-            });
-        let generation = object
-            .data
-            .pointer("/metadata/generation")
-            .and_then(Value::as_i64);
-        let condition = ready_condition(&purposes, self, previous, generation, now);
+            .status
+            .as_ref()
+            .and_then(|status| {
+                status
+                    .conditions
+                    .iter()
+                    .find(|condition| condition.type_ == "Ready")
+            })
+            .and_then(|condition| serde_json::to_value(condition).ok());
+        let generation = object.metadata.generation;
+        let condition = ready_condition(&purposes, self, previous.as_ref(), generation, now);
         let mut status = serde_json::to_value(self).expect("an Outcome serialises");
         status["conditions"] = json!([condition]);
         json!({ "status": status })
@@ -481,32 +475,19 @@ async fn round(state: &Arc<AppState>, max_age: Duration) {
     };
     let now = now();
     for object in &objects {
-        let name = object
-            .metadata
-            .name
-            .as_deref()
-            .unwrap_or_default()
-            .to_string();
+        let name = object.metadata.name.clone().unwrap_or_default();
         if name.is_empty() {
             continue;
         }
         let checked_at = object
-            .data
-            .pointer("/status/checkedAt")
-            .and_then(Value::as_str);
+            .status
+            .as_ref()
+            .and_then(|status| status.checked_at.as_deref());
         if !needs_probe(checked_at, now, max_age) {
             continue;
         }
-        let url = object
-            .data
-            .pointer("/spec/url")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let model = object
-            .data
-            .pointer("/spec/model")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let url = object.spec.url.as_str();
+        let model = object.spec.model.as_str();
         if url.is_empty() || model.is_empty() {
             warn!(endpoint = %name, "model probe: no url or model — skipped");
             continue;
@@ -543,15 +524,10 @@ async fn round(state: &Arc<AppState>, max_age: Duration) {
 /// corrects it), and the slot is always released.
 pub(crate) async fn probe_named(
     state: &AppState,
-    object: &kube::api::DynamicObject,
-    api: &kube::api::Api<kube::api::DynamicObject>,
+    object: &ModelEndpoint,
+    api: &kube::api::Api<ModelEndpoint>,
 ) {
-    let name = object
-        .metadata
-        .name
-        .as_deref()
-        .unwrap_or_default()
-        .to_string();
+    let name = object.metadata.name.clone().unwrap_or_default();
     if name.is_empty() {
         return;
     }
@@ -560,16 +536,8 @@ pub(crate) async fn probe_named(
     let Some(client) = http_client() else {
         return;
     };
-    let url = object
-        .data
-        .pointer("/spec/url")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let model = object
-        .data
-        .pointer("/spec/model")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let url = object.spec.url.as_str();
+    let model = object.spec.model.as_str();
     if url.is_empty() || model.is_empty() {
         warn!(endpoint = %name, "model probe: no url or model — skipped");
         return;

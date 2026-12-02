@@ -17,9 +17,9 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind};
+use kube::api::Api;
 use serde::Serialize;
-use serde_json::Value;
+use stardelt_crds::model_endpoint::{ModelEndpoint, ModelLocation, ModelPurpose};
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -51,73 +51,54 @@ pub struct ModelEndpointRow {
 }
 
 /// The `ModelEndpoint` resources of the platform namespace.
-pub(crate) fn endpoints_api(client: kube::Client) -> Api<DynamicObject> {
-    Api::namespaced_with(
-        client,
-        &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "ModelEndpoint",
-        )),
-    )
+pub(crate) fn endpoints_api(client: kube::Client) -> Api<ModelEndpoint> {
+    Api::namespaced(client, &crate::cluster::namespace())
+}
+
+/// The string `ModelEndpointRow.location` carries for a location.
+fn location_name(location: ModelLocation) -> &'static str {
+    match location {
+        ModelLocation::OnPremise => "on-premise",
+        ModelLocation::Cloud => "cloud",
+    }
+}
+
+/// The string `ModelEndpointRow.purposes` carries for a purpose.
+pub(crate) fn purpose_name(purpose: ModelPurpose) -> &'static str {
+    match purpose {
+        ModelPurpose::Ask => "ask",
+        ModelPurpose::Agents => "agents",
+    }
 }
 
 /// One object as a row; absent fields take the CRD's defaults.
-pub(crate) fn row(object: &Value) -> ModelEndpointRow {
-    let spec = object.get("spec").unwrap_or(&Value::Null);
-    let status = object.get("status").unwrap_or(&Value::Null);
+pub(crate) fn row(object: &ModelEndpoint) -> ModelEndpointRow {
+    let status = object.status.as_ref();
     let quota = crate::model_calls::quota_of(object);
     ModelEndpointRow {
-        name: object
-            .pointer("/metadata/name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        model: spec
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        location: spec
-            .get("location")
-            .and_then(Value::as_str)
-            .unwrap_or("on-premise")
-            .to_string(),
-        purposes: spec
-            .get("purposes")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_else(|| vec!["ask".into(), "agents".into()]),
-        send_rows: spec
-            .get("sendRows")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        reachable: status.get("reachable").and_then(Value::as_bool),
-        tool_calling: status.get("toolCalling").and_then(Value::as_bool),
-        json_output: status.get("jsonOutput").and_then(Value::as_bool),
-        context_tokens: status.get("contextTokens").and_then(Value::as_i64),
-        checked_at: status
-            .get("checkedAt")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        message: status
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        name: object.metadata.name.clone().unwrap_or_default(),
+        model: object.spec.model.clone(),
+        location: location_name(object.spec.location).to_string(),
+        purposes: object
+            .spec
+            .purposes
+            .iter()
+            .map(|purpose| purpose_name(*purpose).to_string())
+            .collect(),
+        send_rows: object.spec.send_rows,
+        reachable: status.and_then(|status| status.reachable),
+        tool_calling: status.and_then(|status| status.tool_calling),
+        json_output: status.and_then(|status| status.json_output),
+        context_tokens: status.and_then(|status| status.context_tokens),
+        checked_at: status.and_then(|status| status.checked_at.clone()),
+        message: status.and_then(|status| status.message.clone()),
         quota_per_group_monthly: quota.per_group_monthly,
         quota_per_person_daily: quota.per_person_daily,
     }
 }
 
 /// The rows of a list answer, sorted by name so the UI's order does not move.
-fn rows(objects: &[Value]) -> Vec<ModelEndpointRow> {
+fn rows(objects: &[ModelEndpoint]) -> Vec<ModelEndpointRow> {
     let mut rows: Vec<_> = objects.iter().map(row).collect();
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     rows
@@ -143,23 +124,7 @@ pub(crate) async fn list(State(state): State<Arc<AppState>>) -> Response {
             .list(&kube::api::ListParams::default())
             .await
         {
-            Ok(list) => {
-                let mut values = Vec::with_capacity(list.items.len());
-                for object in list.items {
-                    match serde_json::to_value(object) {
-                        Ok(value) => values.push(value),
-                        Err(e) => {
-                            tracing::warn!(error = %e, "model endpoint object is not JSON");
-                            return Fail::new(
-                                StatusCode::BAD_GATEWAY,
-                                "the cluster did not answer",
-                            )
-                            .into_response();
-                        }
-                    }
-                }
-                values
-            }
+            Ok(list) => list.items,
             Err(e) => {
                 tracing::warn!(error = %e, "model endpoint list failed");
                 return Fail::new(StatusCode::BAD_GATEWAY, "the cluster did not answer")
@@ -236,7 +201,7 @@ pub(crate) async fn probe(
             crate::model_probe::probe_named(&state, &object, &api).await;
         });
     }
-    let view = row(&serde_json::to_value(&object).unwrap_or_default());
+    let view = row(&object);
     let mut answer = (StatusCode::ACCEPTED, Json(view)).into_response();
     answer
         .headers_mut()
@@ -247,21 +212,22 @@ pub(crate) async fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     /// Two endpoints as the API server holds them: object A takes every default, object B
     /// names every field and carries a probe result.
-    fn objects() -> Vec<Value> {
+    fn objects() -> Vec<ModelEndpoint> {
         vec![
-            json!({
+            serde_json::from_value(json!({
                 "metadata": {"name": "default"},
                 "spec": {
                     "url": "https://llm.internal.example/v1",
                     "model": "qwen3-4b",
                     "keyRef": {"name": "llm-key", "key": "api-key"}
                 }
-            }),
-            json!({
+            }))
+            .expect("a ModelEndpoint"),
+            serde_json::from_value(json!({
                 "metadata": {"name": "cloud"},
                 "spec": {
                     "url": "https://llm.internal.example/v1",
@@ -279,7 +245,8 @@ mod tests {
                     "checkedAt": "2026-11-15T00:00:00Z",
                     "message": "ok"
                 }
-            }),
+            }))
+            .expect("a ModelEndpoint"),
         ]
     }
 
@@ -338,7 +305,7 @@ mod tests {
 
     #[test]
     fn rows_sort_by_name() {
-        let ordered: Vec<Value> = objects().into_iter().rev().collect();
+        let ordered: Vec<ModelEndpoint> = objects().into_iter().rev().collect();
         let rows = rows(&ordered);
         assert_eq!(
             rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),

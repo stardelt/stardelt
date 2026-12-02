@@ -2,6 +2,8 @@
 //! Nova share, so a renamed field is a compile error on both sides.
 pub mod agent_pod;
 pub mod condition;
+pub mod connection_key_ref;
 pub mod deploy_stage;
+pub mod model_endpoint;
 pub mod pipeline;
 pub mod sql_warehouse;
