@@ -65,13 +65,18 @@ const NO_BRANCH_CHECKS = {
 /** Every checks path the page asked for; the assertions read it after the row settles. */
 type Calls = { checks: string[] }
 
-async function stub(page: Page, checksFor: (runId: string) => unknown): Promise<Calls> {
+async function stub(
+  page: Page,
+  checksFor: (runId: string) => unknown,
+  runs: unknown = RUNS,
+  pipelines: unknown = PIPELINES,
+): Promise<Calls> {
   const calls: Calls = { checks: [] }
   await page.route('**/api/**', (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === '/api/me') return json(route, ME)
-    if (url.pathname === '/api/pipelines') return json(route, PIPELINES)
-    if (url.pathname === '/api/runs') return json(route, RUNS)
+    if (url.pathname === '/api/pipelines') return json(route, pipelines)
+    if (url.pathname === '/api/runs') return json(route, runs)
     const checks = url.pathname.match(/^\/api\/pipelines\/([^/]+)\/([^/]+)\/runs\/([^/]+)\/checks$/)
     if (checks) {
       calls.checks.push(url.pathname)
@@ -141,4 +146,100 @@ test('the sidebar links to Proposals and opens the page', async ({ page }) => {
   await page.getByRole('link', { name: 'Proposals', exact: true }).click()
   await expect(page).toHaveURL(/\/proposals$/)
   await expect(page.getByRole('heading', { name: 'Proposals' })).toBeVisible()
+})
+
+/** A second proposal of the same pipeline whose checks all pass: the row the button approves. */
+const TRAINING_C = 'scheduled__2026-11-30T22:00:00+00:00'
+/** The `<dag>__approve` run the API answers with. */
+const APPROVED_RUN = 'manual__approve__2026-12-02T05:00:00Z'
+
+const APPROVE_RUNS = {
+  runs: [run('training', TRAINING_A), run('training', TRAINING_C)],
+  groups: ['sales'],
+}
+
+const APPROVE_PIPELINES = {
+  pipelines: [
+    { namespace: 'stardelt', name: 'training', ownerGroup: 'sales', publish: 'wap', canEdit: true },
+  ],
+}
+
+/** The same evidence with every check passed: a proposal a reviewer may approve. */
+const PASSING_CHECKS = {
+  checks: [
+    { task: 'quality', name: 'no_null_customer', severity: 'error', rows: 0, passed: true },
+    { task: 'quality', name: 'unique_id', severity: 'error', rows: 0, passed: true },
+  ],
+  auditBranch: 'audit_def456',
+  auditedTables: ['gold.shop.orders'],
+}
+
+test('approve_publishes_only_a_proposal_whose_checks_passed', async ({ page }) => {
+  await stub(
+    page,
+    (runId) => (runId === TRAINING_A ? PROPOSAL_CHECKS : PASSING_CHECKS),
+    APPROVE_RUNS,
+    APPROVE_PIPELINES,
+  )
+
+  const approvals: { path: string; body: string }[] = []
+  await page.route('**/api/pipelines/stardelt/training/runs/*/approve', (route) => {
+    approvals.push({
+      path: new URL(route.request().url()).pathname,
+      body: route.request().postData() ?? '',
+    })
+    return route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        runId: APPROVED_RUN,
+        state: 'queued',
+        type: 'manual',
+        logicalDate: '2026-12-02T05:00:00Z',
+        startedAt: null,
+        endedAt: null,
+        durationSeconds: null,
+        triggeredBy: 'rest_api',
+        note: 'Approved from Nova by e2e',
+      }),
+    })
+  })
+  // The page navigates to the approved run: it needs a run to draw.
+  await page.route('**/api/pipelines/stardelt/training/runs/*', (route) =>
+    json(route, {
+      run: {
+        runId: APPROVED_RUN,
+        state: 'queued',
+        type: 'manual',
+        logicalDate: '2026-12-02T05:00:00Z',
+        startedAt: null,
+        endedAt: null,
+        durationSeconds: null,
+        triggeredBy: 'rest_api',
+        note: null,
+      },
+      tasks: [],
+    }),
+  )
+  await page.goto('/proposals')
+
+  // The failed-check proposal names the check and offers no button.
+  await expect(
+    page.getByRole('button', { name: 'The checks failed: no_null_customer.' }),
+  ).toBeDisabled()
+  await expect(page.getByText('Only the owner group can approve.')).toHaveCount(0)
+
+  // The proposal whose checks all passed carries the one enabled button.
+  const approve = page.getByRole('button', { name: 'Approve and publish' })
+  await expect(approve).toHaveCount(1)
+  await expect(approve).toBeEnabled()
+  await approve.click()
+
+  // One POST, an empty body (the branch is computed on the server), and the new run's page.
+  expect(approvals).toHaveLength(1)
+  expect(approvals[0].path).toBe(
+    `/api/pipelines/stardelt/training/runs/${encodeURIComponent(TRAINING_C)}/approve`,
+  )
+  expect(JSON.parse(approvals[0].body)).toEqual({})
+  await expect(page.getByRole('heading', { level: 1 })).toHaveAttribute('title', APPROVED_RUN)
 })

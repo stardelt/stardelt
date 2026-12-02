@@ -477,6 +477,10 @@
       "class": "data",
       "exposed": true
     },
+    "pipelines_run_approve": {
+      "class": "data",
+      "exposed": true
+    },
     "pipelines_run_checks": {
       "class": "read",
       "exposed": true

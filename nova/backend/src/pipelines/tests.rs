@@ -3989,6 +3989,221 @@ fn run_provenance_reads_the_note_suffix() {
     );
 }
 
+/// A `publish: proposal` pipeline whose quality task declares `no_null_customer` (#2808).
+fn proposal(name: &str) -> Value {
+    let mut pipeline = resource(name, Some("analytics"));
+    pipeline["spec"]["publish"] = json!("proposal");
+    pipeline["spec"]["tasks"] = json!([
+        { "name": "wap", "kind": "spark", "writes": ["gold.shop.orders"] },
+        { "name": "quality", "kind": "quality", "checks": [
+            { "name": "no_null_customer", "sql": "SELECT 1", "severity": "error" }
+        ] }
+    ]);
+    pipeline
+}
+
+/// The task instances of a finished proposal: `wap-prepare` succeeded, `wap-publish` did not,
+/// and the quality task ran.
+fn proposal_tasks() -> Vec<Value> {
+    let mut publish = task("wap-publish", 1);
+    publish["state"] = json!("upstream_failed");
+    vec![task("wap-prepare", 1), publish, task("quality", 1)]
+}
+
+/// Approving a proposal starts its `<dag>__approve` sibling; Nova computes the branch and never
+/// takes it from the caller (#2808).
+#[tokio::test]
+async fn approve_run_triggers_the_approve_dag_with_the_branch() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let started = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect("the run is approved");
+    assert_eq!(started.state, "queued");
+    assert_eq!(
+        started.note.as_deref(),
+        Some("Approved from Nova by sub-ada")
+    );
+
+    let fake = fake.lock().unwrap();
+    assert_eq!(fake.trigger_bodies.len(), 1, "exactly one trigger");
+    let body = &fake.trigger_bodies[0];
+    let branch = body["conf"]["approve"]["branch"]
+        .as_str()
+        .expect("the conf names the branch");
+    assert_eq!(branch, audit_branch(SMOKE_RUN));
+    assert!(branch.starts_with("audit_"), "{branch}");
+    assert_eq!(branch.len(), "audit_".len() + 16, "sixteen hex: {branch}");
+    let logical_date = body["logical_date"].as_str().expect("a logical_date");
+    assert!(
+        logical_date.ends_with('Z'),
+        "always UTC with a Z: {logical_date}"
+    );
+    assert_eq!(body["note"], "Approved from Nova by sub-ada");
+    assert!(
+        fake.calls
+            .iter()
+            .any(|call| call == "POST /api/v2/dags/stardelt__smoke__approve/dagRuns"),
+        "Airflow was asked to trigger the approve DAG: {:?}",
+        fake.calls
+    );
+}
+
+/// A viewer (`spec.viewers`) may read a proposal and may not approve it (#2808).
+#[tokio::test]
+async fn approve_run_refuses_a_viewer() {
+    let mut pipeline = proposal("smoke");
+    pipeline["spec"]["viewers"] = json!(["visitors"]);
+    let resources = memory(&[("smoke", pipeline)]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+    }
+    let viewer = who("sub-vera", &["visitors"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &viewer,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("a viewer may not approve");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.message(),
+        "only the owner group may change this pipeline"
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A run that already published (or whose prepare failed) has no branch to approve (#2808).
+#[tokio::test]
+async fn approve_run_refuses_a_run_without_a_branch() {
+    let mut pipeline = proposal("smoke");
+    pipeline["spec"]["publish"] = json!("wap");
+    let resources = memory(&[("smoke", pipeline)]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks.insert(
+            SMOKE_RUN.into(),
+            vec![
+                task("wap-prepare", 1),
+                task("wap-publish", 1),
+                task("quality", 1),
+            ],
+        );
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("a published run leaves no branch");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        refused.message().contains("left no audit branch"),
+        "{}",
+        refused.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// An `error` check that saw rows is a reason to approve nothing (#2808).
+#[tokio::test]
+async fn approve_run_refuses_failed_checks() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.log_page = json!({
+            "content": [{
+                "timestamp": "2026-12-01T02:03:00.000000Z",
+                "level": "info",
+                "event": "check no_null_customer: error, 3 row(s)"
+            }],
+            "continuation_token": null
+        });
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("a failed check blocks the approval");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        refused.message().contains("no_null_customer"),
+        "{}",
+        refused.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
 /// The route with a run date and parameters: they reach Airflow as `conf`, and the logical
 /// date stays now (nova#817).
 #[tokio::test]

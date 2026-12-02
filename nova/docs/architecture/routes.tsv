@@ -160,6 +160,7 @@ POST	/api/pipelines/{namespace}/{name}/backfills	pipelines	pipelines	signed-in
 POST	/api/pipelines/{namespace}/{name}/pause	pipelines	pipelines	signed-in
 POST	/api/pipelines/{namespace}/{name}/resume	pipelines	pipelines	signed-in
 POST	/api/pipelines/{namespace}/{name}/runs	pipelines	pipelines	signed-in
+POST	/api/pipelines/{namespace}/{name}/runs/{run_id}/approve	pipelines	pipelines	signed-in
 POST	/api/pipelines/{namespace}/{name}/runs/{run_id}/retry	pipelines	pipelines	signed-in
 POST	/api/pipelines/{namespace}/{name}/runs/{run_id}/stop	pipelines	pipelines	signed-in
 POST	/api/query	trino	main	signed-in

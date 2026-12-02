@@ -1,15 +1,16 @@
-import { useQueries, useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useNavigate } from 'react-router-dom'
 import { api, type RunsListRow } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
 import { RunStateBadge, formatWhen } from './Pipelines'
 
 /**
- * Proposals: the changes waiting for a person (stardelt/stardelt#123 slice 1). A `wap` run
- * that did not publish left its audit branch behind; the branch, its declared checks and the
- * tables it wrote are the evidence a reviewer decides on. Read-only: Approve and Reject are
- * slice 2, so this page never writes.
+ * Proposals: the changes waiting for a person (stardelt/stardelt#123). A `wap` run that did
+ * not publish left its audit branch behind; the branch, its declared checks and the tables it
+ * wrote are the evidence a reviewer decides on. The list is read-only for a caller who may not
+ * change the pipeline; an owner approves, and the pipeline's own principal publishes the branch
+ * (slice 2b-iii). Reject arrives in a later slice.
  */
 
 /** The most checks requests one page load makes; `GET /api/runs` answers 100 failed runs. */
@@ -24,10 +25,29 @@ function runHref(row: RunsListRow): string {
 }
 
 export default function Proposals() {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const pipelines = useQuery({ queryKey: ['pipelines'], queryFn: api.pipelines })
   const runs = useQuery({
     queryKey: ['runs', 'proposals'],
     queryFn: () => api.runs({ state: 'failed', limit: 100 }),
+  })
+  // The list stays read-only for everyone who may not change the pipeline; the decision
+  // column only offers a button to an owner group (or an administrator).
+  const mayEdit = new Map(
+    (pipelines.data?.pipelines ?? []).map((pipeline) => [
+      `${pipeline.namespace}/${pipeline.name}`,
+      pipeline.canEdit,
+    ]),
+  )
+  const approve = useMutation({
+    mutationFn: (row: RunsListRow) =>
+      api.approvePipelineRun(row.namespace, row.name, row.runId),
+    onSuccess: (run, row) => {
+      void queryClient.invalidateQueries({ queryKey: ['runs'] })
+      // The branch is computed on the server; the answer names the new `<dag>__approve` run.
+      navigate(runHref({ ...row, runId: run.runId }))
+    },
   })
   const wap = new Set(
     (pipelines.data?.pipelines ?? [])
@@ -65,9 +85,11 @@ export default function Proposals() {
       <header className="min-w-0">
         <h1 className="text-2xl font-bold tracking-tight">Proposals</h1>
         <p className="text-text-dim text-sm mt-1">
-          A proposal is a run that has not published. Approve and reject arrive in the next slice.
+          Approve publishes the branch as the owner group; reject arrives in a later slice.
         </p>
       </header>
+
+      {approve.error && <ErrorBox error={approve.error} />}
 
       {loading && <p className="text-sm text-text-mute">Loading…</p>}
       {pipelines.isError && (
@@ -92,14 +114,19 @@ export default function Proposals() {
                 <th scope="col" className="th px-3 py-2.5">Checks</th>
                 <th scope="col" className="th px-3 py-2.5">Tables</th>
                 <th scope="col" className="th px-3 py-2.5">Branch</th>
+                <th scope="col" className="th px-3 py-2.5">Decision</th>
               </tr>
             </thead>
             <tbody>
               {proposals.map(({ row, checks: runChecks, auditBranch, auditedTables }) => {
                 const passed = runChecks.filter((check) => check.passed === true).length
                 const failed = runChecks.filter((check) => check.passed !== true)
+                const failedChecks = runChecks.filter(
+                  (check) => check.severity === 'error' && check.passed !== true,
+                )
+                const key = `${row.namespace}/${row.name}`
                 return (
-                  <tr key={`${row.namespace}/${row.name}/${row.runId}`}>
+                  <tr key={`${key}/${row.runId}`}>
                     <td className="td px-3">
                       <Link to={pipelineHref(row)} className="font-mono text-xs break-all underline">
                         {row.name}
@@ -125,6 +152,30 @@ export default function Proposals() {
                     </td>
                     <td className="td px-3">
                       <code className="font-mono text-xs">{auditBranch}</code>
+                    </td>
+                    <td className="td px-3">
+                      {mayEdit.get(key) !== true ? (
+                        <button type="button" className="btn-ghost px-2.5 py-1 text-xs" disabled>
+                          Only the owner group can approve.
+                        </button>
+                      ) : failedChecks.length > 0 ? (
+                        <button
+                          type="button"
+                          className="btn-ghost px-2.5 py-1 text-xs"
+                          disabled
+                          title={failedChecks.map((check) => check.name).join(', ')}
+                        >
+                          The checks failed: {failedChecks.map((check) => check.name).join(', ')}.
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-ghost px-2.5 py-1 text-xs"
+                          onClick={() => approve.mutate(row)}
+                        >
+                          Approve and publish
+                        </button>
+                      )}
                     </td>
                   </tr>
                 )
