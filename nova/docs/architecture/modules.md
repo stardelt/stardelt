@@ -25,8 +25,8 @@
 | `verified_queries.rs` | Catalog | 836 | 381 | 5 | PostgreSQL state store, Trino |
 | `catalog_metrics.rs` | Catalog | 833 | 1187 | 2 | Lakekeeper (Iceberg REST) |
 | `statements.rs` | SQL & query log | 744 | 816 | 5 | Trino |
+| `agent_pods.rs` | AI (Ask, MCP, models) | 733 | 805 | 5 | Kubernetes API (CRDs) |
 | `secret_store.rs` | Connections | 699 | 363 | 0 | Secret store (OpenBao) |
-| `agent_pods.rs` | AI (Ask, MCP, models) | 657 | 718 | 5 | Kubernetes API (CRDs) |
 | `destinations.rs` | Pipelines & delivery | 647 | 354 | 4 | PostgreSQL state store |
 | `query_log_collector.rs` | SQL & query log | 643 | 599 | 3 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `connections.rs` | Connections | 639 | 450 | 0 | Secret store (OpenBao) |
@@ -81,4 +81,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (80 files)** | | **60292** | **53641** | **196** | |
+| **total (80 files)** | | **60368** | **53728** | **196** | |
