@@ -357,7 +357,8 @@ def test_a_quality_task_validates_and_renders(tmp_path):
 NOTES = "notebooks/explore.ipynb"  # the notebook fixture TASK_FILES already writes
 
 
-def test_a_wap_check_may_name_the_audit_branch(tmp_path):
+@pytest.mark.parametrize("publish", ["wap", "proposal"])
+def test_a_wap_check_may_name_the_audit_branch(tmp_path, publish):
     """`${table}` is the branch the run audits (#114); the loader resolves it since #858."""
     task_bundle(
         tmp_path,
@@ -365,7 +366,7 @@ def test_a_wap_check_may_name_the_audit_branch(tmp_path):
             "{name: build, notebook: {file: " + NOTES + "}, writes: [gold.shop.daily]}",
             "{name: gate, quality: {checks: [{name: no_null_ids, sql: 'SELECT 1 FROM ${table}'}]}}",
         ],
-        extra="publish: wap\n",
+        extra=f"publish: {publish}\n",
     )
     assert bundle.validate(tmp_path, "prod")[0] == []
 
@@ -697,7 +698,28 @@ def test_a_wap_pipeline_with_a_check_and_a_spark_writer_validates_and_renders(tm
     assert specs[0]["tasks"][0]["writes"] == ["gold.shop.daily"]
 
 
-def test_publish_wap_needs_a_check_and_a_writer(tmp_path):
+def test_a_proposal_pipeline_validates_and_renders(tmp_path):
+    """`publish: proposal` (#123, #2756): the wap task list, and deploy carries the mode."""
+    make(
+        tmp_path,
+        resources={
+            "gold.yaml": "name: shop-gold\npublish: proposal\ntasks:\n"
+            "  - {name: build, spark-pipeline: {project: spark/shop}, writes: [gold.shop.daily]}\n"
+            "  - {name: gate, quality: {checks: [{name: no_null_ids, sql: 'SELECT 1 WHERE 1=0'}]}}\n"
+        },
+        files={
+            **TASK_FILES,
+            "spark/shop/spark-pipeline.yml": "name: shop\nconfiguration:\n  spark.sql.catalog.gold.type: rest\n",
+        },
+    )
+    assert bundle.validate(tmp_path, "prod")[0] == []
+    problems, mode, specs = bundle.render(tmp_path, "prod", "alice")
+    assert (problems, mode) == ([], "production")
+    assert specs[0]["publish"] == "proposal"
+
+
+@pytest.mark.parametrize("publish", ["wap", "proposal"])
+def test_publish_wap_needs_a_check_and_a_writer(tmp_path, publish):
     sentence = (
         "publish: wap needs a task list with a quality task that has a check "
         "and a spark-pipeline or notebook task with writes"
@@ -716,19 +738,31 @@ def test_publish_wap_needs_a_check_and_a_writer(tmp_path):
         directory.mkdir()
         make(
             directory,
-            resources={"gold.yaml": "name: shop-gold\npublish: wap\ntasks:\n" + tasks},
+            resources={"gold.yaml": f"name: shop-gold\npublish: {publish}\ntasks:\n" + tasks},
             files={**TASK_FILES, "spark/shop/spark-pipeline.yml": "name: shop\n"},
         )
         assert sentence in said(bundle.validate(directory)[0]), tasks
 
 
-def test_publish_must_be_direct_or_wap(tmp_path):
+def test_publish_must_be_direct_wap_or_proposal(tmp_path):
     task_bundle(tmp_path, ["{name: build, sql: select 1}"], extra="publish: maybe\n")
-    assert "resources/gold.yaml (dev): publish must be direct or wap" in said(bundle.validate(tmp_path)[0])
+    assert "resources/gold.yaml (dev): publish must be direct, wap or proposal" in said(bundle.validate(tmp_path)[0])
     only = tmp_path / "direct"
     only.mkdir()
     task_bundle(only, ["{name: build, sql: select 1}"], extra="publish: direct\n")
     assert bundle.validate(only, "prod")[0] == []
+
+    proposal = tmp_path / "proposal"
+    proposal.mkdir()
+    task_bundle(
+        proposal,
+        [
+            "{name: build, notebook: {file: notebooks/explore.ipynb}, writes: [gold.shop.t]}",
+            "{name: gate, quality: {checks: [{name: c, sql: 'select 1'}]}}",
+        ],
+        extra="publish: proposal\n",
+    )
+    assert bundle.validate(proposal, "prod")[0] == []
 
 
 def test_writes_are_up_to_16_catalog_schema_tables_of_a_declaring_task(tmp_path):
