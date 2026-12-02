@@ -2840,6 +2840,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/volumes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/volumes`: the volumes the signed-in person may use, sorted by name.
+         * @description The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator sees every volume; everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.
+         */
+        get: operations["volumes_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/warehouses": {
         parameters: {
             query?: never;
@@ -6532,6 +6552,20 @@ export interface components {
             commit: string;
             /** @description `NOVA_VERSION` when the deployment sets it, else the crate version. */
             version: string;
+        };
+        /** @description One volume as the caller sees it. */
+        VolumeView: {
+            /** @description The catalog (`Lakehouse`) whose owner group this volume inherits. */
+            catalog: string;
+            /** @description The resource's name. */
+            name: string;
+            /** @description `data` or `libraries`. */
+            purpose: string;
+            /**
+             * @description The caller's verbs on it, in `read`, `write`, `manage` order; empty for an administrator
+             *     who is in none of its grants.
+             */
+            verbs: string[];
         };
         /**
          * @description OpenAPI shapes for the catalog routes (first slice of ticket #107).
@@ -17812,6 +17846,53 @@ export interface operations {
             };
             /** @description No token to sign in with */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    volumes_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The volumes the caller may use */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VolumeView"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no cluster connection */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

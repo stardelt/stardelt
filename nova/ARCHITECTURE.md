@@ -44,8 +44,8 @@ flowchart LR
   end
   subgraph BE["backend/src (axum): areas and modules, production lines"]
     direction TB
-    be_core_identity["<b>Core & identity</b><br/><small>auth 2805 ⚠<br/>main 1566 ⚠<br/>audit 619<br/>openapi 532<br/>token_exchange 407<br/>catalog_token 287<br/>update 202<br/>user_settings 173<br/>embed 153<br/>shared_accounts 135<br/>db 134<br/>people 124<br/>session_store 104<br/>seal 93<br/>metrics 90<br/>api_json 60<br/>version 53<br/>error 47<br/>rfc3339 26</small>"]
-    be_catalog["<b>Catalog</b><br/><small>catalog_docs 2702 ⚠<br/>catalog 1425<br/>evals 1048<br/>admin_catalogs 976<br/>verified_queries 836<br/>catalog_metrics 833<br/>access_requests 416<br/>metric_definitions 398<br/>catalog_search 353<br/>catalog_doc_store 242<br/>samples 186<br/>catalog_products 75</small>"]
+    be_core_identity["<b>Core & identity</b><br/><small>auth 2805 ⚠<br/>main 1569 ⚠<br/>audit 619<br/>openapi 533<br/>token_exchange 407<br/>catalog_token 287<br/>update 202<br/>user_settings 173<br/>embed 153<br/>shared_accounts 135<br/>db 134<br/>people 124<br/>session_store 104<br/>seal 93<br/>metrics 90<br/>api_json 60<br/>version 53<br/>error 47<br/>rfc3339 26</small>"]
+    be_catalog["<b>Catalog</b><br/><small>catalog_docs 2702 ⚠<br/>catalog 1425<br/>evals 1048<br/>admin_catalogs 976<br/>verified_queries 836<br/>catalog_metrics 833<br/>access_requests 416<br/>metric_definitions 398<br/>catalog_search 353<br/>catalog_doc_store 242<br/>samples 186<br/>volumes 175<br/>catalog_products 75</small>"]
     be_sql_query_log["<b>SQL & query log</b><br/><small>query_log_api 1729 ⚠<br/>data 856<br/>statements 737<br/>query_log_collector 643<br/>trino 562<br/>query_log_event 549<br/>warehouses 477<br/>saved_queries 384<br/>query_log_store 191<br/>query_hints 176<br/>query_log 111<br/>jobs 109</small>"]
     be_pipelines_delivery["<b>Pipelines & delivery</b><br/><small>pipelines 9211 ⚠<br/>superset 1579 ⚠<br/>deployments 1180<br/>streams 1047<br/>airflow 942<br/>migrations 862<br/>destinations 647<br/>superset_archive 477<br/>pipeline_notice 462<br/>stages 296<br/>previews 150<br/>bundle_owner 50</small>"]
     be_notebooks_compute["<b>Notebooks & compute</b><br/><small>notebooks 2371 ⚠<br/>compute 1309<br/>workspace 380</small>"]
@@ -105,7 +105,7 @@ flowchart LR
   be_ai_ask_mcp_models -.->|7| x_pg
   be_ai_ask_mcp_models -.->|1| x_superset
   be_ai_ask_mcp_models -.->|2| x_trino
-  be_catalog -.->|3| x_k8s
+  be_catalog -.->|4| x_k8s
   be_catalog -.->|4| x_lakekeeper
   be_catalog -.->|6| x_pg
   be_catalog -.->|4| x_trino
