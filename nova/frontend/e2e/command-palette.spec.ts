@@ -71,3 +71,21 @@ test('admin pages are absent for a non-admin, and Escape closes', async ({ page 
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
 })
+
+test('arrow_down_moves_the_selection', async ({ page }) => {
+  await stubApi(page)
+  await page.goto('/')
+  // The title is set by an effect once `/api/me` resolves: wait so the shell's own
+  // keydown listener is attached before the first key press.
+  await expect(page).toHaveTitle('Overview · stardelt Nova')
+  await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  // The palette starts on the first page row; two presses reach the third (NAV_GROUPS:
+  // Overview, Catalog, Volumes), and Enter runs it.
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/volumes$/)
+  await expect(dialog).toHaveCount(0)
+})

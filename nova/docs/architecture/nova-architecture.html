@@ -35,7 +35,7 @@ flowchart LR
   agents([&quot;Agents and CLI: MCP, REST, SDK&quot;])
   subgraph FE[&quot;frontend/src (pages by nav group)&quot;]
     direction TB
-    fe_explore[&quot;Explore&lt;br/&gt;&lt;small&gt;Overview, Catalog, Query, QueryLog, Evals, Accelerations, Lineage&lt;/small&gt;&quot;]
+    fe_explore[&quot;Explore&lt;br/&gt;&lt;small&gt;Overview, Catalog, Volumes, Query, QueryLog, Evals, Accelerations, Lineage&lt;/small&gt;&quot;]
     fe_build[&quot;Build&lt;br/&gt;&lt;small&gt;Notebooks, Pipelines, Runs, Proposals, Streams, Compute, Connections, Destinations, Data&lt;/small&gt;&quot;]
     fe_share[&quot;Share&lt;br/&gt;&lt;small&gt;DataProducts, Dashboards&lt;/small&gt;&quot;]
     fe_admin[&quot;Admin&lt;br/&gt;&lt;small&gt;AgentCalls, Models, AdminCatalogs, Platform, Settings, Deployments&lt;/small&gt;&quot;]
@@ -89,7 +89,7 @@ flowchart LR
   fe_detail_pages --&gt;|2| be_platform_view
   fe_detail_pages --&gt;|2| be_sql_query_log
   fe_explore --&gt;|1| be_ai_ask_mcp_models
-  fe_explore --&gt;|29| be_catalog
+  fe_explore --&gt;|30| be_catalog
   fe_explore --&gt;|3| be_core_identity
   fe_explore --&gt;|5| be_lineage
   fe_explore --&gt;|3| be_notebooks_compute
@@ -195,7 +195,7 @@ sequenceDiagram
   main.rs 1569
 F-size frontend files over 800 lines: 7
   api-schema.d.ts 18413
-  api.ts 2064
+  api.ts 2076
   components/ScheduleDialog.tsx 1513
   routes/AdminCatalogs.tsx 1189
   components/ConnectionDialogs.tsx 1168

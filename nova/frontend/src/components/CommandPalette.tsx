@@ -1,13 +1,25 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { Icon, type IconName } from './Icon'
 import { api } from '../api'
 import { formatTime } from '../format'
 import { NAV_GROUPS } from '../nav'
+import {
+  Command,
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
 
 /** One row of the palette: a page, a table the catalog search found, or an action. */
 type Row = { key: string; group: string; label: string; hint: string; icon: IconName; to: string; run?: () => void }
+
+/** The accessible name of the search input; nine e2e locators read it. */
+const SEARCH_LABEL = 'Search pages, catalogs, schemas, tables and queries'
 
 /**
  * A statement short enough for one palette row: whitespace collapsed to single spaces,
@@ -24,9 +36,10 @@ function firstWords(sql: string, n: number): string {
  * The page list is `NAV_GROUPS`, filtered by the same admin rule as the sidebar, so the
  * palette can never offer a page the person cannot see in navigation. Tables come from
  * `GET /api/catalog/search` once the query is two characters long; a result opens the
- * catalog explorer with that table selected. A native `<dialog>` opened with `showModal()`
- * gives focus trapping, an inert page behind it and Escape for free; the query starts
- * empty on every open.
+ * catalog explorer with that table selected. The dialog is Base UI's, through the
+ * generated `CommandDialog`: it gives focus trapping, an inert page behind it and Escape.
+ * cmdk gives the arrow-and-Enter loop, and the component filters its own rows, so
+ * `shouldFilter` is off and only `Command.Empty` watches the result count.
  *
  * Saved queries come from `GET /api/saved-queries`, matched on their title or their SQL, and
  * open the SQL editor with that SQL. Pipelines come from `GET /api/pipelines` and open the
@@ -53,12 +66,15 @@ export default function CommandPalette({
   /** Takes a question out of the palette and into the Ask panel. */
   onAsk?: (question: string) => void
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
   const navigate = useNavigate()
-  const id = useId()
   const [query, setQuery] = useState('')
-  const [active, setActive] = useState(0)
+  const [tableQuery, setTableQuery] = useState('')
+
+  useEffect(() => {
+    if (!open) return
+    setQuery('')
+    setTableQuery('')
+  }, [open])
 
   const pages = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase()
@@ -76,22 +92,6 @@ export default function CommandPalette({
     return out
   }, [admin, query])
 
-  useEffect(() => {
-    if (!open) return
-    const dialog = ref.current
-    if (!dialog) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!dialog.open) dialog.showModal()
-    setQuery('')
-    setActive(0)
-    setTableQuery('')
-    return () => {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-    }
-  }, [open])
-
-  const [tableQuery, setTableQuery] = useState('')
   useEffect(() => {
     if (!open) return
     const timer = window.setTimeout(() => setTableQuery(query.trim()), 200)
@@ -285,89 +285,66 @@ export default function CommandPalette({
     [pages, catalogRows, schemaRows, tableRows, pipelineRows, queryRows, savedRows, actions],
   )
 
-  if (!open) return null
+  // cmdk groups the rows itself; each group keeps its label in the order the lists above
+  // produce, and an empty group is not rendered at all.
+  const groups = useMemo(() => {
+    const order: string[] = []
+    const byLabel = new Map<string, Row[]>()
+    for (const row of rows) {
+      let list = byLabel.get(row.group)
+      if (!list) {
+        list = []
+        byLabel.set(row.group, list)
+        order.push(row.group)
+      }
+      list.push(row)
+    }
+    return order.map(label => ({ label, rows: byLabel.get(label) ?? [] }))
+  }, [rows])
 
-  function go(row: Row) {
+  function run(row: Row) {
     if (row.run) row.run()
     else navigate(row.to)
     onClose()
   }
 
-  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      setActive(index => Math.min(index + 1, Math.max(rows.length - 1, 0)))
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      setActive(index => Math.max(index - 1, 0))
-    } else if (event.key === 'Enter') {
-      const row = rows[active]
-      if (!row) return
-      event.preventDefault()
-      go(row)
-    }
-  }
-
-  const activeId = rows[active] ? `${id}-opt-${active}` : undefined
+  // The dialog exists only while it is open: its accessible title is a real heading and
+  // would otherwise sit, sr-only, in every page's outline.
+  if (!open) return null
 
   return (
-    <dialog
-      ref={ref}
-      aria-label="Command palette"
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
+    <CommandDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose()
       }}
-      className="mt-[20vh] mx-auto w-[min(40rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
     >
-      <div className="flex max-h-[70vh] flex-col">
-        <div className="border-b border-border p-3">
-          <input
-            role="combobox"
-            aria-label="Search pages, catalogs, schemas, tables and queries"
-            aria-expanded="true"
-            aria-controls={`${id}-list`}
-            aria-activedescendant={activeId}
-            autoFocus
-            value={query}
-            placeholder="Search catalogs, schemas, tables, pages…"
-            className="input w-full"
-            onChange={(e) => {
-              setQuery(e.target.value)
-              setActive(0)
-            }}
-            onKeyDown={onKeyDown}
-          />
-        </div>
-        {rows.length === 0 ? (
-          <p className="px-4 py-6 text-text-mute text-sm">Nothing matches “{query}”.</p>
-        ) : (
-          <ul id={`${id}-list`} role="listbox" aria-label="Results" className="min-h-0 overflow-y-auto p-1.5">
-            {rows.map((row, i) => (
-              <Fragment key={row.key}>
-                {rows[i - 1]?.group !== row.group && (
-                  <li role="presentation" className="label px-3 pb-1 pt-2">{row.group}</li>
-                )}
-                <li
-                  role="option"
-                  id={`${id}-opt-${i}`}
-                  aria-selected={i === active}
-                  onClick={() => go(row)}
-                  onMouseEnter={() => setActive(i)}
-                  className={[
-                    'flex cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-2 text-sm',
-                    i === active ? 'bg-accent/15 text-text' : 'text-text-dim hover:bg-bg-soft',
-                  ].join(' ')}
-                >
+      <Command shouldFilter={false} aria-label={SEARCH_LABEL}>
+        <CommandInput
+          aria-label={SEARCH_LABEL}
+          placeholder="Search catalogs, schemas, tables, pages…"
+          value={query}
+          onValueChange={setQuery}
+          autoFocus
+        />
+        <CommandList>
+          {rows.length === 0 && <CommandEmpty>Nothing matches “{query}”.</CommandEmpty>}
+          {groups.map((group) => (
+            <CommandGroup key={group.label}>
+              {/* An `li[role="presentation"]` heading: the five command-palette specs read
+                  the label from it (command-palette-pipelines.spec.ts). */}
+              <li role="presentation" className="label px-3 pb-1 pt-2">{group.label}</li>
+              {group.rows.map((row) => (
+                <CommandItem key={row.key} value={row.key} onSelect={() => run(row)}>
                   <Icon name={row.icon} className="w-4 h-4 shrink-0" />
                   <span className="truncate">{row.label}</span>
                   <span className="ml-auto text-xs text-text-mute">{row.hint}</span>
-                </li>
-              </Fragment>
-            ))}
-          </ul>
-        )}
-      </div>
-    </dialog>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ))}
+        </CommandList>
+      </Command>
+    </CommandDialog>
   )
 }

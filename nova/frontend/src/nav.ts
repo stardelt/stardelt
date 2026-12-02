@@ -14,6 +14,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/', label: 'Overview', icon: 'grid', end: true },
       { to: '/catalog', label: 'Catalog', icon: 'database' },
+      { to: '/volumes', label: 'Volumes', icon: 'volume' },
       { to: '/query', label: 'SQL editor', icon: 'terminal' },
       { to: '/queries', label: 'Query log', icon: 'table' },
       { to: '/evals', label: 'Evals', icon: 'list' },
