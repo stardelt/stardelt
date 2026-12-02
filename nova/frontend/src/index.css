@@ -1,5 +1,11 @@
 @import 'tailwindcss';
 
+/* `dark:` follows the chosen theme, not the operating system (stardelt/stardelt#2864):
+   `theme.ts` writes `data-theme` on <html>, and a root without the attribute is Graphite,
+   the default. Tailwind's stock variant is `prefers-color-scheme`, which painted a Light or
+   Silver theme with the generated components' dark tints whenever the OS was dark. */
+@custom-variant dark (&:where([data-theme=dark] *, [data-theme=graphite] *, :root:not([data-theme]) *));
+
 /* Tailwind 4 is configured in CSS, not in a JS file: `tailwind.config.ts` is gone and
    `@theme` below is the whole theme. Source files are detected automatically (project
    root, respects .gitignore), which is why the old `content` globs — index.html and
