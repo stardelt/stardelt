@@ -378,6 +378,28 @@ pub fn without_databases(archive: &[u8]) -> Result<Vec<u8>, ArchiveError> {
     Ok(written)
 }
 
+/// One readable member of a dashboard archive: its path and its UTF-8 text.
+pub struct ArchiveText {
+    pub path: String,
+    pub text: String,
+}
+
+/// The YAML/JSON members of an archive as text, in archive order. A member that is not UTF-8
+/// is skipped, never guessed; a binary member (images, `.png`) is skipped as well.
+pub fn outline(archive: &[u8]) -> Result<Vec<ArchiveText>, ArchiveError> {
+    let mut out = Vec::new();
+    for (name, bytes) in members(archive)? {
+        let readable = name.ends_with(".yaml") || name.ends_with(".yml") || name.ends_with(".json");
+        if !readable {
+            continue;
+        }
+        if let Ok(text) = String::from_utf8(bytes) {
+            out.push(ArchiveText { path: name, text });
+        }
+    }
+    Ok(out)
+}
+
 /// The single top-level folder every archive Nova sends to Superset's importer has. Superset's
 /// v1 importer strips the first path segment of every member, so a bundle export without a
 /// wrapper loses `metadata.yaml` and fails (#2307).
@@ -1023,5 +1045,40 @@ mod tests {
             dataset_databases(b"not a zip").expect_err("not a zip"),
             ArchiveError::NotZip
         );
+    }
+
+    #[test]
+    fn outline_reads_yaml_and_skips_binary() {
+        let dashboard = member(&[WRAPPER, "dashboards", "Shop.yaml"]);
+        let chart = member(&[WRAPPER, "charts", "Orders.yaml"]);
+        let dataset = member(&[WRAPPER, "datasets", "Trino_Gold", "orders.yaml"]);
+        let image = member(&[WRAPPER, "dashboards", "preview.png"]);
+        let archive = zip_files(&[
+            (dashboard.clone(), b"slice_name: Shop\n".to_vec()),
+            (chart.clone(), b"slice_name: Orders\n".to_vec()),
+            (dataset.clone(), b"table_name: orders\n".to_vec()),
+            (image.clone(), vec![0x89, b'P', b'N', b'G']),
+        ]);
+
+        let files = outline(&archive).expect("a zip");
+        let names: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![dashboard.as_str(), chart.as_str(), dataset.as_str()]
+        );
+        let shop = files
+            .iter()
+            .find(|file| file.path == dashboard)
+            .expect("the dashboard member");
+        assert!(shop.text.contains("Shop"), "{}", shop.text);
+        assert!(
+            !files.iter().any(|file| file.path == image),
+            "the PNG member was read"
+        );
+    }
+
+    #[test]
+    fn outline_refuses_a_non_zip() {
+        assert!(matches!(outline(b"not a zip"), Err(ArchiveError::NotZip)));
     }
 }

@@ -4,10 +4,10 @@ B1 file-size budget (1500 production lines): 10 backend files over
   auth.rs 2805
   catalog_docs.rs 2702
   notebooks.rs 2371
-  mcp.rs 2197
+  mcp.rs 2252
   connection_routes.rs 1949
   query_log_api.rs 1729
-  superset.rs 1579
+  superset.rs 1588
   main.rs 1569
 F-size frontend files over 800 lines: 7
   api-schema.d.ts 18199
@@ -23,7 +23,7 @@ OpenAPI: nova.json operations not served by a scanned router: 0
 dev-mode administrator Identity built by hand: 2 in 1 files auth(2)
 group-membership test written inline: 35 in 17 files compute(6), notebooks(6), connection_routes(5), pipelines(3), catalog(2), deployments(2), access_requests(1), auth(1), connections(1), destinations(1), evals(1), mcp(1), query_log(1), streams(1), superset(1), volumes(1), warehouses(1)
 hand-written GroupVersionKind: 12 in 9 files admin_catalogs(4), auth(1), compute(1), connection_routes(1), model_endpoints(1), pipelines(1), query_log_api(1), streams(1), volumes(1)
-inline error JSON json!({"error": 148 in 23 files superset(40), mcp(32), catalog(17), data(12), migrations(11), auth(6), samples(4), catalog_metrics(3), volumes(3), agent_actions(2), ask(2), ask_agent(2), catalog_docs(2), main(2), query_log_collector(2), api_json(1), apps(1), catalog_search(1), error(1), model_calls(1), saved_queries(1), stages(1), trino(1)
+inline error JSON json!({"error": 141 in 23 files mcp(35), superset(30), catalog(17), data(12), migrations(11), auth(6), samples(4), catalog_metrics(3), volumes(3), agent_actions(2), ask(2), ask_agent(2), catalog_docs(2), main(2), query_log_collector(2), api_json(1), apps(1), catalog_search(1), error(1), model_calls(1), saved_queries(1), stages(1), trino(1)
 own fail()/error_response() helper: 5 in 5 files agent_actions(1), ask(1), lineage_api(1), model_proxy(1), statements(1)
 module-wide #![allow(dead_code)]: 0 in 0 files 
 hand-written calendar (civil_from_days): 0 in 0 files 
