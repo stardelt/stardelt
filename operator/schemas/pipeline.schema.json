@@ -84,7 +84,7 @@
         },
         "publish": {
           "default": "direct",
-          "description": "`direct` (default) or `wap`; `wap` needs a `quality` task with at least one check\n(nova#628 decision 1).",
+          "description": "`direct` (default), `wap` or `proposal`; `wap` and `proposal` need a `quality` task with\nat least one check and a `notebook` or `spark-pipeline` task that writes. `proposal`\nstops after the checks and keeps its audit branch for a person to decide (#123).",
           "enum": [
             "direct",
             "wap",
