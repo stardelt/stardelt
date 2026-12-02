@@ -153,7 +153,9 @@ fi
 
 # ---------------------------------------------------------------------------
 # 4. Nova may reach them. The Compute page lists and Start/Stop patches
-#    SparkCluster (platform#823); without the rule the route answers 502.
+#    SparkCluster (platform#823), and the administrator's Edit form replaces
+#    an existing cluster as a whole, which needs `update`; without the rule
+#    the route answers 502.
 #    There is no Role named `nova`: the ServiceAccount gets its rules through
 #    bindings (nova-workload-reader, nova-pipelines), so find the Role through
 #    the bindings and accept whichever grants the resource.
@@ -182,7 +184,7 @@ else
     role="${line%%:*}"
     verbs="${line#*: }"
     miss=""
-    for verb in get list patch create delete; do
+    for verb in get list patch create delete update; do
       case ",$verbs," in
         *",$verb,"*) ;;
         *) miss="$miss $verb" ;;
@@ -197,7 +199,7 @@ else
     fi
   done <<< "$granted"
   if [ -n "$chosen" ]; then
-    echo "✓ rbac      $chosen may get, list, patch, create, delete sparkclusters"
+    echo "✓ rbac      $chosen may get, list, patch, create, delete, update sparkclusters"
   else
     echo "✗ rbac      $lacking sparkclusters — the Compute page answers 502"
     echo "            hint: make install-operator / make step-nova"
