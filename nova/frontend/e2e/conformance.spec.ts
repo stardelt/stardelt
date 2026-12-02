@@ -311,7 +311,7 @@ test.describe('roles', () => {
     // Build: the order a data engineer works in, and no Deployments in it any more (#618).
     // Destinations sits next to Connections, where a group's addresses are named (#789).
     expect(await group('Build').getByRole('link').allTextContents()).toEqual(
-      ['Notebooks', 'Pipelines', 'Runs', 'Streams', 'Compute', 'Connections', 'Destinations', 'Load & transfer'])
+      ['Notebooks', 'Pipelines', 'Runs', 'Proposals', 'Streams', 'Compute', 'Connections', 'Destinations', 'Load & transfer'])
     await expect(group('Admin').getByRole('link', { name: 'Deployments' })).toBeVisible()
     await page.context().close()
   })
