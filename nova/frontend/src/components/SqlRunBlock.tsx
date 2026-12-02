@@ -18,6 +18,7 @@ import { cellText } from '../agentThread'
 import { isReadingStatement } from '../sqlKind'
 import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
+import { Button } from '@/components/ui/button'
 
 /** Rows the result shows before **Show more**. */
 const FIRST_ROWS = 20
@@ -100,17 +101,18 @@ export function SqlRunBlock({ sql, statementTestId }: { sql: string; statementTe
       </pre>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="btn-ghost py-0.5 px-2 text-xs" onClick={() => void copy()}>
+        <Button type="button" variant="raised" className="py-0.5 px-2 text-xs" onClick={() => void copy()}>
           Copy
-        </button>
+        </Button>
         {reading && (
-          <button
+          <Button
             type="button"
-            className="btn-ghost py-0.5 px-2 text-xs"
+            variant="raised"
+            className="py-0.5 px-2 text-xs"
             data-testid="sql-run"
             disabled={running}
             onClick={() => void run()}
-          >{result === null && error === null ? 'Run' : 'Run again'}</button>
+          >{result === null && error === null ? 'Run' : 'Run again'}</Button>
         )}
         {running && (
           <>
@@ -122,19 +124,21 @@ export function SqlRunBlock({ sql, statementTestId }: { sql: string; statementTe
               <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden="true" />
               running…
             </span>
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-0.5 px-2 text-xs"
+              variant="raised"
+              className="py-0.5 px-2 text-xs"
               data-testid="sql-cancel"
               onClick={cancel}
-            >Cancel</button>
+            >Cancel</Button>
           </>
         )}
-        <button
+        <Button
           type="button"
-          className="btn-ghost py-0.5 px-2 text-xs"
+          variant="raised"
+          className="py-0.5 px-2 text-xs"
           onClick={() => navigate(`/query?sql=${encodeURIComponent(sql)}`)}
-        >Open in SQL editor</button>
+        >Open in SQL editor</Button>
       </div>
 
       {error !== null && (
@@ -167,12 +171,13 @@ export function SqlRunBlock({ sql, statementTestId }: { sql: string; statementTe
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {shown < limit && (
-              <button
+              <Button
                 type="button"
-                className="btn-ghost py-0.5 px-2 text-xs"
+                variant="raised"
+                className="py-0.5 px-2 text-xs"
                 data-testid="sql-run-more"
                 onClick={() => setShown(value => Math.min(value + MORE_ROWS, MAX_ROWS))}
-              >Show more</button>
+              >Show more</Button>
             )}
             <span className="text-xs text-text-mute" data-testid="sql-run-stats">
               {total} row{total === 1 ? '' : 's'}

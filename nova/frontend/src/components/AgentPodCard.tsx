@@ -11,6 +11,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api, errorMessage } from '../api'
 import { useMe } from '../hooks'
 import { isAdmin } from '../roles'
+import { Button } from '@/components/ui/button'
 
 export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
   const me = useMe()
@@ -70,19 +71,21 @@ export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
       )}
       {pod?.message && <span className="text-warn" data-testid="agent-pod-message">{pod.message}</span>}
       {canStart ? (
-        <button
+        <Button
           type="button"
-          className="btn-ghost px-2 py-0.5 text-[11px]"
+          variant="raised"
+          className="px-2 py-0.5 text-[11px] leading-[calc(1.25/0.875)]"
           disabled={busy}
           onClick={() => run(() => api.startAgentPod(modelEndpoint))}
-        >Start</button>
+        >Start</Button>
       ) : (
-        <button
+        <Button
           type="button"
-          className="btn-ghost px-2 py-0.5 text-[11px]"
+          variant="raised"
+          className="px-2 py-0.5 text-[11px] leading-[calc(1.25/0.875)]"
           disabled={busy}
           onClick={() => pod && run(() => api.stopAgentPod(pod.name))}
-        >Stop</button>
+        >Stop</Button>
       )}
       {failure && <span className="text-warn" data-testid="agent-pod-failure">{failure}</span>}
     </div>

@@ -113,9 +113,9 @@ export default function RunNowDialog({
             <Button type="submit" disabled={pending}>
               {pending ? 'Starting…' : 'Run now'}
             </Button>
-            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
+            <Button ref={cancel} type="button" variant="raised" onClick={onClose}>
               Cancel
-            </button>
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

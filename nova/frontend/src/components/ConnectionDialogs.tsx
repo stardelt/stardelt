@@ -253,25 +253,25 @@ function GenericRows({
               onChange={(event) => update(index, { value: event.target.value })}
             />
           </label>
-          <button
+          <Button
             type="button"
-            className="btn-ghost"
+            variant="raised"
             aria-label={`Remove ${secret ? 'secret field' : 'setting'} ${index + 1}`}
             onClick={() => onChange(rows.filter((_, i) => i !== index))}
           >
             Remove
-          </button>
+          </Button>
         </div>
       ))}
       {secretWord && <p className="text-xs text-bad">{SECRET_WORD_SENTENCE}</p>}
       {rows.length < limit && (
-        <button
+        <Button
           type="button"
-          className="btn-ghost"
+          variant="raised"
           onClick={() => onChange([...rows, { name: '', value: '' }])}
         >
           Add {secret ? 'secret field' : 'setting'}
-        </button>
+        </Button>
       )}
     </div>
   )
@@ -480,7 +480,7 @@ export function NewConnectionDialog({
           <Button type="submit" form={formId} disabled={disabled}>
             {submitting ? 'Creating…' : 'Create connection'}
           </Button>
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          <Button type="button" variant="raised" onClick={onClose}>Cancel</Button>
         </>
       }
     >
@@ -562,7 +562,7 @@ export function NewConnectionDialog({
                     }
                   }}
                 />
-                <button type="button" className="btn-ghost" onClick={addGroup}>Add group</button>
+                <Button type="button" variant="raised" onClick={addGroup}>Add group</Button>
               </div>
             </label>
             <p className="text-xs text-text-mute">Type a group name and press Enter. At least one.</p>
@@ -819,9 +819,9 @@ export function RotateConnectionDialog({
           <Button type="submit" form={formId} disabled={disabled}>
             {submitting ? 'Rotating…' : 'Rotate connection'}
           </Button>
-          <button type="button" className="btn-ghost" onClick={onClose} data-autofocus={keys.length === 0 ? '' : undefined}>
+          <Button type="button" variant="raised" onClick={onClose} data-autofocus={keys.length === 0 ? '' : undefined}>
             Cancel
-          </button>
+          </Button>
         </>
       }
     >
@@ -912,7 +912,7 @@ export function DeleteConnectionDialog({
           <Button type="button" variant="destructive" disabled={submitting || !confirm.ok} onClick={() => void remove()}>
             {submitting ? 'Deleting…' : 'Delete connection'}
           </Button>
-          <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>Cancel</button>
+          <Button type="button" variant="raised" onClick={onClose} data-autofocus>Cancel</Button>
         </>
       }
     >
@@ -1072,7 +1072,7 @@ export function BreakGlassDialog({
           <Button type="submit" form={formId} disabled={submitting || tooShort}>
             {submitting ? 'Reading…' : 'Read the credential'}
           </Button>
-          <button type="button" className="btn-ghost" onClick={dropAndClose}>Cancel</button>
+          <Button type="button" variant="raised" onClick={dropAndClose}>Cancel</Button>
         </>
       )}
     >
@@ -1084,21 +1084,23 @@ export function BreakGlassDialog({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs text-text-mute break-all">{key}</span>
                   <div className="ml-auto flex gap-2">
-                    <button
+                    <Button
                       type="button"
-                      className="btn-ghost py-1 px-2 text-xs"
+                      variant="raised"
+                      className="py-1 px-2 text-xs"
                       aria-pressed={!!shown[key]}
                       onClick={() => setShown((current) => ({ ...current, [key]: !current[key] }))}
                     >
                       {shown[key] ? 'Hide' : 'Show'}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
-                      className="btn-ghost py-1 px-2 text-xs"
+                      variant="raised"
+                      className="py-1 px-2 text-xs"
                       onClick={() => void copy(value)}
                     >
                       Copy
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 <div className="mt-2 font-mono text-sm break-all">

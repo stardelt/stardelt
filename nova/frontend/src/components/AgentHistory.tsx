@@ -12,6 +12,7 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, errorMessage, type AskConversationSummary } from '../api'
 import { formatTime } from '../format'
+import { Button } from '@/components/ui/button'
 
 /** The query key the panel reads its History list by, so an action here refreshes it. */
 export const CONVERSATIONS_KEY = ['ask', 'conversations'] as const
@@ -74,9 +75,10 @@ export function AgentHistory({ conversations, error, onOpen }: {
   function historyRow(c: AskConversationSummary) {
     return (
       <div key={c.id} className="flex items-start gap-1">
-        <button
+        <Button
           type="button"
-          className="btn-ghost min-w-0 flex-1 flex-col items-stretch text-left"
+          variant="raised"
+          className="min-w-0 flex-1 flex-col items-stretch text-left"
           data-testid="history-open"
           onClick={() => onOpen(c)}
         >
@@ -84,28 +86,30 @@ export function AgentHistory({ conversations, error, onOpen }: {
           <span className="block w-full text-xs text-text-mute">
             {turnsLabel(c.turns)} · {relativeTime(c.updatedAt)}
           </span>
-        </button>
+        </Button>
         {confirmId === c.id ? (
           <span className="flex items-center gap-1 py-1">
             <span className="text-xs text-text-dim">Delete this conversation?</span>
-            <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => remove.mutate(c.id)}>Delete</button>
-            <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => setConfirmId(null)}>Cancel</button>
+            <Button type="button" variant="raised" className="px-2 py-1 text-xs" onClick={() => remove.mutate(c.id)}>Delete</Button>
+            <Button type="button" variant="raised" className="px-2 py-1 text-xs" onClick={() => setConfirmId(null)}>Cancel</Button>
           </span>
         ) : (
           <>
-            <button
+            <Button
               type="button"
-              className={`btn-ghost px-2 py-1${c.pinned ? '' : ' opacity-40'}`}
+              variant="raised"
+              className={`px-2 py-1${c.pinned ? '' : ' opacity-40'}`}
               aria-label={c.pinned ? 'Unpin' : 'Pin'}
               aria-pressed={c.pinned}
               onClick={() => pin.mutate({ id: c.id, pinned: !c.pinned })}
-            >📌</button>
-            <button
+            >📌</Button>
+            <Button
               type="button"
-              className="btn-ghost px-2 py-1"
+              variant="raised"
+              className="px-2 py-1"
               aria-label="Delete"
               onClick={() => setConfirmId(c.id)}
-            >✕</button>
+            >✕</Button>
           </>
         )}
       </div>

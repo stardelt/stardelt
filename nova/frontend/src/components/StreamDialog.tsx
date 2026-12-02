@@ -214,7 +214,7 @@ export function NewStreamDialog({
           <Button type="submit" form={formId} disabled={disabled}>
             {submitting ? 'Creating…' : 'Create stream'}
           </Button>
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          <Button type="button" variant="raised" onClick={onClose}>Cancel</Button>
         </>
       }
     >
