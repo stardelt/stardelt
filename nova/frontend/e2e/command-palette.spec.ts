@@ -89,3 +89,29 @@ test('arrow_down_moves_the_selection', async ({ page }) => {
   await expect(page).toHaveURL(/\/volumes$/)
   await expect(dialog).toHaveCount(0)
 })
+
+// cmdk writes `data-selected="false"` on every row; the palette must paint only the active
+// one (stardelt/stardelt#2864). The value selector, not the attribute's presence.
+test('only_the_active_row_is_selected', async ({ page }) => {
+  await stubApi(page)
+  await page.goto('/')
+  // The title is set by an effect once `/api/me` resolves: wait so the shell's own
+  // keydown listener is attached before the first key press.
+  await expect(page).toHaveTitle('Overview · stardelt Nova')
+  await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+
+  const rows = dialog.locator('[data-slot="command-item"]')
+  const total = await rows.count()
+  expect(total).toBeGreaterThan(1)
+  await expect(dialog.locator('[data-slot="command-item"][data-selected="true"]')).toHaveCount(1)
+  await expect(dialog.locator('[data-slot="command-item"][data-selected="false"]')).toHaveCount(total - 1)
+
+  const active = dialog.locator('[data-slot="command-item"][data-selected="true"]')
+  const inactive = dialog.locator('[data-slot="command-item"][data-selected="false"]').first()
+  const activeBackground = await active.evaluate((el) => getComputedStyle(el).backgroundColor)
+  const inactiveBackground = await inactive.evaluate((el) => getComputedStyle(el).backgroundColor)
+  expect(activeBackground).not.toBe(inactiveBackground)
+})
