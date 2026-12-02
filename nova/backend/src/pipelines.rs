@@ -100,6 +100,7 @@ use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use stardelt_crds::pipeline::Pipeline;
 
 use crate::AppState;
 use crate::airflow::{
@@ -153,14 +154,11 @@ impl PipelineResources {
         let pipelines = Api::namespaced_with(
             client.clone(),
             &crate::cluster::namespace(),
-            &ApiResource::from_gvk(&GroupVersionKind::gvk(
-                "stardelt.io",
-                "v1alpha1",
-                "Pipeline",
-            )),
+            &ApiResource::erase::<Pipeline>(&()),
         );
         // The principal of a group, `pipeline-<group>` by convention, is another resource of the
         // same namespace: Nova reads it, never writes it (an administrator creates it).
+        // Not in stardelt-crds yet (#1628 S4).
         let principals = Api::namespaced_with(
             client,
             &crate::cluster::namespace(),

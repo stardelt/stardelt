@@ -21,10 +21,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use kube::api::{Api, ApiResource, DeleteParams, DynamicObject, Patch, PatchParams, PostParams};
-use kube::core::{GroupVersionKind, ObjectMeta, TypeMeta};
+use kube::core::{ObjectMeta, TypeMeta};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use stardelt_crds::agent_pod::AgentPod;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -75,11 +76,7 @@ fn agent_pods_api(state: &AppState) -> Result<Api<DynamicObject>, Fail> {
     Ok(Api::namespaced_with(
         client,
         &namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "AgentPod",
-        )),
+        &ApiResource::erase::<AgentPod>(&()),
     ))
 }
 
@@ -1175,5 +1172,13 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"], json!("not found"));
         assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
+    }
+
+    #[test]
+    fn the_agent_pod_handle_is_the_crates_kind() {
+        let ar = kube::api::ApiResource::erase::<AgentPod>(&());
+        assert_eq!(ar.group, "stardelt.io");
+        assert_eq!(ar.kind, "AgentPod");
+        assert_eq!(ar.plural, "agentpods");
     }
 }
