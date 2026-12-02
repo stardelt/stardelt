@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
+import { docShot } from './doc-shot'
 
 // The run panel speaks Nova's words (stardelt-nova#959): the task row says the kind the
 // pipeline declared, not the scheduler's operator class; the run says who started it in
@@ -110,5 +111,5 @@ test('the run panel speaks Nova’s words, not the scheduler’s', async ({ page
   await expect(page.getByText('rest_api')).toHaveCount(0)
   await expect(page.getByText('FINISHED')).toHaveCount(0)
 
-  await page.screenshot({ path: '../docs/screenshots/966/run-title-1440-dark.png' })
+  await docShot(page, '966/run-title-1440-dark.png')
 })

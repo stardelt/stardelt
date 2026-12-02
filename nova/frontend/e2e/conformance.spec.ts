@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Locator, type Page, type Route } from '@playwright/test'
+import { docShot } from './doc-shot'
 import { KNOWN, type Known } from './known'
 import { auditPage, focusAudit, type Finding } from './audit'
 import { formatTime, relativeTime, setTimeDisplay, sqlTableRef } from '../src/format'
@@ -1498,7 +1499,7 @@ test.describe('table documentation', () => {
 
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.screenshot({ path: '../docs/screenshots/1017/table-guide-1440-dark.png' })
+    await docShot(page, '1017/table-guide-1440-dark.png')
 
     // An owner may change it; the body carries the guide alone.
     await page.getByRole('button', { name: 'Edit about this table' }).click()

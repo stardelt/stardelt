@@ -1,6 +1,6 @@
-import { copyFileSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test, expect, type Page, type Route } from '@playwright/test'
+import { docCopy } from './doc-shot'
 
 // A stopped warehouse says so (stardelt-nova#1059): the SQL editor names the engine's state,
 // offers **Start now** ahead of the first query, and says how long starting takes. The words
@@ -74,9 +74,8 @@ test('a stopped engine says it starts on the first query, and Start now sends th
   const start = page.getByRole('button', { name: 'Start now' })
   await expect(start).toBeVisible()
 
-  mkdirSync(here('../../docs/screenshots/1059'), { recursive: true })
-  await page.screenshot({ path: here('screenshots/warehouse-stopped-1280-dark.png') })
-  copyFileSync(here('screenshots/warehouse-stopped-1280-dark.png'), here('../../docs/screenshots/1059/warehouse-stopped-1280-dark.png'))
+  await page.screenshot({ path: here('test-results/warehouse-stopped-1280-dark.png') })
+  docCopy('1059/warehouse-stopped-1280-dark.png', here('test-results/warehouse-stopped-1280-dark.png'))
 
   await start.click()
   // The call is in flight: the button says so instead of taking a second click.

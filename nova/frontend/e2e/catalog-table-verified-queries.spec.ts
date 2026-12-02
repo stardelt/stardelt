@@ -1,4 +1,5 @@
 import { test, expect, type Route } from '@playwright/test'
+import { docShot } from './doc-shot'
 
 // The table page's verified queries (stardelt-nova#1021): a question a table's owners answered
 // with SQL is read by anyone who may see the table, and an owner adds or deletes one in place.
@@ -210,7 +211,7 @@ test('an owner adds a verified query and sees it once the list is refetched', as
   await expect(section.getByRole('textbox', { name: 'Question' })).toBeVisible()
 
   // The owner's view, for the design record: one query and the form that adds the next.
-  await page.screenshot({ path: '../docs/screenshots/1036/verified-queries-1440-dark.png' })
+  await docShot(page, '1036/verified-queries-1440-dark.png')
 
   await section.getByRole('textbox', { name: 'Question' }).fill(question)
   await section.getByRole('textbox', { name: 'SQL' }).fill(sql)

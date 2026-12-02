@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
+import { docShot } from './doc-shot'
 
 // Ask — the panel (stardelt-nova#1012, design nova#891 slice b): a question in, the
 // checked SQL card out, with its sources and a vote. Every `/api/**` call is stubbed, so
@@ -307,17 +308,17 @@ test('an answer renders its statement, its check line and its sources', async ({
   await expect(page.locator('#ask-panel').getByRole('link', { name: 'gold.shop.customer_ltv' }))
     .toHaveAttribute('href', /\/catalog\?catalog=gold&ns=shop&tbl=customer_ltv$/)
   await expect(page.getByText('How many customer rows the shop read yesterday.')).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/1012/ask-panel-1440-dark.png' })
+  await docShot(page, '1012/ask-panel-1440-dark.png')
 
   await view(page, 'light', 1440, 900)
   await ask(page, 'How many customer rows did the shop read yesterday?')
   await expect(page.getByTestId('ask-sql')).toHaveText(SQL)
-  await page.screenshot({ path: '../docs/screenshots/1012/ask-panel-1440-light.png' })
+  await docShot(page, '1012/ask-panel-1440-light.png')
 
   await view(page, 'dark', 390, 844)
   await ask(page, 'How many customer rows did the shop read yesterday?')
   await expect(page.getByTestId('ask-sql')).toHaveText(SQL)
-  await page.screenshot({ path: '../docs/screenshots/1012/ask-panel-390-dark.png' })
+  await docShot(page, '1012/ask-panel-390-dark.png')
 
   // The statement is the person's to run, in the editor, with the editor's own Run.
   await page.getByTestId('ask-sql-toggle').click()
@@ -378,10 +379,10 @@ test('the result table shows the last sql_read rows under Result', async ({ page
   await expect(result).toContainText('3 rows')
 
   // The screenshots of #2467: the panel's answer with its Result, at 1440 and 390 px.
-  await page.screenshot({ path: '../docs/screenshots/2467/ask-panel-1440.png' })
+  await docShot(page, '2467/ask-panel-1440.png')
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(result).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/2467/ask-panel-390.png' })
+  await docShot(page, '2467/ask-panel-390.png')
 })
 
 test('Sources is hidden without tables', async ({ page }) => {
@@ -547,7 +548,7 @@ test('a failed check is honest, and the statement still opens in the editor', as
   await expect(page.getByText('✓ Checked: EXPLAIN passed as you')).toHaveCount(0)
   await page.getByTestId('ask-sql-toggle').click()
   await expect(page.getByRole('button', { name: 'Open in SQL editor' })).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/1012/ask-panel-not-runnable-1440-dark.png' })
+  await docShot(page, '1012/ask-panel-not-runnable-1440-dark.png')
 })
 
 test('a vote reaches the row the answer wrote', async ({ page }) => {
@@ -624,19 +625,19 @@ test('history lists conversations and opening one restores every turn', async ({
   await wide.getByRole('button', { name: 'Wider' }).click()
   await wide.getByRole('button', { name: 'History' }).click()
   await expect(wide.locator('#ask-history [data-testid=history-open]')).toHaveCount(2)
-  await page.screenshot({ path: '../docs/screenshots/2466/history-1440-dark.png' })
+  await docShot(page, '2466/history-1440-dark.png')
   await wide.locator('#ask-history [data-testid=history-open]').first().click()
   await expect(wide.locator('strong', { hasText: 'Marta Ruiz' })).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/2466/conversation-1440-dark.png' })
+  await docShot(page, '2466/conversation-1440-dark.png')
 
   await view(page, 'dark', 390, 900)
   const phone = page.locator('#ask-panel')
   await phone.getByRole('button', { name: 'History' }).click()
   await expect(phone.locator('#ask-history [data-testid=history-open]')).toHaveCount(2)
-  await page.screenshot({ path: '../docs/screenshots/2466/history-390-dark.png' })
+  await docShot(page, '2466/history-390-dark.png')
   await phone.locator('#ask-history [data-testid=history-open]').first().click()
   await expect(phone.locator('strong', { hasText: 'Marta Ruiz' })).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/2466/conversation-390-dark.png' })
+  await docShot(page, '2466/conversation-390-dark.png')
 })
 
 /** One stored turn whose answer proposed a data change, as History restores it (#2511). */
@@ -1099,7 +1100,7 @@ test('Run shows the result under a select block', async ({ page }) => {
   // D4: the result stayed on the page — no second question was sent to the model.
   expect(bodies.length).toBe(1)
 
-  await page.screenshot({ path: '../docs/screenshots/2469/ask-run-1440.png' })
+  await docShot(page, '2469/ask-run-1440.png')
 })
 
 test('an insert block has no Run', async ({ page }) => {

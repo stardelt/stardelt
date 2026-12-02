@@ -1,6 +1,6 @@
-import { copyFileSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test, expect, type Route } from '@playwright/test'
+import { docCopy } from './doc-shot'
 
 // The Usage view of the Query log (platform#138 slice 2): who used the most compute, how it
 // adds up per day, and the window's totals — under the same scope switch and time range as
@@ -116,9 +116,8 @@ test('the usage view answers who used the most compute, and the row is there', a
   await expect(page.getByRole('img', { name: 'Sun 15 Nov · 41 m CPU · 120 queries' })).toBeVisible()
   await expect(page.getByText('Sun 15', { exact: true })).toBeVisible()
 
-  mkdirSync(here('../../docs/screenshots/1060'), { recursive: true })
-  await page.screenshot({ path: here('screenshots/query-usage-1280-dark.png') })
-  copyFileSync(here('screenshots/query-usage-1280-dark.png'), here('../../docs/screenshots/1060/query-usage-1280-dark.png'))
+  await page.screenshot({ path: here('test-results/query-usage-1280-dark.png') })
+  docCopy('1060/query-usage-1280-dark.png', here('test-results/query-usage-1280-dark.png'))
 
   // The same view on a phone. The navigation collapses to a phone layout on load only,
   // so reload at the narrow width and take the scope again.
@@ -136,8 +135,8 @@ test('the usage view answers who used the most compute, and the row is there', a
   const card = page.locator('div.card', { has: page.getByRole('table') }).first()
   const overflow = await card.evaluate((el) => el.scrollWidth - el.clientWidth)
   expect(overflow, 'the usage table card must not scroll at 390 px').toBeLessThanOrEqual(1)
-  await page.screenshot({ path: here('screenshots/query-usage-390-dark.png') })
-  copyFileSync(here('screenshots/query-usage-390-dark.png'), here('../../docs/screenshots/1060/query-usage-390-dark.png'))
+  await page.screenshot({ path: here('test-results/query-usage-390-dark.png') })
+  docCopy('1060/query-usage-390-dark.png', here('test-results/query-usage-390-dark.png'))
 })
 
 test('the usage view shows storage per catalog, largest first', async ({ page }) => {
@@ -156,7 +155,7 @@ test('the usage view shows storage per catalog, largest first', async ({ page })
   // A pending catalog is not a zero-sized one.
   await expect(page.getByText('silver')).toHaveCount(0)
 
-  await page.screenshot({ path: here('screenshots/query-usage-storage.png') })
+  await page.screenshot({ path: here('test-results/query-usage-storage.png') })
 })
 
 test('a caller without catalogs sees the usage view and no storage section', async ({ page }) => {

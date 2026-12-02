@@ -1,4 +1,5 @@
 import { test, expect, type Route } from '@playwright/test'
+import { docShot } from './doc-shot'
 
 const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -90,7 +91,7 @@ test('no selection opens on the table read most', async ({ page }) => {
   await expect(page).toHaveURL(/catalog=lakehouse&schema=staging&table=trips_clean/)
   await expect(page.getByText('Pick a table to see what it is made from')).toHaveCount(0)
   await expect(page.locator('main').getByRole('button', { name: /trips_clean/ })).toBeVisible()
-  await page.screenshot({ path: '../docs/screenshots/941/lineage-opens-on-read-table-1440-dark.png' })
+  await docShot(page, '941/lineage-opens-on-read-table-1440-dark.png')
 })
 
 test('the graph puts sources left and consumers right, and labels only on hover', async ({ page }) => {
