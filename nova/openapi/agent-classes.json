@@ -701,6 +701,10 @@
       "class": "read",
       "exposed": true
     },
+    "volumes_list": {
+      "class": "read",
+      "exposed": true
+    },
     "warehouse_info": {
       "class": "read",
       "exposed": true
