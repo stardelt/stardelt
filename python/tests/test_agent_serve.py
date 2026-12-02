@@ -28,11 +28,14 @@ def door():
         httpd.server_close()
 
 
-def call(port, method, path, body=None):
+def call(port, method, path, body=None, token=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         data = json.dumps(body).encode() if body is not None else None
-        connection.request(method, path, body=data, headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        connection.request(method, path, body=data, headers=headers)
         response = connection.getresponse()
         return response.status, response.getheader("Content-Type"), response.read().decode()
     finally:
@@ -94,6 +97,49 @@ def test_a_nova_refusal_is_an_error_event_with_its_status(door):
     status, _, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "hi"}]})
     assert status == 200
     assert events(body) == [("error", {"error": "sign in to continue", "status": 401})]
+
+
+CREDENTIAL = "a" * 48
+
+
+def test_the_door_refuses_a_missing_credential(door, monkeypatch):
+    monkeypatch.setenv("STARDELT_DOOR_TOKEN", CREDENTIAL)
+    port = door(FakeNova(answer("two")))
+    status, content_type, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "hi"}]})
+    assert (status, content_type) == (401, "application/json")
+    assert json.loads(body) == {"error": "the door needs the credential Nova sends"}
+    assert events(body) == [], "no SSE frame before the credential arrives"
+
+    status, content_type, body = call(
+        port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "hi"}]}, token="b" * 48
+    )
+    assert (status, content_type) == (401, "application/json")
+    assert events(body) == [], "a different credential is refused too"
+
+    status, content_type, _ = call(port, "GET", "/healthz")
+    assert (status, content_type) == (200, "application/json"), "the readiness probe stays open"
+
+
+def test_the_door_accepts_the_credential_nova_sends(door, monkeypatch):
+    monkeypatch.setenv("STARDELT_DOOR_TOKEN", CREDENTIAL)
+    port = door(FakeNova(answer("two")))
+    status, content_type, body = call(
+        port,
+        "POST",
+        "/v1/ask",
+        {"messages": [{"role": "user", "content": "hi"}]},
+        token=CREDENTIAL,
+    )
+    assert (status, content_type) == (200, "text/event-stream")
+    assert events(body) == [("answer", {"text": "two"})]
+
+
+def test_the_door_is_open_without_a_credential(door, monkeypatch):
+    monkeypatch.delenv("STARDELT_DOOR_TOKEN", raising=False)
+    port = door(FakeNova(answer("two")))
+    status, content_type, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "hi"}]})
+    assert (status, content_type) == (200, "text/event-stream")
+    assert events(body) == [("answer", {"text": "two"})]
 
 
 def test_the_door_withholds_sql_rows_by_default(door):

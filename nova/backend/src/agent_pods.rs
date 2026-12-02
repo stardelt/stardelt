@@ -12,6 +12,7 @@
 //! `NOVA_AGENT_IMAGE` is the switch: empty means managed agent pods are not configured and every
 //! route answers 503 with that sentence.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
@@ -43,6 +44,18 @@ fn name_for(sub: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// The annotation the operator reads to mount the pod's door credential (#2384 hardening).
+const DOOR_TOKEN_ANNOTATION: &str = "stardelt.io/door-token";
+
+/// The token the pod's door requires: 24 random bytes as 48 lower-case hex characters, the same
+/// shape the operator's `generate_secret` uses. Nova holds it and sends it as
+/// `Authorization: Bearer …`; the operator mounts it into the pod as `STARDELT_DOOR_TOKEN`.
+fn door_token() -> Result<String, getrandom::Error> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// The groups the schema accepts: 1–64 letters, digits and `.`, `_`, `-`, starting with a letter
@@ -175,8 +188,10 @@ fn view_of(object: &DynamicObject) -> Result<AgentPodView, Fail> {
     })
 }
 
-/// The `DynamicObject` a create writes.
-fn object_for(name: &str, spec: Value) -> DynamicObject {
+/// The `DynamicObject` a create writes. The door token travels in `metadata.annotations`, which
+/// only Nova's own `agentpods get` Role and the operator's ClusterRole can read: a `secrets`
+/// grant would expose every credential in the namespace instead (#2384 hardening).
+fn object_for(name: &str, spec: Value, token: &str) -> DynamicObject {
     DynamicObject {
         types: Some(TypeMeta {
             api_version: "stardelt.io/v1alpha1".into(),
@@ -185,6 +200,10 @@ fn object_for(name: &str, spec: Value) -> DynamicObject {
         metadata: ObjectMeta {
             name: Some(name.to_string()),
             namespace: Some(namespace()),
+            annotations: Some(BTreeMap::from([(
+                DOOR_TOKEN_ANNOTATION.to_string(),
+                token.to_string(),
+            )])),
             ..Default::default()
         },
         data: json!({ "spec": spec }),
@@ -286,8 +305,18 @@ async fn create_pod(
         Err(kube::Error::Api(er)) if er.code == 404 => None,
         Err(other) => return Err(unavailable(other)),
     };
+    let make = || {
+        let token = door_token().map_err(|_| {
+            Fail::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the platform cannot generate a door credential for your managed pod",
+            )
+        })?;
+        Ok::<_, Fail>((token, spec.clone()))
+    };
     let Some(existing) = existing else {
-        return create_object(&api, &name, spec).await;
+        let (token, spec) = make()?;
+        return create_object(&api, &name, spec, &token).await;
     };
     let value = serde_json::to_value(&existing)
         .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
@@ -295,14 +324,23 @@ async fn create_pod(
         .pointer("/status/phase")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if phase == "Stopped" || phase == "Failed" {
+    // A Pod's environment cannot change in place, so a running pod without the annotation would
+    // keep a door that refuses the token. Delete and create again, as for `Stopped`/`Failed`:
+    // there are no such objects today, and the branch makes the upgrade safe.
+    let door_token_on = value
+        .pointer("/metadata/annotations")
+        .and_then(|annotations| annotations.get(DOOR_TOKEN_ANNOTATION))
+        .and_then(Value::as_str)
+        .is_some_and(|token| !token.trim().is_empty());
+    if phase == "Stopped" || phase == "Failed" || !door_token_on {
         api.delete(&name, &DeleteParams::default())
             .await
             .map_err(|e| match e {
                 kube::Error::Api(er) if er.code == 404 => not_found(),
                 other => unavailable(other),
             })?;
-        return create_object(&api, &name, spec).await;
+        let (token, spec) = make()?;
+        return create_object(&api, &name, spec, &token).await;
     }
     let current = value
         .pointer("/spec/modelEndpoint")
@@ -331,9 +369,10 @@ async fn create_object(
     api: &Api<DynamicObject>,
     name: &str,
     spec: Value,
+    token: &str,
 ) -> Result<AgentPodView, Fail> {
     let created = api
-        .create(&PostParams::default(), &object_for(name, spec))
+        .create(&PostParams::default(), &object_for(name, spec, token))
         .await
         .map_err(|e| match e {
             kube::Error::Api(er) if er.code == 409 => Fail::new(
@@ -479,7 +518,7 @@ pub struct AgentPodAskRequest {
     operation_id = "agent_pods_ask",
     path = "/api/agent-pods/{name}/ask",
     tag = "internal",
-    description = "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a door that cannot be reached answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.",
+    description = "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential, or a door that cannot be reached, answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.",
     params(
         ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
     ),
@@ -552,6 +591,22 @@ async fn ask_pod(
             ),
         ));
     }
+    // The credential Nova wrote on the resource when it created it; never logged and never part
+    // of an error sentence (#2384 hardening).
+    let token = object
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(DOOR_TOKEN_ANNOTATION))
+        .map(|token| token.trim())
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| {
+            Fail::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "your managed pod has no door credential yet; start it again",
+            )
+        })?
+        .to_string();
     heartbeat_pod(state, principal, name).await?;
     let mut messages = Vec::new();
     for turn in &body.thread {
@@ -563,6 +618,7 @@ async fn ask_pod(
     let upstream = state
         .http
         .post(&url)
+        .bearer_auth(&token)
         .json(&json!({"messages": messages}))
         .send()
         .await
@@ -778,12 +834,19 @@ mod tests {
         format!("{IMAGE_HEAD}{}", "0".repeat(64))
     }
 
+    /// The door credential on Alice's pod: 48 lower-case hex characters.
+    const DOOR_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
     /// Alice's pod as the fake API server reports it.
     fn alice_pod(phase: &str, model_endpoint: &str) -> Value {
         json!({
             "apiVersion": "stardelt.io/v1alpha1",
             "kind": "AgentPod",
-            "metadata": {"name": name_for(SUB), "namespace": crate::cluster::namespace()},
+            "metadata": {
+                "name": name_for(SUB),
+                "namespace": crate::cluster::namespace(),
+                "annotations": {DOOR_TOKEN_ANNOTATION: DOOR_TOKEN},
+            },
             "spec": {
                 "owner": SUB,
                 "groups": ["demo"],
@@ -797,8 +860,13 @@ mod tests {
 
     /// The agent-pod routes on a test state, Alice signed in.
     fn router_for(state: std::sync::Arc<crate::AppState>) -> axum::Router {
+        router_for_sub(state, SUB)
+    }
+
+    /// The agent-pod routes on a test state, the given subject signed in.
+    fn router_for_sub(state: std::sync::Arc<crate::AppState>, sub: &str) -> axum::Router {
         let identity = crate::auth::Identity {
-            sub: SUB.into(),
+            sub: sub.into(),
             display_name: "Alice".into(),
             email: None,
             name: None,
@@ -897,22 +965,33 @@ mod tests {
     const DOOR_STREAM: &str = "event: step\ndata: {\"text\":\"· sql_read {}\"}\n\nevent: answer\ndata: {\"text\":\"two\"}\n\n";
 
     /// A door that answers one `step` event and one `answer` event, as `stardelt agent serve` does.
-    async fn fake_door() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    /// It records the `Authorization` header and the JSON body of each request.
+    async fn fake_door() -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    ) {
         use axum::{Router, routing::post};
-        let seen: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>> = Default::default();
         let recorder = seen.clone();
         let app = Router::new().route(
             "/{name}/v1/ask",
-            post(move |axum::Json(body): axum::Json<Value>| {
-                let recorder = recorder.clone();
-                async move {
-                    recorder.lock().expect("seen").push(body);
-                    (
-                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
-                        DOOR_STREAM,
-                    )
-                }
-            }),
+            post(
+                move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
+                    let recorder = recorder.clone();
+                    async move {
+                        let authorization = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        recorder.lock().expect("seen").push((authorization, body));
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            DOOR_STREAM,
+                        )
+                    }
+                },
+            ),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1020,6 +1099,85 @@ mod tests {
         assert_eq!(state.patches[0]["spec"]["modelEndpoint"], json!("default"));
     }
 
+    /// #2384 hardening: each create writes a fresh door token on the `AgentPod`, 24 bytes as
+    /// lower-case hex, and two people never share one.
+    #[tokio::test]
+    async fn the_token_is_written_on_create() {
+        let (alice, alice_shared) = app_with(Vec::new(), Some(&configured_image())).await;
+        let (status, _) = call(
+            alice,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (client, bob_shared) = fake_kube::start(Vec::new()).await;
+        let state =
+            crate::router_tests::test_state_with_kube_and_image(client, Some(&configured_image()));
+        let (status, _) = call(
+            router_for_sub(state, "bob@example.org"),
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let token_of = |shared: &fake_kube::Shared| {
+            let state = shared.lock().unwrap();
+            let token = state.created[0]["metadata"]["annotations"][DOOR_TOKEN_ANNOTATION]
+                .as_str()
+                .expect("the door token annotation")
+                .to_string();
+            assert_eq!(token.len(), 48, "24 random bytes as hex");
+            assert!(
+                token
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "lower-case hex: {token}"
+            );
+            token
+        };
+        assert_ne!(
+            token_of(&alice_shared),
+            token_of(&bob_shared),
+            "each person's pod gets its own token"
+        );
+    }
+
+    /// #2384 hardening: a running pod from before this change carries no annotation; patching it
+    /// would leave a door that refuses the token, so it is deleted and created again.
+    #[tokio::test]
+    async fn a_running_pod_without_a_token_is_recreated() {
+        let mut pod = alice_pod("Running", "default");
+        pod["metadata"]["annotations"] = json!({});
+        let (app, shared) = app_with(vec![pod], Some(&configured_image())).await;
+        let (status, _) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let state = shared.lock().unwrap();
+        assert_eq!(
+            state.deleted,
+            vec![name_for(SUB)],
+            "the pod without a credential is deleted"
+        );
+        assert_eq!(state.created.len(), 1, "and created again");
+        assert!(
+            state.created[0]["metadata"]["annotations"][DOOR_TOKEN_ANNOTATION]
+                .as_str()
+                .is_some(),
+            "the new object carries a fresh token"
+        );
+    }
+
     #[tokio::test]
     async fn stop_only_deletes_the_callers_pod() {
         let (app, shared) = app_with(
@@ -1119,7 +1277,12 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "one request to the door");
         assert_eq!(
-            seen[0],
+            seen[0].0,
+            format!("Bearer {DOOR_TOKEN}"),
+            "the door gets the credential Nova holds"
+        );
+        assert_eq!(
+            seen[0].1,
             json!({"messages": [{"role": "user", "content": "how many?"}]}),
             "the question reaches the harness as one user message"
         );
@@ -1134,6 +1297,34 @@ mod tests {
                 .is_some(),
             "the heartbeat is status.lastUsedAt: {:?}",
             state.patches[0]
+        );
+    }
+
+    /// #2384 hardening: without the credential on the resource there is nothing safe to send, and
+    /// the door is not called at all.
+    #[tokio::test]
+    async fn ask_without_a_token_answers_503() {
+        let mut pod = alice_pod("Running", "default");
+        pod["metadata"]["annotations"] = json!({});
+        let (door, seen) = fake_door().await;
+        let (app, shared) = app_with_door(vec![pod], &door).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("door credential"),
+            "the person is told why: {error}"
+        );
+        assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
+        assert!(
+            shared.lock().unwrap().patches.is_empty(),
+            "no heartbeat without a credential"
         );
     }
 

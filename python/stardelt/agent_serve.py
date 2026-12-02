@@ -15,9 +15,16 @@ from ``STARDELT_TOKEN_FILE`` on every request (``stardelt.cli``), and Nova maps 
 its person. The server binds loopback by default; the operator passes ``--bind 0.0.0.0``
 inside the pod, where the NetworkPolicy is the door. The pod's door withholds rows unless
 its endpoint allows them.
+
+Inside a managed pod the operator mounts a per-pod credential as ``STARDELT_DOOR_TOKEN``:
+Nova sends it as ``Authorization: Bearer …`` and the door refuses ``/v1/ask`` to a caller
+that does not present it. ``/healthz`` stays open (the readiness probe); a local
+``stardelt agent serve`` without the variable keeps serving as before.
 """
 
+import hmac
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,7 +42,8 @@ def server(
     nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=MAX_STEPS, send_rows=False, log=lambda line: None
 ):
     """The HTTP server, not yet serving: the caller starts ``serve_forever`` (tests use port 0)."""
-    handler = _handler(nova, mcp.Server(nova), endpoint, max_steps, send_rows, log)
+    token = os.environ.get("STARDELT_DOOR_TOKEN", "").strip()
+    handler = _handler(nova, mcp.Server(nova), endpoint, max_steps, send_rows, log, token=token)
     httpd = ThreadingHTTPServer((bind, port), handler)
     httpd.daemon_threads = True
     return httpd
@@ -45,6 +53,8 @@ def serve(nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=MAX_STEPS, s
     """Answer questions until the process is stopped (SIGTERM from the pod's stop)."""
     log = log or (lambda line: sys.stderr.write(line + "\n"))
     httpd = server(nova, endpoint, bind=bind, port=port, max_steps=max_steps, send_rows=send_rows, log=log)
+    if not os.environ.get("STARDELT_DOOR_TOKEN", "").strip():
+        log("stardelt-agent: the door is open (no STARDELT_DOOR_TOKEN)")
     log(f"stardelt-agent: listening on {bind}:{httpd.server_address[1]}, endpoint {endpoint}")
     try:
         httpd.serve_forever()
@@ -55,7 +65,7 @@ def serve(nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=MAX_STEPS, s
     return 0
 
 
-def _handler(nova, tools, endpoint, max_steps, send_rows, log):
+def _handler(nova, tools, endpoint, max_steps, send_rows, log, token=""):
     class Handler(BaseHTTPRequestHandler):
         # The answer is a stream that ends with the connection; HTTP/1.0 says that without
         # chunking it by hand.
@@ -82,6 +92,11 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log):
             if problem:
                 self._json(400, {"error": problem})
                 return
+            if token:
+                sent = self.headers.get("Authorization", "").encode()
+                if not hmac.compare_digest(sent, f"Bearer {token}".encode()):
+                    self._json(401, {"error": "the door needs the credential Nova sends"})
+                    return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")

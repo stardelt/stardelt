@@ -13,11 +13,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::{
-    Container, ContainerPort, EmptyDirVolumeSource, EnvVar, HTTPGetAction, Pod, PodSecurityContext,
-    PodSpec, Probe, ProjectedVolumeSource, SeccompProfile, SecurityContext, Service,
-    ServiceAccount, ServiceAccountTokenProjection, ServicePort, ServiceSpec, Volume, VolumeMount,
-    VolumeProjection,
+    Container, ContainerPort, EmptyDirVolumeSource, EnvVar, EnvVarSource, HTTPGetAction, Pod,
+    PodSecurityContext, PodSpec, Probe, ProjectedVolumeSource, SeccompProfile, Secret,
+    SecretKeySelector, SecurityContext, Service, ServiceAccount, ServiceAccountTokenProjection,
+    ServicePort, ServiceSpec, Volume, VolumeMount, VolumeProjection,
 };
 use k8s_openapi::api::networking::v1::{
     IPBlock, NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyIngressRule, NetworkPolicyPeer,
@@ -29,7 +30,7 @@ use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::api::ObjectMeta;
 use kube::api::{DeleteParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::runtime::controller::Action;
-use kube::{Api, ResourceExt};
+use kube::{Api, Client, ResourceExt};
 use serde_json::json;
 
 use crate::controller::Context;
@@ -47,6 +48,15 @@ pub const AGENT_POD_LABEL: &str = "stardelt.io/agent-pod";
 /// The annotation that names the person the pod acts as. An annotation, not a label: a label
 /// value stops at 63 characters and `spec.owner` allows 128.
 pub const AGENT_OF_ANNOTATION: &str = "stardelt.io/agent-of";
+/// The annotation Nova writes on the `AgentPod` with the credential its pod's door requires
+/// (#2384 hardening). Nova generates it when it creates the resource, this controller mounts it
+/// into the Pod, and Nova sends it as `Authorization: Bearer …`.
+pub const DOOR_TOKEN_ANNOTATION: &str = "stardelt.io/door-token";
+/// The key of the `Secret` entry that carries the door token.
+pub const DOOR_SECRET_KEY: &str = "token";
+/// The shortest door token a pod may start with. The token is 48 lower-case hex characters;
+/// anything shorter means the producer changed and the pod should not start with it.
+pub const DOOR_TOKEN_MIN_LEN: usize = 32;
 /// Nova's Service name and port in the release namespace (`platform/chart/templates/nova.yaml`).
 pub const NOVA_SERVICE_PORT: i32 = 8080;
 /// The longest `AgentPod` name: the Pod and the ServiceAccount are `agent-<name>`, and a name is
@@ -167,6 +177,28 @@ pub fn service(pod: &AgentPod, namespace: &str) -> Service {
     }
 }
 
+/// The Secret that carries the pod's door credential (#2384 hardening). Nova writes the token on
+/// the `AgentPod`; this controller owns the Secret, so the value never reaches the Pod spec and
+/// the API server's garbage collector deletes it with the `AgentPod`.
+pub fn door_secret(pod: &AgentPod, namespace: &str, token: &str) -> Secret {
+    let mut object = ObjectMeta {
+        name: Some(format!("{}-door", pod.name_any())),
+        namespace: Some(namespace.to_string()),
+        labels: Some(labels(pod)),
+        ..ObjectMeta::default()
+    };
+    owned_by(&mut object, pod);
+    Secret {
+        metadata: object,
+        type_: Some("Opaque".into()),
+        data: Some(BTreeMap::from([(
+            DOOR_SECRET_KEY.to_string(),
+            ByteString(token.as_bytes().to_vec()),
+        )])),
+        ..Secret::default()
+    }
+}
+
 fn empty_dir(size: &str) -> Volume {
     Volume {
         empty_dir: Some(EmptyDirVolumeSource {
@@ -277,6 +309,20 @@ pub fn pod(pod: &AgentPod, namespace: &str) -> Pod {
                     ),
                     env("STARDELT_AGENT_ENDPOINT", &pod.spec.model_endpoint),
                     env("STARDELT_TOKEN_FILE", &format!("{AGENT_TOKEN_MOUNT}/token")),
+                    // A `secretKeyRef` and not a literal: the value stays out of the Pod spec
+                    // and out of `kubectl describe pod`.
+                    EnvVar {
+                        name: "STARDELT_DOOR_TOKEN".into(),
+                        value_from: Some(EnvVarSource {
+                            secret_key_ref: Some(SecretKeySelector {
+                                name: format!("{}-door", pod.name_any()),
+                                key: DOOR_SECRET_KEY.into(),
+                                optional: Some(false),
+                            }),
+                            ..EnvVarSource::default()
+                        }),
+                        ..EnvVar::default()
+                    },
                 ]),
                 volume_mounts: Some(vec![
                     mount("work", "/work", false),
@@ -539,6 +585,68 @@ fn is_already_exists(error: &kube::Error) -> bool {
     matches!(error, kube::Error::Api(response) if response.code == 409)
 }
 
+/// The door Secret, created once and then kept in step with the `AgentPod` (#2384 hardening). The
+/// name is fixed, so a recreated `AgentPod` finds the old Secret still owned by the deleted
+/// object: the patch branch moves the owner reference to the new UID and rewrites the value.
+/// Skipping an existing Secret would leave the recreated pod with a door that refuses the token
+/// Nova holds.
+async fn ensure_door_secret(
+    client: Client,
+    pod: &AgentPod,
+    namespace: &str,
+    token: &str,
+) -> Result<(), kube::Error> {
+    let secrets: Api<Secret> = Api::namespaced(client, namespace);
+    let rendered = door_secret(pod, namespace, token);
+    let name = rendered.name_any();
+    let create = async {
+        match secrets.create(&PostParams::default(), &rendered).await {
+            Ok(_) => Ok(()),
+            // Another pass created it between the read and the write.
+            Err(error) if is_already_exists(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
+    };
+    let existing = match secrets.get(&name).await {
+        Ok(secret) => secret,
+        Err(error) if is_not_found(&error) => return create.await,
+        Err(error) => return Err(error),
+    };
+    let owner_of = |secret: &Secret| {
+        secret
+            .metadata
+            .owner_references
+            .as_ref()
+            .and_then(|owners| owners.first())
+            .map(|owner| owner.uid.clone())
+    };
+    let value_of = |secret: &Secret| {
+        secret
+            .data
+            .as_ref()
+            .and_then(|data| data.get(DOOR_SECRET_KEY))
+            .map(|value| value.0.clone())
+    };
+    if owner_of(&existing) == owner_of(&rendered)
+        && value_of(&existing).as_deref() == Some(token.as_bytes())
+    {
+        return Ok(());
+    }
+    let patch = json!({
+        "metadata": { "ownerReferences": &rendered.metadata.owner_references },
+        "data": &rendered.data,
+    });
+    match secrets
+        .patch(&name, &PatchParams::default(), &Patch::Merge(patch))
+        .await
+    {
+        Ok(_) => Ok(()),
+        // The Secret went away between the read and the write: recreate it.
+        Err(error) if is_not_found(&error) => create.await,
+        Err(error) => Err(error),
+    }
+}
+
 /// A Pod somebody else created sits under the rendered name. Never adopt it: report why and come
 /// back, so the person's agent pod appears once the squatter is gone (#2488).
 async fn refuse_foreign_pod(
@@ -601,12 +709,54 @@ pub async fn reconcile_agent_pod(
         return Ok(Action::await_change());
     }
 
+    // The credential Nova wrote when it created this `AgentPod` (#2384 hardening). Without it
+    // there is nothing to mount, and a pod whose door nobody can open must not start: Nova
+    // deletes and recreates a `Failed` pod, which writes a fresh token.
+    let door_token = pod
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(DOOR_TOKEN_ANNOTATION))
+        .map(|token| token.trim())
+        .filter(|token| token.len() >= DOOR_TOKEN_MIN_LEN)
+        .map(str::to_string);
+    let Some(door_token) = door_token else {
+        let message = "the agent pod has no door credential; start it again";
+        patch_status(
+            &agent_pods,
+            &pod,
+            json!({"phase": "Failed", "message": message}),
+        )
+        .await?;
+        tracing::info!(agent_pod = %name, %namespace, %message, "agent pod has no door credential");
+        return Ok(Action::await_change());
+    };
+
     let apply = PatchParams::apply(crate::objects::FIELD_MANAGER).force();
     let account = service_account(&pod, &namespace);
     let rendered = self::pod(&pod, &namespace);
     let policy = network_policy(&pod, &namespace);
     let door = service(&pod, &namespace);
     let pod_name = rendered.name_any();
+
+    // The Secret must exist before the Pod that requires it: `optional: false` holds the
+    // container in `CreateContainerConfigError` until it does. The error is reported like the
+    // envelope's own: the person sees why and the retry creates it.
+    if let Err(error) = ensure_door_secret(ctx.client.clone(), &pod, &namespace, &door_token).await
+    {
+        patch_status(
+            &agent_pods,
+            &pod,
+            json!({
+                "phase": "Failed",
+                "message": error.to_string(),
+                "observedGeneration": generation,
+            }),
+        )
+        .await?;
+        tracing::info!(agent_pod = %name, %namespace, %error, "agent pod door secret not ensured");
+        return Ok(Action::requeue(Duration::from_secs(30)));
+    }
 
     // Only a Pod this operator created may carry an agent token, and the API server's UID is what
     // says so: the operator records `status.podUid` when it creates the Pod and never takes over
@@ -895,8 +1045,11 @@ pub async fn reconcile_agent_pod(
 mod tests {
     use super::*;
 
+    /// The token Nova writes on the `AgentPod` (48 lower-case hex characters).
+    const DOOR_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
     fn agent_pod() -> AgentPod {
-        serde_json::from_value(json!({
+        let mut pod: AgentPod = serde_json::from_value(json!({
             "metadata": {"name": "p-alice", "namespace": "stardelt", "uid": "u-1"},
             "spec": {
                 "owner": "6f1c1b8e-2f63-4a4f-9d39-5f0a1c2d3e4f",
@@ -905,7 +1058,12 @@ mod tests {
                 "modelEndpoint": "default"
             }
         }))
-        .expect("the test AgentPod deserialises")
+        .expect("the test AgentPod deserialises");
+        pod.metadata.annotations = Some(BTreeMap::from([(
+            DOOR_TOKEN_ANNOTATION.to_string(),
+            DOOR_TOKEN.to_string(),
+        )]));
+        pod
     }
 
     #[test]
@@ -1084,6 +1242,53 @@ mod tests {
                 .expect("a scratch mount");
             assert_eq!(scratch.read_only, Some(false), "{name}");
         }
+    }
+
+    /// The pod's door requires the credential Nova holds: the value comes from the Secret, never
+    /// from the Pod spec (#2384 hardening).
+    #[test]
+    fn the_pod_carries_a_door_token() {
+        let pod = agent_pod();
+        let rendered = self::pod(&pod, "stardelt");
+        let container = &rendered.spec.as_ref().expect("spec").containers[0];
+        let door = container
+            .env
+            .as_ref()
+            .expect("env")
+            .iter()
+            .find(|env| env.name == "STARDELT_DOOR_TOKEN")
+            .expect("the door token env");
+        assert_eq!(door.value, None, "the token is never a literal");
+        let selector = door
+            .value_from
+            .as_ref()
+            .and_then(|source| source.secret_key_ref.as_ref())
+            .expect("a secretKeyRef");
+        assert_eq!(selector.name, "p-alice-door");
+        assert_eq!(selector.key, DOOR_SECRET_KEY);
+        assert_eq!(selector.optional, Some(false));
+    }
+
+    #[test]
+    fn the_door_secret_holds_the_token_and_belongs_to_the_pod() {
+        let pod = agent_pod();
+        let secret = door_secret(&pod, "stardelt", DOOR_TOKEN);
+        assert_eq!(secret.metadata.name.as_deref(), Some("p-alice-door"));
+        assert_eq!(secret.metadata.namespace.as_deref(), Some("stardelt"));
+        assert_eq!(secret.metadata.labels, Some(labels(&pod)));
+        assert_eq!(secret.type_.as_deref(), Some("Opaque"));
+        let owner = secret
+            .metadata
+            .owner_references
+            .expect("an owner")
+            .remove(0);
+        assert_eq!(owner.kind, "AgentPod");
+        assert_eq!(owner.uid, "u-1");
+        let data = secret.data.expect("data");
+        assert_eq!(
+            String::from_utf8(data[DOOR_SECRET_KEY].0.clone()).expect("the token is utf-8"),
+            DOOR_TOKEN
+        );
     }
 
     #[test]
@@ -1275,16 +1480,19 @@ mod tests {
 
     use std::sync::Mutex;
 
-    /// A kube client that answers every request from `handler(method, path)` and records each
-    /// request with its body (#2600, #2642).
-    fn mock_pods(
-        handler: fn(&str, &str) -> (u16, String),
-    ) -> (kube::Client, std::sync::Arc<Mutex<Vec<String>>>) {
+    /// A kube client that answers every request from `handler(method, path, body)` and records
+    /// each request with its body (#2600, #2642).
+    fn mock_api<F>(handler: F) -> (kube::Client, std::sync::Arc<Mutex<Vec<String>>>)
+    where
+        F: Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    {
         use http_body_util::BodyExt;
         let requests: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::default();
         let recorder = requests.clone();
+        let handler = std::sync::Arc::new(handler);
         let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
             let recorder = recorder.clone();
+            let handler = handler.clone();
             let method = request.method().to_string();
             let path = request.uri().path().to_string();
             async move {
@@ -1299,7 +1507,7 @@ mod tests {
                     .lock()
                     .expect("requests poisoned")
                     .push(format!("{method} {path} {body}"));
-                let (status, document) = handler(&method, &path);
+                let (status, document) = handler(&method, &path, &body);
                 Ok::<_, std::convert::Infallible>(
                     http::Response::builder()
                         .status(status)
@@ -1310,6 +1518,135 @@ mod tests {
             }
         });
         (kube::Client::new(service, "stardelt"), requests)
+    }
+
+    /// [`mock_api`] for a handler that does not read the request body.
+    fn mock_pods(
+        handler: fn(&str, &str) -> (u16, String),
+    ) -> (kube::Client, std::sync::Arc<Mutex<Vec<String>>>) {
+        mock_api(move |method, path, _body| handler(method, path))
+    }
+
+    const NOT_FOUND: &str =
+        r#"{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404}"#;
+
+    /// A merge patch, as the API server applies one: null deletes a key.
+    fn merge(target: &mut serde_json::Value, patch: &serde_json::Value) {
+        if let serde_json::Value::Object(fields) = patch
+            && let serde_json::Value::Object(found) = target
+        {
+            for (key, value) in fields {
+                match (found.get_mut(key), value.is_null()) {
+                    (Some(existing), false) => merge(existing, value),
+                    (Some(_), true) => {
+                        found.remove(key);
+                    }
+                    (None, false) => {
+                        found.insert(key.clone(), value.clone());
+                    }
+                    (None, true) => {}
+                }
+            }
+            return;
+        }
+        if !patch.is_null() {
+            *target = patch.clone();
+        }
+    }
+
+    /// The API server the door-Secret tests run against: the `AgentPod`, the Pod and the Secret
+    /// are kept, so two reconciles see each other's writes.
+    #[derive(Default)]
+    struct Cluster {
+        agent: serde_json::Value,
+        pod: Option<serde_json::Value>,
+        secret: Option<serde_json::Value>,
+        pods_created: usize,
+        secret_creates: usize,
+        secret_patches: usize,
+    }
+
+    fn cluster_api(
+        cluster: std::sync::Arc<Mutex<Cluster>>,
+    ) -> (kube::Client, std::sync::Arc<Mutex<Vec<String>>>) {
+        mock_api(move |method, path, body| {
+            let mut cluster = cluster.lock().expect("cluster poisoned");
+            let patch: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            match (method, path) {
+                ("PATCH", path) if path.ends_with("/agentpods/p-alice/status") => {
+                    merge(&mut cluster.agent["status"], &patch["status"]);
+                    (200, cluster.agent.to_string())
+                }
+                ("GET", "/api/v1/namespaces/stardelt/pods/agent-p-alice") => match &cluster.pod {
+                    Some(pod) => (200, pod.to_string()),
+                    None => (404, NOT_FOUND.into()),
+                },
+                ("POST", "/api/v1/namespaces/stardelt/pods") => {
+                    let mut created = patch.clone();
+                    created["metadata"]["uid"] = json!("u-pod-new");
+                    created["status"] = json!({
+                        "phase": "Running",
+                        "conditions": [{"type": "Ready", "status": "True"}],
+                    });
+                    cluster.pod = Some(created.clone());
+                    cluster.pods_created += 1;
+                    (201, created.to_string())
+                }
+                ("DELETE", path) if path.ends_with("/pods/agent-p-alice") => {
+                    cluster.pod = None;
+                    (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.into(),
+                    )
+                }
+                ("GET", "/api/v1/namespaces/stardelt/secrets/p-alice-door") => {
+                    match &cluster.secret {
+                        Some(secret) => (200, secret.to_string()),
+                        None => (404, NOT_FOUND.into()),
+                    }
+                }
+                ("POST", "/api/v1/namespaces/stardelt/secrets") => {
+                    cluster.secret = Some(patch.clone());
+                    cluster.secret_creates += 1;
+                    (201, patch.to_string())
+                }
+                ("PATCH", "/api/v1/namespaces/stardelt/secrets/p-alice-door") => {
+                    let answer = {
+                        let Some(secret) = cluster.secret.as_mut() else {
+                            return (404, NOT_FOUND.into());
+                        };
+                        merge(secret, &patch);
+                        secret.to_string()
+                    };
+                    cluster.secret_patches += 1;
+                    (200, answer)
+                }
+                // The envelope's server-side applies: the object as sent is the answer.
+                ("PATCH", path)
+                    if path.starts_with("/api/v1/namespaces/stardelt/serviceaccounts/")
+                        || path.starts_with(
+                            "/apis/networking.k8s.io/v1/namespaces/stardelt/networkpolicies/",
+                        )
+                        || path.starts_with("/api/v1/namespaces/stardelt/services/") =>
+                {
+                    (200, body.to_string())
+                }
+                _ => (404, NOT_FOUND.into()),
+            }
+        })
+    }
+
+    /// The controller's context for a mock API server.
+    fn context_for(client: kube::Client) -> std::sync::Arc<crate::controller::Context> {
+        std::sync::Arc::new(crate::controller::Context::new(
+            client,
+            std::sync::Arc::new(crate::helm::testing::RecordingRunner::default()),
+        ))
+    }
+
+    /// The base64 the API server stores for a Secret value, without a base64 crate.
+    fn stored(token: &str) -> serde_json::Value {
+        serde_json::to_value(ByteString(token.as_bytes().to_vec())).expect("a ByteString")
     }
 
     /// #2600: the Pod deleted from `PodState::Unrecorded` keeps the name while it terminates. The
@@ -1333,6 +1670,12 @@ mod tests {
                 return (
                     409,
                     r#"{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"AlreadyExists","code":409}"#.into(),
+                );
+            }
+            if method == "POST" && path == "/api/v1/namespaces/stardelt/secrets" {
+                return (
+                    201,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"p-alice-door","namespace":"stardelt"}}"#.into(),
                 );
             }
             (
@@ -1361,5 +1704,144 @@ mod tests {
             !seen.contains("Failed"),
             "the AgentPod must not be reported Failed:\n{seen}"
         );
+    }
+
+    /// #2384 hardening: without the credential Nova writes, the pod whose door nobody can open is
+    /// never created; the person starts it again and Nova writes a fresh token.
+    #[tokio::test]
+    async fn a_pod_without_a_door_credential_is_failed() {
+        let (client, requests) = mock_pods(|method, path| {
+            if method == "PATCH" && path.ends_with("/agentpods/p-alice/status") {
+                return (
+                    200,
+                    json!({
+                        "apiVersion": "stardelt.io/v1alpha1",
+                        "kind": "AgentPod",
+                        "metadata": {"name": "p-alice", "namespace": "stardelt"},
+                        "spec": {
+                            "owner": "6f1c1b8e-2f63-4a4f-9d39-5f0a1c2d3e4f",
+                            "groups": ["demo"],
+                            "image": "ghcr.io/stardelt/agent:v0.0.6",
+                            "modelEndpoint": "default"
+                        },
+                        "status": {"phase": "Failed"},
+                    })
+                    .to_string(),
+                );
+            }
+            (404, NOT_FOUND.into())
+        });
+        let mut agent = agent_pod();
+        agent.metadata.annotations = None;
+
+        let action = reconcile_agent_pod(std::sync::Arc::new(agent), context_for(client))
+            .await
+            .expect("the reconcile succeeds");
+
+        assert_eq!(action, Action::await_change());
+        let seen = requests.lock().expect("requests poisoned").join("\n");
+        assert!(
+            seen.contains("no door credential"),
+            "the person is told why:\n{seen}"
+        );
+        assert!(
+            !seen.contains(r#""kind":"Pod""#) && !seen.contains("/secrets"),
+            "neither a Pod nor a Secret is written:\n{seen}"
+        );
+    }
+
+    /// #2384 hardening: the door Secret is created once; the next pass finds it in step with the
+    /// `AgentPod` and writes nothing.
+    #[tokio::test]
+    async fn a_door_secret_is_created_once_and_reused() {
+        let cluster = std::sync::Arc::new(Mutex::new(Cluster {
+            agent: serde_json::to_value(agent_pod()).expect("the AgentPod serialises"),
+            ..Cluster::default()
+        }));
+        let (client, requests) = cluster_api(cluster.clone());
+        let ctx = context_for(client);
+
+        let first = reconcile_agent_pod(std::sync::Arc::new(agent_pod()), ctx.clone())
+            .await
+            .expect("the first reconcile succeeds");
+        assert_eq!(first, Action::requeue(Duration::from_secs(60)));
+
+        let second_agent: AgentPod =
+            serde_json::from_value(cluster.lock().expect("cluster poisoned").agent.clone())
+                .expect("the stored AgentPod deserialises");
+        let second = reconcile_agent_pod(std::sync::Arc::new(second_agent), ctx)
+            .await
+            .expect("the second reconcile succeeds");
+        assert_eq!(second, Action::requeue(Duration::from_secs(60)));
+
+        let cluster = cluster.lock().expect("cluster poisoned");
+        assert_eq!(cluster.pods_created, 1, "one Pod");
+        assert_eq!(cluster.secret_creates, 1, "one Secret create");
+        assert_eq!(cluster.secret_patches, 0, "the second pass leaves it alone");
+        assert_eq!(
+            cluster.secret.as_ref().expect("the Secret")["data"][DOOR_SECRET_KEY],
+            stored(DOOR_TOKEN)
+        );
+        drop(cluster);
+        let seen = requests.lock().expect("requests poisoned").join("\n");
+        assert_eq!(
+            seen.matches("/secrets/p-alice-door").count(),
+            2,
+            "a read on each pass and no patch:\n{seen}"
+        );
+    }
+
+    /// #2384 hardening: a recreated `AgentPod` carries a new token, and the Secret still owned by
+    /// the deleted object is moved to the new UID and the new value — never skipped.
+    #[tokio::test]
+    async fn a_recreated_pod_moves_the_door_secret_to_itself() {
+        const OLD: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        const NEW: &str = "ffffffffffffffffffffffffffffffffffffffffffffffff";
+        let mut agent = agent_pod();
+        agent.metadata.uid = Some("u-2".into());
+        agent.metadata.annotations = Some(BTreeMap::from([(
+            DOOR_TOKEN_ANNOTATION.to_string(),
+            NEW.to_string(),
+        )]));
+        let cluster = std::sync::Arc::new(Mutex::new(Cluster {
+            agent: serde_json::to_value(&agent).expect("the AgentPod serialises"),
+            pod: None,
+            secret: Some(json!({
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "metadata": {
+                    "name": "p-alice-door",
+                    "namespace": "stardelt",
+                    "ownerReferences": [{
+                        "apiVersion": "stardelt.io/v1alpha1",
+                        "kind": "AgentPod",
+                        "name": "p-alice",
+                        "uid": "u-1",
+                        "controller": true,
+                        "blockOwnerDeletion": true
+                    }],
+                },
+                "data": {DOOR_SECRET_KEY: stored(OLD)},
+                "type": "Opaque",
+            })),
+            ..Cluster::default()
+        }));
+        let (client, _requests) = cluster_api(cluster.clone());
+
+        let action = reconcile_agent_pod(std::sync::Arc::new(agent), context_for(client))
+            .await
+            .expect("the reconcile succeeds");
+
+        assert_eq!(action, Action::requeue(Duration::from_secs(60)));
+        let cluster = cluster.lock().expect("cluster poisoned");
+        assert_eq!(cluster.secret_patches, 1, "one patch");
+        let secret = cluster.secret.as_ref().expect("the Secret");
+        assert_eq!(
+            secret["metadata"]["ownerReferences"][0]["uid"],
+            json!("u-2"),
+            "the Secret moves to the recreated AgentPod"
+        );
+        assert_eq!(secret["data"][DOOR_SECRET_KEY], stored(NEW));
+        assert_eq!(cluster.pods_created, 1, "the new Pod is created");
     }
 }
