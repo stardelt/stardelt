@@ -479,7 +479,7 @@
     },
     "pipelines_run_approve": {
       "class": "data",
-      "exposed": true
+      "exposed": false
     },
     "pipelines_run_checks": {
       "class": "read",
@@ -495,7 +495,7 @@
     },
     "pipelines_run_reject": {
       "class": "data",
-      "exposed": true
+      "exposed": false
     },
     "pipelines_run_retry": {
       "class": "data",

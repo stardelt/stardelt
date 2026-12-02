@@ -11114,7 +11114,7 @@
         "tags": [
           "public"
         ],
-        "description": "Publish a proposal's branch: starts a run of the pipeline's `<dag>__approve` DAG whose conf names the branch, so the pipeline's own principal does the Iceberg commit and its stale-`main` refusal still applies. The caller must be the owner group or an administrator (403), the pipeline must be `publish: wap` or `proposal` (409), the run must have finished and must still hold its audit branch (409), and every `error`-severity quality check must have passed (409, naming them). Answers 201 with the new run, `queued`.",
+        "description": "Publish a proposal's branch: starts a run of the pipeline's `<dag>__approve` DAG whose conf names the branch, so the pipeline's own principal does the Iceberg commit and its stale-`main` refusal still applies. The caller must be the owner group or an administrator (403), and must be a person: an agent principal is refused with 403. The pipeline must be `publish: wap` or `proposal` (409), the run must have finished, must have succeeded and must still hold its audit branch (409), and every `error`-severity quality check must have reported a pass (409, naming the checks: a declared check with no log line did not report and does not pass). Answers 201 with the new run, `queued`.",
         "operationId": "pipelines_run_approve",
         "parameters": [
           {
@@ -11167,7 +11167,7 @@
             }
           },
           "403": {
-            "description": "The caller is not the owner group",
+            "description": "The caller is not the owner group, or is an agent principal",
             "content": {
               "application/json": {
                 "schema": {
@@ -11187,7 +11187,7 @@
             }
           },
           "409": {
-            "description": "The pipeline publishes directly, the run has not finished or left no audit branch, a check failed, or the approve DAG is not loaded",
+            "description": "The pipeline publishes directly, the run has not finished, did not succeed or left no audit branch, a check failed or did not report, or the approve DAG is not loaded",
             "content": {
               "application/json": {
                 "schema": {
@@ -11394,7 +11394,7 @@
         "tags": [
           "public"
         ],
-        "description": "Reject a proposal: starts a run of the pipeline's `<dag>__reject` DAG whose conf names the branch and the reviewer's reason, so the pipeline's own principal drops the audit branch now instead of at its expiry. The caller must be the owner group or an administrator (403) and the pipeline must be `publish: wap` or `proposal` (409); the reason must be 1 to 1000 characters (400). The run must have finished and must still hold its audit branch (409). A failed quality check does not block a rejection. Answers 201 with the new run, `queued`.",
+        "description": "Reject a proposal: starts a run of the pipeline's `<dag>__reject` DAG whose conf names the branch and the reviewer's reason, so the pipeline's own principal drops the audit branch now instead of at its expiry. The caller must be the owner group or an administrator (403), and must be a person: an agent principal is refused with 403. The pipeline must be `publish: wap` or `proposal` (409); the reason must be 1 to 1000 characters (400). The run must have finished and must still hold its audit branch (409). A failed quality check does not block a rejection. Answers 201 with the new run, `queued`.",
         "operationId": "pipelines_run_reject",
         "parameters": [
           {
@@ -11467,7 +11467,7 @@
             }
           },
           "403": {
-            "description": "The caller is not the owner group",
+            "description": "The caller is not the owner group, or is an agent principal",
             "content": {
               "application/json": {
                 "schema": {

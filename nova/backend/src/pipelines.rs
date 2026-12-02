@@ -87,7 +87,7 @@ use crate::rfc3339::{format_rfc3339, parse_rfc3339};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{FromRequestParts, Path, Query, Request},
+    extract::{Extension, FromRequestParts, Path, Query, Request},
     http::{HeaderValue, StatusCode, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -6259,11 +6259,12 @@ async fn approve_run(
     resources: Option<&PipelineResources>,
     airflow: Option<&AirflowClient>,
     who: &Identity,
+    caller: Option<&Principal>,
     namespace: &str,
     name: &str,
     run_id: &str,
 ) -> Result<RunView, Fail> {
-    let result = approve_run_inner(resources, airflow, who, namespace, name, run_id).await;
+    let result = approve_run_inner(resources, airflow, who, caller, namespace, name, run_id).await;
     match &result {
         Ok(_) => audit::pipeline_event("approve", who, namespace, name, Some(run_id), "ok", None),
         Err(e) => audit::pipeline_event(
@@ -6283,10 +6284,21 @@ async fn approve_run_inner(
     resources: Option<&PipelineResources>,
     airflow: Option<&AirflowClient>,
     who: &Identity,
+    caller: Option<&Principal>,
     namespace: &str,
     name: &str,
     run_id: &str,
 ) -> Result<RunView, ActionError> {
+    // A person decides: an agent acting for one may prepare a proposal and may not approve it.
+    if caller.is_some_and(|p| p.via == "agent") {
+        return Err(ActionError::refused(
+            "agent",
+            Fail::new(
+                StatusCode::FORBIDDEN,
+                "an agent may not approve or reject a proposal: a person decides",
+            ),
+        ));
+    }
     let resources = resources
         .ok_or_else(no_cluster)
         .map_err(ActionError::error)?;
@@ -6341,13 +6353,14 @@ async fn approve_run_inner(
         ));
     }
 
-    // A check the run declared and that saw rows is a reason to approve nothing.
+    // A check the run declared and that saw rows, or that never reported, is a reason to
+    // approve nothing: a declared check with no log line has no evidence behind it (#2867).
     let failed: Vec<String> =
         declared_quality_checks(airflow, &dag_id, &run.dag_run_id, &instances, &pipeline)
             .await
             .map_err(|e| ActionError::error(task_lookup_fail(e)))?
             .into_iter()
-            .filter(|check| check.severity == "error" && check.passed == Some(false))
+            .filter(|check| check.severity == "error" && check.passed != Some(true))
             .map(|check| check.name)
             .collect();
     if !failed.is_empty() {
@@ -6356,9 +6369,21 @@ async fn approve_run_inner(
             Fail::new(
                 StatusCode::CONFLICT,
                 format!(
-                    "the checks failed: {} — fix them and run the pipeline again",
+                    "the checks failed or did not report: {} — fix them and run the pipeline again",
                     failed.join(", ")
                 ),
+            ),
+        ));
+    }
+
+    // The checks gate above names a failed check first; a run that did not succeed has no
+    // trustworthy checks at all (#2867).
+    if run.state.as_deref() != Some("success") {
+        return Err(ActionError::refused(
+            "run-not-successful",
+            Fail::new(
+                StatusCode::CONFLICT,
+                "approve a run that succeeded: this one did not, so its checks cannot be trusted",
             ),
         ));
     }
@@ -6391,16 +6416,21 @@ async fn approve_run_inner(
 }
 
 /// `POST …/runs/{run_id}/reject`: start the run that drops this proposal's branch.
+#[allow(clippy::too_many_arguments)]
 async fn reject_run(
     resources: Option<&PipelineResources>,
     airflow: Option<&AirflowClient>,
     who: &Identity,
+    caller: Option<&Principal>,
     namespace: &str,
     name: &str,
     run_id: &str,
     reason: &str,
 ) -> Result<RunView, Fail> {
-    let result = reject_run_inner(resources, airflow, who, namespace, name, run_id, reason).await;
+    let result = reject_run_inner(
+        resources, airflow, who, caller, namespace, name, run_id, reason,
+    )
+    .await;
     match &result {
         Ok(_) => audit::pipeline_event("reject", who, namespace, name, Some(run_id), "ok", None),
         Err(e) => audit::pipeline_event(
@@ -6416,15 +6446,27 @@ async fn reject_run(
     result.map_err(|e| e.fail)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn reject_run_inner(
     resources: Option<&PipelineResources>,
     airflow: Option<&AirflowClient>,
     who: &Identity,
+    caller: Option<&Principal>,
     namespace: &str,
     name: &str,
     run_id: &str,
     reason: &str,
 ) -> Result<RunView, ActionError> {
+    // A person decides: an agent acting for one may prepare a proposal and may not reject it.
+    if caller.is_some_and(|p| p.via == "agent") {
+        return Err(ActionError::refused(
+            "agent",
+            Fail::new(
+                StatusCode::FORBIDDEN,
+                "an agent may not approve or reject a proposal: a person decides",
+            ),
+        ));
+    }
     let resources = resources
         .ok_or_else(no_cluster)
         .map_err(ActionError::error)?;
@@ -9405,7 +9447,7 @@ pub(crate) async fn retry(
     operation_id = "pipelines_run_approve",
     path = "/api/pipelines/{namespace}/{name}/runs/{run_id}/approve",
     tag = "public",
-    description = "Publish a proposal's branch: starts a run of the pipeline's `<dag>__approve` DAG whose conf names the branch, so the pipeline's own principal does the Iceberg commit and its stale-`main` refusal still applies. The caller must be the owner group or an administrator (403), the pipeline must be `publish: wap` or `proposal` (409), the run must have finished and must still hold its audit branch (409), and every `error`-severity quality check must have passed (409, naming them). Answers 201 with the new run, `queued`.",
+    description = "Publish a proposal's branch: starts a run of the pipeline's `<dag>__approve` DAG whose conf names the branch, so the pipeline's own principal does the Iceberg commit and its stale-`main` refusal still applies. The caller must be the owner group or an administrator (403), and must be a person: an agent principal is refused with 403. The pipeline must be `publish: wap` or `proposal` (409), the run must have finished, must have succeeded and must still hold its audit branch (409), and every `error`-severity quality check must have reported a pass (409, naming the checks: a declared check with no log line did not report and does not pass). Answers 201 with the new run, `queued`.",
     params(
         ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
         ("name" = String, Path, description = "Pipeline name"),
@@ -9414,15 +9456,16 @@ pub(crate) async fn retry(
     responses(
         (status = 201, description = "The new run, queued", body = RunView),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "The caller is not the owner group", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller is not the owner group, or is an agent principal", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such pipeline for this caller, or no such run", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "The pipeline publishes directly, the run has not finished or left no audit branch, a check failed, or the approve DAG is not loaded", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "The pipeline publishes directly, the run has not finished, did not succeed or left no audit branch, a check failed or did not report, or the approve DAG is not loaded", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The scheduler or the cluster did not answer", body = crate::openapi::ErrorResponse),
         (status = 503, description = "No cluster connection, or the scheduler is not configured", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn approve(
     signed: SignedIn,
+    principal: Option<Extension<Principal>>,
     Path((namespace, name, run_id)): Path<(String, String, String)>,
 ) -> Response {
     answer_with(
@@ -9431,6 +9474,7 @@ pub(crate) async fn approve(
             resources(signed.state()).as_ref(),
             signed.state().airflow.as_ref(),
             signed.identity(),
+            principal.as_ref().map(|e| &e.0),
             &namespace,
             &name,
             &run_id,
@@ -9444,7 +9488,7 @@ pub(crate) async fn approve(
     operation_id = "pipelines_run_reject",
     path = "/api/pipelines/{namespace}/{name}/runs/{run_id}/reject",
     tag = "public",
-    description = "Reject a proposal: starts a run of the pipeline's `<dag>__reject` DAG whose conf names the branch and the reviewer's reason, so the pipeline's own principal drops the audit branch now instead of at its expiry. The caller must be the owner group or an administrator (403) and the pipeline must be `publish: wap` or `proposal` (409); the reason must be 1 to 1000 characters (400). The run must have finished and must still hold its audit branch (409). A failed quality check does not block a rejection. Answers 201 with the new run, `queued`.",
+    description = "Reject a proposal: starts a run of the pipeline's `<dag>__reject` DAG whose conf names the branch and the reviewer's reason, so the pipeline's own principal drops the audit branch now instead of at its expiry. The caller must be the owner group or an administrator (403), and must be a person: an agent principal is refused with 403. The pipeline must be `publish: wap` or `proposal` (409); the reason must be 1 to 1000 characters (400). The run must have finished and must still hold its audit branch (409). A failed quality check does not block a rejection. Answers 201 with the new run, `queued`.",
     params(
         ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
         ("name" = String, Path, description = "Pipeline name"),
@@ -9455,7 +9499,7 @@ pub(crate) async fn approve(
         (status = 201, description = "The new run, queued", body = RunView),
         (status = 400, description = "The reason is empty or longer than 1000 characters", body = crate::openapi::ErrorResponse),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "The caller is not the owner group", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller is not the owner group, or is an agent principal", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such pipeline for this caller, or no such run", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The pipeline publishes directly, the run has not finished or left no audit branch, or the reject DAG is not loaded", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The scheduler or the cluster did not answer", body = crate::openapi::ErrorResponse),
@@ -9464,6 +9508,7 @@ pub(crate) async fn approve(
 )]
 pub(crate) async fn reject(
     signed: SignedIn,
+    principal: Option<Extension<Principal>>,
     Path((namespace, name, run_id)): Path<(String, String, String)>,
     ApiJson(body): ApiJson<RejectRequest>,
 ) -> Response {
@@ -9473,6 +9518,7 @@ pub(crate) async fn reject(
             resources(signed.state()).as_ref(),
             signed.state().airflow.as_ref(),
             signed.identity(),
+            principal.as_ref().map(|e| &e.0),
             &namespace,
             &name,
             &run_id,

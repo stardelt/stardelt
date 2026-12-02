@@ -1274,7 +1274,7 @@
       "body": false,
       "agent": {
         "class": "data",
-        "exposed": true
+        "exposed": false
       }
     },
     "pipelines_run_checks": {
@@ -1334,7 +1334,7 @@
       "body": true,
       "agent": {
         "class": "data",
-        "exposed": true
+        "exposed": false
       }
     },
     "pipelines_run_retry": {

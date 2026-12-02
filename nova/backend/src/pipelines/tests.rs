@@ -4002,16 +4002,15 @@ fn proposal(name: &str) -> Value {
     pipeline
 }
 
-/// The task instances of a finished proposal: `wap-prepare` succeeded, `wap-publish` did not,
-/// and the quality task ran.
+/// The task instances of a finished proposal: `wap-prepare` succeeded and the quality task ran.
+/// A `publish: proposal` run emits no `wap-publish` phase, so a missing instance is the branch
+/// still being there (#2867).
 fn proposal_tasks() -> Vec<Value> {
-    let mut publish = task("wap-publish", 1);
-    publish["state"] = json!("upstream_failed");
-    vec![task("wap-prepare", 1), publish, task("quality", 1)]
+    vec![task("wap-prepare", 1), task("quality", 1)]
 }
 
 /// Approving a proposal starts its `<dag>__approve` sibling; Nova computes the branch and never
-/// takes it from the caller (#2808).
+/// takes it from the caller (#2808). The run succeeded and every `error` check reported a pass.
 #[tokio::test]
 async fn approve_run_triggers_the_approve_dag_with_the_branch() {
     let resources = memory(&[("smoke", proposal("smoke"))]);
@@ -4020,8 +4019,16 @@ async fn approve_run_triggers_the_approve_dag_with_the_branch() {
         let mut fake = fake.lock().unwrap();
         fake.dags.push(dag("stardelt__smoke__approve"));
         fake.runs
-            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
         fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.log_page = json!({
+            "content": [{
+                "timestamp": "2026-12-01T02:03:00.000000Z",
+                "level": "info",
+                "event": "check no_null_customer: error, 0 row(s)"
+            }],
+            "continuation_token": null
+        });
     }
     let member = who("sub-ada", &["analytics"], false);
     let namespace = crate::cluster::namespace();
@@ -4030,6 +4037,7 @@ async fn approve_run_triggers_the_approve_dag_with_the_branch() {
         Some(&resources),
         Some(&airflow),
         &member,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
@@ -4087,6 +4095,7 @@ async fn approve_run_refuses_a_viewer() {
         Some(&resources),
         Some(&airflow),
         &viewer,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
@@ -4135,6 +4144,7 @@ async fn approve_run_refuses_a_run_without_a_branch() {
         Some(&resources),
         Some(&airflow),
         &member,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
@@ -4156,7 +4166,8 @@ async fn approve_run_refuses_a_run_without_a_branch() {
     );
 }
 
-/// An `error` check that saw rows is a reason to approve nothing (#2808).
+/// An `error` check that saw rows is a reason to approve nothing (#2808), and the check gate
+/// names it before the run-state gate (#2867).
 #[tokio::test]
 async fn approve_run_refuses_failed_checks() {
     let resources = memory(&[("smoke", proposal("smoke"))]);
@@ -4165,7 +4176,7 @@ async fn approve_run_refuses_failed_checks() {
         let mut fake = fake.lock().unwrap();
         fake.dags.push(dag("stardelt__smoke__approve"));
         fake.runs
-            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
         fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
         fake.log_page = json!({
             "content": [{
@@ -4183,6 +4194,7 @@ async fn approve_run_refuses_failed_checks() {
         Some(&resources),
         Some(&airflow),
         &member,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
@@ -4201,6 +4213,148 @@ async fn approve_run_refuses_failed_checks() {
         fake.trigger_bodies.is_empty(),
         "nothing was triggered: {:?}",
         fake.trigger_bodies
+    );
+}
+
+/// A run that did not succeed is refused even when every check reported a pass: its checks
+/// cannot be trusted (#2867).
+#[tokio::test]
+async fn approve_run_refuses_a_failed_run_with_clean_checks() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.log_page = json!({
+            "content": [{
+                "timestamp": "2026-12-01T02:03:00.000000Z",
+                "level": "info",
+                "event": "check no_null_customer: error, 0 row(s)"
+            }],
+            "continuation_token": null
+        });
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        None,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("a failed run is never approved");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        refused.message().contains("run that succeeded"),
+        "{}",
+        refused.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A declared `error` check with no log line did not report, and no evidence is not a pass
+/// (#2867).
+#[tokio::test]
+async fn approve_run_refuses_an_unknown_check() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        None,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("an unreported check blocks the approval");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        refused.message().contains("no_null_customer"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        refused.message().contains("did not report"),
+        "{}",
+        refused.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A person decides: an agent principal may not approve or reject a proposal, and neither call
+/// reads a cluster (#2867).
+#[tokio::test]
+async fn an_agent_principal_may_not_approve_or_reject() {
+    let member = who("sub-ada", &["analytics"], false);
+    let mut agent = principal(member.clone());
+    agent.via = "agent";
+    let namespace = crate::cluster::namespace();
+
+    let approved = approve_run(
+        None,
+        None,
+        &member,
+        Some(&agent),
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("an agent may not approve");
+    assert_eq!(approved.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        approved.message(),
+        "an agent may not approve or reject a proposal: a person decides"
+    );
+
+    let rejected = reject_run(
+        None,
+        None,
+        &member,
+        Some(&agent),
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+        "prices are wrong",
+    )
+    .await
+    .expect_err("an agent may not reject");
+    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        rejected.message(),
+        "an agent may not approve or reject a proposal: a person decides"
     );
 }
 
@@ -4224,6 +4378,7 @@ async fn reject_run_triggers_the_reject_dag_with_the_branch_and_reason() {
         Some(&resources),
         Some(&airflow),
         &member,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
@@ -4281,6 +4436,7 @@ async fn reject_run_refuses_a_viewer() {
         Some(&resources),
         Some(&airflow),
         &viewer,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
@@ -4330,6 +4486,7 @@ async fn reject_run_refuses_a_run_without_a_branch() {
         Some(&resources),
         Some(&airflow),
         &member,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
@@ -4372,6 +4529,7 @@ async fn reject_run_refuses_an_empty_reason() {
             Some(&resources),
             Some(&airflow),
             &member,
+            None,
             &namespace,
             "smoke",
             SMOKE_RUN,
@@ -4423,6 +4581,7 @@ async fn reject_run_allows_a_failed_check() {
         Some(&resources),
         Some(&airflow),
         &member,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
@@ -4440,6 +4599,7 @@ async fn reject_run_allows_a_failed_check() {
         Some(&resources),
         Some(&airflow),
         &member,
+        None,
         &namespace,
         "smoke",
         SMOKE_RUN,
