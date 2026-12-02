@@ -487,6 +487,13 @@ async fn stop_pod(
 
 /// The port `stardelt agent serve` listens on in the pod, and the Service's port (#2560).
 const AGENT_PORT: i32 = 8080;
+/// How long one ask request may take, end to end (#2944). It sits on the ask request alone,
+/// never on the shared client: `reqwest`'s request timeout runs until the response body is
+/// consumed, so a stream that stops mid-answer ends here instead of holding a Nova task for ever.
+const ASK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
+/// How often `status.lastUsedAt` is refreshed while the answer streams (#2944). The idle stop
+/// counts from that write, so a long answer is not cut by `idleStopMinutes`.
+const ASK_HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
 /// The most turns a question may carry, as `/api/ask` allows.
 const MAX_THREAD_TURNS: usize = 10;
 
@@ -518,7 +525,7 @@ pub struct AgentPodAskRequest {
     operation_id = "agent_pods_ask",
     path = "/api/agent-pods/{name}/ask",
     tag = "internal",
-    description = "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential, or a door that cannot be reached, answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.",
+    description = "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential, or a door that cannot be reached, answers `503`; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
     params(
         ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
     ),
@@ -529,6 +536,7 @@ pub struct AgentPodAskRequest {
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such pod, or it is not the caller's", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The pod is not running", body = crate::openapi::ErrorResponse),
+        (status = 429, description = "Another question is already running in the pod", body = crate::openapi::ErrorResponse),
         (status = 503, description = "Managed agent pods are not configured, the door cannot be reached, or there is no cluster connection", body = crate::openapi::ErrorResponse),
     )
 )]
@@ -538,19 +546,19 @@ pub(crate) async fn ask(
     Path(name): Path<String>,
     body: ApiJson<AgentPodAskRequest>,
 ) -> Response {
-    match ask_pod(&state, principal, &name, body.0).await {
+    match ask_pod(state, principal, &name, body.0).await {
         Ok(response) => response,
         Err(fail) => fail.into_response(),
     }
 }
 
 async fn ask_pod(
-    state: &AppState,
+    state: Arc<AppState>,
     principal: Option<Extension<Principal>>,
     name: &str,
     body: AgentPodAskRequest,
 ) -> Result<Response, Fail> {
-    agent_image(state)?;
+    agent_image(&state)?;
     if body.question.trim().is_empty() || body.question.chars().count() > 2000 {
         return Err(Fail::new(
             StatusCode::BAD_REQUEST,
@@ -563,8 +571,8 @@ async fn ask_pod(
             format!("thread must carry at most {MAX_THREAD_TURNS} turns"),
         ));
     }
-    let api = agent_pods_api(state)?;
-    let who = actor(principal.clone(), state);
+    let api = agent_pods_api(&state)?;
+    let who = actor(principal.clone(), &state);
     if name != name_for(&who.sub) {
         return Err(not_found());
     }
@@ -607,17 +615,19 @@ async fn ask_pod(
             )
         })?
         .to_string();
-    heartbeat_pod(state, principal, name).await?;
+    heartbeat_pod(&state, principal.clone(), name).await?;
     let mut messages = Vec::new();
     for turn in &body.thread {
         messages.push(json!({"role": "user", "content": turn.question}));
         messages.push(json!({"role": "assistant", "content": turn.answer}));
     }
     messages.push(json!({"role": "user", "content": body.question}));
-    let url = format!("{}/v1/ask", door_url(state, name));
+    let url = format!("{}/v1/ask", door_url(&state, name));
     let upstream = state
         .http
         .post(&url)
+        // The deadline covers the whole body read: a stream that stops mid-answer ends here.
+        .timeout(ASK_DEADLINE)
         .bearer_auth(&token)
         .json(&json!({"messages": messages}))
         .send()
@@ -629,6 +639,12 @@ async fn ask_pod(
             )
         })?;
     let status = upstream.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(Fail::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "another question is already running in your managed pod; try again when it finishes",
+        ));
+    }
     if !status.is_success() {
         let text = upstream.text().await.unwrap_or_default();
         let sentence: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -641,18 +657,78 @@ async fn ask_pod(
             ),
         ));
     }
-    let stream = upstream.bytes_stream();
-    Response::builder()
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let response = Response::builder()
         .status(StatusCode::OK)
         .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
         .header(axum::http::header::CACHE_CONTROL, "no-store")
-        .body(axum::body::Body::from_stream(stream))
+        .body(axum::body::Body::from_stream(GuardedBody {
+            inner: upstream.bytes_stream(),
+            stop: Some(stop),
+        }))
         .map_err(|e| {
             Fail::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("the answer could not be streamed: {e}"),
             )
-        })
+        })?;
+    // The heartbeat the idle stop counts from was written above, before the question; this task
+    // refreshes it while the answer streams and ends when the stream's stop sender is dropped.
+    tokio::spawn(keep_alive(
+        state,
+        principal,
+        name.to_string(),
+        ASK_HEARTBEAT_EVERY,
+        stopped,
+    ));
+    Ok(response)
+}
+
+/// Refresh `status.lastUsedAt` every `every` while an answer streams (#2944): a long answer is
+/// not cut by `idleStopMinutes`. Ends when `stop` is dropped (the client disconnected, the answer
+/// ended, or the response was dropped) or when a heartbeat fails.
+async fn keep_alive(
+    state: Arc<AppState>,
+    principal: Option<Extension<Principal>>,
+    name: String,
+    every: std::time::Duration,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(every) => {
+                if heartbeat_pod(&state, principal.clone(), &name).await.is_err() {
+                    break;
+                }
+            }
+            _ = &mut stop => break,
+        }
+    }
+}
+
+/// A streamed body that ends the keep-alive task when it is dropped: the `stop` sender lives in
+/// the body, so a client that disconnects, an answer that ends and a response that is dropped all
+/// close the receiver's channel.
+struct GuardedBody<S> {
+    inner: S,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl<S: futures::Stream + Unpin> futures::Stream for GuardedBody<S> {
+    type Item = S::Item;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::pin::Pin::new(&mut self.inner).poll_next(cx)
+    }
+}
+
+impl<S> Drop for GuardedBody<S> {
+    fn drop(&mut self) {
+        self.stop.take();
+    }
 }
 
 #[cfg(test)]
@@ -863,18 +939,27 @@ mod tests {
         router_for_sub(state, SUB)
     }
 
+    /// Alice's principal, as the auth layer hands it to a handler.
+    fn principal_for(sub: &str) -> crate::auth::Principal {
+        crate::auth::Principal {
+            identity: crate::auth::Identity {
+                sub: sub.into(),
+                display_name: "Alice".into(),
+                email: None,
+                name: None,
+                groups: vec!["demo".into(), "/team-a".into()],
+                roles: Vec::new(),
+                groups_overage: false,
+                is_admin: false,
+            },
+            via: "session",
+            access_token: None,
+            client_id: None,
+        }
+    }
+
     /// The agent-pod routes on a test state, the given subject signed in.
     fn router_for_sub(state: std::sync::Arc<crate::AppState>, sub: &str) -> axum::Router {
-        let identity = crate::auth::Identity {
-            sub: sub.into(),
-            display_name: "Alice".into(),
-            email: None,
-            name: None,
-            groups: vec!["demo".into(), "/team-a".into()],
-            roles: Vec::new(),
-            groups_overage: false,
-            is_admin: false,
-        };
         axum::Router::new()
             .route(
                 "/agent-pods",
@@ -887,12 +972,7 @@ mod tests {
             )
             .route("/agent-pods/{name}/ask", axum::routing::post(super::ask))
             .with_state(state)
-            .layer(axum::Extension(crate::auth::Principal {
-                identity,
-                via: "session",
-                access_token: None,
-                client_id: None,
-            }))
+            .layer(axum::Extension(principal_for(sub)))
     }
 
     /// The agent-pod routes on a test state with a fake API server, Alice signed in.
@@ -997,6 +1077,25 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (format!("http://{addr}/{{name}}"), seen)
+    }
+
+    /// A door that answers `429` because another question is running, as `stardelt agent serve`
+    /// does for a second question (#2944).
+    async fn fake_busy_door() -> String {
+        use axum::{Router, routing::post};
+        let app = Router::new().route(
+            "/{name}/v1/ask",
+            post(|| async {
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    axum::Json(json!({"error": "busy"})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/{{name}}")
     }
 
     #[test]
@@ -1298,6 +1397,70 @@ mod tests {
             "the heartbeat is status.lastUsedAt: {:?}",
             state.patches[0]
         );
+    }
+
+    /// #2944: the door refuses a second question with `429`; Nova passes that through, so the
+    /// frontend can tell "another question is running" from "the door is broken" (a `502`).
+    #[tokio::test]
+    async fn ask_passes_the_doors_429_through() {
+        let door = fake_busy_door().await;
+        let (app, shared) = app_with_door(vec![alice_pod("Running", "default")], &door).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the refusal is a 429, not a 502"
+        );
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("another question is already running"),
+            "the sentence names the running question: {error}"
+        );
+        assert_eq!(
+            shared.lock().unwrap().patches.len(),
+            1,
+            "the heartbeat before the question is written"
+        );
+    }
+
+    /// #2944: the heartbeat keeps running while the answer streams, and the task ends as soon as
+    /// the stream's stop sender is dropped (no task is left behind).
+    #[tokio::test]
+    async fn keep_alive_heartbeats_until_the_stream_ends() {
+        let (client, shared) = fake_kube::start(vec![alice_pod("Running", "default")]).await;
+        let state =
+            crate::router_tests::test_state_with_kube_and_image(client, Some(&configured_image()));
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(keep_alive(
+            state,
+            Some(Extension(principal_for(SUB))),
+            name_for(SUB),
+            std::time::Duration::from_millis(5),
+            stopped,
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                if shared.lock().unwrap().patches.len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("at least two heartbeats arrive while the stream is open");
+        drop(stop);
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .expect("the task ends when the stop sender is dropped")
+            .expect("the keep-alive task did not panic");
+        let patches = shared.lock().unwrap().patches.len();
+        assert!(patches >= 2, "the count grew while streaming: {patches}");
     }
 
     /// #2384 hardening: without the credential on the resource there is nothing safe to send, and
