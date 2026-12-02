@@ -18,7 +18,9 @@
 //! - accepts `Authorization: Bearer <access token>` for programmatic access, validated
 //!   against the same issuer, audience and keys (a caller's own token: Nova has nothing
 //!   to refresh there);
-//! - protects every `/api/*` route except `/api/health` and `/api/auth/*`.
+//! - protects every `/api/*` route except `/api/health` and `/api/auth/*`;
+//! - an agent pod (`via: agent`) reaches the read operations and the harness's three
+//!   (`agent_routes::HARNESS`) only.
 //!
 //! **Single replica.** Sessions survive a restart when the state store is on
 //! (`NOVA_DATABASE_URL`); a scratch that has no token left is refreshed on its first
@@ -2352,6 +2354,27 @@ async fn admission(
         };
         principal.identity = with_deploy_group(principal.identity, group);
     }
+    // An agent pod (#2873) acts as its person but is not the person: it reads, and it runs the
+    // harness's own three operations. A change goes through a proposal the person approves.
+    if principal.via == "agent"
+        && let Err(detail) =
+            crate::agent_routes::agent_may_call(req.method(), &crate::audit::original_path(&req))
+    {
+        warn!(
+            target: "audit",
+            sub = %principal.identity.sub,
+            path = %crate::audit::original_path(&req),
+            "refused: an agent pod outside its routes"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "forbidden",
+                "detail": detail,
+            })),
+        )
+            .into_response();
+    }
     // The directory is best effort and must not add latency to the request: the
     // token's identity is copied into a task and the request goes on.
     let identity = principal.identity.clone();
@@ -4161,6 +4184,50 @@ mod tests {
         assert_eq!(
             call(&app, "/api/me", &bearer).await,
             (StatusCode::OK, "kc-42".into())
+        );
+    }
+
+    /// An agent pod reaches the read operations as its person (#2873).
+    #[tokio::test]
+    async fn an_agent_pod_reads_me() {
+        let auth = test_auth();
+        let app = app_with_state(
+            auth.clone(),
+            crate::router_tests::test_state_with_kube(fake_cluster::start().await),
+        );
+        wilmas_session(&auth);
+        let token = sign(
+            &json!({ "aud": AGENT_TOKEN_AUDIENCE, "sub": "agent-of-wilma", "exp": now() + 300 }),
+            Some("k1"),
+        );
+        let bearer = vec![(header::AUTHORIZATION, format!("Bearer {token}"))];
+        assert_eq!(
+            call(&app, "/api/me", &bearer).await,
+            (StatusCode::OK, "kc-42".into())
+        );
+    }
+
+    /// An agent pod is refused a route the contract does not give it; the person's own browser
+    /// session still writes (#2873).
+    #[tokio::test]
+    async fn an_agent_pod_is_refused_a_write_route() {
+        let auth = test_auth();
+        let app = app_with_state(
+            auth.clone(),
+            crate::router_tests::test_state_with_kube(fake_cluster::start().await),
+        );
+        let sid = wilmas_session(&auth);
+        let token = sign(
+            &json!({ "aud": AGENT_TOKEN_AUDIENCE, "sub": "agent-of-wilma", "exp": now() + 300 }),
+            Some("k1"),
+        );
+        let bearer = vec![(header::AUTHORIZATION, format!("Bearer {token}"))];
+        let (status, body) = call_post(&app, "/api/write", &bearer).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("may only read"), "{body}");
+        assert_eq!(
+            call_post(&app, "/api/write", &cookie_header(&auth, &sid)).await,
+            (StatusCode::OK, "written".into())
         );
     }
 

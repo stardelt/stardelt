@@ -482,6 +482,13 @@ async fn submit(
         );
     }
     let caller = caller.as_ref().map(|c| &c.0);
+    // An agent pod (#2873) may run its own guarded SQL, but only reading statements: the harness's
+    // tool list is on the pod's side of the door, so Nova checks the statement too.
+    if caller.is_some_and(|principal| principal.via == "agent")
+        && let Err(sentence) = crate::mcp::classify(&req.sql, false)
+    {
+        return fail(StatusCode::FORBIDDEN, sentence);
+    }
     let owner = owner_of(&s, caller);
     s.statements.sweep(Instant::now());
     if s.statements.live_for(&owner) >= MAX_LIVE_PER_OWNER {
@@ -852,6 +859,22 @@ mod tests {
         Router::new()
             .nest("/api", router())
             .layer(axum::Extension(person(who)))
+            .with_state(state)
+    }
+
+    /// A managed agent pod's principal: its person, `via: agent` (#2873).
+    fn agent(sub: &str) -> Principal {
+        Principal {
+            via: "agent",
+            ..person(sub)
+        }
+    }
+
+    /// [`app`] for an agent pod rather than a person (#2873).
+    fn agent_app(state: Arc<AppState>, sub: &str) -> Router {
+        Router::new()
+            .nest("/api", router())
+            .layer(axum::Extension(agent(sub)))
             .with_state(state)
     }
 
@@ -1492,6 +1515,37 @@ mod tests {
         assert_eq!(clamp_wait(None), Duration::from_secs(5));
         assert_eq!(clamp_wait(Some(0)), Duration::ZERO);
         assert_eq!(clamp_wait(Some(999)), Duration::from_secs(30));
+    }
+
+    /// An agent pod's statement must read (#2873): the harness's tool list is on the pod's side
+    /// of the door, so Nova checks the statement as well.
+    #[tokio::test]
+    async fn an_agent_pod_statement_must_read() {
+        let fake = serve(vec![("FINISHED", true, rows(1))], false).await;
+        let app = agent_app(
+            crate::router_tests::test_state_with_trino(&fake.base),
+            "kc-42",
+        );
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/statements",
+            Some(json!({ "sql": "DROP TABLE t" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let sentence = body["error"]
+            .as_str()
+            .expect("the envelope carries one sentence");
+        assert!(sentence.contains("read"), "{sentence}");
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/statements",
+            Some(json!({ "sql": "SELECT 1" })),
+        )
+        .await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "{body}");
     }
 
     #[test]

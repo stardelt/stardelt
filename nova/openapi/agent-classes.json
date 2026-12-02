@@ -51,7 +51,7 @@
     },
     "agent_pods_create": {
       "class": "execute",
-      "exposed": true
+      "exposed": false
     },
     "agent_pods_ask": {
       "class": "execute",
@@ -67,7 +67,7 @@
     },
     "agent_pods_stop": {
       "class": "execute",
-      "exposed": true
+      "exposed": false
     },
     "apps_detail": {
       "class": "read",

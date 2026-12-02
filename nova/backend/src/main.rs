@@ -97,6 +97,7 @@ mod access_requests;
 mod admin_catalogs;
 mod agent_actions;
 mod agent_pods;
+mod agent_routes;
 mod airflow;
 mod api_json;
 mod apps;
