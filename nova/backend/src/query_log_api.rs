@@ -17,9 +17,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, ListParams};
+use kube::api::{Api, ListParams};
 use serde::Serialize;
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
+use stardelt_crds::service_principal::ServicePrincipal;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -44,12 +45,12 @@ const OWNER_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 /// the operator has not converged yet) is skipped: its queries stay visible to
 /// administrators only. A missing cluster client, a refused list or a read that is not JSON
 /// yields an empty map — the team scope then shows nothing, never an error.
-pub fn owner_groups(principals: &[serde_json::Value]) -> HashMap<String, String> {
+pub fn owner_groups(principals: &[ServicePrincipal]) -> HashMap<String, String> {
     principals
         .iter()
         .filter_map(|p| {
-            let subject = p["status"]["subject"].as_str()?.trim();
-            let group = p["spec"]["ownerGroup"].as_str()?.trim();
+            let subject = p.status.as_ref()?.subject.as_deref()?.trim();
+            let group = p.spec.owner_group.trim();
             (!subject.is_empty() && !group.is_empty())
                 .then(|| (subject.to_string(), group.to_string()))
         })
@@ -69,23 +70,9 @@ async fn principal_owners(s: &AppState) -> HashMap<String, String> {
     let Some(kube) = s.kube.clone() else {
         return HashMap::new();
     };
-    let api: Api<DynamicObject> = Api::namespaced_with(
-        kube,
-        &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "ServicePrincipal",
-        )),
-    );
+    let api: Api<ServicePrincipal> = Api::namespaced(kube, &crate::cluster::namespace());
     let map = match api.list(&ListParams::default()).await {
-        Ok(list) => owner_groups(
-            &list
-                .items
-                .iter()
-                .filter_map(|o| serde_json::to_value(o).ok())
-                .collect::<Vec<_>>(),
-        ),
+        Ok(list) => owner_groups(&list.items),
         Err(e) => {
             tracing::warn!(error = %e, "cannot list ServicePrincipals; the team scope stays empty");
             HashMap::new()
@@ -2016,7 +2003,7 @@ mod tests {
 
     #[test]
     fn the_owner_map_reads_the_subject_and_the_group_and_skips_the_unset() {
-        let principals = vec![
+        let principals: Vec<ServicePrincipal> = [
             serde_json::json!({"metadata": {"name": "pipeline-mobility-analytics"},
                                "spec": {"ownerGroup": "mobility-analytics"},
                                "status": {"subject": "e385bcb7-9484-48b9-8d60-8f509fc6cbd9"}}),
@@ -2025,7 +2012,10 @@ mod tests {
             serde_json::json!({"metadata": {"name": "pipeline-retail-analytics"},
                                "spec": {"ownerGroup": "retail-analytics"},
                                "status": {"subject": "2b256a3d-aad8-4f02-960e-6fadcfc09a88"}}),
-        ];
+        ]
+        .into_iter()
+        .map(|value| serde_json::from_value(value).expect("a ServicePrincipal fixture"))
+        .collect();
         let map = owner_groups(&principals);
         assert_eq!(map.len(), 2, "{map:?}");
         assert_eq!(

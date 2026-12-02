@@ -96,11 +96,12 @@ use axum::{
 use chrono::{DateTime, Datelike, Days, LocalResult, TimeZone, Utc};
 use chrono_tz::Tz;
 use futures::stream::{self, StreamExt};
-use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind};
+use kube::api::{Api, ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use stardelt_crds::pipeline::Pipeline;
+use stardelt_crds::service_principal::ServicePrincipal;
 
 use crate::AppState;
 use crate::airflow::{
@@ -126,7 +127,7 @@ pub enum PipelineResources {
 /// beside the test double.
 pub struct ClusterResources {
     pipelines: Api<DynamicObject>,
-    principals: Api<DynamicObject>,
+    principals: Api<ServicePrincipal>,
 }
 
 /// What the test double holds: the `Pipeline` resources and the `ServicePrincipal` resources of
@@ -158,16 +159,7 @@ impl PipelineResources {
         );
         // The principal of a group, `pipeline-<group>` by convention, is another resource of the
         // same namespace: Nova reads it, never writes it (an administrator creates it).
-        // Not in stardelt-crds yet (#1628 S4).
-        let principals = Api::namespaced_with(
-            client,
-            &crate::cluster::namespace(),
-            &ApiResource::from_gvk(&GroupVersionKind::gvk(
-                "stardelt.io",
-                "v1alpha1",
-                "ServicePrincipal",
-            )),
-        );
+        let principals = Api::namespaced(client, &crate::cluster::namespace());
         Self::Kube(Box::new(ClusterResources {
             pipelines,
             principals,
@@ -328,7 +320,7 @@ impl PipelineResources {
     }
 
     /// Every `ServicePrincipal` of the namespace, unfiltered; the caller picks a group's one.
-    pub async fn principals(&self) -> Result<Vec<Value>, ResourceError> {
+    pub async fn principals(&self) -> Result<Vec<ServicePrincipal>, ResourceError> {
         match self {
             Self::Kube(resources) => {
                 let objects = resources
@@ -336,23 +328,19 @@ impl PipelineResources {
                     .list(&kube::api::ListParams::default())
                     .await
                     .map_err(|e| ResourceError::Unavailable(e.to_string()))?;
-                objects
-                    .items
-                    .into_iter()
-                    .map(|o| {
-                        serde_json::to_value(o)
-                            .map_err(|e| ResourceError::Unavailable(e.to_string()))
-                    })
-                    .collect()
+                Ok(objects.items)
             }
             #[cfg(test)]
-            Self::Memory(store) => Ok(store
+            Self::Memory(store) => store
                 .lock()
                 .expect("memory pipeline resources poisoned")
                 .principals
                 .values()
-                .cloned()
-                .collect()),
+                .map(|value| {
+                    serde_json::from_value(value.clone())
+                        .map_err(|e| ResourceError::Unavailable(e.to_string()))
+                })
+                .collect(),
         }
     }
 }
@@ -2390,18 +2378,17 @@ fn no_principal_message(group: &str) -> String {
 }
 
 /// Why a principal is not ready: its `Ready` condition's message, or `no status yet`.
-fn principal_message(principal: &Value) -> String {
+fn principal_message(principal: &ServicePrincipal) -> String {
     principal
-        .get("status")
-        .and_then(|status| status.get("conditions"))
-        .and_then(Value::as_array)
-        .and_then(|conditions| {
-            conditions
+        .status
+        .as_ref()
+        .and_then(|status| {
+            status
+                .conditions
                 .iter()
-                .find(|condition| condition.get("type").and_then(Value::as_str) == Some("Ready"))
+                .find(|condition| condition.type_ == "Ready")
         })
-        .and_then(|condition| condition.get("message"))
-        .and_then(Value::as_str)
+        .and_then(|condition| condition.message.as_deref())
         .filter(|message| !message.is_empty())
         .unwrap_or("no status yet")
         .to_string()
@@ -2409,26 +2396,18 @@ fn principal_message(principal: &Value) -> String {
 
 /// One group's principal: `pipeline-<group>` when a `ServicePrincipal` of that name with
 /// `spec.ownerGroup` equal to the group exists, its `status.ready`, and why not when it is not.
-pub(crate) fn principal_view(principals: &[Value], group: &str) -> PrincipalView {
+pub(crate) fn principal_view(principals: &[ServicePrincipal], group: &str) -> PrincipalView {
     let name = format!("pipeline-{group}");
     let found = principals.iter().find(|principal| {
-        principal
-            .get("metadata")
-            .and_then(|metadata| metadata.get("name"))
-            .and_then(Value::as_str)
-            == Some(name.as_str())
-            && principal
-                .get("spec")
-                .and_then(|spec| spec.get("ownerGroup"))
-                .and_then(Value::as_str)
-                == Some(group)
+        principal.metadata.name.as_deref() == Some(name.as_str())
+            && principal.spec.owner_group == group
     });
     match found {
         Some(principal) => {
             let ready = principal
-                .get("status")
-                .and_then(|status| status.get("ready"))
-                .and_then(Value::as_bool)
+                .status
+                .as_ref()
+                .map(|status| status.ready)
                 .unwrap_or(false);
             PrincipalView {
                 group: group.to_string(),
@@ -2448,62 +2427,56 @@ pub(crate) fn principal_view(principals: &[Value], group: &str) -> PrincipalView
 
 /// Every principal the caller may see, sorted by name. The visibility rule is `visible()`,
 /// the same one the pipelines list uses; a resource without `metadata.name` is skipped.
-fn visible_principals(principals: &[Value], who: &Identity) -> Vec<ServicePrincipalView> {
+fn visible_principals(
+    principals: &[ServicePrincipal],
+    who: &Identity,
+) -> Vec<ServicePrincipalView> {
     let mut views: Vec<ServicePrincipalView> = principals
         .iter()
         .filter_map(|principal| {
-            let name = pipeline_name(principal);
+            let name = principal.metadata.name.as_deref().unwrap_or_default();
             if name.is_empty() {
                 return None;
             }
-            let spec = spec_of(principal);
-            if !visible(who, spec) {
+            // `visible()` is shared with `Pipeline`, so the spec goes through its wire shape:
+            // the serde renames make `ownerGroup` the key it reads.
+            let spec = serde_json::to_value(&principal.spec).unwrap_or_default();
+            if !visible(who, &spec) {
                 return None;
             }
-            let purpose = spec
-                .get("purpose")
-                .and_then(Value::as_str)
-                .unwrap_or("pipeline")
-                .to_string();
+            let purpose = format!("{:?}", principal.spec.purpose).to_lowercase();
             // The CRD defaults `audiences` to trino+lakekeeper, so an empty list only
-            // happens for a resource that bypassed the schema.
-            let audiences = spec
-                .get("audiences")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
+            // happens for a resource that bypassed the schema. The wire name is the serde
+            // rename (`lakekeeper-trino`), not the enum's Rust spelling.
+            let audiences = principal
+                .spec
+                .audiences
+                .iter()
+                .filter_map(|audience| serde_json::to_value(audience).ok())
+                .filter_map(|audience| audience.as_str().map(str::to_string))
+                .collect();
             let ready = principal
-                .get("status")
-                .and_then(|status| status.get("ready"))
-                .and_then(Value::as_bool)
+                .status
+                .as_ref()
+                .map(|status| status.ready)
                 .unwrap_or(false);
-            let status = principal.get("status");
-            let status_text = |key: &str| {
-                status
-                    .and_then(|status| status.get(key))
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-            };
             Some(ServicePrincipalView {
                 name: name.to_string(),
-                owner_group: spec
-                    .get("ownerGroup")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+                owner_group: principal.spec.owner_group.clone(),
                 purpose,
                 audiences,
                 ready,
                 message: (!ready).then(|| principal_message(principal)),
-                workload_identity: status_text("workloadIdentity"),
-                client_id: status_text("clientId"),
+                workload_identity: principal
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.workload_identity.clone())
+                    .filter(|value| !value.is_empty()),
+                client_id: principal
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.client_id.clone())
+                    .filter(|value| !value.is_empty()),
             })
         })
         .collect();

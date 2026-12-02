@@ -1,8 +1,8 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
 
-// The shadcn migration's visual baselines (stardelt/stardelt#2614 phase 0a): twelve screens,
-// two themes. Every later slice of #2614 must show its pixel change here, in its own PR.
-const THEMES = ['graphite', 'light'] as const
+// The shadcn migration's visual baselines (stardelt/stardelt#2614 phase 0a): thirteen screens,
+// four themes. Every later slice of #2614 must show its pixel change here, in its own PR.
+const THEMES = ['dark', 'graphite', 'light', 'silver'] as const
 
 // Fixed zone and clock: the run header and the "N d ago" cells are printed text. Without both,
 // a baseline recorded on one day fails the next (and on CI, which runs UTC).
@@ -48,6 +48,19 @@ async function stubShell(page: Page) {
     // A list is what a collection endpoint answers, and what a `.filter`/`.length` screen tolerates.
     return json(route, [])
   })
+}
+
+/** Two catalogs, so `/products` renders the switcher (`CatalogSelect` needs two or more). */
+async function stubProducts(page: Page) {
+  await stubShell(page)
+  await page.route('**/api/catalog/catalogs', (route) =>
+    json(route, {
+      catalogs: [
+        { name: 'warehouse', id: '1', canWrite: false, grants: [] },
+        { name: 'bronze', id: '2', canWrite: false, grants: [], layer: 'bronze' },
+      ],
+      default: 'warehouse',
+    }))
 }
 
 const TABLE_UPDATED = Date.parse('2026-11-14T10:00:00Z')
@@ -164,6 +177,11 @@ type Screen = { name: string; stub?: (page: Page) => Promise<void>; open: (page:
 const SCREENS: Screen[] = [
   { name: 'overview', open: async (p) => { await p.goto('/') } },
   { name: 'catalog-tree', open: async (p) => { await p.goto('/catalog') } },
+  { name: 'catalog-select', stub: stubProducts, open: async (p) => {
+      await p.goto('/products')
+      await p.getByRole('combobox', { name: 'Catalog' }).click()
+      await expect(p.getByRole('listbox')).toBeVisible()
+    } },
   { name: 'table-page', stub: (p) => stubTable(p, TABLE_UPDATED), open: async (p) => {
       await p.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders')
     } },
