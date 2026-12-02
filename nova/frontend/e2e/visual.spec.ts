@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from '@playwright/test'
+import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 
 // The shadcn migration's visual baselines (stardelt/stardelt#2614 phase 0a): thirteen screens,
 // four themes. Every later slice of #2614 must show its pixel change here, in its own PR.
@@ -172,12 +172,18 @@ async function stubRun(page: Page) {
   })
 }
 
-type Screen = { name: string; stub?: (page: Page) => Promise<void>; open: (page: Page) => Promise<void> }
+type Screen = {
+  name: string
+  stub?: (page: Page) => Promise<void>
+  open: (page: Page) => Promise<void>
+  /** The element to shoot: an overlay's own box, not the whole page behind it. */
+  target?: (page: Page) => Locator
+}
 
 const SCREENS: Screen[] = [
   { name: 'overview', open: async (p) => { await p.goto('/') } },
   { name: 'catalog-tree', open: async (p) => { await p.goto('/catalog') } },
-  { name: 'catalog-select', stub: stubProducts, open: async (p) => {
+  { name: 'catalog-select', stub: stubProducts, target: (p) => p.getByRole('listbox'), open: async (p) => {
       await p.goto('/products')
       await p.getByRole('combobox', { name: 'Catalog' }).click()
       await expect(p.getByRole('listbox')).toBeVisible()
@@ -193,14 +199,14 @@ const SCREENS: Screen[] = [
   { name: 'agent-page', open: async (p) => { await p.goto('/agent') } },
   { name: 'preferences', open: async (p) => { await p.goto('/preferences') } },
   // A native <dialog> the later slices replace (phase 1, last).
-  { name: 'dialog', open: async (p) => {
+  { name: 'dialog', target: (p) => p.getByRole('dialog'), open: async (p) => {
       await p.goto('/connections')
       await p.getByRole('button', { name: 'New connection' }).click()
       await expect(p.getByRole('dialog')).toBeVisible()
     } },
   // The three overlays later slices replace: the Agent panel, the command palette (slice 4)
   // and the account menu (slice 2).
-  { name: 'ask-panel', open: async (p) => {
+  { name: 'ask-panel', target: (p) => p.locator('#ask-panel'), open: async (p) => {
       await p.goto('/')
       // The endpoint list arrives after the first paint; the shortcut's keydown listener is an
       // effect that can trail the button by a frame (ask-panel.spec.ts:224-226).
@@ -208,7 +214,7 @@ const SCREENS: Screen[] = [
       await p.keyboard.press('Control+J')
       await expect(p.locator('#ask-panel')).toBeVisible()
     } },
-  { name: 'command-palette', open: async (p) => {
+  { name: 'command-palette', target: (p) => p.getByRole('dialog'), open: async (p) => {
       await p.goto('/')
       // The title is set by an effect once `/api/me` resolves: wait so the shell's own
       // keydown listener is attached before the first key press (command-palette.spec.ts:38).
@@ -216,12 +222,20 @@ const SCREENS: Screen[] = [
       await p.keyboard.press('Control+K')
       await expect(p.getByRole('dialog')).toBeVisible()
     } },
-  { name: 'account-menu', open: async (p) => {
+  { name: 'account-menu', target: (p) => p.getByRole('menu'), open: async (p) => {
       await p.goto('/')
       await expect(p.getByRole('button', { name: 'Account menu for e2e' })).toBeVisible()
       await p.getByRole('button', { name: 'Account menu for e2e' }).click()
       await expect(p.getByRole('menu')).toBeVisible()
     } },
+]
+
+/** The two shell pieces that print where the recording ran: the stage card prints the host
+ *  when `/api/me` has no `stage_name` (the stubs here have none), and the first-run card
+ *  prints `window.location.origin`. Mask both so no baseline holds a recording port. */
+const hostMask = (page: Page) => [
+  page.getByTestId('stage-card'),
+  page.locator('section[aria-labelledby="first-run-title"]'),
 ]
 
 for (const theme of THEMES) {
@@ -236,7 +250,11 @@ for (const theme of THEMES) {
       await screen.open(page)
       // One frame for the fonts and the layout after the last API answer landed.
       await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-      await expect(page).toHaveScreenshot(`${screen.name}-${theme}.png`)
+      // An overlay is shot as its own box: a change behind it is not a change to it, and a
+      // change to the shell behind it is not a change to the overlay.
+      const target = screen.target?.(page) ?? page
+      const mask = screen.target ? [] : hostMask(page)
+      await expect(target).toHaveScreenshot(`${screen.name}-${theme}.png`, { mask })
     })
   }
 }
@@ -263,6 +281,6 @@ test.describe('light theme on a dark operating system', () => {
     expect(await trigger.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
     // One frame for the fonts and the layout after the last API answer landed.
     await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-    await expect(page).toHaveScreenshot('catalog-select-light-dark-os.png')
+    await expect(page).toHaveScreenshot('catalog-select-light-dark-os.png', { mask: hostMask(page) })
   })
 })

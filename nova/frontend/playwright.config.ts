@@ -39,8 +39,10 @@ export default defineConfig({
   },
   expect: {
     // The shadcn migration's merge gate (stardelt/stardelt#2614 phase 0a): a changed pixel is
-    // a deliberate change in the same PR, never a surprise in a later one.
-    toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixelRatio: 0.002 },
+    // a deliberate change in the same PR, never a surprise in a later one. 50 pixels catches a
+    // shifted row or word; a ratio of 0.002 was 2,048 pixels at 1280x800 and let a whole
+    // sidebar row through (stardelt/stardelt#2736, #2786, #2865).
+    toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixels: 50 },
   },
   webServer: server(port),
   projects: [
