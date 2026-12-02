@@ -9,8 +9,12 @@ COPY images/dbt/check-licenses.py /opt/check-licenses.py
 COPY images/dbt/license-exceptions.txt /opt/license-exceptions.txt
 # The exceptions file starts with a header line of prose (`# …`), so the file cannot live
 # inside the runtime image as a pip requirement; the gate reads it directly.
+# `pip-licenses` is pinned: it is the gate's input, and 6.0.0 (published 2026-12-02)
+# changed `--format=json` to print the licence *text* and both the classifier and the SPDX
+# name, so every package with an "Apache License 2.0; Apache Software License" pair failed
+# the gate overnight without any dependency changing. A gate must be reproducible.
 # hadolint ignore=DL3013
-RUN python -m pip install --no-cache-dir pip-licenses \
+RUN python -m pip install --no-cache-dir "pip-licenses==5.5.5" \
     && python -m pip install --no-cache-dir --only-binary=:all: \
          "dbt-core==1.11.17" "dbt-trino==1.10.6" \
     && pip-licenses --format=json > /opt/licenses.json \
