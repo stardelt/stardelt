@@ -4,10 +4,10 @@
 //! only exposes it — lists the clusters a caller may use and sets `spec.state` (Start and
 //! Stop). Nothing in Nova is state of its own.
 //!
-//! Next to the `SparkCluster`s the page shows the Spark servers the platform's own manifests
-//! install (`stardelt/spark-connect` and the demo sandbox, `kind: "platform"`, nova#271): they
-//! are plain Deployments, so Nova reads the Deployment for the shape and the `<name>-config`
-//! ConfigMap for the sizes, through a whitelist of keys.
+//! Next to the `SparkCluster`s the page shows the Spark server the platform's own manifests
+//! install (the demo sandbox, `kind: "platform"`, nova#271): a plain Deployment, so Nova reads
+//! the Deployment for the shape and the `<name>-config` ConfigMap for the sizes, through a
+//! whitelist of keys. The members' shared server is gone (stardelt/stardelt#1829).
 
 use std::sync::Arc;
 

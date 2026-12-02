@@ -122,11 +122,9 @@ service), so an idle platform pays for the driver only:
 
 | Part | Request | Limit | Steady state |
 |------|---------|-------|--------------|
-| Driver (`spark-connect`) | 250m / 1 GiB | 1 CPU / 3 GiB | 0.5 GiB idle, 1.8 GiB under a large job (2026-10-21) |
 | Executor, each (max 2) | 1 CPU / 1.4 GiB | JVM heap `1g` + `384m` overhead | 0.6–1.4 GiB, only while querying |
 
-On the shared 16 GB dev node (`cpx42`, 15613 Mi allocatable) the driver idles at about
-0.5 GiB, and a large notebook job took it to 1.8 GiB of the 3 GiB limit on 2026-10-21.
+On the shared 16 GB dev node (`cpx42`, 15613 Mi allocatable) a driver of the day's shared server idled at about 0.5 GiB; today each group's driver follows its `SparkCluster` size preset.
 The node itself was the tight part that day, with two executors running: pod requests
 15536 Mi (99 % of allocatable), limits 28954 Mi (185 %), and 13920 Mi really in use
 (89 %). The request stays at 1 GiB — at 99 % of allocatable a larger request would leave

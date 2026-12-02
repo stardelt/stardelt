@@ -25,8 +25,11 @@ TAG="${TAG:-dev}"
 command -v kubectl >/dev/null 2>&1 || { echo "dev-watch: kubectl not found" >&2; exit 1; }
 
 case "$APP" in
-  spark) deploy="spark-connect" ;;
-  *)     deploy="$APP" ;;
+  spark)
+    echo "dev-watch: Spark has no Deployment to watch: each group's SparkCluster runs under the Spark operator (#1829). Use 'pin-image.sh spark' for the runtime image." >&2
+    exit 1
+    ;;
+  *) deploy="$APP" ;;
 esac
 
 kubectl -n "$NS" get deploy "$deploy" >/dev/null 2>&1 || {
