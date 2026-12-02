@@ -6,8 +6,8 @@ import threading
 
 import pytest
 
-from stardelt import agent_serve, api, mcp
-from tests.test_agent import FakeNova, answer, tool_call
+from stardelt import agent, agent_serve, api, mcp
+from tests.test_agent import FakeNova, SQL_VIEW, answer, tool_call
 
 
 @pytest.fixture
@@ -15,8 +15,8 @@ def door():
     """A running `stardelt agent serve` on an ephemeral port, stopped after the test."""
     running = []
 
-    def start(nova):
-        httpd = agent_serve.server(nova, "fast", port=0)
+    def start(nova, **kwargs):
+        httpd = agent_serve.server(nova, "fast", port=0, **kwargs)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         running.append(httpd)
@@ -94,3 +94,35 @@ def test_a_nova_refusal_is_an_error_event_with_its_status(door):
     status, _, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "hi"}]})
     assert status == 200
     assert events(body) == [("error", {"error": "sign in to continue", "status": 401})]
+
+
+def test_the_door_withholds_sql_rows_by_default(door):
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("1", "sql_read", {"sql": "select 1 as one"})]),
+        answer("one is 1"),
+        operation=SQL_VIEW,
+    )
+    port = door(nova)
+    status, _, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "what is one?"}]})
+    assert status == 200
+    assert [name for name, _ in events(body)] == ["step", "answer"]
+    tool = [m for m in nova.bodies[1]["messages"] if m["role"] == "tool"][-1]
+    assert json.loads(tool["content"]) == {
+        "columns": [{"name": "one", "type": "integer"}],
+        "rowCount": 1,
+        "note": agent.ROWS_WITHHELD,
+    }
+
+
+def test_the_door_passes_send_rows_on(door):
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("1", "sql_read", {"sql": "select 1 as one"})]),
+        answer("one is 1"),
+        operation=SQL_VIEW,
+    )
+    port = door(nova, send_rows=True)
+    status, _, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "what is one?"}]})
+    assert status == 200
+    assert [name for name, _ in events(body)] == ["step", "answer"]
+    tool = [m for m in nova.bodies[1]["messages"] if m["role"] == "tool"][-1]
+    assert json.loads(tool["content"])["rows"] == [[1]]

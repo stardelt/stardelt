@@ -8,6 +8,14 @@ from stardelt import agent, mcp
 from tests.test_api import FakeResponse
 
 CATALOG_SEARCH = {"results": [{"namespace": "shop", "table": "orders", "catalog": "silver"}]}
+SQL_VIEW = {
+    "statementId": "q1",
+    "state": "SUCCEEDED",
+    "columns": [{"name": "one", "type": "integer"}],
+    "rows": [[1]],
+    "rowCount": 1,
+    "truncated": False,
+}
 
 
 class FakeNova:
@@ -151,3 +159,37 @@ def test_the_thread_is_kept_between_questions():
         {"role": "assistant", "content": "silver.shop.orders is the orders table."},
         {"role": "user", "content": "how many rows?"},
     ]
+
+
+def test_endpoint_send_rows_is_off_unless_the_row_says_true():
+    rows = [
+        {"name": "off", "sendRows": False},
+        {"name": "on", "sendRows": True},
+        {"name": "missing"},
+        {"name": "string", "sendRows": "yes"},
+    ]
+    assert agent.endpoint_send_rows(rows, "on") is True
+    assert agent.endpoint_send_rows(rows, "off") is False
+    assert agent.endpoint_send_rows(rows, "missing") is False
+    assert agent.endpoint_send_rows(rows, "string") is False
+    assert agent.endpoint_send_rows(rows, "unknown") is False
+    assert agent.endpoint_send_rows([], "on") is False
+
+
+def test_sql_read_rows_reach_the_model_only_when_send_rows_is_on():
+    def sent(send_rows):
+        nova = FakeNova(
+            answer(tool_calls=[tool_call("call_1", "sql_read", {"sql": "select 1 as one"})]),
+            answer(content="one is 1"),
+            operation=SQL_VIEW,
+        )
+        messages = [{"role": "user", "content": "what is one?"}]
+        agent.ask(nova, mcp.Server(nova), "local", messages, send_rows=send_rows)
+        return json.loads(nova.bodies[1]["messages"][-1]["content"])
+
+    assert sent(False) == {
+        "columns": [{"name": "one", "type": "integer"}],
+        "rowCount": 1,
+        "note": agent.ROWS_WITHHELD,
+    }
+    assert sent(True)["rows"] == [[1]]

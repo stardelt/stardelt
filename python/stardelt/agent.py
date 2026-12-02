@@ -11,6 +11,9 @@ The agent runs on the person's own device and holds no key of its own:
 
 The loop is bounded: a question costs at most ``max_steps`` model calls and ``max_tools`` tool calls, then
 the model is asked once more without tools to answer in words.
+
+The loop withholds ``sql_read``'s rows unless the endpoint's ``sendRows`` is on, and the model then gets
+the columns and the row count.
 """
 
 import json
@@ -21,6 +24,7 @@ SYSTEM_PROMPT = (
     "naming the tables and numbers you used. Never invent a table, a column or a number."
 )
 NO_ENDPOINT = "no model endpoint is offered to agents; an administrator adds the agents purpose to one"
+ROWS_WITHHELD = "rows are not sent to this model (sendRows is off)"
 SHOWN_ARGUMENTS = 120
 MAX_STEPS = 8
 MAX_TOOLS = 6
@@ -52,7 +56,33 @@ def pick_endpoint(rows, wanted=None):
     raise ValueError(NO_ENDPOINT)
 
 
-def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, say=lambda line: None):
+def endpoint_send_rows(rows, name):
+    """Whether that endpoint lets query rows reach the model (D4); off unless its row says true."""
+    for row in rows or []:
+        if row.get("name") == name:
+            return row.get("sendRows") is True
+    return False
+
+
+def without_rows(text):
+    """A `sql_read` result with its rows replaced by its count, as Nova's Agent serves it (D4)."""
+    try:
+        result = json.loads(text)
+    except (TypeError, ValueError):
+        return text
+    if not isinstance(result, dict) or "rows" not in result:
+        return text
+    return json.dumps(
+        {
+            "columns": result.get("columns", []),
+            "rowCount": result.get("rowCount", 0),
+            "note": ROWS_WITHHELD,
+        },
+        ensure_ascii=False,
+    )
+
+
+def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows=False, say=lambda line: None):
     """Run the loop for the last user message in `messages`; return the answer text.
 
     `messages` is extended in place, so a REPL keeps the thread.
@@ -90,6 +120,8 @@ def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, say=lambd
             text = "".join(
                 part.get("text") or "" for part in result.get("content") or [] if isinstance(part, dict)
             )
+            if name == "sql_read" and not send_rows:
+                text = without_rows(text)
             messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": text or "(no content)"})
             used_tools += 1
     messages.append({"role": "user", "content": ANSWER_NOW})

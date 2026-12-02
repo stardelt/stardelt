@@ -11,7 +11,7 @@ import requests
 
 import stardelt
 
-from stardelt import bundle, cli
+from stardelt import agent, bundle, cli
 from tests.test_api import CANARY, RESULT, FakeResponse, FakeSession
 
 ENV = {"STARDELT_NOVA_URL": "https://nova.example", "STARDELT_TOKEN": CANARY}
@@ -481,3 +481,36 @@ def test_a_missing_token_file_is_a_sentence_not_a_traceback(tmp_path):
     code, out, err, session = run(["whoami"], environ=environ)
     assert (code, session.calls) == (3, [])
     assert "cannot read the token file" in err and "gone" in err
+
+
+def test_agent_withholds_sql_rows_when_send_rows_is_off():
+    rows = [{"name": "local", "purposes": ["agents"], "reachable": True, "sendRows": False}]
+    tool = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "sql_read", "arguments": json.dumps({"sql": "select 1 as one"})},
+    }
+    first = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [tool]}}]}
+    last = {"choices": [{"message": {"role": "assistant", "content": "one is 1"}}]}
+    view = {
+        "statementId": "q1", "state": "SUCCEEDED",
+        "columns": [{"name": "one", "type": "integer"}],
+        "rows": [[1]], "rowCount": 1, "truncated": False,
+    }
+    code, out, err, session = run(
+        ["agent", "--once", "what is one?"],
+        FakeResponse(payload=rows),
+        FakeResponse(payload=first),
+        FakeResponse(payload=view),
+        FakeResponse(204, None),
+        FakeResponse(payload=last),
+    )
+    assert code == 0 and out == "one is 1\n"
+    assert "· sql_read" in err
+    sent = session.calls[4][2]["json"]["messages"][-1]
+    assert sent["role"] == "tool"
+    assert json.loads(sent["content"]) == {
+        "columns": [{"name": "one", "type": "integer"}],
+        "rowCount": 1,
+        "note": "rows are not sent to this model (sendRows is off)",
+    }
