@@ -65,6 +65,12 @@ test('the header copies a query for a notebook and for the CLI', async ({ page }
     '%sql SELECT * FROM warehouse.sales.orders LIMIT 100',
   )
 
+  // The mouse path copies the CLI snippet too, before the keyboard case below.
+  await cli.click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    'stardelt sql "SELECT * FROM warehouse.sales.orders LIMIT 100"',
+  )
+
   // The keyboard path still copies too.
   await cli.focus()
   await page.keyboard.press('Enter')
