@@ -30,6 +30,7 @@ use crate::api_json::ApiJson;
 use crate::auth::{Identity, Principal};
 use crate::error::Fail;
 use crate::pipelines::{ResourceError, answer, no_cluster, resource_fail};
+use crate::shared_accounts;
 
 /// The Deployment label that marks a Spark server the manifests install: `demo` for the
 /// visitors' sandbox (`platform/manifests/spark-demo-sandbox.yaml`). The members' shared
@@ -616,6 +617,9 @@ async fn set_state(
     name: &str,
     desired: &str,
 ) -> Result<ComputeCluster, Fail> {
+    if let Some(fail) = refuse_shared(state, who) {
+        return Err(fail);
+    }
     let api = compute_api(state)?;
     let object = api.get(name).await.map_err(|e| match e {
         kube::Error::Api(er) if er.code == 404 => not_found(),
@@ -723,7 +727,7 @@ pub(crate) async fn list(
     responses(
         (status = 200, description = "The cluster, with `spec.state: Running` applied", body = ComputeCluster),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "A caller outside the cluster's owner group", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "A caller outside the cluster's owner group, or a shared sign-in", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such cluster, or the caller may not use it", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The cluster is starting or stopping", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The cluster did not answer", body = crate::openapi::ErrorResponse),
@@ -752,7 +756,7 @@ pub(crate) async fn start(
     responses(
         (status = 200, description = "The cluster, with `spec.state: Stopped` applied", body = ComputeCluster),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "A caller outside the cluster's owner group", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "A caller outside the cluster's owner group, or a shared sign-in", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such cluster, or the caller may not use it", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The cluster is starting or stopping", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The cluster did not answer", body = crate::openapi::ErrorResponse),
@@ -1205,7 +1209,7 @@ pub(crate) async fn remove(
         (status = 200, description = "The group's cluster, existing or created", body = ComputeCluster),
         (status = 400, description = "The group name cannot be a cluster name", body = crate::openapi::ErrorResponse),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "The caller is not a member of the group", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller is not a member of the group, or the sign-in is shared (the public demo)", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The cluster changed while it was created", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The cluster did not answer", body = crate::openapi::ErrorResponse),
         (status = 503, description = "No cluster connection", body = crate::openapi::ErrorResponse),
@@ -1219,6 +1223,19 @@ pub(crate) async fn ensure(
     answer(ensure_cluster(&state, &actor(principal, &state), &body.group).await)
 }
 
+/// A shared sign-in is one identity used by many people (`NOVA_SHARED_ACCOUNTS`, the public
+/// demo's `demo`): a `SparkCluster` it owns would run their code under the driver Role that
+/// reaches every pod and ConfigMap of the platform namespace (#1112). It uses the sandbox
+/// the platform installs instead.
+fn refuse_shared(state: &AppState, who: &Identity) -> Option<Fail> {
+    shared_accounts::is_shared(&state.shared_accounts, &who.display_name).then(|| {
+        Fail::new(
+            StatusCode::FORBIDDEN,
+            "this sign-in is shared by many people: it cannot create, start or stop Spark clusters; use the shared Spark sandbox",
+        )
+    })
+}
+
 /// The group's cluster, or a new one named after the group. Never starts, stops or patches an
 /// existing cluster: it is answered as it is.
 async fn ensure_cluster(
@@ -1226,6 +1243,9 @@ async fn ensure_cluster(
     who: &Identity,
     group: &str,
 ) -> Result<ComputeCluster, Fail> {
+    if let Some(fail) = refuse_shared(state, who) {
+        return Err(fail);
+    }
     if !who.in_group(group) {
         return Err(Fail::new(
             StatusCode::FORBIDDEN,
@@ -1309,6 +1329,8 @@ async fn group_cluster(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use axum::http::StatusCode;
     use serde_json::{Value, json};
 
@@ -2043,10 +2065,23 @@ mod tests {
         items: Vec<Value>,
         who: Option<Identity>,
     ) -> (axum::Router, fake_kube::Shared) {
+        app_with_shared(items, who, &[]).await
+    }
+
+    /// `app_with`, with the sign-in names `NOVA_SHARED_ACCOUNTS` lists (the public demo's one
+    /// shared sign-in; #1112).
+    async fn app_with_shared(
+        items: Vec<Value>,
+        who: Option<Identity>,
+        accounts: &[&str],
+    ) -> (axum::Router, fake_kube::Shared) {
         use axum::routing::post;
 
         let (client, shared) = fake_kube::start(items).await;
-        let state = crate::router_tests::test_state_with_kube(client);
+        let mut state = crate::router_tests::test_state_with_kube(client);
+        Arc::get_mut(&mut state)
+            .expect("a fresh state")
+            .shared_accounts = accounts.iter().map(|name| (*name).to_string()).collect();
         let router = axum::Router::new()
             .route("/compute", axum::routing::get(super::list))
             .route("/compute/{name}/start", post(super::start))
@@ -2166,6 +2201,49 @@ mod tests {
                 "state": "Running"
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_shared_account_cannot_create_start_or_stop_a_cluster() {
+        let (app, shared) = app_with_shared(
+            vec![cluster(
+                "visitors",
+                json!({"owner": {"group": "visitors"}, "runtime": "spark-4.1-py3.13", "state": "Stopped"}),
+            )],
+            Some(who("demo", &["visitors"], false)),
+            &["demo"],
+        )
+        .await;
+
+        let (status, body) = call_json(
+            app.clone(),
+            "POST",
+            "/compute/ensure",
+            json!({"group": "visitors"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("shared by many people")
+        );
+
+        let (status, body) = call(app.clone(), "POST", "/compute/visitors/start").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("shared by many people")
+        );
+
+        // The shared sign-in still reads the list: the sandbox is what it uses.
+        let (status, _) = call(app, "GET", "/compute").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(shared.lock().unwrap().created.is_empty());
+        assert!(shared.lock().unwrap().patches.is_empty());
     }
 
     #[tokio::test]
