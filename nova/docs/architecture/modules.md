@@ -6,10 +6,10 @@
 | `auth.rs` ⚠ | Core & identity | 2805 | 2622 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog_docs.rs` ⚠ | Catalog | 2702 | 2068 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2371 | 2347 | 6 | S3 (SeaweedFS) |
-| `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2197 | 2011 | 4 | Airflow REST, Superset, Trino |
+| `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2252 | 2050 | 4 | Airflow REST, Superset, Trino |
 | `connection_routes.rs` ⚠ | Connections | 1949 | 2178 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
 | `query_log_api.rs` ⚠ | SQL & query log | 1729 | 413 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
-| `superset.rs` ⚠ | Pipelines & delivery | 1579 | 1372 | 5 | Superset |
+| `superset.rs` ⚠ | Pipelines & delivery | 1588 | 1372 | 5 | Superset |
 | `main.rs` ⚠ | Core & identity | 1569 | 1640 | 3 | - |
 | `catalog.rs` | Catalog | 1425 | 1081 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
 | `compute.rs` | Notebooks & compute | 1309 | 1071 | 6 | Kubernetes API (CRDs) |
@@ -35,7 +35,7 @@
 | `trino.rs` | SQL & query log | 562 | 431 | 1 | Trino |
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
 | `openapi.rs` | Core & identity | 533 | 755 | 1 | - |
-| `superset_archive.rs` | Pipelines & delivery | 477 | 550 | 0 | - |
+| `superset_archive.rs` | Pipelines & delivery | 499 | 585 | 0 | - |
 | `warehouses.rs` | SQL & query log | 474 | 562 | 2 | Kubernetes API (CRDs) |
 | `pipeline_notice.rs` | Pipelines & delivery | 462 | 332 | 0 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `agent_actions.rs` | AI (Ask, MCP, models) | 460 | 323 | 2 | PostgreSQL state store, Trino |
@@ -80,4 +80,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (79 files)** | | **59528** | **52047** | **194** | |
+| **total (79 files)** | | **59614** | **52121** | **194** | |
