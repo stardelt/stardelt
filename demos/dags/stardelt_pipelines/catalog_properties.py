@@ -45,6 +45,18 @@ def catalog_properties(environ: Mapping[str, str]) -> dict[str, str]:
     return properties
 
 
+def catalog_rest_root(base_url: str) -> str:
+    """The Iceberg REST root: a base that ends in `/catalog` is the same root (#2696, #2699).
+
+    `PIPELINE_CATALOG_URL` is a base (#858), e.g. `http://lakekeeper:8181`, and the same variable
+    is `/catalog`-suffixed in some installs. Iceberg appends only `v1/config` to the URI it is
+    given, so a base without `/catalog` asks the catalog for an unrouted path and the session
+    fails with `RESTException (code: 404, type: null)` before the first statement.
+    """
+    base = base_url.rstrip("/")
+    return base if base.endswith("/catalog") else f"{base}/catalog"
+
+
 def spark_catalog_configuration(
     catalogs: tuple[str, ...], catalog_uri: str, s3_endpoint: str
 ) -> dict[str, str]:
@@ -54,12 +66,13 @@ def spark_catalog_configuration(
     catalog from the file it mounts, and the catalog vends short-lived storage credentials
     (`vended-credentials`), so `s3.access-key-id` and `s3.secret-access-key` are absent.
     """
+    rest_root = catalog_rest_root(catalog_uri)
     configuration: dict[str, str] = {}
     for name in catalogs:
         configuration[f"spark.sql.catalog.{name}"] = "org.apache.iceberg.spark.SparkCatalog"
         configuration[f"spark.sql.catalog.{name}.type"] = "rest"
         configuration[f"spark.sql.catalog.{name}.rest-catalog-purge"] = "true"
-        configuration[f"spark.sql.catalog.{name}.uri"] = catalog_uri
+        configuration[f"spark.sql.catalog.{name}.uri"] = rest_root
         configuration[f"spark.sql.catalog.{name}.warehouse"] = name
         configuration[f"spark.sql.catalog.{name}.io-impl"] = (
             "org.apache.iceberg.aws.s3.S3FileIO"

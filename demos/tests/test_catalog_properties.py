@@ -48,6 +48,22 @@ def test_a_partial_trio_is_treated_as_absent(partial):
     assert catalog_properties(BASE_ENV | partial) == BASE_PROPERTIES
 
 
+@pytest.mark.parametrize(
+    "base", ["http://lakekeeper.test:8181", "http://lakekeeper.test:8181/"]
+)
+def test_spark_catalog_configuration_completes_a_base_to_the_rest_root(base):
+    """`PIPELINE_CATALOG_URL` is a base (#858); Iceberg needs the root to append `v1/config`."""
+    configuration = spark_catalog_configuration(("bronze",), base, "http://s3.test")
+    assert configuration["spark.sql.catalog.bronze.uri"] == "http://lakekeeper.test:8181/catalog"
+
+
+def test_spark_catalog_configuration_keeps_a_root_that_already_ends_in_catalog():
+    configuration = spark_catalog_configuration(
+        ("bronze",), "http://lakekeeper.test:8181/catalog/", "http://s3.test"
+    )
+    assert configuration["spark.sql.catalog.bronze.uri"] == "http://lakekeeper.test:8181/catalog"
+
+
 def test_spark_catalog_configuration_builds_a_block_per_catalog():
     configuration = spark_catalog_configuration(
         ("bronze", "silver"), "http://lakekeeper.test/catalog", "http://s3.test"
