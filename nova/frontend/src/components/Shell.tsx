@@ -1,4 +1,4 @@
-import { useMe } from '../hooks'
+import { useMe, useMenuFirstItemFocus } from '../hooks'
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -19,7 +19,7 @@ import { buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuLinkItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -98,6 +98,7 @@ function navClass({ isActive }: { isActive: boolean }) {
  */
 function AppSwitcher() {
   const links = useQuery({ queryKey: ['app-links'], queryFn: api.links, staleTime: 60_000 })
+  const menu = useMenuFirstItemFocus<HTMLDivElement>()
 
   const apps = links.data ?? []
   // Nothing to offer (no base domain, or every app is down to zero entries): no button.
@@ -106,21 +107,22 @@ function AppSwitcher() {
   if (!Array.isArray(apps) || apps.length === 0) return null
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={menu.onOpenChange}>
       <DropdownMenuTrigger type="button" className="btn-ghost py-1.5 text-sm">
         <Icon name="grid" className="w-4 h-4" />
         Apps
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" aria-label="Open another app" className="min-w-[14rem]">
+      <DropdownMenuContent ref={menu.ref} align="end" aria-label="Open another app" className="min-w-[14rem]">
         {apps.map((app) => (
-          <DropdownMenuItem
+          <DropdownMenuLinkItem
             key={app.id}
             className="justify-between gap-6"
+            closeOnClick
             render={<a href={app.external_url} target="_blank" rel="noreferrer" />}
           >
             <span>{app.name}</span>
             <span className="text-[11px] text-text-mute">{app.category}</span>
-          </DropdownMenuItem>
+          </DropdownMenuLinkItem>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -72,6 +72,19 @@ test('admin pages are absent for a non-admin, and Escape closes', async ({ page 
   await expect(dialog).toHaveCount(0)
 })
 
+test('Escape returns focus to the control that opened the palette', async ({ page }) => {
+  await stubApi(page)
+  await page.goto('/')
+  await expect(page).toHaveTitle('Overview · stardelt Nova')
+  const opener = page.getByRole('link', { name: 'Catalog', exact: true }).first()
+  await opener.focus()
+  await page.keyboard.press('Control+k')
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
+
 test('arrow_down_moves_the_selection', async ({ page }) => {
   await stubApi(page)
   await page.goto('/')

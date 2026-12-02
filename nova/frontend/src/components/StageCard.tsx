@@ -1,9 +1,10 @@
 import { Link } from 'react-router-dom'
 import type { Me } from '../api'
+import { useMenuFirstItemFocus } from '../hooks'
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuLinkItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -25,6 +26,7 @@ function hostOf(url: string): string {
 }
 
 export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed: boolean }) {
+  const menu = useMenuFirstItemFocus<HTMLDivElement>()
   const name = me?.stage_name ?? window.location.host
   const kind = me?.stage_kind ?? null
   const peers = me?.peers ?? []
@@ -66,7 +68,7 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
   }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={menu.onOpenChange}>
       <DropdownMenuTrigger
         type="button"
         className={cardClass}
@@ -75,19 +77,20 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
       >
         {body}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" aria-label="Switch stage" className="min-w-[15rem]">
+      <DropdownMenuContent ref={menu.ref} align="start" aria-label="Switch stage" className="min-w-[15rem]">
         {peers.map((peer) => (
-          <DropdownMenuItem
+          <DropdownMenuLinkItem
             key={peer.url}
             className="justify-between gap-3"
+            closeOnClick
             render={<a href={peer.url.replace(/\/$/, '') + here} />}
           >
             <span className="truncate">{peer.name}</span>
             <span className="text-[11px] text-text-mute truncate">{hostOf(peer.url)}</span>
-          </DropdownMenuItem>
+          </DropdownMenuLinkItem>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem render={<Link to="/deployments" />}>Compare stages</DropdownMenuItem>
+        <DropdownMenuLinkItem closeOnClick render={<Link to="/deployments" />}>Compare stages</DropdownMenuLinkItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )

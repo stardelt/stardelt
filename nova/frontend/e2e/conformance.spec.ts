@@ -6322,6 +6322,10 @@ test.describe('stage switcher and apps menu', () => {
     await page.keyboard.press('Escape')
     await expect(menu).not.toBeVisible()
     await expect(trigger).toBeFocused()
+    // A pointer open focuses the first item too (#2866).
+    await trigger.click()
+    await expect(menu).toBeVisible()
+    await expect(items.nth(0)).toBeFocused()
     await context.close()
   })
 
@@ -6341,6 +6345,10 @@ test.describe('stage switcher and apps menu', () => {
     await page.keyboard.press('Escape')
     await expect(menu).not.toBeVisible()
     await expect(trigger).toBeFocused()
+    // A pointer open focuses the first item too (#2866).
+    await trigger.click()
+    await expect(menu).toBeVisible()
+    await expect(items.nth(0)).toBeFocused()
     await context.close()
   })
 })

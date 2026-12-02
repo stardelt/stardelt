@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { Icon, type IconName } from './Icon'
@@ -70,11 +70,29 @@ export default function CommandPalette({
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [tableQuery, setTableQuery] = useState('')
+  const opener = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     if (!open) return
     setQuery('')
     setTableQuery('')
+  }, [open])
+
+  useEffect(() => {
+    const remember = (event: FocusEvent) => {
+      const target = event.target
+      if (target instanceof HTMLElement && !target.closest('[role="dialog"]')) opener.current = target
+    }
+    document.addEventListener('focusin', remember)
+    return () => document.removeEventListener('focusin', remember)
+  }, [])
+
+  // Closing unmounts the dialog, so give the page its focus back.
+  useEffect(() => {
+    if (open) return
+    const target = opener.current
+    opener.current = null
+    if (target?.isConnected) target.focus()
   }, [open])
 
   const pages = useMemo<Row[]>(() => {
@@ -316,6 +334,8 @@ export default function CommandPalette({
   return (
     <CommandDialog
       open={open}
+      title="Command palette"
+      description="Search pages, catalogs, schemas, tables, queries, pipelines and actions."
       onOpenChange={(next) => {
         if (!next) onClose()
       }}
@@ -331,10 +351,7 @@ export default function CommandPalette({
         <CommandList>
           {rows.length === 0 && <CommandEmpty>Nothing matches “{query}”.</CommandEmpty>}
           {groups.map((group) => (
-            <CommandGroup key={group.label}>
-              {/* An `li[role="presentation"]` heading: the five command-palette specs read
-                  the label from it (command-palette-pipelines.spec.ts). */}
-              <li role="presentation" className="label px-3 pb-1 pt-2">{group.label}</li>
+            <CommandGroup key={group.label} heading={group.label}>
               {group.rows.map((row) => (
                 <CommandItem key={row.key} value={row.key} onSelect={() => run(row)}>
                   <Icon name={row.icon} className="w-4 h-4 shrink-0" />
