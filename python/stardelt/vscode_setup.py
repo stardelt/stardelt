@@ -38,20 +38,24 @@ def nova_host(environ, host=None):
 
 
 def spark_host(nova, override=None, cluster=None):
-    """The Spark Connect host: the argument; else `spark-<cluster>.<Nova's domain>`; else `spark.<Nova's domain>`.
+    """The Spark Connect host: the argument; else `spark-<cluster>.<Nova's domain>`, which needs a cluster.
 
     A group `SparkCluster` gets its own public front from the operator, named for the cluster
     (stardelt/stardelt#2677, the decision on stardelt/stardelt#1826): `spark-<cluster>.<domain>`.
-    Without a cluster the shared front `spark.<domain>` is the endpoint, as before.
+
+    `cli.py` `setup vscode` resolves the caller's default cluster first, so this branch is for
+    library callers, who must pass `cluster` or `override`.
     """
     if override:
         return override.rstrip("/")
+    if not cluster:
+        raise ValueError(
+            "a Spark Connect host needs a cluster: each group's SparkCluster has its own front, spark-<cluster>.<domain>"
+        )
     hostname = nova.split("://", 1)[-1].split("/", 1)[0]
     if hostname.startswith("nova."):
         hostname = hostname[len("nova.") :]
-    if cluster:
-        return f"spark-{cluster}.{hostname}"
-    return "spark." + hostname
+    return f"spark-{cluster}.{hostname}"
 
 
 _spark_host_of = spark_host  # `install()` takes a parameter of that name, so it cannot call it directly

@@ -18,7 +18,7 @@ def env(tmp_path, **extra):
 
 
 def test_it_writes_a_kernelspec_that_starts_the_stardelt_kernel(tmp_path):
-    path = vscode_setup.install(env(tmp_path), host=NOVA)
+    path = vscode_setup.install(env(tmp_path), host=NOVA, spark_host="spark.alpha.dev.stardelt.io")
     assert path == tmp_path / KERNEL and path.exists()
     spec = json.loads(path.read_text())
     assert spec["argv"][0] == sys.executable
@@ -34,7 +34,7 @@ def test_it_takes_the_host_from_the_stored_sign_in(tmp_path):
         environ,
         {"access_token": "stored-token", "issuer": "https://id.example", "host": "https://nova.example"},
     )
-    path = vscode_setup.install(environ)
+    path = vscode_setup.install(environ, spark_host="spark.example")
     assert path == tmp_path / "kernels" / "stardelt-nova-example" / "kernel.json"
     spec = json.loads(path.read_text())
     assert spec["display_name"] == "stardelt — nova.example"
@@ -60,6 +60,12 @@ def test_a_cluster_names_the_per_cluster_front(tmp_path):
     spec = json.loads(path.read_text())
     assert spec["display_name"] == "stardelt — analytics on alpha.dev.stardelt.io"
     assert spec["env"]["SPARK_REMOTE"] == "sc://spark-analytics.alpha.dev.stardelt.io:443/;use_ssl=true;token=__TOKEN__"
+
+
+def test_a_cluster_is_required_for_a_spark_host(tmp_path):
+    with pytest.raises(ValueError) as caught:
+        vscode_setup.install(env(tmp_path), host=NOVA)
+    assert "needs a cluster" in str(caught.value)
 
 
 def test_a_cluster_name_that_is_not_a_kubernetes_name_is_a_value_error(tmp_path):

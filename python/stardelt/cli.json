@@ -147,7 +147,7 @@
               "flags": [
                 "--spark-host"
               ],
-              "help": "the Spark Connect host (default spark.<Nova's domain>)"
+              "help": "the Spark Connect host (default spark-<your group's cluster>.<Nova's domain>)"
             },
             {
               "flags": [
