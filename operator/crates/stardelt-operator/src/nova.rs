@@ -233,11 +233,13 @@ pub fn roles(namespace: &str) -> Vec<Role> {
                 ),
                 // The Compute page and Start/Stop (internal#161 slice 5a): list the
                 // `SparkCluster` resources and patch `spec.state`; create and delete are the
-                // administrator's cluster form (slice 5). Stardelt-nova#632 and
-                // stardelt-platform#823 add the same five pairs to the platform paths.
+                // administrator's cluster form (slice 5), and update is its Edit form, which
+                // replaces an existing cluster as a whole (a PUT of the object, not a patch).
+                // Stardelt-nova#632 and stardelt-platform#823 add the same six pairs to the
+                // platform paths.
                 rule(
                     &["sparkclusters"],
-                    &["get", "list", "patch", "create", "delete"],
+                    &["get", "list", "patch", "create", "delete", "update"],
                     "stardelt.io",
                 ),
                 rule(
@@ -722,10 +724,10 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// Every (apiGroup, resource, verb) that Nova may use. 51 entries: the list that
+    /// Every (apiGroup, resource, verb) that Nova may use. 52 entries: the list that
     /// `platform/scripts/check-nova-rbac-parity.sh` compares with the manifest, the chart and
     /// this array (stardelt/stardelt#2509).
-    const GRANTED: [(&str, &str, &str); 51] = [
+    const GRANTED: [(&str, &str, &str); 52] = [
         ("apps", "deployments", "get"),
         ("apps", "deployments", "list"),
         ("apps", "statefulsets", "get"),
@@ -754,6 +756,7 @@ mod tests {
         ("stardelt.io", "sparkclusters", "get"),
         ("stardelt.io", "sparkclusters", "list"),
         ("stardelt.io", "sparkclusters", "patch"),
+        ("stardelt.io", "sparkclusters", "update"),
         ("stardelt.io", "catalogs", "get"),
         ("stardelt.io", "catalogs", "list"),
         ("stardelt.io", "catalogs", "patch"),
