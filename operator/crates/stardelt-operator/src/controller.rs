@@ -1123,11 +1123,14 @@ fn pillars_condition(
     ))
 }
 
-/// `IdentityPlugged` and `SecretsPlugged` (stardelt/stardelt#62): `spec.profile: enterprise`
-/// says the enterprise owns sign-in and secrets. Each layer that is not the enterprise's own
-/// gets a `False` condition naming the field to change, so an install says what it is rather
-/// than failing a pod later. `starter` and its deprecated alias `demo` get no condition: their
-/// starters are the platform's own. No cluster is read here; this is the spec's own answer.
+/// `IdentityPlugged`, `SecretsPlugged` and `MonitoringPlugged` (stardelt/stardelt#62):
+/// `spec.profile: enterprise` says the enterprise owns sign-in, secrets and the Prometheus
+/// that scrapes the metrics. Each layer that is not the enterprise's own gets a `False`
+/// condition naming the field to change, so an install says what it is rather than failing a
+/// pod later. The monitoring row is the `ServiceMonitor` switch; `MonitoringCRDsMissing`
+/// (written later, from `crate::monitoring::condition`) still reports whether the CRDs exist.
+/// `starter` and its deprecated alias `demo` get no condition: their starters are the
+/// platform's own. No cluster is read here; this is the spec's own answer.
 fn plugs_conditions(
     spec: &PlatformInstanceSpec,
     existing: &[Condition],
@@ -1185,7 +1188,30 @@ fn plugs_conditions(
         generation,
         now,
     );
-    vec![identity, secrets]
+    let monitoring_plugged = spec.monitoring.enabled;
+    let monitoring = crate::conditions::set_condition(
+        existing,
+        "MonitoringPlugged",
+        if monitoring_plugged { "True" } else { "False" },
+        if monitoring_plugged {
+            "CustomerPrometheus"
+        } else {
+            "NotEnabled"
+        },
+        Some(if monitoring_plugged {
+            "the enterprise's own Prometheus selects the components' ServiceMonitors \
+             (spec.monitoring.enabled: true)"
+                .to_string()
+        } else {
+            "spec.profile enterprise expects spec.monitoring.enabled: true with \
+             spec.monitoring.labels for the enterprise's Prometheus; this instance exposes \
+             metrics that nothing scrapes"
+                .to_string()
+        }),
+        generation,
+        now,
+    );
+    vec![identity, secrets, monitoring]
 }
 
 /// The object-store plug for a `Lakehouse` in an enterprise profile: `spec.storage` is the
@@ -3434,11 +3460,12 @@ mod tests {
         }
     }
 
-    /// The two `#62` layer conditions for an instance built from JSON, with no previous status.
+    /// The `#62` layer conditions for an instance built from JSON, with no previous status.
     fn plugs_of(
         profile: &str,
         identity: serde_json::Value,
         secrets: serde_json::Value,
+        monitoring: serde_json::Value,
     ) -> Vec<Condition> {
         let instance: PlatformInstance = serde_json::from_value(json!({
             "apiVersion": "stardelt.io/v1alpha1",
@@ -3448,7 +3475,8 @@ mod tests {
                 "dryRun": false,
                 "profile": profile,
                 "identity": identity,
-                "secrets": secrets
+                "secrets": secrets,
+                "monitoring": monitoring
             }
         }))
         .expect("deserialize PlatformInstance");
@@ -3470,7 +3498,7 @@ mod tests {
 
     #[test]
     fn plugs_conditions_of_a_starter_profile_are_empty() {
-        assert!(plugs_of("starter", json!({}), json!({})).is_empty());
+        assert!(plugs_of("starter", json!({}), json!({}), json!({ "enabled": true })).is_empty());
     }
 
     #[test]
@@ -3479,14 +3507,18 @@ mod tests {
             "enterprise",
             json!({ "mode": "external" }),
             json!({ "mode": "external", "external": { "provider": { "vault": {} } } }),
+            json!({ "enabled": true, "labels": { "release": "kube-prometheus-stack" } }),
         );
-        assert_eq!(conditions.len(), 2);
+        assert_eq!(conditions.len(), 3);
         let identity = plugged(&conditions, "IdentityPlugged");
         assert_eq!(identity.status, "True");
         assert_eq!(identity.reason.as_deref(), Some("ExternalProvider"));
         let secrets = plugged(&conditions, "SecretsPlugged");
         assert_eq!(secrets.status, "True");
         assert_eq!(secrets.reason.as_deref(), Some("ExternalStore"));
+        let monitoring = plugged(&conditions, "MonitoringPlugged");
+        assert_eq!(monitoring.status, "True");
+        assert_eq!(monitoring.reason.as_deref(), Some("CustomerPrometheus"));
     }
 
     #[test]
@@ -3495,6 +3527,7 @@ mod tests {
             "enterprise",
             json!({ "mode": "platform" }),
             json!({ "mode": "external", "external": { "provider": { "vault": {} } } }),
+            json!({ "enabled": true }),
         );
         let identity = plugged(&conditions, "IdentityPlugged");
         assert_eq!(identity.status, "False");
@@ -3513,12 +3546,35 @@ mod tests {
 
     #[test]
     fn an_enterprise_profile_without_an_external_secret_store_says_so() {
-        let conditions = plugs_of("enterprise", json!({}), json!({ "mode": "none" }));
+        let conditions = plugs_of(
+            "enterprise",
+            json!({}),
+            json!({ "mode": "none" }),
+            json!({ "enabled": true }),
+        );
         let secrets = plugged(&conditions, "SecretsPlugged");
         assert_eq!(secrets.status, "False");
         assert_eq!(secrets.reason.as_deref(), Some("NotExternal"));
         let message = secrets.message.as_deref().unwrap_or_default();
         assert!(message.contains("spec.secrets.mode: external"), "{message}");
+    }
+
+    #[test]
+    fn an_enterprise_profile_without_monitoring_says_so() {
+        let conditions = plugs_of(
+            "enterprise",
+            json!({ "mode": "external" }),
+            json!({ "mode": "external", "external": { "provider": { "vault": {} } } }),
+            json!({}),
+        );
+        let monitoring = plugged(&conditions, "MonitoringPlugged");
+        assert_eq!(monitoring.status, "False");
+        assert_eq!(monitoring.reason.as_deref(), Some("NotEnabled"));
+        let message = monitoring.message.as_deref().unwrap_or_default();
+        assert!(
+            message.contains("spec.monitoring.enabled: true"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -3541,6 +3597,10 @@ mod tests {
         );
         assert_eq!(
             plugged(&status.conditions, "SecretsPlugged").status,
+            "False"
+        );
+        assert_eq!(
+            plugged(&status.conditions, "MonitoringPlugged").status,
             "False"
         );
     }
