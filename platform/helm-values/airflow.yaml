@@ -55,7 +55,7 @@ images:
     # would silently redeploy a different DAG image.
     repository: ghcr.io/stardelt/airflow
     tag: demo
-    digest: sha256:523ec959cbb4219318c0fae7ae687ec1cd12c215b3719be3ce4518322133b3b5
+    digest: sha256:37cb6889d151433e204a77a8f7eee85619e33a629bfeb594dd8ae953cb632e5c
     pullPolicy: IfNotPresent
 
 # No secrets in this file: scripts/app-secrets.sh generates them per cluster
@@ -320,7 +320,7 @@ env:
   - name: AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY
     value: ghcr.io/stardelt/airflow
   - name: AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG
-    value: "demo@sha256:523ec959cbb4219318c0fae7ae687ec1cd12c215b3719be3ce4518322133b3b5"
+    value: "demo@sha256:37cb6889d151433e204a77a8f7eee85619e33a629bfeb594dd8ae953cb632e5c"
 
 # Secret-backed envs use extraEnv (templated string accepting valueFrom).
 extraEnv: |
@@ -439,7 +439,7 @@ extraEnv: |
   - name: PIPELINE_NOTEBOOK_TRINO_CA_SECRET
     value: trino-ca
   - name: PIPELINE_NOTEBOOK_IMAGE
-    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:1101b53f0f514738f96952d8f52f2768d76812051df72fa9d1c511e7ef159676
+    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:c649aa4c70006662394e4d1793162fb6536de1929f4527076a42c0cbbbbaa4dc
   # dbt tasks (#11): the DAG that runs them (demos/dags/stardelt_pipelines/dbt.py) gives a `dbt`
   # task a pod of its own, because the tool image has no Airflow. The image contains the sample
   # project (demos/examples/shop) and is rebuilt by `demos / CI` on main; the digest below is the
