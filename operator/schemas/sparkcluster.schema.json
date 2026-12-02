@@ -107,7 +107,7 @@
         },
         "idleStopMinutes": {
           "default": 60,
-          "description": "Minutes without a job before the cluster stops by itself. `0` (never) is reserved for the\nshared cluster.",
+          "description": "Minutes without a job before the cluster stops by itself. `0` means it never stops.",
           "format": "int32",
           "maximum": 1440.0,
           "minimum": 0.0,
