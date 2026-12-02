@@ -29,6 +29,7 @@ use utoipa::ToSchema;
 
 use crate::AppState;
 use crate::auth::{Identity, Principal};
+use crate::error::Fail;
 
 /// One volume as the caller sees it.
 #[derive(Debug, Serialize, ToSchema)]
@@ -136,13 +137,7 @@ pub(crate) async fn list(
     State(state): State<Arc<AppState>>,
     principal: Option<Extension<Principal>>,
 ) -> Response {
-    let Some(Extension(principal)) = principal else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "sign in to list volumes" })),
-        )
-            .into_response();
-    };
+    let identity = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
     let Some(client) = state.kube.clone() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -163,19 +158,22 @@ pub(crate) async fn list(
                 .into_iter()
                 .filter_map(|item| serde_json::to_value(item).ok())
                 .collect();
-            Json(visible_volumes(&principal.identity, documents)).into_response()
+            Json(visible_volumes(&identity, documents)).into_response()
         }
-        Err(error) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": format!("the cluster did not answer: {error}") })),
-        )
-            .into_response(),
+        Err(error) => {
+            // The detail names the API server (and sometimes the ServiceAccount), so it stays
+            // in the log; the answer is the generic sentence the other routes use.
+            tracing::warn!(error = %error, "volume list failed");
+            Fail::new(StatusCode::BAD_GATEWAY, "the cluster did not answer").into_response()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use axum::body::to_bytes;
 
     /// A signed-in person who is not an administrator, with `groups`.
     fn person(groups: &[&str]) -> Identity {
@@ -268,5 +266,70 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "wheels");
         assert_eq!(rows[0].purpose, "libraries");
+    }
+
+    /// An API server that fails the `Volume` list with its own words (the namespace and the
+    /// ServiceAccount), so the answer to the browser can be pinned to the generic sentence.
+    /// Only the list route exists: the handler asks the API server for nothing else.
+    mod fake_kube {
+        use axum::{Json, Router, http::StatusCode, routing::get};
+        use serde_json::{Value, json};
+
+        fn failure(code: StatusCode, message: &str) -> (StatusCode, Json<Value>) {
+            (
+                code,
+                Json(json!({
+                    "kind": "Status",
+                    "apiVersion": "v1",
+                    "status": "Failure",
+                    "message": message,
+                    "reason": "Forbidden",
+                    "code": code.as_u16()
+                })),
+            )
+        }
+
+        async fn list() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+            Err(failure(
+                StatusCode::FORBIDDEN,
+                "volumes.stardelt.io is forbidden: User \"system:serviceaccount:stardelt:nova\" cannot list resource \"volumes\"",
+            ))
+        }
+
+        /// A client whose every `Volume` list answers `403` with that message.
+        pub async fn start() -> kube::Client {
+            let app = Router::new().route(
+                "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/volumes",
+                get(list),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let url = format!("http://{addr}").parse().unwrap();
+            kube::Client::try_from(kube::Config::new(url)).expect("a client for the fake API")
+        }
+    }
+
+    #[tokio::test]
+    async fn cluster_failure_is_502_without_the_api_servers_words() {
+        let client = fake_kube::start().await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let response = list(State(state), None).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("the cluster did not answer"), "{body}");
+        assert!(!body.contains("forbidden"), "{body}");
+        assert!(!body.contains("system:serviceaccount"), "{body}");
+        assert!(!body.contains("stardelt"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn dev_mode_without_a_cluster_answers_503_not_401() {
+        let state = crate::router_tests::test_state();
+        let response = list(State(state), None).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }
