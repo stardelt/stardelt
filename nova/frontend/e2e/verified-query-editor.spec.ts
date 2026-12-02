@@ -151,3 +151,45 @@ test('a refusal keeps the dialog open and shows the API sentence', async ({ page
   await expect(dialog.getByRole('alert')).toHaveText(refusal)
   await expect(dialog).toBeVisible()
 })
+
+// The dialog is keyboard only (stardelt/stardelt#2843): the toolbar opener takes Enter, the
+// question has focus, Tab reaches Save, a press on the backdrop leaves it open, and Escape
+// closes it with focus back on the opener.
+
+test('the dialog is keyboard only and a backdrop press leaves it open', async ({ page }) => {
+  await stubApi(page)
+  await page.goto('/query?catalog=lakehouse')
+
+  const opener = page.getByRole('button', { name: 'Save as verified query' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+
+  const dialog = page.getByRole('dialog', { name: 'Save as verified query' })
+  await expect(dialog).toBeVisible()
+  const question = dialog.getByRole('textbox', { name: 'Question' })
+  await expect(question).toBeFocused()
+
+  // The table picker is one Shift+Tab back; ArrowDown picks the only table, as a keyboard does.
+  await page.keyboard.press('Shift+Tab')
+  const table = dialog.getByRole('combobox', { name: 'Table' })
+  await expect(table).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Tab')
+  await expect(question).toBeFocused()
+  await page.keyboard.type('Which two orders came first?')
+
+  // Statement, the expected-answer radios, then the primary action.
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('textbox', { name: 'Statement' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('radio', { name: 'No expected answer' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeFocused()
+
+  await page.mouse.click(8, 8)
+  await expect(dialog).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})

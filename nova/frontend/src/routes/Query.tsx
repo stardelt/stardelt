@@ -18,6 +18,13 @@ import { tokenizeSql } from '../sqlHighlight'
 import { splitStatements, statementToRun } from '../sqlStatements'
 import { TOKEN_CLASS } from '../sqlTokens'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 const HISTORY_KEY = 'stardelt-nova:history'
 const HISTORY_LIMIT = 50
@@ -56,10 +63,10 @@ function saveHistory(h: string[]) {
 /**
  * Save the statement above under a name (`POST /api/saved-queries`).
  *
- * A native `<dialog>` opened with `showModal()`, like StopRunDialog: the browser traps
- * focus, makes the page behind it inert and closes it on Escape. Focus starts in the title
- * input and returns to the button that opened it. Save stays disabled while the title is
- * blank or the editor is empty.
+ * The generated dialog traps focus, makes the page behind it inert, closes on Escape and
+ * ignores a press on the backdrop. Focus starts in the title input and returns to the
+ * button that opened it. Save stays disabled while the title is blank or the editor is
+ * empty.
  */
 function SaveQueryDialog({
   sql,
@@ -70,8 +77,6 @@ function SaveQueryDialog({
   onClose: () => void
   onSaved: (title: string) => void
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const id = useId()
   const titleId = `${id}-title`
@@ -86,67 +91,57 @@ function SaveQueryDialog({
   })
   const blocked = title.trim() === '' || sql.trim() === ''
 
-  useEffect(() => {
-    const dialog = ref.current
-    if (!dialog) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!dialog.open) dialog.showModal()
-    input.current?.focus()
-    return () => {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-    }
-  }, [])
-
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      className="m-auto w-[min(32rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <div className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold">Save this query</h2>
-        </div>
-        <form
-          className="min-h-0 space-y-3 overflow-y-auto px-5 py-4 text-sm"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (!blocked && !save.isPending) save.mutate({ title: title.trim(), sql, warehouse: '' })
-          }}
-        >
-          <label className="grid gap-1.5">
-            <span className="label">Title</span>
-            <input
-              ref={input}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              maxLength={200}
-              aria-label="Query title"
-              className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
-            />
-          </label>
-          <p className="text-xs text-text-mute">The name the query is listed under. It can be up to 200 characters.</p>
-          {save.error != null && (
-            <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
-              {errorMessage(save.error)}
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={input}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(32rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold">Save this query</DialogTitle>
+          </DialogHeader>
+          <form
+            className="flex min-h-0 flex-1 flex-col"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!blocked && !save.isPending) save.mutate({ title: title.trim(), sql, warehouse: '' })
+            }}
+          >
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4 text-sm">
+              <label className="grid gap-1.5">
+                <span className="label">Title</span>
+                <input
+                  ref={input}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  maxLength={200}
+                  aria-label="Query title"
+                  className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
+                />
+              </label>
+              <p className="text-xs text-text-mute">The name the query is listed under. It can be up to 200 characters.</p>
+              {save.error != null && (
+                <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+                  {errorMessage(save.error)}
+                </div>
+              )}
             </div>
-          )}
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-            <Button type="submit" className="py-1.5" disabled={blocked || save.isPending}>
-              {save.isPending ? 'Saving…' : 'Save'}
-            </Button>
-            <button type="button" className="btn-ghost" onClick={onClose}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      </div>
-    </dialog>
+            <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+              <Button type="submit" className="py-1.5" disabled={blocked || save.isPending}>
+                {save.isPending ? 'Saving…' : 'Save'}
+              </Button>
+              <button type="button" className="btn-ghost" onClick={onClose}>
+                Cancel
+              </button>
+            </DialogFooter>
+          </form>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -181,8 +176,6 @@ function VerifiedQueryDialog({
   onClose: () => void
   onSaved: (table: string) => void
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
   const questionInput = useRef<HTMLInputElement>(null)
   const id = useId()
   const titleId = `${id}-title`
@@ -219,159 +212,148 @@ function VerifiedQueryDialog({
     },
   })
 
-  useEffect(() => {
-    const dialog = ref.current
-    if (!dialog) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!dialog.open) dialog.showModal()
-    questionInput.current?.focus()
-    return () => {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-    }
-  }, [])
-
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      className="m-auto w-[min(38rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <div className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold">Save as verified query</h2>
-          <p className="mt-1 text-xs text-text-mute">
-            The question this table answers, with the statement that answered it. The table's owners keep it.
-          </p>
-        </div>
-        <form
-          className="min-h-0 space-y-3 overflow-y-auto px-5 py-4 text-sm"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (blocked || create.isPending || !target) return
-            create.mutate({
-              target,
-              body: {
-                question: question.trim(),
-                sql: statement.trim(),
-                ...(useResult && resultUsable ? { expected: rows } : {}),
-              },
-            })
-          }}
-        >
-          {manyCatalogs && (
-            <label className="grid gap-1.5">
-              <span className="label">Catalog</span>
-              <select
-                value={effectiveCatalog}
-                onChange={(e) => {
-                  setPickedCatalog(e.target.value)
-                  setTable('')
-                }}
-                aria-label="Catalog"
-                className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
-              >
-                {catalogList.map((c) => (
-                  <option key={c.name} value={c.name}>{c.name}</option>
-                ))}
-              </select>
-            </label>
-          )}
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={questionInput}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(38rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold">Save as verified query</DialogTitle>
+            <p className="text-xs text-text-mute">
+              The question this table answers, with the statement that answered it. The table's owners keep it.
+            </p>
+          </DialogHeader>
+          <form
+            className="flex min-h-0 flex-1 flex-col"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (blocked || create.isPending || !target) return
+              create.mutate({
+                target,
+                body: {
+                  question: question.trim(),
+                  sql: statement.trim(),
+                  ...(useResult && resultUsable ? { expected: rows } : {}),
+                },
+              })
+            }}
+          >
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4 text-sm">
+              {manyCatalogs && (
+                <label className="grid gap-1.5">
+                  <span className="label">Catalog</span>
+                  <select
+                    value={effectiveCatalog}
+                    onChange={(e) => {
+                      setPickedCatalog(e.target.value)
+                      setTable('')
+                    }}
+                    aria-label="Catalog"
+                    className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
+                  >
+                    {catalogList.map((c) => (
+                      <option key={c.name} value={c.name}>{c.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
-          <label className="grid gap-1.5">
-            <span className="label">Table</span>
-            <select
-              value={table}
-              onChange={(e) => setTable(e.target.value)}
-              required
-              disabled={tables.isPending}
-              aria-label="Table"
-              className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60 disabled:opacity-60"
-            >
-              <option value="">{tables.isPending ? 'Tables…' : 'Pick a table'}</option>
-              {tableList.map((t) => (
-                <option key={`${t.ns}.${t.name}`} value={`${t.ns}.${t.name}`}>{`${t.ns}.${t.name}`}</option>
-              ))}
-            </select>
-          </label>
+              <label className="grid gap-1.5">
+                <span className="label">Table</span>
+                <select
+                  value={table}
+                  onChange={(e) => setTable(e.target.value)}
+                  required
+                  disabled={tables.isPending}
+                  aria-label="Table"
+                  className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60 disabled:opacity-60"
+                >
+                  <option value="">{tables.isPending ? 'Tables…' : 'Pick a table'}</option>
+                  {tableList.map((t) => (
+                    <option key={`${t.ns}.${t.name}`} value={`${t.ns}.${t.name}`}>{`${t.ns}.${t.name}`}</option>
+                  ))}
+                </select>
+              </label>
 
-          <label className="grid gap-1.5">
-            <span className="label">Question</span>
-            <input
-              ref={questionInput}
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              maxLength={MAX_QUESTION}
-              required
-              aria-label="Question"
-              placeholder="What did revenue last month come to?"
-              className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
-            />
-          </label>
+              <label className="grid gap-1.5">
+                <span className="label">Question</span>
+                <input
+                  ref={questionInput}
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  maxLength={MAX_QUESTION}
+                  required
+                  aria-label="Question"
+                  placeholder="What did revenue last month come to?"
+                  className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
+                />
+              </label>
 
-          <label className="grid gap-1.5">
-            <span className="label">Statement</span>
-            <textarea
-              value={statement}
-              onChange={(e) => setStatement(e.target.value)}
-              rows={8}
-              maxLength={MAX_SQL}
-              required
-              aria-label="Statement"
-              spellCheck={false}
-              className="w-full resize-y rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 font-mono text-xs text-text outline-hidden focus:border-accent/60"
-            />
-          </label>
+              <label className="grid gap-1.5">
+                <span className="label">Statement</span>
+                <textarea
+                  value={statement}
+                  onChange={(e) => setStatement(e.target.value)}
+                  rows={8}
+                  maxLength={MAX_SQL}
+                  required
+                  aria-label="Statement"
+                  spellCheck={false}
+                  className="w-full resize-y rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 font-mono text-xs text-text outline-hidden focus:border-accent/60"
+                />
+              </label>
 
-          <fieldset className="grid gap-1.5">
-            <legend className="label">Expected answer</legend>
-            <label className="flex items-center gap-2">
-              <input
-                type="radio"
-                name={`${id}-expected`}
-                checked={!useResult || !resultUsable}
-                onChange={() => setUseResult(false)}
-              />
-              <span>No expected answer</span>
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="radio"
-                name={`${id}-expected`}
-                checked={useResult && resultUsable}
-                disabled={!resultUsable}
-                onChange={() => setUseResult(true)}
-              />
-              <span>{`Use this run's result (${rows.length} ${rows.length === 1 ? 'row' : 'rows'})`}</span>
-            </label>
-            {!resultUsable && (
-              <p className="text-xs text-text-mute">
-                The API keeps at most 100 rows; run a statement that returns fewer.
-              </p>
-            )}
-          </fieldset>
+              <fieldset className="grid gap-1.5">
+                <legend className="label">Expected answer</legend>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name={`${id}-expected`}
+                    checked={!useResult || !resultUsable}
+                    onChange={() => setUseResult(false)}
+                  />
+                  <span>No expected answer</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name={`${id}-expected`}
+                    checked={useResult && resultUsable}
+                    disabled={!resultUsable}
+                    onChange={() => setUseResult(true)}
+                  />
+                  <span>{`Use this run's result (${rows.length} ${rows.length === 1 ? 'row' : 'rows'})`}</span>
+                </label>
+                {!resultUsable && (
+                  <p className="text-xs text-text-mute">
+                    The API keeps at most 100 rows; run a statement that returns fewer.
+                  </p>
+                )}
+              </fieldset>
 
-          {create.error != null && (
-            <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
-              {errorMessage(create.error)}
+              {create.error != null && (
+                <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+                  {errorMessage(create.error)}
+                </div>
+              )}
             </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-            <Button type="submit" className="py-1.5" disabled={blocked || create.isPending}>
-              {create.isPending ? 'Saving…' : 'Save'}
-            </Button>
-            <button type="button" className="btn-ghost" onClick={onClose}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      </div>
-    </dialog>
+            <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+              <Button type="submit" className="py-1.5" disabled={blocked || create.isPending}>
+                {create.isPending ? 'Saving…' : 'Save'}
+              </Button>
+              <button type="button" className="btn-ghost" onClick={onClose}>
+                Cancel
+              </button>
+            </DialogFooter>
+          </form>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -388,8 +370,7 @@ function DeleteQueryDialog({
   onClose: () => void
   onDeleted: (title: string) => void
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
   const id = useId()
   const titleId = `${id}-title`
   const qc = useQueryClient()
@@ -401,55 +382,43 @@ function DeleteQueryDialog({
     },
   })
 
-  useEffect(() => {
-    const dialog = ref.current
-    if (!dialog) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!dialog.open) dialog.showModal()
-    dialog.querySelector<HTMLElement>('[data-autofocus]')?.focus()
-    return () => {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-    }
-  }, [])
-
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      className="m-auto w-[min(32rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <div className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold">Delete “{row.title}”?</h2>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={cancel}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(32rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold">Delete “{row.title}”?</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 overflow-y-auto px-5 py-4 space-y-3 text-sm">
+            <p className="text-text-dim">The saved query is removed from your list. The statement itself is not run or changed.</p>
+            {remove.error != null && (
+              <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+                {errorMessage(remove.error)}
+              </div>
+            )}
+          </div>
+          <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate()}
+            >
+              {remove.isPending ? 'Deleting…' : 'Delete'}
+            </Button>
+            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
+              Cancel
+            </button>
+          </DialogFooter>
         </div>
-        <div className="min-h-0 overflow-y-auto px-5 py-4 space-y-3 text-sm">
-          <p className="text-text-dim">The saved query is removed from your list. The statement itself is not run or changed.</p>
-          {remove.error != null && (
-            <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
-              {errorMessage(remove.error)}
-            </div>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={remove.isPending}
-            onClick={() => remove.mutate()}
-          >
-            {remove.isPending ? 'Deleting…' : 'Delete'}
-          </Button>
-          <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>
-            Cancel
-          </button>
-        </div>
-      </div>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -469,8 +438,6 @@ function ShareQueryDialog({
   onClose: () => void
   onShared: (group: string) => void
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
   const select = useRef<HTMLSelectElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const id = useId()
@@ -486,77 +453,66 @@ function ShareQueryDialog({
     },
   })
 
-  useEffect(() => {
-    const dialog = ref.current
-    if (!dialog) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!dialog.open) dialog.showModal()
-    if (select.current) select.current.focus()
-    else cancel.current?.focus()
-    return () => {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-    }
-  }, [])
-
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      className="m-auto w-[min(32rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <div className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold">Share “{row.title}”</h2>
-        </div>
-        <form
-          className="min-h-0 space-y-3 overflow-y-auto px-5 py-4 text-sm"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (group !== '' && !share.isPending) share.mutate(group)
-          }}
-        >
-          {available.length === 0 ? (
-            <p className="text-xs text-text-mute">Every group you are in already has this query.</p>
-          ) : (
-            <>
-              <label className="grid gap-1.5">
-                <span className="label">Share with group</span>
-                <select
-                  ref={select}
-                  value={group}
-                  onChange={(e) => setGroup(e.target.value)}
-                  aria-label="Share with group"
-                  className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
-                >
-                  {available.map((g) => <option key={g} value={g}>{g}</option>)}
-                </select>
-              </label>
-              <p className="text-xs text-text-mute">Everyone in the group can open it from their saved queries and run it. Only you can delete it.</p>
-            </>
-          )}
-          {share.error != null && (
-            <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
-              {errorMessage(share.error)}
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={() => select.current ?? cancel.current}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(32rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold">Share “{row.title}”</DialogTitle>
+          </DialogHeader>
+          <form
+            className="flex min-h-0 flex-1 flex-col"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (group !== '' && !share.isPending) share.mutate(group)
+            }}
+          >
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4 text-sm">
+              {available.length === 0 ? (
+                <p className="text-xs text-text-mute">Every group you are in already has this query.</p>
+              ) : (
+                <>
+                  <label className="grid gap-1.5">
+                    <span className="label">Share with group</span>
+                    <select
+                      ref={select}
+                      value={group}
+                      onChange={(e) => setGroup(e.target.value)}
+                      aria-label="Share with group"
+                      className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
+                    >
+                      {available.map((g) => <option key={g} value={g}>{g}</option>)}
+                    </select>
+                  </label>
+                  <p className="text-xs text-text-mute">Everyone in the group can open it from their saved queries and run it. Only you can delete it.</p>
+                </>
+              )}
+              {share.error != null && (
+                <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+                  {errorMessage(share.error)}
+                </div>
+              )}
             </div>
-          )}
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-            {available.length > 0 && (
-              <Button type="submit" className="py-1.5" disabled={group === '' || share.isPending}>
-                {share.isPending ? 'Sharing…' : 'Share'}
-              </Button>
-            )}
-            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      </div>
-    </dialog>
+            <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+              {available.length > 0 && (
+                <Button type="submit" className="py-1.5" disabled={group === '' || share.isPending}>
+                  {share.isPending ? 'Sharing…' : 'Share'}
+                </Button>
+              )}
+              <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
+                Cancel
+              </button>
+            </DialogFooter>
+          </form>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

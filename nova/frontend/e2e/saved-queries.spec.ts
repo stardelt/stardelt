@@ -89,3 +89,77 @@ test('without a state store the panel shows the API sentence and offers no save'
   await expect(page.getByText("this needs Nova's database, and this installation has none; ask your administrator")).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save query' })).toBeDisabled()
 })
+
+// The three saved-query dialogs are keyboard only (stardelt/stardelt#2843): the openers
+// take Enter, Tab reaches the primary action, Escape closes and focus returns to the
+// opener. The native dialogs ignored a press on the backdrop; the generated ones do too.
+
+test('the save dialog is keyboard only and a backdrop press leaves it open', async ({ page }) => {
+  await page.route('**/api/saved-queries', (route) => json(route, []))
+
+  await page.goto('/query')
+  const opener = page.getByRole('button', { name: 'Save query', exact: true })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+
+  const dialog = page.getByRole('dialog', { name: 'Save this query' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('Query title')).toBeFocused()
+  await page.keyboard.type('Daily trips')
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeFocused()
+
+  await page.mouse.click(8, 8)
+  await expect(dialog).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
+
+test('the delete dialog is keyboard only and a backdrop press leaves it open', async ({ page }) => {
+  await page.route('**/api/saved-queries', (route) => json(route, [ROWS[0]]))
+
+  await page.goto('/query')
+  const opener = page.getByRole('button', { name: 'Delete “Daily trips”', exact: true })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+
+  const dialog = page.getByRole('dialog', { name: 'Delete “Daily trips”?' })
+  await expect(dialog).toBeVisible()
+  // Cancel is focused first, so the destructive action is one Shift+Tab away.
+  await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(dialog.getByRole('button', { name: 'Delete', exact: true })).toBeFocused()
+
+  await page.mouse.click(8, 8)
+  await expect(dialog).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
+
+test('the share dialog is keyboard only and a backdrop press leaves it open', async ({ page }) => {
+  await page.route('**/api/me', (route) => json(route, ME))
+  await page.route('**/api/saved-queries', (route) => json(route, [ROWS[0]]))
+
+  await page.goto('/query')
+  const opener = page.getByRole('button', { name: 'Share', exact: true })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+
+  const dialog = page.getByRole('dialog', { name: 'Share “Daily trips”' })
+  await expect(dialog).toBeVisible()
+  // The group picker is focused first, so the Share button is one Tab away.
+  await expect(dialog.getByLabel('Share with group')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Share', exact: true })).toBeFocused()
+
+  await page.mouse.click(8, 8)
+  await expect(dialog).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
