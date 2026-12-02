@@ -139,38 +139,39 @@ impl std::fmt::Display for SupersetError {
 
 impl std::error::Error for SupersetError {}
 
-impl IntoResponse for SupersetError {
-    fn into_response(self) -> Response {
+impl SupersetError {
+    /// The HTTP status and the sentence a caller shows for this error. `IntoResponse` and
+    /// `export_for_bundle` both answer this pair, so the route and the MCP tool never differ.
+    fn status_and_sentence(&self) -> (StatusCode, String) {
         match self {
-            SupersetError::NoServiceUser => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": NO_SERVICE_USER })),
-            )
-                .into_response(),
-            SupersetError::Status(404, message) => {
-                (StatusCode::NOT_FOUND, Json(json!({ "error": message }))).into_response()
+            SupersetError::NoServiceUser => {
+                (StatusCode::SERVICE_UNAVAILABLE, NO_SERVICE_USER.to_string())
             }
-            SupersetError::Status(code, message) if message.is_empty() => (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("Superset answered {code}") })),
-            )
-                .into_response(),
+            SupersetError::Status(404, message) => (StatusCode::NOT_FOUND, message.clone()),
+            SupersetError::Status(code, message) if message.is_empty() => {
+                (StatusCode::BAD_GATEWAY, format!("Superset answered {code}"))
+            }
             SupersetError::Status(code, message) => (
                 StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("Superset answered {code}: {message}") })),
-            )
-                .into_response(),
+                format!("Superset answered {code}: {message}"),
+            ),
             SupersetError::Transport(detail) => {
                 // The detail can name the URL and the system's error; it never holds a
                 // credential. It goes to the log, the answer stays one sentence.
                 tracing::warn!(reason = %detail, "Superset export failed");
                 (
                     StatusCode::BAD_GATEWAY,
-                    Json(json!({ "error": "Superset is unreachable" })),
+                    "Superset is unreachable".to_string(),
                 )
-                    .into_response()
             }
         }
+    }
+}
+
+impl IntoResponse for SupersetError {
+    fn into_response(self) -> Response {
+        let (status, sentence) = self.status_and_sentence();
+        (status, Json(json!({ "error": sentence }))).into_response()
     }
 }
 
@@ -1304,6 +1305,75 @@ pub async fn list_dashboards(
     (StatusCode::OK, Json(imported)).into_response()
 }
 
+/// The dashboard's export for a bundle's member, with `databases/` removed. The errors are
+/// the HTTP status and the sentence the route shows; the MCP tool shows the same pair.
+pub(crate) async fn export_for_bundle(
+    state: &Arc<AppState>,
+    caller: &crate::auth::Principal,
+    id: i64,
+    bundle: &str,
+    owner_group: &str,
+) -> Result<Vec<u8>, (StatusCode, String)> {
+    if bundle.trim().is_empty() || owner_group.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "bundle and ownerGroup are required".to_string(),
+        ));
+    }
+    let identity = match crate::deployments::deploy_identity(state, caller).await {
+        Ok(identity) => identity,
+        Err(sentence) => return Err((StatusCode::BAD_GATEWAY, sentence)),
+    };
+    if let Some(sentence) = dashboards_refusal(
+        &identity,
+        owner_group,
+        caller.client_id.as_deref(),
+        "export",
+    ) {
+        return Err((StatusCode::FORBIDDEN, sentence));
+    }
+    let Some(pool) = state.db.as_ref() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the state store is not configured; bundle ownership cannot be checked".to_string(),
+        ));
+    };
+    let stored = match crate::bundle_owner::owner_of(pool, bundle).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::warn!(error = %e, "bundle owner read failed");
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the state store did not answer".to_string(),
+            ));
+        }
+    };
+    if let Some(sentence) = crate::bundle_owner::refusal(bundle, stored.as_deref(), owner_group) {
+        return Err((StatusCode::FORBIDDEN, sentence));
+    }
+    let Some(user) = state.superset.as_ref() else {
+        return Err(SupersetError::NoServiceUser.status_and_sentence());
+    };
+    let user = ServiceUser {
+        username: user.username.clone(),
+        password: Secret::new(user.password.expose().to_string()),
+    };
+    let client = SupersetClient::new(&state.superset_api_url, user);
+    let (certified, details) = match client.provenance(id).await {
+        Ok(stamp) => stamp,
+        Err(error) => return Err(error.status_and_sentence()),
+    };
+    if let Some(sentence) = export_stamp_refusal(&certified, &details, bundle, owner_group) {
+        return Err((StatusCode::FORBIDDEN, sentence));
+    }
+    let bytes = match client.export(id).await {
+        Ok(bytes) => bytes,
+        Err(error) => return Err(error.status_and_sentence()),
+    };
+    superset_archive::without_databases(&bytes)
+        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))
+}
+
 #[utoipa::path(
     get,
     path = "/api/dashboards/{id}/export",
@@ -1345,70 +1415,9 @@ pub async fn export_dashboard_for_bundle(
         )
             .into_response();
     };
-    let identity = match crate::deployments::deploy_identity(&state, caller).await {
-        Ok(identity) => identity,
-        Err(sentence) => {
-            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": sentence }))).into_response();
-        }
-    };
-    if let Some(sentence) = dashboards_refusal(
-        &identity,
-        &query.owner_group,
-        caller.client_id.as_deref(),
-        "export",
-    ) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": sentence }))).into_response();
-    }
-    let Some(pool) = state.db.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "the state store is not configured; bundle ownership cannot be checked" })),
-        )
-            .into_response();
-    };
-    let stored = match crate::bundle_owner::owner_of(pool, &query.bundle).await {
-        Ok(stored) => stored,
-        Err(e) => {
-            tracing::warn!(error = %e, "bundle owner read failed");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": "the state store did not answer" })),
-            )
-                .into_response();
-        }
-    };
-    if let Some(sentence) =
-        crate::bundle_owner::refusal(&query.bundle, stored.as_deref(), &query.owner_group)
-    {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": sentence }))).into_response();
-    }
-    let Some(user) = state.superset.as_ref() else {
-        return SupersetError::NoServiceUser.into_response();
-    };
-    let user = ServiceUser {
-        username: user.username.clone(),
-        password: Secret::new(user.password.expose().to_string()),
-    };
-    let client = SupersetClient::new(&state.superset_api_url, user);
-    let (certified, details) = match client.provenance(id).await {
-        Ok(stamp) => stamp,
-        Err(error) => return error.into_response(),
-    };
-    if let Some(sentence) =
-        export_stamp_refusal(&certified, &details, &query.bundle, &query.owner_group)
-    {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": sentence }))).into_response();
-    }
-    match client.export(id).await {
-        Ok(bytes) => match superset_archive::without_databases(&bytes) {
-            Ok(stripped) => zip_response(stripped, id),
-            Err(error) => (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": error.to_string() })),
-            )
-                .into_response(),
-        },
-        Err(error) => error.into_response(),
+    match export_for_bundle(&state, caller, id, &query.bundle, &query.owner_group).await {
+        Ok(bytes) => zip_response(bytes, id),
+        Err((status, sentence)) => (status, Json(json!({ "error": sentence }))).into_response(),
     }
 }
 
