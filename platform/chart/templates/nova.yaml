@@ -170,6 +170,11 @@ rules:
     resources: ["catalogs"]
     # create: the administrator's "New team space" in Nova (internal#106 decision 3).
     verbs: ["get", "list", "patch", "create"]
+  # The Volumes page (stardelt/stardelt#2768, #2861): the platform namespace's `Volume`
+  # resources, read only. Creating and changing them is the administrator's later slice (#93).
+  - apiGroups: ["stardelt.io"]
+    resources: ["volumes"]
+    verbs: ["get", "list"]
   # `SqlWarehouse` resources: which compute class a person uses (nova#236, platform#473);
   # `patch` is the activity annotations the engine's scaler reads (platform#131 step A).
   - apiGroups: ["stardelt.io"]

@@ -245,6 +245,9 @@ pub fn roles(namespace: &str) -> Vec<Role> {
                     &["get", "list", "patch", "create"],
                     "stardelt.io",
                 ),
+                // The Volumes page (#2768, #2861): the platform namespace's `Volume` resources,
+                // read only. Creating and changing them is the administrator's later slice (#93).
+                rule(&["volumes"], &["get", "list"], "stardelt.io"),
                 // `patch` is the two activity annotations the engine's scaler reads
                 // (platform#131 step A); metadata only, never a spec or a status.
                 rule(&["sqlwarehouses"], &["get", "list", "patch"], "stardelt.io"),
@@ -719,10 +722,10 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// Every (apiGroup, resource, verb) that Nova may use. 49 entries: the list that
+    /// Every (apiGroup, resource, verb) that Nova may use. 51 entries: the list that
     /// `platform/scripts/check-nova-rbac-parity.sh` compares with the manifest, the chart and
     /// this array (stardelt/stardelt#2509).
-    const GRANTED: [(&str, &str, &str); 49] = [
+    const GRANTED: [(&str, &str, &str); 51] = [
         ("apps", "deployments", "get"),
         ("apps", "deployments", "list"),
         ("apps", "statefulsets", "get"),
@@ -755,6 +758,8 @@ mod tests {
         ("stardelt.io", "catalogs", "list"),
         ("stardelt.io", "catalogs", "patch"),
         ("stardelt.io", "catalogs", "create"),
+        ("stardelt.io", "volumes", "get"),
+        ("stardelt.io", "volumes", "list"),
         ("stardelt.io", "sqlwarehouses", "get"),
         ("stardelt.io", "sqlwarehouses", "list"),
         ("stardelt.io", "sqlwarehouses", "patch"),
