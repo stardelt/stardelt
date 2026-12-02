@@ -1892,6 +1892,9 @@ export const api = {
     jpost<RunView>(`/api/pipelines/${seg(ns)}/${seg(name)}/runs/${seg(runId)}/stop`, {}),
   retryPipelineRun: (ns: string, name: string, runId: string) =>
     jpost<RunView>(`/api/pipelines/${seg(ns)}/${seg(name)}/runs/${seg(runId)}/retry`, {}),
+  /** Publish a proposal's branch (#123 slice 2b-iii): the pipeline's `<dag>__approve` run. */
+  approvePipelineRun: (ns: string, name: string, runId: string) =>
+    jpost<RunView>(`/api/pipelines/${seg(ns)}/${seg(name)}/runs/${seg(runId)}/approve`, {}),
   pipelineLog:  (ns: string, name: string, runId: string, taskId: string, p: PipelineLogParams = {}) =>
     jget<LogPage>(pipelineLogUrl(ns, name, runId, taskId, p)),
   /** The executed copy of a notebook task's run (#682), outputs and traceback included. */

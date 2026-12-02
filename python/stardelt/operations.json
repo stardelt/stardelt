@@ -1262,6 +1262,21 @@
         "exposed": true
       }
     },
+    "pipelines_run_approve": {
+      "method": "POST",
+      "path": "/api/pipelines/{namespace}/{name}/runs/{run_id}/approve",
+      "path_params": [
+        "namespace",
+        "name",
+        "run_id"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
+    },
     "pipelines_run_checks": {
       "method": "GET",
       "path": "/api/pipelines/{namespace}/{name}/runs/{run_id}/checks",

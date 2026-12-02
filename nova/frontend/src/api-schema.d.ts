@@ -2168,6 +2168,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pipelines/{namespace}/{name}/runs/{run_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Publish a proposal's branch: starts a run of the pipeline's `<dag>__approve` DAG whose conf names the branch, so the pipeline's own principal does the Iceberg commit and its stale-`main` refusal still applies. The caller must be the owner group or an administrator (403), the pipeline must be `publish: wap` or `proposal` (409), the run must have finished and must still hold its audit branch (409), and every `error`-severity quality check must have passed (409, naming them). Answers 201 with the new run, `queued`. */
+        post: operations["pipelines_run_approve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pipelines/{namespace}/{name}/runs/{run_id}/checks": {
         parameters: {
             query?: never;
@@ -15420,6 +15437,87 @@ export interface operations {
             };
             /** @description No such pipeline for this caller, or no such run */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The scheduler or the cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No cluster connection, or the scheduler is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    pipelines_run_approve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Pipeline's namespace (Nova's own) */
+                namespace: string;
+                /** @description Pipeline name */
+                name: string;
+                /** @description Airflow's run id */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The new run, queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunView"];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not the owner group */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such pipeline for this caller, or no such run */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The pipeline publishes directly, the run has not finished or left no audit branch, a check failed, or the approve DAG is not loaded */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

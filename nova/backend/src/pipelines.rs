@@ -6273,6 +6273,142 @@ async fn stop_run_inner(
     }
 }
 
+/// `POST …/runs/{run_id}/approve`: start the run that publishes this proposal's branch.
+async fn approve_run(
+    resources: Option<&PipelineResources>,
+    airflow: Option<&AirflowClient>,
+    who: &Identity,
+    namespace: &str,
+    name: &str,
+    run_id: &str,
+) -> Result<RunView, Fail> {
+    let result = approve_run_inner(resources, airflow, who, namespace, name, run_id).await;
+    match &result {
+        Ok(_) => audit::pipeline_event("approve", who, namespace, name, Some(run_id), "ok", None),
+        Err(e) => audit::pipeline_event(
+            "approve",
+            who,
+            namespace,
+            name,
+            Some(run_id),
+            &e.outcome,
+            None,
+        ),
+    }
+    result.map_err(|e| e.fail)
+}
+
+async fn approve_run_inner(
+    resources: Option<&PipelineResources>,
+    airflow: Option<&AirflowClient>,
+    who: &Identity,
+    namespace: &str,
+    name: &str,
+    run_id: &str,
+) -> Result<RunView, ActionError> {
+    let resources = resources
+        .ok_or_else(no_cluster)
+        .map_err(ActionError::error)?;
+    let airflow = scheduler(airflow).map_err(ActionError::error)?;
+    let (dag_id, pipeline) = load_actionable(resources, who, namespace, name)
+        .await
+        .map_err(ActionError::load_refusal)?;
+    let publish = pipeline.pointer("/spec/publish").and_then(Value::as_str);
+
+    // Only a branching pipeline leaves a branch to decide about.
+    if !matches!(publish, Some("wap") | Some("proposal")) {
+        return Err(ActionError::refused(
+            "not-branching",
+            Fail::new(
+                StatusCode::CONFLICT,
+                "a direct run publishes itself: it leaves no branch to approve",
+            ),
+        ));
+    }
+
+    // The run is looked up through this pipeline's own DAG id first: a run id of another
+    // pipeline answers 404 and is never approved.
+    let runs = airflow
+        .runs(&dag_id, LATEST_RUNS)
+        .await
+        .map_err(|e| ActionError::error(scheduler_fail(e)))?;
+    let run = runs
+        .iter()
+        .find(|run| run.dag_run_id == run_id)
+        .ok_or_else(|| ActionError::refused("not-found", no_such_run()))?;
+    if matches!(run.state.as_deref(), Some("queued") | Some("running")) {
+        return Err(ActionError::refused(
+            "still-running",
+            Fail::new(
+                StatusCode::CONFLICT,
+                "this run is still going: approve a run that has finished",
+            ),
+        ));
+    }
+
+    let instances = airflow
+        .task_instances(&dag_id, &run.dag_run_id)
+        .await
+        .map_err(|e| ActionError::error(task_lookup_fail(e)))?;
+    if !wap_branch_present(publish, &instances) {
+        return Err(ActionError::refused(
+            "no-branch",
+            Fail::new(
+                StatusCode::CONFLICT,
+                "this run left no audit branch: a direct run publishes itself, and a failed prepare has nothing to approve",
+            ),
+        ));
+    }
+
+    // A check the run declared and that saw rows is a reason to approve nothing.
+    let failed: Vec<String> =
+        declared_quality_checks(airflow, &dag_id, &run.dag_run_id, &instances, &pipeline)
+            .await
+            .map_err(|e| ActionError::error(task_lookup_fail(e)))?
+            .into_iter()
+            .filter(|check| check.severity == "error" && check.passed == Some(false))
+            .map(|check| check.name)
+            .collect();
+    if !failed.is_empty() {
+        return Err(ActionError::refused(
+            "checks-failed",
+            Fail::new(
+                StatusCode::CONFLICT,
+                format!(
+                    "the checks failed: {} — fix them and run the pipeline again",
+                    failed.join(", ")
+                ),
+            ),
+        ));
+    }
+
+    let branch = audit_branch(&run.dag_run_id);
+    let approve_dag = format!("{dag_id}__approve");
+    let note = format!("Approved from Nova by {}", who.display_name);
+    let conf = json!({ "approve": { "branch": branch } });
+    match airflow
+        .trigger(
+            &approve_dag,
+            &now_rfc3339_micros(),
+            Some(&note),
+            Some(&conf),
+        )
+        .await
+    {
+        Ok(started) => Ok(run_view(&started)),
+        Err(AirflowError::NotFound) => Err(ActionError::refused(
+            "not-loaded",
+            Fail::new(
+                StatusCode::CONFLICT,
+                format!(
+                    "the scheduler has not loaded {approve_dag} yet: deploy the pipeline again"
+                ),
+            ),
+        )),
+        Err(e) => Err(ActionError::error(scheduler_fail(e))),
+    }
+}
+
 /// `POST …/runs/{run_id}/retry`: clear only the failed task instances of a failed run, in
 /// place. The run keeps its id, date and parameters; the tasks that already succeeded are not
 /// repeated (nova#816).
@@ -7960,6 +8096,10 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             post(retry),
         )
         .route(
+            "/pipelines/{namespace}/{name}/runs/{run_id}/approve",
+            post(approve),
+        )
+        .route(
             "/pipelines/{namespace}/{name}/runs/{run_id}/tasks/{task_id}/logs",
             get(logs),
         )
@@ -9140,6 +9280,45 @@ pub(crate) async fn retry(
 ) -> Response {
     answer(
         retry_run(
+            resources(signed.state()).as_ref(),
+            signed.state().airflow.as_ref(),
+            signed.identity(),
+            &namespace,
+            &name,
+            &run_id,
+        )
+        .await,
+    )
+}
+
+#[utoipa::path(
+    post,
+    operation_id = "pipelines_run_approve",
+    path = "/api/pipelines/{namespace}/{name}/runs/{run_id}/approve",
+    tag = "public",
+    description = "Publish a proposal's branch: starts a run of the pipeline's `<dag>__approve` DAG whose conf names the branch, so the pipeline's own principal does the Iceberg commit and its stale-`main` refusal still applies. The caller must be the owner group or an administrator (403), the pipeline must be `publish: wap` or `proposal` (409), the run must have finished and must still hold its audit branch (409), and every `error`-severity quality check must have passed (409, naming them). Answers 201 with the new run, `queued`.",
+    params(
+        ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
+        ("name" = String, Path, description = "Pipeline name"),
+        ("run_id" = String, Path, description = "Airflow's run id"),
+    ),
+    responses(
+        (status = 201, description = "The new run, queued", body = RunView),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller is not the owner group", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such pipeline for this caller, or no such run", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "The pipeline publishes directly, the run has not finished or left no audit branch, a check failed, or the approve DAG is not loaded", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The scheduler or the cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No cluster connection, or the scheduler is not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn approve(
+    signed: SignedIn,
+    Path((namespace, name, run_id)): Path<(String, String, String)>,
+) -> Response {
+    answer_with(
+        StatusCode::CREATED,
+        approve_run(
             resources(signed.state()).as_ref(),
             signed.state().airflow.as_ref(),
             signed.identity(),
