@@ -52,6 +52,20 @@ const SYSTEM_PROMPT: &str = "You write one Trino SQL statement for a question ab
 /// The agent's system prompt: the model works with the read-only tools and answers in words.
 const AGENT_SYSTEM_PROMPT: &str = "You answer questions about the data the person may read, using the tools. Use the catalog and documentation tools to find tables, sql_read to look at data (read-only), and answer in words, naming the tables and numbers you used. Never invent a table, a column or a number. When the person asks to change data (insert, update, delete, merge, create table as), you do not run it: look the table's columns up first, then call propose_data_change with one complete Trino statement and one sentence saying why. The person sees it and approves or rejects it, so never say it was run. DROP, ALTER, GRANT, REVOKE and TRUNCATE are never proposed: say that you cannot. When the person asks what they may read or change, or why something was refused, call my_access and answer from it: name the groups that give or would give the right. Before you propose a data change, check with my_access that the person may write the target catalog. If they may not and are not an administrator, do not propose it: say which groups may write it and which catalogs the person may write instead.";
 
+/// The platform know-how the CLI's skill carries (stardelt/stardelt#2593). One file, two
+/// readers: the CLI installs these bytes with `stardelt skill --write`, and the in-panel
+/// Agent reads them here, so the two cannot drift.
+const PLATFORM_SKILL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../..", // two levels up: nova/backend (or /src/backend) to the repository/worktree root
+    "/python/stardelt/SKILL.md"
+));
+
+/// The system prompt of an agent question: the rules above, then the platform skill.
+fn agent_system_prompt() -> String {
+    format!("{AGENT_SYSTEM_PROMPT}\n\n{PLATFORM_SKILL}")
+}
+
 /// How many of a table's verified queries the model receives (newest first).
 const VERIFIED_QUERIES_IN_CONTEXT: usize = 5;
 /// Longest verified SQL kept in the context; a longer one is cut with `…`.
@@ -1227,7 +1241,7 @@ impl AgentCall<'_> {
 fn agent_messages(thread: &[AskTurn], previous: Option<&AskPrevious>, question: &str) -> Value {
     let mut messages: Vec<Value> = vec![json!({
         "role": "system",
-        "content": AGENT_SYSTEM_PROMPT,
+        "content": agent_system_prompt(),
     })];
     if thread.is_empty() {
         // D2: older clients and the CLI keep the single `previous` pair.
@@ -3412,7 +3426,7 @@ mod tests {
         assert_eq!(messages[0].pointer("/role"), Some(&json!("system")));
         assert_eq!(
             messages[0].pointer("/content"),
-            Some(&json!(AGENT_SYSTEM_PROMPT))
+            Some(&json!(agent_system_prompt()))
         );
         assert_eq!(messages[1].pointer("/role"), Some(&json!("user")));
         assert_eq!(
@@ -3436,6 +3450,28 @@ mod tests {
         assert_eq!(
             messages[5].pointer("/content"),
             Some(&json!("and last month?"))
+        );
+    }
+
+    #[test]
+    fn the_agent_prompt_carries_the_platform_skill() {
+        let prompt = agent_system_prompt();
+        assert!(
+            prompt.contains(AGENT_SYSTEM_PROMPT),
+            "the rules stay ahead of the skill"
+        );
+        for heading in [
+            "## Bundles",
+            "## Deployments (what runs where)",
+            "## Nova's own MCP server",
+            "dashboards_list",
+        ] {
+            assert!(prompt.contains(heading), "the agent prompt lost {heading}");
+        }
+        assert!(
+            prompt.chars().count() < 40_000,
+            "the agent prompt grew to {} characters",
+            prompt.chars().count()
         );
     }
 

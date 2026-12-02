@@ -11,10 +11,10 @@ name: "nova / Image"
 on:
   push:
     branches: [main]
-    paths: ["nova/**", "operator/crates/stardelt-crds/**", ".github/workflows/nova-image.yml"]
+    paths: ["nova/**", "operator/crates/stardelt-crds/**", "python/stardelt/SKILL.md", ".github/workflows/nova-image.yml"]
   pull_request:
     branches: [main]
-    paths: ["nova/**", "operator/crates/stardelt-crds/**", ".github/workflows/nova-image.yml"]
+    paths: ["nova/**", "operator/crates/stardelt-crds/**", "python/stardelt/SKILL.md", ".github/workflows/nova-image.yml"]
   workflow_dispatch:
 
 permissions:
@@ -66,6 +66,7 @@ jobs:
           # context.
           build-contexts: |
             crds=operator/crates/stardelt-crds
+            skill=python/stardelt
           push: ${{ github.event_name != 'pull_request' }}
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}

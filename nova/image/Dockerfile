@@ -29,6 +29,11 @@ RUN mkdir -p backend/src && \
     rm -rf backend/src target/release/deps/stardelt_nova_backend* \
            target/release/stardelt-nova-backend target/release/.fingerprint/stardelt-nova-backend-* \
            target/release/build/stardelt-nova-backend
+# The platform skill (stardelt/stardelt#2593) is `include_str!`d from
+# python/stardelt/SKILL.md, outside the `nova` context. CARGO_MANIFEST_DIR is /src/backend,
+# so two levels up is / here and the repository root in the checkout: the file lands at
+# /python/stardelt/SKILL.md.
+COPY --from=skill SKILL.md /python/stardelt/SKILL.md
 COPY backend/src backend/src
 # `sqlx::migrate!` embeds backend/migrations/*.sql at compile time: without this line the
 # build fails with "error canonicalizing migration directory".
