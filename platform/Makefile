@@ -369,7 +369,7 @@ verify-cron-schedule: _context ## Every CronJob fired at least once within its o
 	@NAMESPACE=$(NAMESPACE) bash scripts/verify-cronjobs.sh --max-age
 
 .PHONY: verify-pod-leftovers clean-failed-pods
-verify-pod-leftovers: _context ## No Failed pod older than an hour and every CNPG cluster healthy (stardelt/stardelt#2446)
+verify-pod-leftovers: _context ## No Failed pod older than an hour (unless its CronJob succeeded since) and every CNPG cluster healthy (stardelt/stardelt#2446, #2601)
 	@NAMESPACE=$(NAMESPACE) bash scripts/verify-pod-leftovers.sh
 
 clean-failed-pods: _context ## Delete the Failed/Evicted pod objects an eviction left behind (stardelt/stardelt#2446)

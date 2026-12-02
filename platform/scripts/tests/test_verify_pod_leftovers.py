@@ -39,6 +39,8 @@ esac
 case "$resource" in
   pods) cat "$FAKE_PODS" ;;
   clusters.postgresql.cnpg.io) cat "$FAKE_CLUSTERS" ;;
+  jobs) cat "$FAKE_JOBS" ;;
+  cronjobs) cat "$FAKE_CRONJOBS" ;;
   *) echo "fake kubectl: unexpected resource: $resource" >&2; exit 2 ;;
 esac
 """
@@ -80,6 +82,28 @@ def cluster(name, phase="Cluster in healthy state", ready="True"):
     }
 
 
+def cron_pod(name, job):
+    """A Failed pod of a CronJob's Job, three hours old, as access-sync left on 2026-12-01."""
+    item = pod(name, phase="Failed", reason="Error")
+    item["metadata"]["ownerReferences"] = [{"kind": "Job", "name": job}]
+    item["status"]["startTime"] = item["metadata"]["creationTimestamp"]
+    return item
+
+
+def job(name, cronjob):
+    return {"apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"name": name, "namespace": "stardelt",
+                         "ownerReferences": [{"kind": "CronJob", "name": cronjob}]}}
+
+
+def cronjob(name, last_successful_seconds_ago=None):
+    status = {}
+    if last_successful_seconds_ago is not None:
+        status["lastSuccessfulTime"] = seconds_ago(last_successful_seconds_ago)
+    return {"apiVersion": "batch/v1", "kind": "CronJob",
+            "metadata": {"name": name, "namespace": "stardelt"}, "status": status}
+
+
 class VerifyPodLeftovers(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -90,9 +114,14 @@ class VerifyPodLeftovers(unittest.TestCase):
         self.calls = self.dir / "calls"
         self.pods = self.dir / "pods.json"
         self.clusters = self.dir / "clusters.json"
+        self.jobs = self.dir / "jobs.json"
+        self.cronjobs = self.dir / "cronjobs.json"
 
-    def run_script(self, pods, clusters, **extra):
+    def run_script(self, pods, clusters, jobs=(), cronjobs=(), **extra):
         self.pods.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": pods}))
+        self.jobs.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": list(jobs)}))
+        self.cronjobs.write_text(json.dumps({"apiVersion": "v1", "kind": "List",
+                                             "items": list(cronjobs)}))
         self.clusters.write_text(json.dumps({"apiVersion": "v1", "kind": "List",
                                              "items": clusters}))
         env = dict(
@@ -102,6 +131,8 @@ class VerifyPodLeftovers(unittest.TestCase):
             FAKE_CALLS=str(self.calls),
             FAKE_PODS=str(self.pods),
             FAKE_CLUSTERS=str(self.clusters),
+            FAKE_JOBS=str(self.jobs),
+            FAKE_CRONJOBS=str(self.cronjobs),
         )
         env.update(extra)
         return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True,
@@ -143,6 +174,51 @@ class VerifyPodLeftovers(unittest.TestCase):
         self.assertIn("PASS (no pod older than 60m is in phase Failed; 4 CNPG cluster(s) healthy)",
                       done.stdout)
         self.assertNotIn("✗", done.stdout)
+
+    def test_a_failed_cronjob_pod_superseded_by_a_later_success_passes(self):
+        done = self.run_script(
+            [cron_pod("access-sync-29935496-dfxhj", "access-sync-29935496")],
+            [cluster("nova-pg")],
+            jobs=[job("access-sync-29935496", "access-sync")],
+            cronjobs=[cronjob("access-sync", last_successful_seconds_ago=60)],
+        )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        line = [ln for ln in done.stdout.splitlines() if ln.startswith("· pod")][0]
+        self.assertIn("access-sync-29935496-dfxhj", line)
+        self.assertIn("superseded: CronJob access-sync succeeded at", line)
+        self.assertIn("PASS (no pod older than 60m", done.stdout)
+        self.assertNotIn("✗", done.stdout)
+
+    def test_a_failed_cronjob_pod_with_no_later_success_fails(self):
+        done = self.run_script(
+            [cron_pod("access-sync-29935496-dfxhj", "access-sync-29935496")],
+            [cluster("nova-pg")],
+            jobs=[job("access-sync-29935496", "access-sync")],
+            # The last success is four hours old: before the pod started three hours ago.
+            cronjobs=[cronjob("access-sync", last_successful_seconds_ago=4 * 3600)],
+        )
+        self.assertEqual((done.returncode, done.stderr), (1, ""))
+        line = [ln for ln in done.stdout.splitlines() if ln.startswith("✗ pod")][0]
+        self.assertIn("access-sync-29935496-dfxhj", line)
+        self.assertIn("FAIL (1 pod(s)", done.stdout)
+        self.assertNotIn("· pod", done.stdout)
+
+    def test_lists_larger_than_one_argument_still_work(self):
+        # The lab's Job list is 340 kB; one argv string is capped at 128 KiB (MAX_ARG_STRLEN),
+        # so the lists must reach jq on stdin, never through --argjson (stardelt/stardelt#2601).
+        padding = {"note": "x" * 2000}
+        many = [dict(job("filler-%d" % i, "filler"), spec=padding) for i in range(200)]
+        many.append(job("access-sync-29935496", "access-sync"))
+        done = self.run_script(
+            [cron_pod("access-sync-29935496-dfxhj", "access-sync-29935496")],
+            [cluster("nova-pg")],
+            jobs=many,
+            cronjobs=[cronjob("access-sync", last_successful_seconds_ago=60)],
+        )
+        self.assertGreater(self.jobs.stat().st_size, 131072)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn("superseded: CronJob access-sync", done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
