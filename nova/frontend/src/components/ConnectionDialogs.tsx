@@ -4,6 +4,13 @@ import { CONNECTION_TYPES, type Field, type TypeSpec } from '../connectionTypes'
 import { isAdmin } from '../roles'
 import { ConfirmNameField, useConfirmName } from './ConfirmName'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 /**
  * The four dialogs of the Connections page: create, rotate, delete and break-glass read.
@@ -14,9 +21,9 @@ import { Button } from '@/components/ui/button'
  * break-glass answer is the one value the API ever returns, and only the step-2 state
  * holds it — masked until Show, dropped after its token's 60 seconds.
  *
- * The dialogs are native `<dialog>` elements opened with `showModal()`: focus trapping,
- * Escape and the inert background are the browser's job, not ours. Focus returns to the
- * button that opened the dialog when it closes.
+ * The dialogs use the generated dialog component: focus trapping, Escape and the inert
+ * background are the browser's job, not ours. Focus returns to the button that opened the
+ * dialog when it closes.
  */
 
 const NAME_RE = /^[a-z][a-z0-9-]{0,39}$/
@@ -81,50 +88,35 @@ function DialogFrame({
   titleId: string
   /** A CSS selector inside the dialog; the first match gets focus on open. */
   initialFocus: string
-  /** False closes the native dialog while keeping the element (and its cleared state) mounted. */
+  /** False closes the dialog while keeping the component (and its cleared state) mounted. */
   open?: boolean
   onClose: () => void
   children: ReactNode
   footer: ReactNode
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
-
-  useEffect(() => {
-    const dialog = ref.current
-    if (!dialog) return
-    if (!open) {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-      return
-    }
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!dialog.open) dialog.showModal()
-    const target = dialog.querySelector<HTMLElement>(initialFocus)
-    target?.focus()
-    return () => {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-    }
-  }, [initialFocus, open])
+  const content = useRef<HTMLDivElement>(null)
 
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(event) => { event.preventDefault(); onClose() }}
-      className="m-auto w-[min(44rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <div className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold break-words">{title}</h2>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }} disablePointerDismissal>
+      <DialogContent
+        ref={content}
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={() => content.current?.querySelector<HTMLElement>(initialFocus) ?? null}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(44rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-words">{title}</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 overflow-y-auto px-5 py-4">{children}</div>
+          <DialogFooter className="border-t border-border px-5 py-3">
+            {footer}
+          </DialogFooter>
         </div>
-        <div className="min-h-0 overflow-y-auto px-5 py-4">{children}</div>
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          {footer}
-        </div>
-      </div>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   )
 }
 

@@ -240,6 +240,12 @@ test.describe('published notebooks', () => {
       .getByRole('button', { name: 'Schedule this version' })
       .click()
     await asked
+    // The schedule dialog is modal, so the page behind it is read after it closes.
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(
+      table.getByRole('row', { name: new RegExp(V2.slice(0, 8)) }).getByRole('button', { name: 'Schedule this version' }),
+    ).toBeFocused()
     await expect(page.getByRole('heading', { name: `Parameters of ${V2.slice(0, 8)}` })).toBeVisible()
 
     await page.goto('/notebooks/analytics/smoke.ipynb')

@@ -1,6 +1,13 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { api, errorMessage, type ComputeCluster, type ComputeSpecBody } from '../api'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 /** The same rules the API enforces (`backend/src/compute.rs`), so a refusal is rare. */
 const NAME_RE = /^[a-z][a-z0-9-]{0,39}$/
@@ -80,9 +87,6 @@ export default function ComputeDialog({
   const envId = useId()
   const confId = useId()
 
-  const dialog = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
-
   const editing = cluster !== null
   const [name, setName] = useState(cluster?.name ?? '')
   const [displayName, setDisplayName] = useState(cluster?.displayName ?? '')
@@ -118,17 +122,6 @@ export default function ComputeDialog({
   const [deleting, setDeleting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const element = dialog.current
-    if (!element) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!element.open) element.showModal()
-    return () => {
-      if (element.open) element.close()
-      opener.current?.focus()
-    }
-  }, [])
 
   const nameValue = name.trim()
   const ownerValueTrimmed = ownerValue.trim()
@@ -287,25 +280,23 @@ export default function ComputeDialog({
   const hintClass = 'mt-1 text-xs text-text-mute'
 
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      className="m-auto w-[min(46rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <form onSubmit={save} className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold break-words">
-            {editing ? `Edit ${cluster.name}` : 'New cluster'}
-          </h2>
-          <p className="mt-1 text-xs text-text-mute">
-            A Spark cluster is a <span className="font-mono">SparkCluster</span> resource; its pods are
-            created when it starts and removed when it stops.
-          </p>
-        </div>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(46rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <form onSubmit={save} className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-words">
+              {editing ? `Edit ${cluster.name}` : 'New cluster'}
+            </DialogTitle>
+            <p className="mt-1 text-xs text-text-mute">
+              A Spark cluster is a <span className="font-mono">SparkCluster</span> resource; its pods are
+              created when it starts and removed when it stops.
+            </p>
+          </DialogHeader>
 
         <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
           <div>
@@ -677,25 +668,26 @@ export default function ComputeDialog({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          {editing && (
-            <button
-              type="button"
-              className="btn-ghost mr-auto text-bad"
-              disabled={saving || deleting}
-              onClick={() => void remove()}
-            >
-              {confirmDelete ? 'Confirm delete' : 'Delete'}
+          <DialogFooter className="border-t border-border px-5 py-3">
+            {editing && (
+              <button
+                type="button"
+                className="btn-ghost mr-auto text-bad"
+                disabled={saving || deleting}
+                onClick={() => void remove()}
+              >
+                {confirmDelete ? 'Confirm delete' : 'Delete'}
+              </button>
+            )}
+            <button type="button" className="btn-ghost" onClick={onClose} disabled={saving || deleting}>
+              Cancel
             </button>
-          )}
-          <button type="button" className="btn-ghost" onClick={onClose} disabled={saving || deleting}>
-            Cancel
-          </button>
-          <Button type="submit" disabled={!canSave}>
-            {saving ? 'Saving…' : 'Save'}
-          </Button>
-        </div>
-      </form>
-    </dialog>
+            <Button type="submit" disabled={!canSave}>
+              {saving ? 'Saving…' : 'Save'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

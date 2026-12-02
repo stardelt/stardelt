@@ -97,4 +97,23 @@ test.describe('run now with values', () => {
     expect(JSON.parse((await posted).postData() ?? '{}')).toEqual({})
     await expect(page.getByRole('dialog')).toHaveCount(0)
   })
+
+  test('the run form is reachable by keyboard and Escape returns focus', async ({ page }) => {
+    await open(page)
+    await page.goto(`/pipelines/${NS}/${NAME}`)
+
+    const opener = page.getByRole('button', { name: `Run now ${NAME}` })
+    await opener.focus()
+    await page.keyboard.press('Enter')
+    const dialog = page.getByRole('dialog', { name: `Run ${NAME}` })
+    await expect(dialog).toBeVisible()
+    const cancel = dialog.getByRole('button', { name: 'Cancel' })
+    await expect(cancel).toBeFocused()
+    // Cancel is the last control; Shift+Tab reaches the primary action first.
+    await page.keyboard.press('Shift+Tab')
+    await expect(dialog.getByRole('button', { name: 'Run now', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+  })
 })

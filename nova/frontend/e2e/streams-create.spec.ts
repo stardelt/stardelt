@@ -1,4 +1,4 @@
-import { test, expect, type Route } from '@playwright/test'
+import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 
 // The Streams page creates a stream itself (stardelt/stardelt#1977): the dialog validates the
 // body with `POST /api/streams/validate` before it writes. Every `/api/**` call is stubbed,
@@ -102,6 +102,42 @@ test('the dialog creates a stream after validation (#1977)', async ({ page }) =>
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
+test('the new-stream dialog is reachable by keyboard and Escape returns focus', async ({ page }) => {
+  await page.route('**/api/**', (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/api/me') return json(route, me)
+    if (path === '/api/streams' && request.method() === 'GET') {
+      return json(route, { namespace: 'stardelt', streams: [] })
+    }
+    if (path === '/api/pipelines/principals') return json(route, principals)
+    if (path === '/api/catalog/catalogs') return json(route, catalogs)
+    if (path === '/api/connections') return json(route, { connections: [], store: true })
+    return json(route, {})
+  })
+
+  await page.goto('/streams')
+  const opener = page.getByRole('button', { name: 'New stream' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'New stream' })
+  const name = dialog.getByLabel('Name', { exact: true })
+  await expect(name).toBeFocused()
+  await name.fill('orders')
+  await dialog.getByLabel('Owner group', { exact: true }).selectOption('shop')
+  await dialog.getByLabel('Topic', { exact: true }).fill('orders.created')
+  await dialog.getByLabel('Catalog', { exact: true }).selectOption('gold')
+  await dialog.getByLabel('Table', { exact: true }).fill('shop.orders')
+  // The footer's primary action is the last control; walk back to it across the focus guard.
+  const create = dialog.getByRole('button', { name: 'Create stream' })
+  await name.focus()
+  await shiftTabUntilFocused(page, create)
+  await expect(create).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
+
 test('a refusal sentence is shown and nothing is written (#1977)', async ({ page }) => {
   let puts = 0
 
@@ -178,3 +214,15 @@ test('the dialog refuses a sink table that does not exist (#2009)', async ({ pag
   await expect(dialog).toBeVisible()
   expect(puts).toBe(0)
 })
+
+// A dialog's focus guard can take the first backwards Tab and hand focus on a moment later;
+// let two frames pass so the next press starts from where focus really is.
+async function shiftTabUntilFocused(page: Page, target: Locator): Promise<void> {
+  for (let i = 0; i < 4; i += 1) {
+    if (await target.evaluate((el) => el === document.activeElement)) return
+    await page.keyboard.press('Shift+Tab')
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    )
+  }
+}
