@@ -251,7 +251,9 @@ catalogs:
     iceberg.catalog.type=rest
     iceberg.rest-catalog.uri=http://lakekeeper.stardelt.svc.cluster.local:8181/catalog
     iceberg.rest-catalog.warehouse=warehouse
-    iceberg.rest-catalog.vended-credentials-enabled=false
+    # The catalog hands Trino a short-lived S3 credential for each table (#494). The static key
+    # below stays as the fallback outside a table; removing it is the next slice.
+    iceberg.rest-catalog.vended-credentials-enabled=true
     fs.s3.enabled=true
     s3.endpoint=http://seaweedfs-s3.stardelt.svc.cluster.local:8333
     s3.region=us-east-1
