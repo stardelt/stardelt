@@ -35,6 +35,9 @@ RUN mkdir -p backend/src && \
 # /python/stardelt/SKILL.md.
 COPY --from=skill SKILL.md /python/stardelt/SKILL.md
 COPY backend/src backend/src
+# `agent_routes` embeds the agent classes at compile time (`include_str!`): from
+# `backend/src` two levels up is `/src` in this stage and `nova/` in the checkout.
+COPY openapi/agent-classes.json openapi/agent-classes.json
 # `sqlx::migrate!` embeds backend/migrations/*.sql at compile time: without this line the
 # build fails with "error canonicalizing migration directory".
 COPY backend/migrations backend/migrations
