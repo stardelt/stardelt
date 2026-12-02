@@ -37,7 +37,7 @@ flowchart LR
   subgraph FE["frontend/src (pages by nav group)"]
     direction TB
     fe_explore["Explore<br/><small>Overview, Catalog, Query, QueryLog, Evals, Accelerations, Lineage</small>"]
-    fe_build["Build<br/><small>Notebooks, Pipelines, Runs, Streams, Compute, Connections, Destinations, Data</small>"]
+    fe_build["Build<br/><small>Notebooks, Pipelines, Runs, Proposals, Streams, Compute, Connections, Destinations, Data</small>"]
     fe_share["Share<br/><small>DataProducts, Dashboards</small>"]
     fe_admin["Admin<br/><small>AgentCalls, Models, AdminCatalogs, Platform, Settings, Deployments</small>"]
     fe_detail_pages["Detail pages<br/><small>Agent, AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail</small>"]
@@ -79,7 +79,7 @@ flowchart LR
   fe_build -->|3| be_catalog
   fe_build -->|4| be_connections
   fe_build -->|15| be_notebooks_compute
-  fe_build -->|23| be_pipelines_delivery
+  fe_build -->|25| be_pipelines_delivery
   fe_build -->|1| be_platform_view
   fe_build -->|3| be_sql_query_log
   fe_detail_pages -->|11| be_ai_ask_mcp_models

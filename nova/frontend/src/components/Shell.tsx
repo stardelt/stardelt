@@ -28,6 +28,7 @@ const titles: Record<string, string> = {
   '/queries': 'Query log',
   '/pipelines': 'Pipelines',
   '/runs': 'Runs',
+  '/proposals': 'Proposals',
   '/deployments': 'Deployments',
   '/admin/catalogs': 'Catalogs',
   '/admin/agent-calls': 'Agent calls',

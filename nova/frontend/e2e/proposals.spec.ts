@@ -1,0 +1,144 @@
+import { test, expect, type Page, type Route } from '@playwright/test'
+
+// The Proposals page (stardelt/stardelt#123 slice 1): the failed `wap` runs whose audit
+// branch is still there, one row each, with the evidence a reviewer reads. Read-only: the
+// page never writes, and it asks for the checks of the pipeline's `wap` runs only — the
+// direct pipeline's checks endpoint must never be called.
+
+const ME = { user: 'e2e', auth_mode: 'static-dev', demo: false, warehouse: '', groups: ['sales'] }
+
+const json = (route: Route, body: unknown) =>
+  route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+
+/** The run whose audit branch is still there: the one proposal. */
+const TRAINING_A = 'scheduled__2026-12-01T02:00:00+00:00'
+/** A failed `wap` run that left no branch: not a proposal. */
+const TRAINING_B = 'scheduled__2026-11-30T02:00:00+00:00'
+/** A failed run of a direct pipeline: its checks are never requested at all. */
+const DIRECT = 'scheduled__2026-11-29T02:00:00+00:00'
+
+const PIPELINES = {
+  pipelines: [
+    { namespace: 'stardelt', name: 'training', ownerGroup: 'sales', publish: 'wap' },
+    { namespace: 'stardelt', name: 'direct-one', ownerGroup: 'sales', publish: 'direct' },
+  ],
+}
+
+function run(name: string, runId: string) {
+  return {
+    namespace: 'stardelt',
+    name,
+    ownerGroup: 'sales',
+    kind: 'pipeline',
+    runId,
+    state: 'failed',
+    type: 'scheduled',
+    logicalDate: null,
+    startedAt: '2026-12-01T02:00:00Z',
+    endedAt: '2026-12-01T02:04:00Z',
+    durationSeconds: 240,
+    triggeredBy: 'scheduler',
+    note: null,
+  }
+}
+
+const RUNS = {
+  runs: [run('training', TRAINING_A), run('training', TRAINING_B), run('direct-one', DIRECT)],
+  groups: ['sales'],
+}
+
+/** The evidence of the one proposal: a blocking check that saw rows, one that passed. */
+const PROPOSAL_CHECKS = {
+  checks: [
+    { task: 'quality', name: 'no_null_customer', severity: 'error', rows: 3, passed: false },
+    { task: 'quality', name: 'unique_id', severity: 'error', rows: 0, passed: true },
+  ],
+  auditBranch: 'audit_abc123',
+  auditedTables: ['gold.shop.orders'],
+}
+
+/** A failed run whose checks carry no `auditBranch`: it renders no row. */
+const NO_BRANCH_CHECKS = {
+  checks: [{ task: 'quality', name: 'unique_id', severity: 'error', rows: 0, passed: true }],
+}
+
+/** Every checks path the page asked for; the assertions read it after the row settles. */
+type Calls = { checks: string[] }
+
+async function stub(page: Page, checksFor: (runId: string) => unknown): Promise<Calls> {
+  const calls: Calls = { checks: [] }
+  await page.route('**/api/**', (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname === '/api/me') return json(route, ME)
+    if (url.pathname === '/api/pipelines') return json(route, PIPELINES)
+    if (url.pathname === '/api/runs') return json(route, RUNS)
+    const checks = url.pathname.match(/^\/api\/pipelines\/([^/]+)\/([^/]+)\/runs\/([^/]+)\/checks$/)
+    if (checks) {
+      calls.checks.push(url.pathname)
+      return json(route, checksFor(decodeURIComponent(checks[3])))
+    }
+    if (url.pathname === '/api/settings') return json(route, {})
+    if (url.pathname === '/api/model-endpoints') return json(route, [])
+    if (url.pathname === '/api/catalog/metrics')
+      return json(route, {
+        catalogs: [],
+        totals: { catalogs: 0, schemas: 0, tables: 0, records: 0, sizeBytes: 0 },
+        generatedAt: 0,
+      })
+    if (url.pathname === '/api/catalog/catalogs')
+      return json(route, { catalogs: [], default: 'warehouse' })
+    if (url.pathname === '/api/catalog/health') return json(route, { checked: 0, tables: [] })
+    if (url.pathname === '/api/query-log') return json(route, { items: [], nextCursor: null })
+    // A list is what a collection endpoint answers; the shell tolerates it for the rest.
+    return json(route, [])
+  })
+  return calls
+}
+
+test('a failed wap run with an audit branch is one proposal with its evidence', async ({ page }) => {
+  const calls = await stub(page, (runId) => (runId === TRAINING_A ? PROPOSAL_CHECKS : NO_BRANCH_CHECKS))
+  await page.goto('/proposals')
+
+  const table = page.getByRole('table', { name: 'The changes waiting for a person.' })
+  // The header and exactly one row: the branch of `training`'s first failed run, not the
+  // second run's (no `auditBranch`) and not the direct pipeline's.
+  await expect(table.getByRole('row')).toHaveCount(2)
+  await expect(page.getByRole('link', { name: 'training' })).toHaveCount(1)
+  await expect(page.getByRole('link', { name: 'direct-one' })).toHaveCount(0)
+
+  await expect(page.getByText('audit_abc123')).toBeVisible()
+  await expect(page.getByText('gold.shop.orders')).toBeVisible()
+  // One of two checks passed; the title names the failed one.
+  await expect(page.getByText('1/2')).toHaveAttribute('title', 'no_null_customer')
+
+  // The run link opens the run that holds the whole record.
+  await expect(
+    page.locator(
+      `a[href="/pipelines/stardelt/training/runs/${encodeURIComponent(TRAINING_A)}"]`,
+    ),
+  ).toBeVisible()
+
+  // The WAP filter runs before the fan-out: both `training` runs were asked, `direct-one` never.
+  expect(calls.checks).toHaveLength(2)
+  expect(calls.checks.some((path) => path.includes('/direct-one/'))).toBe(false)
+})
+
+test('no audit branch anywhere shows the empty state and asks no direct pipeline', async ({ page }) => {
+  const calls = await stub(page, () => ({ checks: [] }))
+  await page.goto('/proposals')
+
+  await expect(page.getByText('No change is waiting for a person')).toBeVisible()
+  await expect(page.getByRole('table')).toHaveCount(0)
+
+  expect(calls.checks).toHaveLength(2)
+  expect(calls.checks.some((path) => path.includes('/direct-one/'))).toBe(false)
+})
+
+test('the sidebar links to Proposals and opens the page', async ({ page }) => {
+  await stub(page, () => ({ checks: [] }))
+  await page.goto('/')
+
+  await page.getByRole('link', { name: 'Proposals', exact: true }).click()
+  await expect(page).toHaveURL(/\/proposals$/)
+  await expect(page.getByRole('heading', { name: 'Proposals' })).toBeVisible()
+})

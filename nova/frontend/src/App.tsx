@@ -11,6 +11,7 @@ import Data from './routes/Data'
 import Connections from './routes/Connections'
 import Destinations from './routes/Destinations'
 import Pipelines from './routes/Pipelines'
+import Proposals from './routes/Proposals'
 import Runs from './routes/Runs'
 import PipelineDetail from './routes/PipelineDetail'
 import RunDetail from './routes/RunDetail'
@@ -57,6 +58,7 @@ export default function App() {
         <Route path="/pipelines/:namespace/:name/runs/:runId/notebook/:taskId" element={<RunNotebook />} />
         <Route path="/reports/:namespace/:name" element={<Report />} />
         <Route path="/runs" element={<Runs />} />
+        <Route path="/proposals" element={<Proposals />} />
         <Route path="/streams" element={<Streams />} />
         <Route path="/streams/:namespace/:name" element={<StreamDetail />} />
         <Route path="/compute" element={<Compute />} />

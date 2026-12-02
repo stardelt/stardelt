@@ -36,7 +36,7 @@ flowchart LR
   subgraph FE[&quot;frontend/src (pages by nav group)&quot;]
     direction TB
     fe_explore[&quot;Explore&lt;br/&gt;&lt;small&gt;Overview, Catalog, Query, QueryLog, Evals, Accelerations, Lineage&lt;/small&gt;&quot;]
-    fe_build[&quot;Build&lt;br/&gt;&lt;small&gt;Notebooks, Pipelines, Runs, Streams, Compute, Connections, Destinations, Data&lt;/small&gt;&quot;]
+    fe_build[&quot;Build&lt;br/&gt;&lt;small&gt;Notebooks, Pipelines, Runs, Proposals, Streams, Compute, Connections, Destinations, Data&lt;/small&gt;&quot;]
     fe_share[&quot;Share&lt;br/&gt;&lt;small&gt;DataProducts, Dashboards&lt;/small&gt;&quot;]
     fe_admin[&quot;Admin&lt;br/&gt;&lt;small&gt;AgentCalls, Models, AdminCatalogs, Platform, Settings, Deployments&lt;/small&gt;&quot;]
     fe_detail_pages[&quot;Detail pages&lt;br/&gt;&lt;small&gt;Agent, AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail&lt;/small&gt;&quot;]
@@ -78,7 +78,7 @@ flowchart LR
   fe_build --&gt;|3| be_catalog
   fe_build --&gt;|4| be_connections
   fe_build --&gt;|15| be_notebooks_compute
-  fe_build --&gt;|23| be_pipelines_delivery
+  fe_build --&gt;|25| be_pipelines_delivery
   fe_build --&gt;|1| be_platform_view
   fe_build --&gt;|3| be_sql_query_log
   fe_detail_pages --&gt;|11| be_ai_ask_mcp_models

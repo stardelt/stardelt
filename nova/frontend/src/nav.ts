@@ -27,6 +27,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/notebooks', label: 'Notebooks', icon: 'notebook' },
       { to: '/pipelines', label: 'Pipelines', icon: 'play' },
       { to: '/runs', label: 'Runs', icon: 'list' },
+      { to: '/proposals', label: 'Proposals', icon: 'circle-check' },
       { to: '/streams', label: 'Streams', icon: 'pulse' },
       { to: '/compute', label: 'Compute', icon: 'spark' },
       { to: '/connections', label: 'Connections', icon: 'key' },
