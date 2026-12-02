@@ -3,10 +3,10 @@ name: "nova / CI"
 on:
   push:
     branches: ["main"]
-    paths: ["nova/**", "operator/crates/stardelt-crds/**", ".github/workflows/nova-ci.yml"]
+    paths: ["nova/**", "operator/crates/stardelt-crds/**", "python/stardelt/SKILL.md", ".github/workflows/nova-ci.yml"]
   pull_request:
     branches: ["main"]
-    paths: ["nova/**", "operator/crates/stardelt-crds/**", ".github/workflows/nova-ci.yml"]
+    paths: ["nova/**", "operator/crates/stardelt-crds/**", "python/stardelt/SKILL.md", ".github/workflows/nova-ci.yml"]
 
 permissions:
   contents: read
