@@ -211,7 +211,7 @@ def drop_branch(client, base_url: str, table: str, branch: str) -> None:
         [],
         [
             {"action": "remove-snapshot-ref", "ref-name": branch},
-            {"action": "set-properties", "updates": {base_property(branch): None}},
+            {"action": "remove-properties", "removals": [base_property(branch)]},
         ],
     )
 
