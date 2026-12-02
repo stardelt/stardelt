@@ -54,6 +54,7 @@ from airflow.timetables.trigger import CronTriggerTimetable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from stardelt_pipelines import quality, trino, wap  # noqa: E402
 from stardelt_pipelines.access import dag_access  # noqa: E402
+from stardelt_pipelines.approve import APPROVE_SUFFIX, approve_branch  # noqa: E402
 from stardelt_pipelines.dbt import DbtPodOperator  # noqa: E402
 from stardelt_pipelines.expand import expand, run_values  # noqa: E402
 from stardelt_pipelines.notebook import NotebookPodOperator  # noqa: E402
@@ -297,8 +298,10 @@ def _wap_prepare(tables: list[str], ttl_ms: int, **context) -> dict:
 def _wap_publish(tables: list[str], **context) -> None:
     """Move `main` to the branch after the checks passed, then drop the branch."""
     dag_run = context["dag_run"]
-    prepared = context["ti"].xcom_pull(task_ids=WAP_PREPARE_TASK) or {}
-    branch = prepared.get("branch") or wap.branch_name(dag_run.run_id)
+    approve = approve_branch(dag_run.conf)
+    # An approve run has no `wap-prepare` in its DAG: it publishes the branch its conf names.
+    prepared = {} if approve else (context["ti"].xcom_pull(task_ids=WAP_PREPARE_TASK) or {})
+    branch = approve or prepared.get("branch") or wap.branch_name(dag_run.run_id)
     main = prepared.get("main") or {}
     with trino.identity_client() as identity:
         token = trino.client_credentials_token(
@@ -309,7 +312,15 @@ def _wap_publish(tables: list[str], **context) -> None:
         )
     with _catalog_http(token) as catalog:
         for table in tables:
-            wap.publish(catalog, os.environ["PIPELINE_CATALOG_URL"], table, branch, int(main[table]))
+            # No XCom means an approval: `wap.publish` then asserts the branch's recorded
+            # base (#2791) and refuses when `main` moved since the proposal was cut.
+            wap.publish(
+                catalog,
+                os.environ["PIPELINE_CATALOG_URL"],
+                table,
+                branch,
+                int(main[table]) if table in main else None,
+            )
             wap.drop_branch(catalog, os.environ["PIPELINE_CATALOG_URL"], table, branch)
     log.info("wap: published %s, dropped branch %s", ", ".join(tables), branch)
 
@@ -534,6 +545,42 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
     return dag
 
 
+def _build_approve_dag(p, provenance: dict[str, str] | None = None) -> DAG:
+    """The one-task DAG an approval triggers: publish the branch its conf names, nothing else."""
+    access = dag_access(p.owner_group)
+    dag = DAG(
+        dag_id=f"{p.dag_id}{APPROVE_SUFFIX}",
+        schedule=None,
+        start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        catchup=False,
+        is_paused_upon_creation=False,
+        max_active_runs=1,
+        dagrun_timeout=timedelta(seconds=p.timeout_s) if p.timeout_s else None,
+        default_args={"owner": access["owner"], "retries": 0},
+        # No `pipeline` tag: Nova lists every `pipeline`-tagged DAG and maps it to a
+        # Pipeline (`nova/backend/src/airflow.rs::dag_id_for`), and this DAG is not one.
+        tags=["stardelt", "approve", *access["tags"]],
+        access_control=access["access_control"],
+    )
+    wap_tables = sorted({table for t in p.tasks for table in t.writes})
+    PythonOperator(
+        task_id=WAP_PUBLISH_TASK,
+        python_callable=_wap_publish,
+        op_kwargs={"tables": wap_tables},
+        retries=0,
+        executor_config=(
+            principal_pod_override(p.principal.secret_name)
+            if p.principal is not None
+            else None
+        ),
+        # Publishing moves `main`, so the asset event fires here, exactly as in the
+        # pipeline DAG's own `wap-publish`.
+        outlets=[_asset(table) for table in wap_tables],
+        dag=dag,
+    )
+    return dag
+
+
 namespace = _namespace()
 pipelines, principals, connections = _list_resources(namespace)
 for resource in pipelines:
@@ -541,5 +588,9 @@ for resource in pipelines:
     try:
         pipeline_plan = plan(resource, namespace, principals, connections)
         globals()[pipeline_plan.dag_id] = _build_dag(pipeline_plan, _provenance(resource))
+        if pipeline_plan.publish == "proposal":
+            globals()[f"{pipeline_plan.dag_id}{APPROVE_SUFFIX}"] = _build_approve_dag(
+                pipeline_plan, _provenance(resource)
+            )
     except PlanError as problem:
         log.warning("pipeline %s/%s is not loaded: %s", namespace, name, problem)
