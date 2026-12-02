@@ -799,10 +799,11 @@ pub(crate) fn store_fail(error: StoreError) -> Fail {
     }
 }
 
-/// Whether `version` of `group/name` exists in the store — the check a notebook schedule
-/// makes before it pins one (stardelt-nova#237). `Ok(false)` means the store answered
-/// `404`: the version was never published, or it is gone. `Err` is the sentence the
-/// caller sees: unset `NOVA_S3_*` is 503, an S3 that is down or refuses is 502.
+/// Whether `version` of `group/name` exists in the store — the check a notebook schedule makes
+/// before it pins one (stardelt-nova#237) and a python task makes before it pins a published
+/// `.py` file (#14). `Ok(false)` means the store answered `404`: the version was never
+/// published, or it is gone. `Err` is the sentence the caller sees: unset `NOVA_S3_*` is 503,
+/// an S3 that is down or refuses is 502.
 pub(crate) async fn head_version(
     store: Option<&NotebookStore>,
     group: &str,
@@ -811,8 +812,9 @@ pub(crate) async fn head_version(
 ) -> Result<bool, Fail> {
     let store = store.ok_or_else(no_storage)?;
     // No such key can exist: the caller's own rules already refuse these names, and a
-    // version with whitespace in it could not have been written by a publish.
-    if !valid_group(group) || !valid_name(name) || !object_version_ok(version) {
+    // version with whitespace in it could not have been written by a publish. `name` is a
+    // notebook or python file of the group.
+    if !valid_group(group) || !valid_file_name(name) || !object_version_ok(version) {
         return Ok(false);
     }
     match store.head(&object_key(group, name), Some(version)).await {
