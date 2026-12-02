@@ -42,11 +42,24 @@ if (match) {
   source = source.replace(importLine, 'import { Icon } from "@/components/Icon"\n')
 }
 
+// cmdk writes `data-selected="false"` on every row, and Tailwind's `data-selected:`
+// matches the attribute's presence, not its value, so the generated command item paints
+// every row as selected. The value form paints the active row only. shadcn's `accent` is
+// the menu-hover fill and ours is the brand colour, so a focused or highlighted row gets
+// the brand at 15%, not the full colour. Runs before the `bg-accent` rule below, which
+// would otherwise turn these two into the `bg-bg-soft` hover pair (stardelt/stardelt#2864).
+const CLASS_REWRITES = [
+  ['data-selected:', 'data-[selected=true]:'],
+  ['focus:bg-accent', 'focus:bg-accent/15'],
+  ['data-[highlighted]:bg-accent', 'data-[highlighted]:bg-accent/15'],
+]
+for (const [from, to] of CLASS_REWRITES) source = source.replaceAll(from, to)
+
 // shadcn's `accent` is the menu-hover background; ours is the brand colour. The token
 // bridge (phase 0d) deliberately defines no `--color-accent-foreground`, so the generated
 // class must not survive: `bg-accent` paints the brand, `text-accent-foreground` does not
-// compile. Both become our own hover pair.
-source = source.replaceAll('bg-accent', 'bg-bg-soft').replaceAll('text-accent-foreground', 'text-text')
+// compile. Both become our own hover pair. `/15` is the tint written above, kept.
+source = source.replace(/bg-accent(?!\/15)/g, 'bg-bg-soft').replaceAll('text-accent-foreground', 'text-text')
 
 // shadcn's `sonner` component reads next-themes; Nova has its own four-theme store, and
 // graphite/silver are not Sonner themes. The registry also ships success/error icons, a

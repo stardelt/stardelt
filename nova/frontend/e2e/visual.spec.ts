@@ -240,3 +240,29 @@ for (const theme of THEMES) {
     })
   }
 }
+
+// The generated components' `dark:` utilities follow the chosen theme, not the operating
+// system (stardelt/stardelt#2864): a Light theme on a dark OS must paint the light surface,
+// not the `dark:bg-input/30` tint SelectTrigger carries.
+test.describe('light theme on a dark operating system', () => {
+  test.use({ colorScheme: 'dark' })
+
+  test('catalog select stays light', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-11-14T12:00:00Z'))
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.addInitScript(() => {
+      try { localStorage.setItem('stardelt-nova:theme', 'light') } catch { /* ignore */ }
+    })
+    await stubProducts(page)
+    await page.goto('/products')
+    await page.getByRole('combobox', { name: 'Catalog' }).click()
+    await expect(page.getByRole('listbox')).toBeVisible()
+    // The pixel screenshot records the screen; this is the direct proof that the
+    // `dark:bg-input/30` tint on SelectTrigger followed the OS, not the Light theme.
+    const trigger = page.locator('[data-slot="select-trigger"]')
+    expect(await trigger.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
+    // One frame for the fonts and the layout after the last API answer landed.
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+    await expect(page).toHaveScreenshot('catalog-select-light-dark-os.png')
+  })
+})

@@ -13,6 +13,7 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
+  CommandShortcut,
 } from '@/components/ui/command'
 
 /** One row of the palette: a page, a table the catalog search found, or an action. */
@@ -338,7 +339,7 @@ export default function CommandPalette({
                 <CommandItem key={row.key} value={row.key} onSelect={() => run(row)}>
                   <Icon name={row.icon} className="w-4 h-4 shrink-0" />
                   <span className="truncate">{row.label}</span>
-                  <span className="ml-auto text-xs text-text-mute">{row.hint}</span>
+                  <CommandShortcut>{row.hint}</CommandShortcut>
                 </CommandItem>
               ))}
             </CommandGroup>
