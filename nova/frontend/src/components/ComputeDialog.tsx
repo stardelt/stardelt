@@ -54,8 +54,8 @@ function wholeNumber(text: string, min: number, max: number): boolean {
 }
 
 /**
- * The New and Edit dialogs of the Compute page (internal#161 slice 5d): a native
- * `<dialog>` like `NewTeamDialog`, with the API's own rules checked before the call.
+ * The New and Edit dialogs of the Compute page (internal#161 slice 5d): the generated
+ * dialog that `NewTeamDialog` also uses, with the API's own rules checked before the call.
  * `cluster === null` creates one; otherwise the form edits the named cluster.
  */
 export default function ComputeDialog({

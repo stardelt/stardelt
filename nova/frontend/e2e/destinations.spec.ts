@@ -69,3 +69,33 @@ test('a webhook is tested, and delete asks by name', async ({ page }) => {
   await expect(page.getByText('Deleted “on-call”.')).toBeVisible()
   expect(deletes).toBe(1)
 })
+
+// stardelt/stardelt#2953: the generated Dialog traps focus, starts on Cancel, ignores a
+// press on the backdrop, closes on Escape and returns focus to the row's Delete button.
+test('the delete dialog is keyboard only and a backdrop press leaves it open', async ({ page }) => {
+  await page.route('**/api/me', (route) => json(route, ME))
+  await page.route('**/api/destinations', (route) => json(route, [ROW]))
+  await page.route('**/api/destinations/1', (route) => {
+    if (route.request().method() !== 'DELETE') return json(route, { error: 'not found' }, 404)
+    return route.fulfill({ status: 204, body: '' })
+  })
+
+  await page.goto('/destinations')
+  const opener = page.getByRole('button', { name: 'Delete “on-call”' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'Delete “on-call”?' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(dialog.getByRole('button', { name: 'Delete', exact: true })).toBeFocused()
+
+  await page.mouse.click(8, 8)
+  await expect(dialog).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})

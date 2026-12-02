@@ -1,10 +1,17 @@
 import { useMe } from '../hooks'
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, errorMessage, type Destination } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 const EMAIL_NOTE = 'Email needs the platform’s SMTP relay; it is not configured yet.'
 const NO_GROUP = 'You are not in a group, so you cannot add a destination.'
@@ -280,25 +287,19 @@ function NewDestinationForm({ groups, onClose, onCreated }: {
   )
 }
 
-/** A native `<dialog>`, like `ComputeDialog`: the browser holds the focus and Escape closes it. */
+/**
+ * The delete confirmation. The generated dialog supplies the focus trap, Escape and the
+ * backdrop; focus starts on Cancel and returns to the row's Delete button.
+ */
 function DeleteDestinationDialog({ destination, onClose, onDeleted }: {
   destination: Destination
   onClose: () => void
   onDeleted: (name: string) => void
 }) {
   const titleId = useId()
-  const dialog = useRef<HTMLDialogElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const element = dialog.current
-    if (!element) return
-    if (!element.open) element.showModal()
-    return () => {
-      if (element.open) element.close()
-    }
-  }, [])
 
   async function remove() {
     setDeleting(true)
@@ -314,23 +315,30 @@ function DeleteDestinationDialog({ destination, onClose, onDeleted }: {
   }
 
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      onCancel={(event) => { event.preventDefault(); onClose() }}
-      className="m-auto w-[min(30rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <div className="space-y-3 p-5">
-        <h2 id={titleId} className="text-lg font-semibold break-words">Delete “{destination.name}”?</h2>
-        <p className="text-sm text-text-dim">Anything that sends to this destination will stop.</p>
-        {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
-        <div className="flex items-center justify-end gap-2">
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <Button type="button" disabled={deleting} onClick={() => void remove()}>
-            {deleting ? 'Deleting…' : 'Delete'}
-          </Button>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={cancel}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(30rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-words">Delete “{destination.name}”?</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 overflow-y-auto px-5 py-4 space-y-3 text-sm">
+            <p className="text-text-dim">Anything that sends to this destination will stop.</p>
+            {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
+          </div>
+          <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+            <Button type="button" disabled={deleting} onClick={() => void remove()}>
+              {deleting ? 'Deleting…' : 'Delete'}
+            </Button>
+          </DialogFooter>
         </div>
-      </div>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   )
 }

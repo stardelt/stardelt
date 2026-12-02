@@ -149,3 +149,29 @@ test('a sink table that does not exist says so', async ({ page }) => {
   const main = page.locator('main')
   await expect(main.getByText('The sink table does not exist.')).toBeVisible()
 })
+
+// stardelt/stardelt#2953: the generated Dialog traps focus, starts on Cancel, ignores a
+// press on the backdrop, closes on Escape and returns focus to the Delete button.
+test('the delete dialog is keyboard only and a backdrop press leaves it open', async ({ page }) => {
+  await page.route('**/api/streams/stardelt/orders', (route) => route.fulfill({ status: 204, body: '' }))
+  await page.route('**/api/streams', (route) => json(route, { streams: [STREAM] }))
+
+  await page.goto('/streams/stardelt/orders')
+  const opener = page.getByRole('button', { name: 'Delete orders' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'Delete “orders”?' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(dialog.getByRole('button', { name: 'Delete', exact: true })).toBeFocused()
+
+  await page.mouse.click(8, 8)
+  await expect(dialog).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})

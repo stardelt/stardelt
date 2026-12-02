@@ -1,11 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError, errorMessage, type StreamView } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
 import { formatWhen } from './Pipelines'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 const NEUTRAL = 'border-border bg-bg-soft text-text-dim'
 const GOOD = 'border-emerald-400/40 bg-emerald-400/10 text-ok'
@@ -51,25 +58,19 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
   )
 }
 
-/** A native `<dialog>`, like `DeleteDestinationDialog`: the browser holds the focus and Escape cancels. */
+/**
+ * The delete confirmation. The generated dialog supplies the focus trap, Escape and the
+ * backdrop; focus starts on Cancel and returns to the Delete button.
+ */
 function DeleteStreamDialog({ stream, onClose, onDeleted }: {
   stream: StreamView
   onClose: () => void
   onDeleted: () => void
 }) {
   const titleId = useId()
-  const dialog = useRef<HTMLDialogElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const element = dialog.current
-    if (!element) return
-    if (!element.open) element.showModal()
-    return () => {
-      if (element.open) element.close()
-    }
-  }, [])
 
   async function remove() {
     setDeleting(true)
@@ -85,28 +86,35 @@ function DeleteStreamDialog({ stream, onClose, onDeleted }: {
   }
 
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      onCancel={(event) => { event.preventDefault(); onClose() }}
-      className="m-auto w-[min(30rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <div className="space-y-3 p-5">
-        <h2 id={titleId} className="text-lg font-semibold break-words">Delete “{stream.name}”?</h2>
-        <p className="text-sm text-text-dim">
-          {stream.deletion_policy === 'Delete'
-            ? "Nova deletes the stream. It reads the platform's own bus, so its Kafka topic and every message in it are deleted too; a topic read through a connection stays."
-            : "Nova deletes the stream. Its Kafka topic and every message in it stay; the topic keeps being managed. A topic read through a connection always stays."}
-        </p>
-        {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
-        <div className="flex items-center justify-end gap-2">
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <Button type="button" disabled={deleting} onClick={() => void remove()}>
-            {deleting ? 'Deleting…' : 'Delete'}
-          </Button>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={cancel}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(30rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-words">Delete “{stream.name}”?</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 overflow-y-auto px-5 py-4 space-y-3 text-sm">
+            <p className="text-text-dim">
+              {stream.deletion_policy === 'Delete'
+                ? "Nova deletes the stream. It reads the platform's own bus, so its Kafka topic and every message in it are deleted too; a topic read through a connection stays."
+                : "Nova deletes the stream. Its Kafka topic and every message in it stay; the topic keeps being managed. A topic read through a connection always stays."}
+            </p>
+            {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
+          </div>
+          <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+            <Button type="button" disabled={deleting} onClick={() => void remove()}>
+              {deleting ? 'Deleting…' : 'Delete'}
+            </Button>
+          </DialogFooter>
         </div>
-      </div>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   )
 }
 
