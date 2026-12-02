@@ -3,9 +3,9 @@ name: "python / CI"
 on:
   push:
     branches: [main]
-    paths: ["python/**", "nova/openapi/nova.json", ".github/workflows/python-ci.yml"]
+    paths: ["python/**", "nova/openapi/nova.json", "nova/backend/src/mcp.rs", ".github/workflows/python-ci.yml"]
   pull_request:
-    paths: ["python/**", "nova/openapi/nova.json", ".github/workflows/python-ci.yml"]
+    paths: ["python/**", "nova/openapi/nova.json", "nova/backend/src/mcp.rs", ".github/workflows/python-ci.yml"]
   workflow_dispatch: {}
 
 permissions:

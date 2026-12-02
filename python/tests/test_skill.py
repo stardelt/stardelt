@@ -22,7 +22,8 @@ def test_the_command_prints_the_skill_without_a_host_or_a_sign_in():
 
 
 def test_every_tool_the_skill_names_exists_on_the_server():
-    names = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", skill.text()))
+    before, _ = skill.text().split("## Nova's own MCP server", 1)
+    names = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", before))
     tools = set(mcp.DEFAULT_TOOLS) | set(mcp.SQL_TOOLS)
     assert names, "the skill names no tool"
     assert names <= tools, sorted(names - tools)
@@ -88,6 +89,19 @@ def test_the_skill_size_classes_are_the_operator_presets():
     ):
         rows[match.group(1)] = tuple(int(value) for value in match.groups()[1:])
     assert rows == expected
+
+
+def test_the_skill_names_nova_mcp_tools_that_exist():
+    """#2748: the skill names Nova's own /mcp tools, checked against mcp.rs."""
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    source = (repo / "nova/backend/src/mcp.rs").read_text(encoding="utf-8")
+    nova_tools = set(re.findall(r'^ {12}"name": "([a-z_]+)"', source, re.M))
+    assert len(nova_tools) == 28, "mcp.rs::tools no longer has 28 names"
+
+    _, nova_text = skill.text().split("## Nova's own MCP server", 1)
+    block = re.search(r"```text\n(.*?)```", nova_text, re.S).group(1)
+    names = set(re.findall(r"\b[a-z][a-z_]*\b", block))
+    assert names == nova_tools, sorted(names ^ nova_tools)
 
 
 def test_write_installs_the_performance_reference(tmp_path):

@@ -79,7 +79,7 @@ tell what ran and why it failed. Starting, changing or stopping a pipeline is a 
 `stardelt lineage <catalog.schema.table>` shows how a table is made and what uses it: the upstream
 tables and the job that writes it, then the downstream tables at every level. `--downstream` prints
 only what depends on it, `--depth N` changes how far it walks (default 2) and `--days N` the time
-window (default 30). There is no MCP tool for lineage yet — run the command and read its output.
+window (default 30). The CLI's MCP server has no lineage tool — run the command and read its output.
 
 ## Bundles
 
@@ -132,11 +132,25 @@ and their parameters; a schedule pins one version, not the file on disk.
 `stardelt dashboards export <superset-id> -o DIR` runs inside a bundle and writes a dashboard
 as the files of that bundle (`databases/` is not stored: each stage keeps its own; Nova drops
 it server-side too). A member of the bundle's owner group may run it — not only an
-administrator — and a deploy principal only for its own stage. There is no MCP tool for
-dashboards; run the command and read the files. Importing a dashboard into a stage is a write.
+administrator — and a deploy principal only for its own stage. The CLI's MCP server has no
+dashboard tool; run the command and read the files. Importing a dashboard into a stage is a write.
 
 ## Maintenance
 
 `stardelt maintenance run --catalog <catalog>` is what the nightly CronJob runs: it lists the
 base tables, optimizes small files, expires old snapshots and removes orphan files, one JSON
 line per table. It is a write; do not run it to answer a question.
+
+## Nova's own MCP server
+
+Nova serves its own MCP endpoint at `/mcp` (28 tools: 24 read, 4 write). Its names differ from the
+CLI server's above; if the person's client is connected to Nova, use these:
+
+```text
+platform_status  catalog_list  my_access  catalog_describe  catalog_search  table_health
+tables_at_risk  table_documentation  table_documentation_update  sql_read  sql_explain
+query_log_list  query_log_profile  query_log_history  pipeline_list  pipeline_runs
+pipeline_run  pipeline_task_log  pipeline_start  lineage_get  data_products
+verified_queries  evals  eval_create  notebooks_list  notebook_read  notebook_save
+dashboards_list
+```
