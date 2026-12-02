@@ -29,6 +29,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
+use stardelt_crds::model_endpoint::ModelEndpoint;
 
 use crate::AppState;
 use crate::api_json::ApiJson;
@@ -293,16 +294,16 @@ pub(crate) struct AskConversationDetail {
 
 /// Every endpoint that may answer Ask, in name order: purpose `ask`, the probe found it
 /// reachable, and it answered in a JSON shape. Empty means the feature is off.
-fn ready_ask_endpoints(objects: &[Value]) -> Vec<(String, Value)> {
-    let mut ready: Vec<(String, Value)> = objects
+fn ready_ask_endpoints(objects: &[ModelEndpoint]) -> Vec<(String, ModelEndpoint)> {
+    let mut ready: Vec<(String, ModelEndpoint)> = objects
         .iter()
-        .map(|object| (crate::model_endpoints::row(object), object))
-        .filter(|(row, _)| {
-            row.purposes.iter().any(|purpose| purpose == "ask")
+        .filter_map(|object| {
+            let row = crate::model_endpoints::row(object);
+            (row.purposes.iter().any(|purpose| purpose == "ask")
                 && row.reachable == Some(true)
-                && row.json_output == Some(true)
+                && row.json_output == Some(true))
+            .then(|| (row.name, object.clone()))
         })
-        .map(|(row, object)| (row.name, object.clone()))
         .collect();
     ready.sort_by(|a, b| a.0.cmp(&b.0));
     ready
@@ -344,9 +345,9 @@ fn pass_share(shares: &std::collections::HashMap<String, (i64, i64)>, name: &str
 /// Auto mode's order: the endpoints with at least three eval runs by their pass share,
 /// highest first; the others after them, in name order; ties by name.
 fn rank(
-    mut ready: Vec<(String, Value)>,
+    mut ready: Vec<(String, ModelEndpoint)>,
     shares: &std::collections::HashMap<String, (i64, i64)>,
-) -> Vec<(String, Value)> {
+) -> Vec<(String, ModelEndpoint)> {
     ready.sort_by(|a, b| {
         match (pass_share(shares, &a.0), pass_share(shares, &b.0)) {
             (Some(one), Some(other)) => other.total_cmp(&one),
@@ -372,10 +373,10 @@ fn requested_endpoint(requested: Option<&str>) -> Option<&str> {
 // The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
 #[allow(clippy::result_large_err)]
 fn choose_endpoints(
-    ready: Vec<(String, Value)>,
+    ready: Vec<(String, ModelEndpoint)>,
     requested: Option<&str>,
     shares: &std::collections::HashMap<String, (i64, i64)>,
-) -> Result<Vec<(String, Value)>, Response> {
+) -> Result<Vec<(String, ModelEndpoint)>, Response> {
     match requested_endpoint(requested) {
         Some(name) => match ready.into_iter().find(|(ready, _)| ready == name) {
             Some(found) => Ok(vec![found]),
@@ -688,7 +689,7 @@ fn refusable_by_another(message: &str) -> bool {
 struct Attempt<'a> {
     client: &'a reqwest::Client,
     pool: &'a sqlx::PgPool,
-    object: &'a Value,
+    object: &'a ModelEndpoint,
     /// The `ModelEndpoint` object's name — never its URL.
     name: &'a str,
     model: &'a str,
@@ -985,7 +986,7 @@ struct AgentAsk<'a> {
     /// The conversation so far; when it is not empty, `previous` is not used (D2).
     thread: &'a [AskTurn],
     /// The endpoints the question may ask, in order: the named one, or the auto ranking.
-    endpoints: &'a [(String, Value)],
+    endpoints: &'a [(String, ModelEndpoint)],
     /// The MCP tool list (`mcp::tools()`): only its read-only entries are offered.
     mcp_tools: &'a Value,
     sub: &'a str,
@@ -1020,14 +1021,9 @@ impl AgentCall<'_> {
     /// The answer one endpoint gives in agent mode, or the refusal another one may answer.
     // The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
     #[allow(clippy::result_large_err)]
-    async fn one(&self, name: &str, object: &Value) -> Result<Answered, CallFailure> {
+    async fn one(&self, name: &str, object: &ModelEndpoint) -> Result<Answered, CallFailure> {
         let model = endpoint_model(object);
-        let url = object
-            .pointer("/spec/url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let url = object.spec.url.trim().to_string();
         if url.is_empty() || model.is_empty() {
             return Err(CallFailure {
                 response: fail(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT),
@@ -1272,7 +1268,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     let offered = crate::ask_agent::openai_tools(plan.mcp_tools, writes);
     let messages = agent_messages(plan.thread, plan.previous, plan.question);
     // A fallback endpoint that cannot use tools cannot do what this question asks for.
-    let endpoints: Vec<(String, Value)> = plan
+    let endpoints: Vec<(String, ModelEndpoint)> = plan
         .endpoints
         .iter()
         .take(FALLBACK_ENDPOINTS)
@@ -1350,19 +1346,9 @@ impl Asking<'_> {
     /// engine's sentence when the statement does not run.
     // The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
     #[allow(clippy::result_large_err)]
-    async fn one(&self, name: &str, object: &Value) -> Result<Answered, CallFailure> {
-        let url = object
-            .pointer("/spec/url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let model = object
-            .pointer("/spec/model")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+    async fn one(&self, name: &str, object: &ModelEndpoint) -> Result<Answered, CallFailure> {
+        let url = object.spec.url.trim().to_string();
+        let model = object.spec.model.trim().to_string();
         if url.is_empty() || model.is_empty() {
             // A broken object is not an answer: the next endpoint may still say it.
             return Err(CallFailure {
@@ -1456,7 +1442,7 @@ impl Asking<'_> {
 // The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
 #[allow(clippy::result_large_err)]
 async fn ask_ranked<F, Fut>(
-    endpoints: &[(String, Value)],
+    endpoints: &[(String, ModelEndpoint)],
     mut one: F,
 ) -> Result<(Answered, Vec<String>), Response>
 where
@@ -1772,13 +1758,8 @@ fn user_text_of(question: &str, previous: Option<&AskPrevious>, context: &Value)
 }
 
 /// The model an endpoint object names, trimmed; empty when the object has none.
-fn endpoint_model(object: &Value) -> String {
-    object
-        .pointer("/spec/model")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+fn endpoint_model(object: &ModelEndpoint) -> String {
+    object.spec.model.trim().to_string()
 }
 
 /// The answer when no candidate table is left: no statement, and a sentence saying so.
@@ -1916,20 +1897,11 @@ async fn answer_question(
             "no model endpoint is connected",
         );
     };
-    let objects: Vec<Value> = match crate::model_endpoints::endpoints_api(kube)
+    let objects: Vec<ModelEndpoint> = match crate::model_endpoints::endpoints_api(kube)
         .list(&kube::api::ListParams::default())
         .await
     {
-        Ok(list) => {
-            let mut values = Vec::with_capacity(list.items.len());
-            for object in list.items {
-                match serde_json::to_value(object) {
-                    Ok(value) => values.push(value),
-                    Err(e) => tracing::warn!(error = %e, "ask: a model endpoint is not JSON"),
-                }
-            }
-            values
-        }
+        Ok(list) => list.items,
         Err(e) => {
             tracing::warn!(error = %e, "ask: model endpoint list failed");
             return refused(StatusCode::BAD_GATEWAY, "the cluster did not answer");
@@ -2915,8 +2887,13 @@ mod tests {
     use tower::ServiceExt;
 
     /// One endpoint as the API server holds it, with the probe's answer.
-    fn endpoint(name: &str, purposes: &[&str], reachable: Value, json_output: Value) -> Value {
-        json!({
+    fn endpoint(
+        name: &str,
+        purposes: &[&str],
+        reachable: Value,
+        json_output: Value,
+    ) -> ModelEndpoint {
+        serde_json::from_value(json!({
             "metadata": {"name": name},
             "spec": {
                 "url": "https://llm.internal.example/v1",
@@ -2925,7 +2902,8 @@ mod tests {
                 "keyRef": {"name": "llm-key", "key": "api-key"}
             },
             "status": {"reachable": reachable, "toolCalling": true, "jsonOutput": json_output},
-        })
+        }))
+        .expect("a ModelEndpoint")
     }
 
     #[test]
@@ -2940,12 +2918,12 @@ mod tests {
         let ready = ready_ask_endpoints(&objects);
         let names: Vec<&str> = ready.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "works"], "name order, every ready one");
-        assert_eq!(ready[1].1.pointer("/spec/model"), Some(&json!("qwen3-4b")));
+        assert_eq!(ready[1].1.spec.model, "qwen3-4b");
         assert!(ready_ask_endpoints(&[]).is_empty());
     }
 
     /// The two D2 tests ask the same question of `rank`: what the catalog's evals say.
-    fn ready_pair() -> Vec<(String, Value)> {
+    fn ready_pair() -> Vec<(String, ModelEndpoint)> {
         vec![
             (
                 "a".to_string(),
@@ -3010,9 +2988,18 @@ mod tests {
     #[tokio::test]
     async fn auto_falls_back_once_on_an_upstream_429() {
         let ranked = vec![
-            ("a".to_string(), Value::Null),
-            ("b".to_string(), Value::Null),
-            ("c".to_string(), Value::Null),
+            (
+                "a".to_string(),
+                endpoint("a", &["ask"], json!(true), json!(true)),
+            ),
+            (
+                "b".to_string(),
+                endpoint("b", &["ask"], json!(true), json!(true)),
+            ),
+            (
+                "c".to_string(),
+                endpoint("c", &["ask"], json!(true), json!(true)),
+            ),
         ];
         let (answer, tried) = ask_ranked(&ranked, |index| async move {
             if index == 0 {

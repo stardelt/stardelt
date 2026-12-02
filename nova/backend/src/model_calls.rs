@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
+use stardelt_crds::model_endpoint::ModelEndpoint;
 use tracing::{info, warn};
 
 use crate::query_hints::commas;
@@ -161,12 +162,12 @@ pub(crate) struct Quota {
     pub per_person_daily: Option<i64>,
 }
 
-/// Read `spec.quota` from a `ModelEndpoint` object as the API server returns it.
-pub(crate) fn quota_of(object: &Value) -> Quota {
-    let quota = object.pointer("/spec/quota").unwrap_or(&Value::Null);
+/// Read `spec.quota` from a `ModelEndpoint`.
+pub(crate) fn quota_of(object: &ModelEndpoint) -> Quota {
+    let quota = object.spec.quota.as_ref();
     Quota {
-        per_group_monthly: quota.get("perGroupMonthlyTokens").and_then(Value::as_i64),
-        per_person_daily: quota.get("perPersonDailyTokens").and_then(Value::as_i64),
+        per_group_monthly: quota.and_then(|quota| quota.per_group_monthly_tokens),
+        per_person_daily: quota.and_then(|quota| quota.per_person_daily_tokens),
     }
 }
 
@@ -329,28 +330,37 @@ mod tests {
         assert_eq!(retention_days_from(|_| Some("x".into())), Some(30));
     }
 
+    /// One endpoint as the API server holds it; only `url` and `model` are required.
+    fn endpoint(quota: Value) -> ModelEndpoint {
+        let mut spec = json!({"url": "https://llm.internal.example/v1", "model": "m"});
+        if !quota.is_null() {
+            spec["quota"] = quota;
+        }
+        serde_json::from_value(json!({"metadata": {"name": "e"}, "spec": spec}))
+            .expect("a ModelEndpoint")
+    }
+
     #[test]
     fn a_quota_is_read_from_the_crd_or_is_no_limit() {
-        assert_eq!(quota_of(&json!({"spec": {"model": "m"}})), Quota::default());
+        assert_eq!(quota_of(&endpoint(Value::Null)), Quota::default());
         assert_eq!(
-            quota_of(&json!({"spec": {"quota": {"perGroupMonthlyTokens": 2_000_000}}})),
+            quota_of(&endpoint(json!({"perGroupMonthlyTokens": 2_000_000}))),
             Quota {
                 per_group_monthly: Some(2_000_000),
                 per_person_daily: None,
             }
         );
         assert_eq!(
-            quota_of(&json!({"spec": {"quota": {"perPersonDailyTokens": 20_000}}})),
+            quota_of(&endpoint(json!({"perPersonDailyTokens": 20_000}))),
             Quota {
                 per_group_monthly: None,
                 per_person_daily: Some(20_000),
             }
         );
         assert_eq!(
-            quota_of(
-                &json!({"spec": {"quota": {"perGroupMonthlyTokens": 2_000_000,
-                "perPersonDailyTokens": 20_000}}})
-            ),
+            quota_of(&endpoint(
+                json!({"perGroupMonthlyTokens": 2_000_000, "perPersonDailyTokens": 20_000})
+            )),
             Quota {
                 per_group_monthly: Some(2_000_000),
                 per_person_daily: Some(20_000),

@@ -33,6 +33,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
+use stardelt_crds::model_endpoint::ModelEndpoint;
 
 use crate::AppState;
 use crate::model_endpoints::ModelEndpointRow;
@@ -106,23 +107,12 @@ pub(crate) fn admitted(row: &ModelEndpointRow) -> Result<(), (StatusCode, String
 /// `ask.rs` reads them.
 // The `Err` is the ready-made refusal this returns, as in `ask.rs`.
 #[allow(clippy::result_large_err)]
-async fn endpoint_objects(kube: kube::Client) -> Result<Vec<Value>, Response> {
+async fn endpoint_objects(kube: kube::Client) -> Result<Vec<ModelEndpoint>, Response> {
     match crate::model_endpoints::endpoints_api(kube)
         .list(&kube::api::ListParams::default())
         .await
     {
-        Ok(list) => {
-            let mut values = Vec::with_capacity(list.items.len());
-            for object in list.items {
-                match serde_json::to_value(object) {
-                    Ok(value) => values.push(value),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "model proxy: a model endpoint is not JSON")
-                    }
-                }
-            }
-            Ok(values)
-        }
+        Ok(list) => Ok(list.items),
         Err(e) => {
             tracing::warn!(error = %e, "model proxy: model endpoint list failed");
             Err(fail(StatusCode::BAD_GATEWAY, "the cluster did not answer"))
@@ -132,7 +122,7 @@ async fn endpoint_objects(kube: kube::Client) -> Result<Vec<Value>, Response> {
 
 /// The endpoint the caller named, or the refusal that answers instead.
 #[allow(clippy::result_large_err)]
-async fn endpoint_object(state: &AppState, name: &str) -> Result<Value, Response> {
+async fn endpoint_object(state: &AppState, name: &str) -> Result<ModelEndpoint, Response> {
     let Some(kube) = state.kube.clone() else {
         return Err(fail(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -142,7 +132,7 @@ async fn endpoint_object(state: &AppState, name: &str) -> Result<Value, Response
     let objects = endpoint_objects(kube).await?;
     objects
         .into_iter()
-        .find(|object| object.pointer("/metadata/name").and_then(Value::as_str) == Some(name))
+        .find(|object| object.metadata.name.as_deref() == Some(name))
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("no model endpoint `{name}`")))
 }
 
@@ -247,12 +237,7 @@ pub(crate) async fn chat(
             "the model proxy needs Nova's database, and this installation has none",
         );
     };
-    let url = object
-        .pointer("/spec/url")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let url = object.spec.url.trim().to_string();
     if url.is_empty() {
         return fail(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -409,11 +394,14 @@ mod tests {
 
     /// One endpoint as the API server holds it, with the probe's answer.
     fn endpoint(purposes: &[&str], reachable: Value) -> ModelEndpointRow {
-        crate::model_endpoints::row(&json!({
-            "metadata": {"name": "ernie"},
-            "spec": {"url": "https://llm.internal.example/v1", "model": "spec", "purposes": purposes},
-            "status": {"reachable": reachable},
-        }))
+        crate::model_endpoints::row(
+            &serde_json::from_value(json!({
+                "metadata": {"name": "ernie"},
+                "spec": {"url": "https://llm.internal.example/v1", "model": "spec", "purposes": purposes},
+                "status": {"reachable": reachable},
+            }))
+            .expect("a ModelEndpoint"),
+        )
     }
 
     #[test]
