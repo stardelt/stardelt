@@ -63,6 +63,7 @@ from stardelt_pipelines.plan import (  # noqa: E402
     asset_uri,
     plan,
     refuse_unrunnable,
+    wap_phases,
 )
 from stardelt_pipelines.principal import principal_pod_override  # noqa: E402
 from stardelt_pipelines.python import PythonPodOperator  # noqa: E402
@@ -274,7 +275,7 @@ WAP_PREPARE_TASK = "wap-prepare"
 WAP_PUBLISH_TASK = "wap-publish"
 
 
-def _wap_prepare(tables: list[str], **context) -> dict:
+def _wap_prepare(tables: list[str], ttl_ms: int, **context) -> dict:
     """Create this run's audit branch on every written table, before any writer runs."""
     dag_run = context["dag_run"]
     branch = wap.branch_name(dag_run.run_id)
@@ -286,7 +287,9 @@ def _wap_prepare(tables: list[str], **context) -> dict:
             client=identity,
         )
     with _catalog_http(token) as catalog:
-        main = wap.prepare(catalog, os.environ["PIPELINE_CATALOG_URL"], tables, branch)
+        main = wap.prepare(
+            catalog, os.environ["PIPELINE_CATALOG_URL"], tables, branch, ttl_ms=ttl_ms
+        )
     log.info("wap: branch %s from main %s", branch, main)
     return {"branch": branch, "main": main}
 
@@ -356,16 +359,23 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
     operators = {}
     wap_tables = sorted({table for t in p.tasks for table in t.writes})
     wap_prepare = wap_publish = None
-    if p.publish == "wap":
+    prepare, publish = wap_phases(p.publish)
+    if prepare:
         # retries=0: a retried prepare would move an existing branch back to a newer `main`.
         wap_prepare = PythonOperator(
             task_id=WAP_PREPARE_TASK,
             python_callable=_wap_prepare,
-            op_kwargs={"tables": wap_tables},
+            op_kwargs={
+                "tables": wap_tables,
+                "ttl_ms": wap.PROPOSAL_BRANCH_TTL_MS
+                if p.publish == "proposal"
+                else wap.FAILED_BRANCH_TTL_MS,
+            },
             retries=0,
             executor_config=executor_config,
             dag=dag,
         )
+    if publish:
         wap_publish = PythonOperator(
             task_id=WAP_PUBLISH_TASK,
             python_callable=_wap_publish,
@@ -422,10 +432,11 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
                 connection_keys=t.connection_keys,
                 connection_type=t.connection_type,
                 connection_config=t.connection_config,
-                wap=p.publish == "wap",
-                # Under `publish: wap` the write lands on a branch: the asset belongs to
-                # `wap-publish`, which is when the table changes for everyone else.
-                outlets=[] if p.publish == "wap" else [_asset(table) for table in t.writes],
+                wap=prepare,
+                # Under `publish: wap`/`proposal` the write lands on a branch: the asset belongs to
+                # `wap-publish`, which is when the table changes for everyone else (a proposal never
+                # moves `main`).
+                outlets=[] if prepare else [_asset(table) for table in t.writes],
                 namespace=namespace,
                 dag=dag,
             )
@@ -467,10 +478,11 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
                 # The ServiceAccount the operator creates for the principal
                 # (`crd.rs::principal_client_id`: `sp-<name>`); the worker may `use` it (#1260).
                 principal_sa=f"sp-{p.principal.name}",
-                wap=p.publish == "wap",
-                # Under `publish: wap` the write lands on a branch: the asset belongs to
-                # `wap-publish`, which is when the table changes for everyone else.
-                outlets=[] if p.publish == "wap" else [_asset(table) for table in t.writes],
+                wap=prepare,
+                # Under `publish: wap`/`proposal` the write lands on a branch: the asset belongs to
+                # `wap-publish`, which is when the table changes for everyone else (a proposal never
+                # moves `main`).
+                outlets=[] if prepare else [_asset(table) for table in t.writes],
                 namespace=namespace,
                 dag=dag,
             )
@@ -504,8 +516,8 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
             executor_config=executor_config,
             # A sql task's declared writes raise the asset event when the statement succeeded; under
             # `wap` the table changes at `wap-publish`, which carries the outlets (the plan refuses a
-            # sql writer on a `wap` pipeline).
-            outlets=[] if p.publish == "wap" else [_asset(table) for table in t.writes],
+            # sql writer on a `wap` pipeline). A proposal never moves `main`, so no asset event fires.
+            outlets=[] if prepare else [_asset(table) for table in t.writes],
             dag=dag,
         )
     for t in p.tasks:
@@ -515,9 +527,10 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
         for t in p.tasks:
             if t.writes:
                 wap_prepare >> operators[t.name]
-        for t in p.tasks:
-            if t.kind == "quality":
-                operators[t.name] >> wap_publish
+        if wap_publish is not None:
+            for t in p.tasks:
+                if t.kind == "quality":
+                    operators[t.name] >> wap_publish
     return dag
 
 

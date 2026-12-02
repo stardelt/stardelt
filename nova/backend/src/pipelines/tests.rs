@@ -3468,6 +3468,22 @@ fn a_passing_wap_run_has_no_audit_branch_to_inspect() {
 }
 
 #[test]
+fn a_proposal_run_keeps_its_branch() {
+    let prepared = || crate::airflow::TaskInstance {
+        task_id: "wap-prepare".into(),
+        state: Some("success".into()),
+        try_number: None,
+        start_date: None,
+        end_date: None,
+        duration: None,
+        operator: None,
+        map_index: None,
+    };
+    assert!(wap_branch_present(Some("proposal"), &[prepared()]));
+    assert!(!wap_branch_present(Some("direct"), &[prepared()]));
+}
+
+#[test]
 fn audited_tables_reads_the_writes_lists() {
     let pipeline = serde_json::json!({"spec": {"tasks": [
         {"name": "a", "kind": "spark", "writes": ["gold.shop.t"]},

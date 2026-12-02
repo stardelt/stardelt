@@ -20600,7 +20600,7 @@
           },
           "publish": {
             "type": "string",
-            "description": "`spec.publish`: `direct` (the default) or `wap` — a `wap` run writes an audit\nbranch, runs its checks, and only a passing run publishes (#114)."
+            "description": "`spec.publish`: `direct` (the default) or `wap` — a run writes an audit branch, runs its\nchecks, and only a passing run publishes — or `proposal`, which stops before `main` and\nkeeps the branch for a person (#114, #123)."
           },
           "runAs": {
             "type": [
@@ -20991,7 +20991,8 @@
         "description": "How a pipeline's writes reach the tables people read: straight to `main`, or through an\naudit branch that a `quality` task must pass first (`spec.publish`, #114).",
         "enum": [
           "direct",
-          "wap"
+          "wap",
+          "proposal"
         ]
       },
       "PublishedNotebook": {

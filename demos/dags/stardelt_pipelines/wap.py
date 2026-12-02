@@ -7,6 +7,8 @@ import re
 BRANCH_PREFIX = "audit_"
 # A failed run keeps its branch for 7 days (#114 decision 5); a passed run drops it.
 FAILED_BRANCH_TTL_MS = 7 * 24 * 60 * 60 * 1000
+# A proposal waits for a person; the design gives it 14 days (#123).
+PROPOSAL_BRANCH_TTL_MS = 14 * 24 * 60 * 60 * 1000
 # The CRD's `writes` pattern: catalog.schema.table, three parts, no spaces or dots inside.
 TABLE = re.compile(r"^[^ .]+[.][^ .]+[.][^ .]+$")
 
@@ -74,8 +76,15 @@ def refs(client, base_url: str, table: str) -> dict:
     return (response.json().get("metadata") or {}).get("refs") or {}
 
 
-def create_branch(client, base_url: str, table: str, branch: str, snapshot_id: int) -> None:
-    """Point a new branch ref at `snapshot_id`; the 7-day TTL is the failed run's cleanup."""
+def create_branch(
+    client,
+    base_url: str,
+    table: str,
+    branch: str,
+    snapshot_id: int,
+    ttl_ms: int = FAILED_BRANCH_TTL_MS,
+) -> None:
+    """Point a new branch ref at `snapshot_id`; the TTL is the failed run's cleanup."""
     commit(
         client,
         base_url,
@@ -86,7 +95,7 @@ def create_branch(client, base_url: str, table: str, branch: str, snapshot_id: i
             "ref-name": branch,
             "snapshot-id": int(snapshot_id),
             "type": "branch",
-            "max-ref-age-ms": FAILED_BRANCH_TTL_MS,
+            "max-ref-age-ms": ttl_ms,
         }],
     )
 
@@ -118,7 +127,13 @@ def enable_branch_writes(client, base_url: str, table: str) -> None:
     )
 
 
-def prepare(client, base_url: str, tables: list[str], branch: str) -> dict[str, int]:
+def prepare(
+    client,
+    base_url: str,
+    tables: list[str],
+    branch: str,
+    ttl_ms: int = FAILED_BRANCH_TTL_MS,
+) -> dict[str, int]:
     """Create this run's audit branch on every written table, at that table's current `main`.
 
     Returns `{table: main snapshot id}`; the publish asserts each `main` is still at that value.
@@ -128,7 +143,7 @@ def prepare(client, base_url: str, tables: list[str], branch: str) -> dict[str, 
     for table in tables:
         main[table] = main_snapshot(client, base_url, table)
         enable_branch_writes(client, base_url, table)
-        create_branch(client, base_url, table, branch, main[table])
+        create_branch(client, base_url, table, branch, main[table], ttl_ms=ttl_ms)
     return main
 
 

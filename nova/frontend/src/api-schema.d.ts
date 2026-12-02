@@ -5255,8 +5255,9 @@ export interface components {
             ownerGroup?: string | null;
             paused: boolean;
             /**
-             * @description `spec.publish`: `direct` (the default) or `wap` — a `wap` run writes an audit
-             *     branch, runs its checks, and only a passing run publishes (#114).
+             * @description `spec.publish`: `direct` (the default) or `wap` — a run writes an audit branch, runs its
+             *     checks, and only a passing run publishes — or `proposal`, which stops before `main` and
+             *     keeps the branch for a person (#114, #123).
              */
             publish: string;
             runAs?: string | null;
@@ -5425,7 +5426,7 @@ export interface components {
          *     audit branch that a `quality` task must pass first (`spec.publish`, #114).
          * @enum {string}
          */
-        Publish: "direct" | "wap";
+        Publish: "direct" | "wap" | "proposal";
         PublishedNotebook: {
             group: string;
             name: string;
