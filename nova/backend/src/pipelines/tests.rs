@@ -12550,3 +12550,11 @@ fn a_table_trigger_is_shown_in_the_schedule_column() {
         Some("0 3 * * *")
     );
 }
+
+#[test]
+fn the_pipeline_handle_is_the_crates_kind() {
+    let ar = kube::api::ApiResource::erase::<Pipeline>(&());
+    assert_eq!(ar.group, "stardelt.io");
+    assert_eq!(ar.kind, "Pipeline");
+    assert_eq!(ar.plural, "pipelines");
+}
