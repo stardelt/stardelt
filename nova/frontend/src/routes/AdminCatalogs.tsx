@@ -12,6 +12,13 @@ import ErrorBox from '../components/ErrorBox'
 import EnvironmentBadge from '../components/EnvironmentBadge'
 import LayerBadge from '../components/LayerBadge'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 // Administrator view of every catalog and its grants (stardelt-nova#251), and the one
 // write (stardelt-nova#253): an administrator changes the owner, managed access and
@@ -516,9 +523,9 @@ function validGroup(group: string): boolean {
 }
 
 /**
- * The Edit dialog (stardelt-nova#253). A native `<dialog>` opened with `showModal()`: the
- * browser traps focus, makes the page behind inert and closes on Escape; focus returns to
- * the Edit button. The body is exactly the PUT body: the owner, managed access, and one
+ * The Edit dialog (stardelt-nova#253). The generated dialog traps focus, makes the page
+ * behind inert, closes on Escape, ignores a press on the backdrop and returns focus to the
+ * button that opened it. The body is exactly the PUT body: the owner, managed access, and one
  * row per group with five checkboxes. The validation sentences are the API's own, so the
  * request cannot be refused for something the form did not say first.
  *
@@ -541,9 +548,7 @@ function EditCatalogDialog({
   const listId = useId()
   const ownerId = useId()
   const addId = useId()
-  const dialog = useRef<HTMLDialogElement>(null)
   const ownerInput = useRef<HTMLInputElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
   const nextKey = useRef(catalog.grants.length)
 
   const [owner, setOwner] = useState(catalog.owner ?? '')
@@ -553,18 +558,6 @@ function EditCatalogDialog({
   const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const element = dialog.current
-    if (!element) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!element.open) element.showModal()
-    ownerInput.current?.focus()
-    return () => {
-      if (element.open) element.close()
-      opener.current?.focus()
-    }
-  }, [])
 
   const ownerValue = owner.trim()
   const grants = grantsOf(rows)
@@ -647,163 +640,166 @@ function EditCatalogDialog({
   }
 
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      className="m-auto w-[min(44rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <form onSubmit={submit} className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold break-words">
-            Edit {catalog.name}
-          </h2>
-          <p className="mt-1 text-xs text-text-mute">
-            The Catalog resource is the source of truth. The access-sync job applies this
-            within about two minutes.
-          </p>
-        </div>
-
-        <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
-          <div>
-            <label htmlFor={ownerId} className="label block mb-1.5">Owner</label>
-            <input
-              id={ownerId}
-              ref={ownerInput}
-              className="input w-full"
-              value={owner}
-              list={listId}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => setOwner(event.target.value)}
-            />
-            <p className="mt-1 text-xs text-text-mute">
-              One group. Ownership means manage, not select.
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={ownerInput}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(44rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-words">
+              Edit {catalog.name}
+            </DialogTitle>
+            <p className="text-xs text-text-mute">
+              The Catalog resource is the source of truth. The access-sync job applies this
+              within about two minutes.
             </p>
-          </div>
+          </DialogHeader>
 
-          <div>
-            <label className="flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="mt-0.5 accent-accent"
-                checked={managedAccess}
-                onChange={(event) => setManagedAccess(event.target.checked)}
-              />
-              <span>Managed access</span>
-            </label>
-            <p className="mt-1 text-xs text-text-mute">
-              The owner cannot grant on this catalog; only administrators can.
-            </p>
-          </div>
-
-          <fieldset className="space-y-2">
-            <legend className="label">Grants</legend>
-            {rows.length === 0 && (
-              <p className="text-sm text-text-mute">
-                No grants. Only administrators can use this catalog.
-              </p>
-            )}
-            {rows.map((row) => (
-              <div key={row.key} className="rounded-[10px] border border-border/70 p-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <span className="font-mono text-sm break-words">{row.group}</span>
-                  <button
-                    type="button"
-                    className="btn-ghost px-2 py-1 text-xs"
-                    aria-label={`Remove ${row.group}`}
-                    onClick={() => removeGroup(row.key)}
-                  >
-                    Remove
-                  </button>
-                </div>
-                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                  {VERBS.map((verb) => (
-                    <label key={verb} className="inline-flex items-center gap-1.5 text-xs">
-                      <input
-                        type="checkbox"
-                        className="accent-accent"
-                        checked={row.verbs.includes(verb)}
-                        aria-label={`${verb} for ${row.group}`}
-                        onChange={(event) => toggle(row.key, verb, event.target.checked)}
-                      />
-                      <span>{verb}</span>
-                      {verb === 'manage' && (
-                        <span className="text-text-mute">(grant and revoke on this catalog)</span>
-                      )}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            ))}
-
-            <div>
-              <label htmlFor={addId} className="label block mb-1.5">Add group</label>
-              <div className="flex flex-wrap gap-2">
+          <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              <div>
+                <label htmlFor={ownerId} className="label block mb-1.5">Owner</label>
                 <input
-                  id={addId}
-                  className="input min-w-40 flex-1"
-                  value={newGroup}
+                  id={ownerId}
+                  ref={ownerInput}
+                  className="input w-full"
+                  value={owner}
                   list={listId}
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder="Group name"
-                  onChange={(event) => setNewGroup(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault()
-                      addGroup()
-                    }
-                  }}
+                  onChange={(event) => setOwner(event.target.value)}
                 />
-                <button type="button" className="btn-ghost" onClick={addGroup}>Add group</button>
+                <p className="mt-1 text-xs text-text-mute">
+                  One group. Ownership means manage, not select.
+                </p>
               </div>
+
+              <div>
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 accent-accent"
+                    checked={managedAccess}
+                    onChange={(event) => setManagedAccess(event.target.checked)}
+                  />
+                  <span>Managed access</span>
+                </label>
+                <p className="mt-1 text-xs text-text-mute">
+                  The owner cannot grant on this catalog; only administrators can.
+                </p>
+              </div>
+
+              <fieldset className="space-y-2">
+                <legend className="label">Grants</legend>
+                {rows.length === 0 && (
+                  <p className="text-sm text-text-mute">
+                    No grants. Only administrators can use this catalog.
+                  </p>
+                )}
+                {rows.map((row) => (
+                  <div key={row.key} className="rounded-[10px] border border-border/70 p-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <span className="font-mono text-sm break-words">{row.group}</span>
+                      <button
+                        type="button"
+                        className="btn-ghost px-2 py-1 text-xs"
+                        aria-label={`Remove ${row.group}`}
+                        onClick={() => removeGroup(row.key)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                      {VERBS.map((verb) => (
+                        <label key={verb} className="inline-flex items-center gap-1.5 text-xs">
+                          <input
+                            type="checkbox"
+                            className="accent-accent"
+                            checked={row.verbs.includes(verb)}
+                            aria-label={`${verb} for ${row.group}`}
+                            onChange={(event) => toggle(row.key, verb, event.target.checked)}
+                          />
+                          <span>{verb}</span>
+                          {verb === 'manage' && (
+                            <span className="text-text-mute">(grant and revoke on this catalog)</span>
+                          )}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                <div>
+                  <label htmlFor={addId} className="label block mb-1.5">Add group</label>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      id={addId}
+                      className="input min-w-40 flex-1"
+                      value={newGroup}
+                      list={listId}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="Group name"
+                      onChange={(event) => setNewGroup(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          addGroup()
+                        }
+                      }}
+                    />
+                    <button type="button" className="btn-ghost" onClick={addGroup}>Add group</button>
+                  </div>
+                </div>
+
+                <datalist id={listId}>
+                  {knownGroups.map((group) => <option key={group} value={group} />)}
+                </datalist>
+              </fieldset>
+
+              {uniqueProblems.length > 0 && (
+                <div className="space-y-1">
+                  {uniqueProblems.map((problem) => (
+                    <p key={problem} className="text-xs text-warn">{problem}</p>
+                  ))}
+                </div>
+              )}
+
+              {confirmSentences.length > 0 && confirming && (
+                <div className="space-y-1 rounded-[10px] border border-warn/40 bg-warn/10 p-3">
+                  {confirmSentences.map((sentence) => (
+                    <p key={sentence} className="text-sm text-warn">{sentence}</p>
+                  ))}
+                </div>
+              )}
+
+              {error && <p className="text-sm text-bad" role="alert">{error}</p>}
             </div>
 
-            <datalist id={listId}>
-              {knownGroups.map((group) => <option key={group} value={group} />)}
-            </datalist>
-          </fieldset>
-
-          {uniqueProblems.length > 0 && (
-            <div className="space-y-1">
-              {uniqueProblems.map((problem) => (
-                <p key={problem} className="text-xs text-warn">{problem}</p>
-              ))}
-            </div>
-          )}
-
-          {confirmSentences.length > 0 && confirming && (
-            <div className="space-y-1 rounded-[10px] border border-warn/40 bg-warn/10 p-3">
-              {confirmSentences.map((sentence) => (
-                <p key={sentence} className="text-sm text-warn">{sentence}</p>
-              ))}
-            </div>
-          )}
-
-          {error && <p className="text-sm text-bad" role="alert">{error}</p>}
+            <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+              <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+              <Button
+                type="submit"
+                disabled={saving || uniqueProblems.length > 0}
+              >
+                {saving ? 'Saving…' : confirming ? 'Confirm' : 'Save'}
+              </Button>
+            </DialogFooter>
+          </form>
         </div>
-
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <Button
-            type="submit"
-            disabled={saving || uniqueProblems.length > 0}
-          >
-            {saving ? 'Saving…' : confirming ? 'Confirm' : 'Save'}
-          </Button>
-        </div>
-      </form>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   )
 }
 
 /**
  * The New team space dialog (stardelt-nova#597): the one-step create behind
- * `POST /api/admin/teams` (#596). A native `<dialog>` like the Edit dialog; the preview is
+ * `POST /api/admin/teams` (#596). The generated dialog supplies the focus trap, Escape and
+ * the backdrop, and focus returns to the opener; the preview is
  * derived from the two names, so what it says is exactly what the request makes —
  * `<team>`, `<team>lab` and `<team>ref`, the principal `pipeline-<group>`, and one owner
  * and read/write line. The name rules are the API's, so a name the API would refuse is
@@ -823,27 +819,13 @@ function NewTeamDialog({
   const teamId = useId()
   const groupId = useId()
   const descriptionId = useId()
-  const dialog = useRef<HTMLDialogElement>(null)
   const teamInput = useRef<HTMLInputElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
 
   const [team, setTeam] = useState('')
   const [group, setGroup] = useState('')
   const [description, setDescription] = useState('')
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const element = dialog.current
-    if (!element) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!element.open) element.showModal()
-    teamInput.current?.focus()
-    return () => {
-      if (element.open) element.close()
-      opener.current?.focus()
-    }
-  }, [])
 
   const teamValue = team.trim()
   const groupValue = group.trim()
@@ -889,114 +871,116 @@ function NewTeamDialog({
   }
 
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      className="m-auto w-[min(44rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <form onSubmit={submit} className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold break-words">New team space</h2>
-          <p className="mt-1 text-xs text-text-mute">
-            One call creates the team&rsquo;s three catalogs and its pipeline principal.
-            The group must already exist in the company&rsquo;s sign-in provider.
-          </p>
-        </div>
-
-        <div className="min-h-0 space-y-4 overflow-y-auto px-5 py-4">
-          <div>
-            <label htmlFor={teamId} className="label block mb-1.5">Team name</label>
-            <input
-              id={teamId}
-              ref={teamInput}
-              className="input w-full"
-              value={team}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={teamProblem ? true : undefined}
-              aria-describedby={teamProblem ? `${teamId}-hint` : undefined}
-              onChange={(event) => setTeam(event.target.value)}
-            />
-            <p id={`${teamId}-hint`} className={teamProblem ? 'mt-1 text-xs text-bad' : 'mt-1 text-xs text-text-mute'}>
-              {teamProblem ?? 'lower-case letters and digits, e.g. energy'}
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={teamInput}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(44rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-words">New team space</DialogTitle>
+            <p className="text-xs text-text-mute">
+              One call creates the team&rsquo;s three catalogs and its pipeline principal.
+              The group must already exist in the company&rsquo;s sign-in provider.
             </p>
-          </div>
+          </DialogHeader>
 
-          <div>
-            <label htmlFor={groupId} className="label block mb-1.5">Group</label>
-            <input
-              id={groupId}
-              className="input w-full"
-              value={group}
-              list={listId}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={groupProblem ? true : undefined}
-              aria-describedby={groupProblem ? `${groupId}-hint` : undefined}
-              onChange={(event) => setGroup(event.target.value)}
-            />
-            <p id={`${groupId}-hint`} className={groupProblem ? 'mt-1 text-xs text-bad' : 'mt-1 text-xs text-text-mute'}>
-              {groupProblem ?? 'from your sign-in provider; stardelt does not create groups'}
-            </p>
-            <datalist id={listId}>
-              {knownGroups.map((known) => <option key={known} value={known} />)}
-            </datalist>
-          </div>
+          <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              <div>
+                <label htmlFor={teamId} className="label block mb-1.5">Team name</label>
+                <input
+                  id={teamId}
+                  ref={teamInput}
+                  className="input w-full"
+                  value={team}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={teamProblem ? true : undefined}
+                  aria-describedby={teamProblem ? `${teamId}-hint` : undefined}
+                  onChange={(event) => setTeam(event.target.value)}
+                />
+                <p id={`${teamId}-hint`} className={teamProblem ? 'mt-1 text-xs text-bad' : 'mt-1 text-xs text-text-mute'}>
+                  {teamProblem ?? 'lower-case letters and digits, e.g. energy'}
+                </p>
+              </div>
 
-          <div>
-            <label htmlFor={descriptionId} className="label block mb-1.5">
-              Description <span className="text-text-mute">(optional)</span>
-            </label>
-            <textarea
-              id={descriptionId}
-              className="input w-full min-h-20"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-            {descriptionProblem && (
-              <p className="mt-1 text-xs text-bad">{descriptionProblem}</p>
-            )}
-          </div>
+              <div>
+                <label htmlFor={groupId} className="label block mb-1.5">Group</label>
+                <input
+                  id={groupId}
+                  className="input w-full"
+                  value={group}
+                  list={listId}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={groupProblem ? true : undefined}
+                  aria-describedby={groupProblem ? `${groupId}-hint` : undefined}
+                  onChange={(event) => setGroup(event.target.value)}
+                />
+                <p id={`${groupId}-hint`} className={groupProblem ? 'mt-1 text-xs text-bad' : 'mt-1 text-xs text-text-mute'}>
+                  {groupProblem ?? 'from your sign-in provider; stardelt does not create groups'}
+                </p>
+                <datalist id={listId}>
+                  {knownGroups.map((known) => <option key={known} value={known} />)}
+                </datalist>
+              </div>
 
-          <div
-            className="rounded-[10px] border border-border/70 bg-bg-soft/40 p-3"
-            aria-label="What this creates"
-          >
-            <p className="text-xs font-medium text-text-dim">Creates</p>
-            <ul className="mt-1.5 space-y-1 font-mono text-xs">
-              {catalogs.map((row) => (
-                <li key={row.layer} className="flex flex-wrap items-baseline gap-x-3">
-                  <span aria-hidden="true">▣</span>
-                  <span className="min-w-28 break-all">{row.name}</span>
-                  <span className="font-sans text-text-mute">{row.layer}</span>
-                </li>
-              ))}
-              <li className="flex flex-wrap items-baseline gap-x-3">
-                <span aria-hidden="true">⚙</span>
-                <span className="break-all">{principal}</span>
-                <span className="font-sans text-text-mute">(kept if it already exists)</span>
-              </li>
-            </ul>
-            <p className="mt-2 font-mono text-xs text-text-dim break-words">
-              Owner and read/write: {groupValue || '<group>'}, stardelt-admins
-            </p>
-          </div>
+              <div>
+                <label htmlFor={descriptionId} className="label block mb-1.5">
+                  Description <span className="text-text-mute">(optional)</span>
+                </label>
+                <textarea
+                  id={descriptionId}
+                  className="input w-full min-h-20"
+                  value={description}
+                  onChange={(event) => setDescription(event.target.value)}
+                />
+                {descriptionProblem && (
+                  <p className="mt-1 text-xs text-bad">{descriptionProblem}</p>
+                )}
+              </div>
 
-          {error && <p className="text-sm text-bad" role="alert">{error}</p>}
+              <div
+                className="rounded-[10px] border border-border/70 bg-bg-soft/40 p-3"
+                aria-label="What this creates"
+              >
+                <p className="text-xs font-medium text-text-dim">Creates</p>
+                <ul className="mt-1.5 space-y-1 font-mono text-xs">
+                  {catalogs.map((row) => (
+                    <li key={row.layer} className="flex flex-wrap items-baseline gap-x-3">
+                      <span aria-hidden="true">▣</span>
+                      <span className="min-w-28 break-all">{row.name}</span>
+                      <span className="font-sans text-text-mute">{row.layer}</span>
+                    </li>
+                  ))}
+                  <li className="flex flex-wrap items-baseline gap-x-3">
+                    <span aria-hidden="true">⚙</span>
+                    <span className="break-all">{principal}</span>
+                    <span className="font-sans text-text-mute">(kept if it already exists)</span>
+                  </li>
+                </ul>
+                <p className="mt-2 font-mono text-xs text-text-dim break-words">
+                  Owner and read/write: {groupValue || '<group>'}, stardelt-admins
+                </p>
+              </div>
+
+              {error && <p className="text-sm text-bad" role="alert">{error}</p>}
+            </div>
+
+            <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+              <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+              <Button type="submit" disabled={creating || !canCreate}>
+                {creating ? 'Creating…' : 'Create'}
+              </Button>
+            </DialogFooter>
+          </form>
         </div>
-
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <Button type="submit" disabled={creating || !canCreate}>
-            {creating ? 'Creating…' : 'Create'}
-          </Button>
-        </div>
-      </form>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   )
 }
 

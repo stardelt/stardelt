@@ -5405,6 +5405,72 @@ test.describe('admin catalogs', () => {
     expect(overflow).toBeLessThanOrEqual(1)
     await context.close()
   })
+
+  // ---------------------------------------------------------------------------
+  // stardelt/stardelt#2953: the two admin dialogs are the generated Dialog. The
+  // opener takes Enter, focus starts where the form needs it, Escape closes and focus
+  // returns; a press on the backdrop leaves the dialog open (the native shells did).
+  // ---------------------------------------------------------------------------
+
+  test('edit dialog is keyboard only and a backdrop press leaves it open', async ({ browser }) => {
+    const { context, page } = await open(browser, { me: ADMIN })
+    await page.goto('/admin/catalogs')
+
+    const opener = page.getByRole('button', { name: 'Edit permissions for finance' })
+    await opener.focus()
+    await page.keyboard.press('Enter')
+
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByLabel('Owner')).toBeFocused()
+
+    await page.mouse.click(8, 8)
+    await expect(dialog).toBeVisible()
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    await context.close()
+  })
+
+  test('new team dialog is keyboard only and creates a team', async ({ browser }) => {
+    const { context, page } = await open(browser, { me: ADMIN })
+    let body: unknown = null
+    await page.route('**/api/admin/teams', (route) => {
+      body = route.request().postDataJSON()
+      return json(route, { catalogs: ['qaenergy', 'qaenergylab', 'qaenergyref'] }, 201)
+    })
+    await page.goto('/admin/catalogs')
+
+    const opener = page.getByRole('button', { name: 'New team space' })
+    await opener.focus()
+    await page.keyboard.press('Enter')
+
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByLabel('Team name')).toBeFocused()
+
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+
+    // Reopened: Enter fills Team name, Tab reaches Group, the description, Cancel, Create.
+    await page.keyboard.press('Enter')
+    await expect(dialog.getByLabel('Team name')).toBeFocused()
+    await page.keyboard.type('qaenergy')
+    await page.keyboard.press('Tab')
+    await page.keyboard.type('energy')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByRole('button', { name: 'Create', exact: true })).toBeFocused()
+    await page.keyboard.press('Enter')
+
+    await expect.poll(() => body).toEqual({ team: 'qaenergy', group: 'energy' })
+    await expect(page.getByText('Created qaenergy, qaenergylab and qaenergyref.')).toBeVisible()
+    await context.close()
+  })
 })
 
 test.describe('overview metrics', () => {
