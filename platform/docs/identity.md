@@ -101,9 +101,13 @@ and, with it, a way to query the warehouse **as themselves**.
 * **Spark.** The quickstart's Spark cell reads the `<catalog>.<schema>.quickstart_smoke` table it
   wrote in the cell above, through Spark Connect with the person's token and the catalogs Trino
   lists for them (platform#317). Spark is
-  optional (`make install-spark`); the cell reports what it found when the endpoint is absent. The singleuser NetworkPolicy grants egress to exactly
-  two private destinations — the `spark-connect` pods on 15002 (see "Spark") and the Trino
-  coordinator on 8443 (the in-cluster TLS endpoint above) — everything else private stays denied.
+  optional (`make install-spark`); the cell reports what it found when the endpoint is absent.
+  The singleuser NetworkPolicy grants egress to exactly the private destinations a
+  notebook needs — a pod carrying `sparkoperator.k8s.io/connect-name` (a group's
+  Spark Connect server) on 15002 (see "Spark"), the Trino coordinator on 8443 (the
+  in-cluster TLS endpoint above), the secret store on 8200 when it is installed, and
+  Nova's Service on 8080 (`stardelt.publish()`/`stardelt.api`) — everything else
+  private stays denied.
 * **Git.** The image ships the `git` binary plus `jupyterlab-git` (Git panel in JupyterLab) and
   `nbgitpuller` (one-click clone of a repository into the user's home via a hub link, for
   training sessions). Users authenticate with their **own** tokens, kept in the notebook

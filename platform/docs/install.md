@@ -85,7 +85,7 @@ make platform-dry-run
 | | |
 |---|---|
 | Helm releases | `reloader`, `cnpg`, `seaweedfs`, `openfga`, `lakekeeper`, `trino`, `airflow`, `superset`, `jupyterhub` |
-| Deployments / StatefulSets from the manifests | `keycloak`, `nova`, `spark-connect` |
+| Deployments / StatefulSets from the manifests | `keycloak`, `nova` |
 | Postgres clusters (CloudNative-PG) | `lakekeeper-pg`, `nova-pg`, `keycloak-pg`, `openfga-pg` — with WAL archiving and a daily base backup into the object store |
 | CronJobs | `access-sync` (every 2 minutes: the warehouses, the grants, the group file, the decision table), `airflow-pg-dump`, `superset-pg-dump`, `lakehouse-backup` |
 | ConfigMaps | `stardelt-identity` (the identity contract every component reads), `trino-group-file`, `trino-warehouses`, `access-sync-script` |
