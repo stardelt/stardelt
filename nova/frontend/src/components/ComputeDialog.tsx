@@ -30,7 +30,7 @@ const MEMORY_SENTENCE = 'like 512Mi or 4Gi'
 const ENV_SENTENCE = 'upper-case letters, digits and underscores, starting with a letter or underscore'
 const CORES_SENTENCE = '1 to 16 cores'
 const EXECUTORS_SENTENCE = '0 to 50 executors'
-const IDLE_SENTENCE = '1 to 1440 minutes'
+const IDLE_SENTENCE = '0 to 1440 minutes (0 never stops)'
 const IMAGE_SENTENCE = 'must be pinned by @sha256: digest'
 
 type Row = { name: string; value: string }
@@ -179,7 +179,7 @@ export default function ComputeDialog({
 
   const idleNumber = Number(idle.trim())
   const idleProblem =
-    idle.trim() === '' || !Number.isInteger(idleNumber) || idleNumber < 1 || idleNumber > 1440
+    idle.trim() === '' || !Number.isInteger(idleNumber) || idleNumber < 0 || idleNumber > 1440
       ? IDLE_SENTENCE
       : null
 
@@ -544,7 +544,7 @@ export default function ComputeDialog({
               id={idleId}
               className="input w-full"
               type="number"
-              min={1}
+              min={0}
               max={1440}
               value={idle}
               aria-invalid={idleProblem ? true : undefined}
@@ -552,7 +552,7 @@ export default function ComputeDialog({
               onChange={(event) => setIdle(event.target.value)}
             />
             <p id={`${idleId}-hint`} className={idleProblem ? problemClass : hintClass}>
-              {idleProblem ?? 'stops itself after this many idle minutes'}
+              {idleProblem ?? 'stops itself after this many idle minutes; 0 never stops'}
             </p>
           </div>
 

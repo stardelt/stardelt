@@ -2117,8 +2117,7 @@ pub struct SparkClusterSpec {
     )]
     #[schemars(extend("maxProperties" = 100))]
     pub spark_conf: BTreeMap<String, String>,
-    /// Minutes without a job before the cluster stops by itself. `0` (never) is reserved for the
-    /// shared cluster.
+    /// Minutes without a job before the cluster stops by itself. `0` means it never stops.
     #[serde(default = "default_idle_stop_minutes", rename = "idleStopMinutes")]
     #[schemars(range(min = 0, max = 1440))]
     pub idle_stop_minutes: i32,
@@ -2249,9 +2248,6 @@ impl SparkClusterSpec {
         }
         if !(0..=1440).contains(&self.idle_stop_minutes) {
             return Err("idleStopMinutes must be between 0 and 1440".to_string());
-        }
-        if self.idle_stop_minutes == 0 && name != "shared" {
-            return Err("only the shared cluster may run without an idle stop".to_string());
         }
         Ok(())
     }
@@ -5649,16 +5645,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_shared_cluster_may_run_without_an_idle_stop() {
+    fn any_cluster_may_run_without_an_idle_stop() {
         let c = spark_cluster(serde_json::json!({
             "owner": { "group": "analytics" }, "runtime": "spark-4.0-py3.12",
             "idleStopMinutes": 0
         }));
-        assert_eq!(
-            c.spec.validate("mobility").unwrap_err(),
-            "only the shared cluster may run without an idle stop"
-        );
-        assert!(c.spec.validate("shared").is_ok());
+        assert!(c.spec.validate("mobility").is_ok());
     }
 
     #[test]

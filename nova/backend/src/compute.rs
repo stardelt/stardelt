@@ -1036,9 +1036,6 @@ fn validate_spec(name: &str, body: &ComputeSpecBody) -> Result<(), String> {
     if !(0..=1440).contains(&body.idle_stop_minutes) {
         return Err("idleStopMinutes must be between 0 and 1440".to_string());
     }
-    if body.idle_stop_minutes == 0 {
-        return Err("a cluster needs an idle stop above 0".to_string());
-    }
     Ok(())
 }
 
@@ -1668,13 +1665,10 @@ mod tests {
     }
 
     #[test]
-    fn every_cluster_needs_an_idle_stop() {
+    fn a_cluster_may_run_without_an_idle_stop() {
         let mut trial = body();
         trial.idle_stop_minutes = 0;
-        assert_eq!(
-            validate_spec("trial", &trial),
-            Err("a cluster needs an idle stop above 0".to_string())
-        );
+        assert_eq!(validate_spec("trial", &trial), Ok(()));
     }
 
     #[test]
@@ -2398,12 +2392,12 @@ mod tests {
             json!({
                 "owner": {"group": "sales"},
                 "runtime": "spark-4.1-py3.13",
-                "idleStopMinutes": 0
+                "idleStopMinutes": 1441
             }),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body["error"], "a cluster needs an idle stop above 0");
+        assert_eq!(body["error"], "idleStopMinutes must be between 0 and 1440");
         assert!(shared.lock().unwrap().created.is_empty());
     }
 
