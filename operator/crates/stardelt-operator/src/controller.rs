@@ -1188,6 +1188,40 @@ fn plugs_conditions(
     vec![identity, secrets]
 }
 
+/// The object-store plug for a `Lakehouse` in an enterprise profile: `spec.storage` is the
+/// enterprise's own S3-compatible endpoint (`byoS3`) instead of the starter SeaweedFS (#62).
+fn storage_plug_condition(
+    spec: &crate::crd::LakehouseSpec,
+    existing: &[Condition],
+    generation: Option<i64>,
+    now: &str,
+) -> Option<Condition> {
+    if !matches!(
+        spec.profile,
+        Profile::Enterprise | Profile::Full | Profile::Airgap
+    ) {
+        return None;
+    }
+    let plugged = matches!(spec.storage.implementation, StorageImpl::ByoS3);
+    Some(crate::conditions::set_condition(
+        existing,
+        "StoragePlugged",
+        if plugged { "True" } else { "False" },
+        if plugged { "ByoS3" } else { "StarterStorage" },
+        Some(if plugged {
+            "the object store is the enterprise's own S3-compatible endpoint \
+             (spec.storage.implementation: byoS3)"
+                .to_string()
+        } else {
+            "spec.profile enterprise expects spec.storage.implementation: byoS3; \
+             this Lakehouse would install its own SeaweedFS"
+                .to_string()
+        }),
+        generation,
+        now,
+    ))
+}
+
 /// Write one Lakehouse status. A merge patch: conditions and components are
 /// replaced wholesale, the rest of the status is left alone.
 async fn patch_lakehouse_status(
@@ -2185,15 +2219,28 @@ async fn reconcile_lakehouse(lh: Arc<Lakehouse>, ctx: Arc<Context>) -> Result<Ac
         .status
         .as_ref()
         .and_then(|s| s.conditions.iter().find(|c| c.type_ == "Ready"));
+    let now = now_rfc3339();
+    let mut conditions = vec![ready_condition(
+        phase,
+        lh.metadata.generation,
+        prev,
+        &now,
+        waiting_message(&outcome),
+    )];
+    if let Some(storage) = storage_plug_condition(
+        &lh.spec,
+        lh.status
+            .as_ref()
+            .map(|s| s.conditions.as_slice())
+            .unwrap_or(&[]),
+        lh.metadata.generation,
+        &now,
+    ) {
+        conditions.push(storage);
+    }
     let status = LakehouseStatus {
         phase: phase.into(),
-        conditions: vec![ready_condition(
-            phase,
-            lh.metadata.generation,
-            prev,
-            &now_rfc3339(),
-            waiting_message(&outcome),
-        )],
+        conditions,
         observed_generation: lh.metadata.generation,
         components: outcome.components,
     };
@@ -3991,6 +4038,83 @@ mod tests {
             json!("old"),
             "an unchanged Ready keeps its transition time"
         );
+    }
+
+    #[test]
+    fn an_enterprise_lakehouse_with_byo_s3_reports_storage_plugged() {
+        let spec: crate::crd::LakehouseSpec = serde_json::from_value(json!({
+            "profile": "enterprise",
+            "storage": { "implementation": "byoS3" }
+        }))
+        .expect("deserialize LakehouseSpec");
+        let condition = storage_plug_condition(&spec, &[], Some(7), "t").expect("a condition");
+        assert_eq!(condition.type_, "StoragePlugged");
+        assert_eq!(condition.status, "True");
+        assert_eq!(condition.reason.as_deref(), Some("ByoS3"));
+        assert!(
+            condition
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("spec.storage.implementation: byoS3"))
+        );
+    }
+
+    #[test]
+    fn an_enterprise_lakehouse_with_starter_storage_says_so() {
+        let spec: crate::crd::LakehouseSpec = serde_json::from_value(json!({
+            "profile": "enterprise",
+            "storage": { "implementation": "seaweedfs" }
+        }))
+        .expect("deserialize LakehouseSpec");
+        let condition = storage_plug_condition(&spec, &[], Some(7), "t").expect("a condition");
+        assert_eq!(condition.status, "False");
+        assert_eq!(condition.reason.as_deref(), Some("StarterStorage"));
+        assert!(
+            condition
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("would install its own SeaweedFS"))
+        );
+    }
+
+    #[test]
+    fn a_starter_lakehouse_reports_no_storage_condition() {
+        let spec: crate::crd::LakehouseSpec =
+            serde_json::from_value(json!({ "profile": "starter" }))
+                .expect("deserialize LakehouseSpec");
+        assert!(storage_plug_condition(&spec, &[], Some(7), "t").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_enterprise_lakehouse_status_carries_storage_plugged() {
+        let (client, requests) =
+            status_mock_client(json!([lakehouse_item("main", "2026-01-01T00:00:00Z")]));
+        let ctx = Arc::new(Context::new(client, helm_stub()));
+        let lakehouse: Lakehouse = serde_json::from_value(json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Lakehouse",
+            "metadata": { "name": "main", "namespace": "stardelt", "generation": 7 },
+            "spec": {
+                "profile": "enterprise",
+                "storage": { "implementation": "byoS3" }
+            }
+        }))
+        .expect("deserialize Lakehouse");
+
+        reconcile_lakehouse(Arc::new(lakehouse), ctx)
+            .await
+            .expect("reconcile Lakehouse");
+
+        let status = patched_status(&requests, "lakehouses");
+        let storage = status["conditions"]
+            .as_array()
+            .expect("conditions")
+            .iter()
+            .find(|c| c["type"] == json!("StoragePlugged"))
+            .expect("a StoragePlugged condition");
+        assert_eq!(storage["status"], json!("True"));
+        assert_eq!(storage["reason"], json!("ByoS3"));
+        assert_eq!(storage["observedGeneration"], json!(7));
     }
 
     #[tokio::test]
