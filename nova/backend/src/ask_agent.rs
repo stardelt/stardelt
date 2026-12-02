@@ -17,8 +17,9 @@
 //!   per question, and every tool result is cut to [`MAX_TOOL_RESULT_CHARS`] characters
 //!   before it goes back to the model.
 //! - **Rows follow the endpoint.** When the endpoint's `sendRows` is off, a `sql_read`
-//!   result reaches the model as its columns and row count only ([`without_rows`]); the
-//!   person still sees the rows in the step list.
+//!   result reaches the model as its columns and row count only ([`without_rows`]), and a
+//!   `pipeline_task_log` result as its line count only ([`without_log_text`]); the person
+//!   still sees the rows in the step list.
 //!
 //! The loop is generic over the three calls it makes, so the tests drive it with closures and
 //! need no network and no cluster.
@@ -169,6 +170,22 @@ pub(crate) fn without_rows(result: &Value) -> Value {
         "columns": result.get("columns").cloned().unwrap_or_else(|| json!([])),
         "rowCount": result.get("rowCount").cloned().unwrap_or_else(|| json!(0)),
         "note": "rows are not sent to this model (sendRows is off)",
+    })
+}
+
+/// A `pipeline_task_log` result without its text, for an endpoint whose `sendRows` is off
+/// (#2678): a task that prints a DataFrame puts row values into its log. The model learns how
+/// long the log is and how to read on; `pipeline_run` gives it the task's state. An error
+/// answer is kept, because it carries Nova's own sentence, not the log.
+pub(crate) fn without_log_text(result: &Value) -> Value {
+    if result.get("error").is_some() {
+        return result.clone();
+    }
+    json!({
+        "lineCount": result.get("lines").and_then(Value::as_array).map(Vec::len),
+        "nextToken": result.get("nextToken").cloned().unwrap_or(Value::Null),
+        "truncated": result.get("truncated").cloned().unwrap_or(Value::Null),
+        "note": "the log text is not sent to this model (sendRows is off); pipeline_run names each task's state",
     })
 }
 
@@ -356,10 +373,10 @@ where
                 };
                 steps.push(step.clone());
                 on_step(&step);
-                if name == "sql_read" && !send_rows {
-                    without_rows(&raw)
-                } else {
-                    raw
+                match name.as_str() {
+                    "sql_read" if !send_rows => without_rows(&raw),
+                    "pipeline_task_log" if !send_rows => without_log_text(&raw),
+                    _ => raw,
                 }
             };
             messages.push(json!({
@@ -948,6 +965,92 @@ mod tests {
                 .contains("[[1,\"a\"],[2,\"b\"]]"),
             "{last}"
         );
+    }
+
+    /// #2678: with sendRows off a task log reaches the model as its line count, never its text.
+    #[tokio::test]
+    async fn a_task_log_does_not_reach_the_model_without_send_rows() {
+        let mut tools = mcp_tools();
+        tools.as_array_mut().expect("a list").push(json!({
+            "name": "pipeline_task_log",
+            "description": "One page of a task's log",
+            "inputSchema": {"type": "object", "properties": {"pipeline": {"type": "string"}, "run_id": {"type": "string"}, "task_id": {"type": "string"}}, "required": ["pipeline", "run_id", "task_id"]},
+            "annotations": {"readOnlyHint": true},
+        }));
+        let offered = openai_tools(&tools, false);
+        let log = json!({
+            "lines": [
+                {"timestamp": null, "level": "info", "text": "   id  name"},
+                {"timestamp": null, "level": "info", "text": "0  42  alice@example.com"},
+            ],
+            "nextToken": null,
+            "truncated": false,
+        });
+        for (send_rows, leaks) in [(false, false), (true, true)] {
+            let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let mut answers = vec![
+                tool_call(
+                    "pipeline_task_log",
+                    json!({"pipeline": "stardelt/shop", "run_id": "r1", "task_id": "load"}),
+                ),
+                words("It printed two lines."),
+            ]
+            .into_iter();
+            let model = {
+                let seen = Arc::clone(&seen);
+                move |messages: Value, _with_tools: bool| {
+                    seen.lock().expect("the log").push(messages);
+                    let answer = answers.next().expect("two prepared answers");
+                    async move { Ok(answer) }
+                }
+            };
+            let raw = log.clone();
+            let tool = move |_name: String, _arguments: Value| {
+                let raw = raw.clone();
+                async move { raw }
+            };
+            outcome_of(
+                run(
+                    model,
+                    tool,
+                    refuse_proposals(),
+                    json!([{"role": "user", "content": "what did load print?"}]),
+                    &offered,
+                    send_rows,
+                    |_| {},
+                )
+                .await,
+            );
+            let second = seen.lock().expect("the log")[1].clone();
+            let sent = second
+                .as_array()
+                .expect("a list")
+                .last()
+                .expect("a message")["content"]
+                .as_str()
+                .expect("a string")
+                .to_string();
+            assert_eq!(
+                sent.contains("alice@example.com"),
+                leaks,
+                "sendRows {send_rows}: {sent}"
+            );
+            if !send_rows {
+                assert!(sent.contains("\"lineCount\":2"), "{sent}");
+                assert!(sent.contains("sendRows is off"), "{sent}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_log_text_keeps_an_error_and_drops_a_text_fallback() {
+        let error = json!({"error": "no such run"});
+        assert_eq!(without_log_text(&error), error);
+        // An answer too large for `structuredContent` reaches the loop as `{"text": …}`: the
+        // redaction cannot rely on `lines` being present.
+        let fallback = without_log_text(&json!({"text": "secret row"}));
+        assert!(!fallback.to_string().contains("secret row"), "{fallback}");
+        assert_eq!(fallback["lineCount"], json!(null));
     }
 
     #[test]
