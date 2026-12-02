@@ -36,8 +36,6 @@ function audience(owner: ComputeCluster['owner']): string {
 const SANDBOX_COPY =
   'Demo sandbox · shared by all visitors · local mode · 2 cores · 4 GiB · resets nightly 03:00 UTC'
 
-/** The shared server's line: always on, its executors scale to zero when idle. */
-
 /** A pod shape as the API reports it (`2 cores · 4Gi`), or `not reported`. */
 function shape(spec?: { cores?: number | null; memory?: string | null } | null): string {
   const cores = spec?.cores != null ? `${spec.cores} core${spec.cores === 1 ? '' : 's'}` : null
@@ -97,7 +95,7 @@ export default function Compute() {
           <p className="text-sm text-text-dim">
             {tab === 'sql'
               ? 'The SQL engine and the classes your queries run in.'
-              : 'Spark clusters a team starts when it needs them; the shared cluster is always on.'}
+              : 'Spark clusters a team starts when it needs them.'}
           </p>
         </div>
         {tab === 'spark' && admin && (

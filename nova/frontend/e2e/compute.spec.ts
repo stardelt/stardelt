@@ -46,6 +46,30 @@ test('the new-cluster dialog validates the viewers field', async ({ page }) => {
   await page.keyboard.press('Escape')
 })
 
+test('the new-cluster dialog submits idleStopMinutes 0 (never stops)', async ({ page }) => {
+  let sent: { idleStopMinutes?: number } | null = null
+  await page.route('**/api/admin/compute/*', (route) => {
+    sent = route.request().postDataJSON()
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
+  })
+  await page.goto('/compute')
+  await page.getByRole('button', { name: 'New cluster' }).click()
+  const dialog = page.locator('dialog')
+  await dialog.getByLabel('Name', { exact: true }).fill('never')
+  // The owner field has no label of its own; the label names the group/user select beside it.
+  await dialog
+    .locator('label', { hasText: 'Owner' })
+    .locator('xpath=..')
+    .locator('input')
+    .fill('analytics')
+  await dialog.getByLabel('Idle minutes').fill('0')
+  await expect(dialog.getByText('0 to 1440 minutes')).toHaveCount(0)
+  await expect(dialog.getByText(/0 never stops/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect.poll(() => sent?.idleStopMinutes).toBe(0)
+  await expect(dialog).toHaveCount(0)
+})
+
 // Compute → SQL (#605): the class this person's queries run in, and every class the engine
 // defines. The sidebar card no longer carries the class.
 
