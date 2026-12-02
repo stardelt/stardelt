@@ -4204,6 +4204,270 @@ async fn approve_run_refuses_failed_checks() {
     );
 }
 
+/// Rejecting a proposal starts its `<dag>__reject` sibling with the branch and the reason;
+/// Nova computes the branch and never takes it from the caller (#2815).
+#[tokio::test]
+async fn reject_run_triggers_the_reject_dag_with_the_branch_and_reason() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__reject"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let started = reject_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+        "prices are wrong",
+    )
+    .await
+    .expect("the run is rejected");
+    assert_eq!(started.state, "queued");
+    assert_eq!(
+        started.note.as_deref(),
+        Some("Rejected from Nova by sub-ada: prices are wrong")
+    );
+
+    let fake = fake.lock().unwrap();
+    assert_eq!(fake.trigger_bodies.len(), 1, "exactly one trigger");
+    let body = &fake.trigger_bodies[0];
+    let branch = body["conf"]["reject"]["branch"]
+        .as_str()
+        .expect("the conf names the branch");
+    assert_eq!(branch, audit_branch(SMOKE_RUN));
+    assert!(branch.starts_with("audit_"), "{branch}");
+    assert_eq!(branch.len(), "audit_".len() + 16, "sixteen hex: {branch}");
+    assert_eq!(body["conf"]["reject"]["reason"], "prices are wrong");
+    assert_eq!(
+        body["note"],
+        "Rejected from Nova by sub-ada: prices are wrong"
+    );
+    assert!(
+        fake.calls
+            .iter()
+            .any(|call| call == "POST /api/v2/dags/stardelt__smoke__reject/dagRuns"),
+        "Airflow was asked to trigger the reject DAG: {:?}",
+        fake.calls
+    );
+}
+
+/// A viewer (`spec.viewers`) may read a proposal and may not reject it (#2815).
+#[tokio::test]
+async fn reject_run_refuses_a_viewer() {
+    let mut pipeline = proposal("smoke");
+    pipeline["spec"]["viewers"] = json!(["visitors"]);
+    let resources = memory(&[("smoke", pipeline)]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__reject"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+    }
+    let viewer = who("sub-vera", &["visitors"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = reject_run(
+        Some(&resources),
+        Some(&airflow),
+        &viewer,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+        "prices are wrong",
+    )
+    .await
+    .expect_err("a viewer may not reject");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.message(),
+        "only the owner group may change this pipeline"
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A run that already published (or whose prepare failed) has no branch to reject (#2815).
+#[tokio::test]
+async fn reject_run_refuses_a_run_without_a_branch() {
+    let mut pipeline = proposal("smoke");
+    pipeline["spec"]["publish"] = json!("wap");
+    let resources = memory(&[("smoke", pipeline)]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__reject"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks.insert(
+            SMOKE_RUN.into(),
+            vec![
+                task("wap-prepare", 1),
+                task("wap-publish", 1),
+                task("quality", 1),
+            ],
+        );
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = reject_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+        "prices are wrong",
+    )
+    .await
+    .expect_err("a published run leaves no branch");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        refused.message().contains("left no audit branch"),
+        "{}",
+        refused.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A rejection carries the reviewer's reason and needs one of at most 1000 characters (#2815).
+#[tokio::test]
+async fn reject_run_refuses_an_empty_reason() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__reject"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    for reason in ["", "   ", &"x".repeat(1001)] {
+        let refused = reject_run(
+            Some(&resources),
+            Some(&airflow),
+            &member,
+            &namespace,
+            "smoke",
+            SMOKE_RUN,
+            reason,
+        )
+        .await
+        .expect_err("a rejection needs a reason");
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{reason:?}");
+        assert_eq!(
+            refused.message(),
+            "a rejection needs a reason of at most 1000 characters"
+        );
+    }
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A failed `error` check is a reason to reject: the reject route accepts the run the approve
+/// route refuses (#2815).
+#[tokio::test]
+async fn reject_run_allows_a_failed_check() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.dags.push(dag("stardelt__smoke__reject"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.log_page = json!({
+            "content": [{
+                "timestamp": "2026-12-01T02:03:00.000000Z",
+                "level": "info",
+                "event": "check no_null_customer: error, 3 row(s)"
+            }],
+            "continuation_token": null
+        });
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let approved = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("a failed check blocks the approval");
+    assert_eq!(approved.status(), StatusCode::CONFLICT);
+    assert!(
+        approved.message().contains("no_null_customer"),
+        "{}",
+        approved.message()
+    );
+
+    let started = reject_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+        "prices are wrong",
+    )
+    .await
+    .expect("a failed check is a reason to reject");
+    assert_eq!(started.state, "queued");
+
+    let fake = fake.lock().unwrap();
+    assert_eq!(fake.trigger_bodies.len(), 1, "exactly one reject trigger");
+    assert!(
+        fake.calls
+            .iter()
+            .any(|call| call == "POST /api/v2/dags/stardelt__smoke__reject/dagRuns"),
+        "Airflow was asked to trigger the reject DAG: {:?}",
+        fake.calls
+    );
+    assert!(
+        !fake
+            .calls
+            .iter()
+            .any(|call| call == "POST /api/v2/dags/stardelt__smoke__approve/dagRuns"),
+        "the approve route triggered nothing: {:?}",
+        fake.calls
+    );
+}
+
 /// The route with a run date and parameters: they reach Airflow as `conf`, and the logical
 /// date stays now (nova#817).
 #[tokio::test]

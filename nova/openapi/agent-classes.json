@@ -493,6 +493,10 @@
       "class": "read",
       "exposed": true
     },
+    "pipelines_run_reject": {
+      "class": "data",
+      "exposed": true
+    },
     "pipelines_run_retry": {
       "class": "data",
       "exposed": true

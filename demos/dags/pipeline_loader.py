@@ -54,7 +54,12 @@ from airflow.timetables.trigger import CronTriggerTimetable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from stardelt_pipelines import quality, trino, wap  # noqa: E402
 from stardelt_pipelines.access import dag_access  # noqa: E402
-from stardelt_pipelines.approve import APPROVE_SUFFIX, approve_branch  # noqa: E402
+from stardelt_pipelines.approve import (
+    APPROVE_SUFFIX,
+    REJECT_SUFFIX,
+    approve_branch,
+    reject_conf,
+)  # noqa: E402
 from stardelt_pipelines.dbt import DbtPodOperator  # noqa: E402
 from stardelt_pipelines.expand import expand, run_values  # noqa: E402
 from stardelt_pipelines.notebook import NotebookPodOperator  # noqa: E402
@@ -274,6 +279,7 @@ def _quality_failure_sentence(failed: list[tuple[str, int]]) -> str:
 
 WAP_PREPARE_TASK = "wap-prepare"
 WAP_PUBLISH_TASK = "wap-publish"
+WAP_REJECT_TASK = "wap-reject"
 
 
 def _wap_prepare(tables: list[str], ttl_ms: int, **context) -> dict:
@@ -323,6 +329,30 @@ def _wap_publish(tables: list[str], **context) -> None:
             )
             wap.drop_branch(catalog, os.environ["PIPELINE_CATALOG_URL"], table, branch)
     log.info("wap: published %s, dropped branch %s", ", ".join(tables), branch)
+
+
+def _wap_reject(tables: list[str], **context) -> None:
+    """Drop the audit branch a reject names on every table it is still on."""
+    dag_run = context["dag_run"]
+    reject = reject_conf(dag_run.conf)
+    if reject is None:
+        return
+    branch, reason = reject
+    with trino.identity_client() as identity:
+        token = trino.client_credentials_token(
+            os.environ["PIPELINE_TOKEN_URL"],
+            os.environ.get("PIPELINE_CLIENT_ID", DEFAULT_PRINCIPAL),
+            os.environ["PIPELINE_CLIENT_SECRET"],
+            client=identity,
+        )
+    with _catalog_http(token) as catalog:
+        for table in tables:
+            base_url = os.environ["PIPELINE_CATALOG_URL"]
+            if branch not in wap.refs(catalog, base_url, table):
+                log.warning("wap: no branch %s on %s, nothing to drop", branch, table)
+                continue
+            wap.drop_branch(catalog, base_url, table, branch)
+    log.info("wap: rejected %s on %s table(s): %s", reason, len(tables), ", ".join(tables))
 
 
 def _asset(table: str) -> Asset:
@@ -581,6 +611,40 @@ def _build_approve_dag(p, provenance: dict[str, str] | None = None) -> DAG:
     return dag
 
 
+def _build_reject_dag(p, provenance: dict[str, str] | None = None) -> DAG:
+    """The one-task DAG a rejection triggers: drop the branch its conf names, nothing else."""
+    access = dag_access(p.owner_group)
+    dag = DAG(
+        dag_id=f"{p.dag_id}{REJECT_SUFFIX}",
+        schedule=None,
+        start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        catchup=False,
+        is_paused_upon_creation=False,
+        max_active_runs=1,
+        dagrun_timeout=timedelta(seconds=p.timeout_s) if p.timeout_s else None,
+        default_args={"owner": access["owner"], "retries": 0},
+        # No `pipeline` tag: Nova lists every `pipeline`-tagged DAG and maps it to a
+        # Pipeline (`nova/backend/src/airflow.rs::dag_id_for`), and this DAG is not one.
+        tags=["stardelt", "reject", *access["tags"]],
+        access_control=access["access_control"],
+    )
+    wap_tables = sorted({table for t in p.tasks for table in t.writes})
+    PythonOperator(
+        task_id=WAP_REJECT_TASK,
+        python_callable=_wap_reject,
+        op_kwargs={"tables": wap_tables},
+        retries=0,
+        executor_config=(
+            principal_pod_override(p.principal.secret_name)
+            if p.principal is not None
+            else None
+        ),
+        # A rejection publishes nothing: no outlets.
+        dag=dag,
+    )
+    return dag
+
+
 namespace = _namespace()
 pipelines, principals, connections = _list_resources(namespace)
 for resource in pipelines:
@@ -590,6 +654,9 @@ for resource in pipelines:
         globals()[pipeline_plan.dag_id] = _build_dag(pipeline_plan, _provenance(resource))
         if pipeline_plan.publish == "proposal":
             globals()[f"{pipeline_plan.dag_id}{APPROVE_SUFFIX}"] = _build_approve_dag(
+                pipeline_plan, _provenance(resource)
+            )
+            globals()[f"{pipeline_plan.dag_id}{REJECT_SUFFIX}"] = _build_reject_dag(
                 pipeline_plan, _provenance(resource)
             )
     except PlanError as problem:
