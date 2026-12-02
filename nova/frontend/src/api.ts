@@ -712,6 +712,16 @@ export type PublishedNotebook = {
   viewers?: string[]
 }
 
+/** One `Volume` as the caller sees it: its catalog, purpose and the caller's own verbs (#2768). */
+export type VolumeView = {
+  name: string
+  catalog: string
+  /** `data` or `libraries`. */
+  purpose: string
+  /** `read`, `write`, `manage` in that order; empty for an administrator outside the grants. */
+  verbs: string[]
+}
+
 /** Where a published version came from, as the publisher reported it (#819). A claim: Nova
  * stores it and does not check it against a Git server. */
 export type NotebookSource = Schema<'NotebookSource'>
@@ -1842,6 +1852,8 @@ export const api = {
   servicePrincipals: ()                       => jget<{ principals: ServicePrincipal[] }>('/api/service-principals'),
   /** The latest published versions of the notebooks in the caller's groups (#225). */
   notebooks:    ()                            => jget<PublishedNotebook[]>('/api/notebooks'),
+  /** The volumes the caller may use, sorted by name (#2768); no storage path. */
+  volumes:      ()                            => jget<VolumeView[]>('/api/volumes'),
   /** One notebook's published versions, newest first, at most 50. */
   notebookVersions: (group: string, name: string) =>
     jget<NotebookVersion[]>(`/api/notebooks/${seg(group)}/${seg(name)}/versions`),
