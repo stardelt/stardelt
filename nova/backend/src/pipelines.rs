@@ -2881,6 +2881,14 @@ impl TriggerRequest {
     }
 }
 
+/// The body of `POST …/runs/{run_id}/reject`: why the proposal is refused (stardelt/stardelt#2815).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectRequest {
+    /// Why the change is refused: shown in the audit record and the run's note.
+    pub reason: String,
+}
+
 /// Who is told when a run of this pipeline ends (`spec.notify`, operator#582 / nova#815).
 /// Each list names at most five destinations owned by the pipeline's `ownerGroup`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
@@ -6409,6 +6417,130 @@ async fn approve_run_inner(
     }
 }
 
+/// `POST …/runs/{run_id}/reject`: start the run that drops this proposal's branch.
+async fn reject_run(
+    resources: Option<&PipelineResources>,
+    airflow: Option<&AirflowClient>,
+    who: &Identity,
+    namespace: &str,
+    name: &str,
+    run_id: &str,
+    reason: &str,
+) -> Result<RunView, Fail> {
+    let result = reject_run_inner(resources, airflow, who, namespace, name, run_id, reason).await;
+    match &result {
+        Ok(_) => audit::pipeline_event("reject", who, namespace, name, Some(run_id), "ok", None),
+        Err(e) => audit::pipeline_event(
+            "reject",
+            who,
+            namespace,
+            name,
+            Some(run_id),
+            &e.outcome,
+            None,
+        ),
+    }
+    result.map_err(|e| e.fail)
+}
+
+async fn reject_run_inner(
+    resources: Option<&PipelineResources>,
+    airflow: Option<&AirflowClient>,
+    who: &Identity,
+    namespace: &str,
+    name: &str,
+    run_id: &str,
+    reason: &str,
+) -> Result<RunView, ActionError> {
+    let resources = resources
+        .ok_or_else(no_cluster)
+        .map_err(ActionError::error)?;
+    let airflow = scheduler(airflow).map_err(ActionError::error)?;
+    let (dag_id, pipeline) = load_actionable(resources, who, namespace, name)
+        .await
+        .map_err(ActionError::load_refusal)?;
+    let publish = pipeline.pointer("/spec/publish").and_then(Value::as_str);
+
+    // Only a branching pipeline leaves a branch to decide about.
+    if !matches!(publish, Some("wap") | Some("proposal")) {
+        return Err(ActionError::refused(
+            "not-branching",
+            Fail::new(
+                StatusCode::CONFLICT,
+                "a direct run publishes itself: it leaves no branch to reject",
+            ),
+        ));
+    }
+
+    // A rejection carries the reviewer's reason to the person who proposed the change.
+    let reason = reason.trim();
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return Err(ActionError::refused(
+            "no-reason",
+            Fail::new(
+                StatusCode::BAD_REQUEST,
+                "a rejection needs a reason of at most 1000 characters",
+            ),
+        ));
+    }
+
+    // The run is looked up through this pipeline's own DAG id first: a run id of another
+    // pipeline answers 404 and is never rejected.
+    let runs = airflow
+        .runs(&dag_id, LATEST_RUNS)
+        .await
+        .map_err(|e| ActionError::error(scheduler_fail(e)))?;
+    let run = runs
+        .iter()
+        .find(|run| run.dag_run_id == run_id)
+        .ok_or_else(|| ActionError::refused("not-found", no_such_run()))?;
+    if matches!(run.state.as_deref(), Some("queued") | Some("running")) {
+        return Err(ActionError::refused(
+            "still-running",
+            Fail::new(
+                StatusCode::CONFLICT,
+                "this run is still going: reject a run that has finished",
+            ),
+        ));
+    }
+
+    let instances = airflow
+        .task_instances(&dag_id, &run.dag_run_id)
+        .await
+        .map_err(|e| ActionError::error(task_lookup_fail(e)))?;
+    if !wap_branch_present(publish, &instances) {
+        return Err(ActionError::refused(
+            "no-branch",
+            Fail::new(
+                StatusCode::CONFLICT,
+                "this run left no audit branch: a direct run publishes itself, and a failed prepare has nothing to reject",
+            ),
+        ));
+    }
+
+    // No `checks-failed` gate: a failed check is a reason to reject, not to refuse the
+    // rejection (the approve route refuses it; #2815 pins both behaviours).
+
+    let branch = audit_branch(&run.dag_run_id);
+    let reject_dag = format!("{dag_id}__reject");
+    let note = format!("Rejected from Nova by {}: {reason}", who.display_name);
+    let conf = json!({ "reject": { "branch": branch, "reason": reason } });
+    match airflow
+        .trigger(&reject_dag, &now_rfc3339_micros(), Some(&note), Some(&conf))
+        .await
+    {
+        Ok(started) => Ok(run_view(&started)),
+        Err(AirflowError::NotFound) => Err(ActionError::refused(
+            "not-loaded",
+            Fail::new(
+                StatusCode::CONFLICT,
+                format!("the scheduler has not loaded {reject_dag} yet: deploy the pipeline again"),
+            ),
+        )),
+        Err(e) => Err(ActionError::error(scheduler_fail(e))),
+    }
+}
+
 /// `POST …/runs/{run_id}/retry`: clear only the failed task instances of a failed run, in
 /// place. The run keeps its id, date and parameters; the tasks that already succeeded are not
 /// repeated (nova#816).
@@ -8100,6 +8232,10 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             post(approve),
         )
         .route(
+            "/pipelines/{namespace}/{name}/runs/{run_id}/reject",
+            post(reject),
+        )
+        .route(
             "/pipelines/{namespace}/{name}/runs/{run_id}/tasks/{task_id}/logs",
             get(logs),
         )
@@ -9325,6 +9461,49 @@ pub(crate) async fn approve(
             &namespace,
             &name,
             &run_id,
+        )
+        .await,
+    )
+}
+
+#[utoipa::path(
+    post,
+    operation_id = "pipelines_run_reject",
+    path = "/api/pipelines/{namespace}/{name}/runs/{run_id}/reject",
+    tag = "public",
+    description = "Reject a proposal: starts a run of the pipeline's `<dag>__reject` DAG whose conf names the branch and the reviewer's reason, so the pipeline's own principal drops the audit branch now instead of at its expiry. The caller must be the owner group or an administrator (403) and the pipeline must be `publish: wap` or `proposal` (409); the reason must be 1 to 1000 characters (400). The run must have finished and must still hold its audit branch (409). A failed quality check does not block a rejection. Answers 201 with the new run, `queued`.",
+    params(
+        ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
+        ("name" = String, Path, description = "Pipeline name"),
+        ("run_id" = String, Path, description = "Airflow's run id"),
+    ),
+    request_body = RejectRequest,
+    responses(
+        (status = 201, description = "The new run, queued", body = RunView),
+        (status = 400, description = "The reason is empty or longer than 1000 characters", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller is not the owner group", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such pipeline for this caller, or no such run", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "The pipeline publishes directly, the run has not finished or left no audit branch, or the reject DAG is not loaded", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The scheduler or the cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No cluster connection, or the scheduler is not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn reject(
+    signed: SignedIn,
+    Path((namespace, name, run_id)): Path<(String, String, String)>,
+    ApiJson(body): ApiJson<RejectRequest>,
+) -> Response {
+    answer_with(
+        StatusCode::CREATED,
+        reject_run(
+            resources(signed.state()).as_ref(),
+            signed.state().airflow.as_ref(),
+            signed.identity(),
+            &namespace,
+            &name,
+            &run_id,
+            &body.reason,
         )
         .await,
     )

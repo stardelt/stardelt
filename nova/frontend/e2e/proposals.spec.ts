@@ -275,3 +275,76 @@ test('approve_publishes_only_a_proposal_whose_checks_passed', async ({ page }) =
   expect(JSON.parse(approvals[0].body)).toEqual({})
   await expect(page.getByRole('heading', { level: 1 })).toHaveAttribute('title', APPROVED_RUN)
 })
+
+/** The `<dag>__reject` run the API answers with. */
+const REJECTED_RUN = 'manual__reject__2026-12-02T06:00:00Z'
+
+/** One proposal whose checks all pass: the row a reviewer rejects. */
+const REJECT_RUNS = {
+  runs: [run('training', TRAINING_C)],
+  groups: ['sales'],
+}
+
+test('reject_drops_the_branch_with_a_reason', async ({ page }) => {
+  await stub(page, () => PASSING_CHECKS, REJECT_RUNS, APPROVE_PIPELINES)
+
+  const rejections: { path: string; body: string }[] = []
+  await page.route('**/api/pipelines/stardelt/training/runs/*/reject', (route) => {
+    rejections.push({
+      path: new URL(route.request().url()).pathname,
+      body: route.request().postData() ?? '',
+    })
+    return route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        runId: REJECTED_RUN,
+        state: 'queued',
+        type: 'manual',
+        logicalDate: '2026-12-02T06:00:00Z',
+        startedAt: null,
+        endedAt: null,
+        durationSeconds: null,
+        triggeredBy: 'rest_api',
+        note: 'Rejected from Nova by e2e: prices are wrong',
+      }),
+    })
+  })
+  // The page navigates to the rejected run: it needs a run to draw.
+  await page.route('**/api/pipelines/stardelt/training/runs/*', (route) =>
+    json(route, {
+      run: {
+        runId: REJECTED_RUN,
+        state: 'queued',
+        type: 'manual',
+        logicalDate: '2026-12-02T06:00:00Z',
+        startedAt: null,
+        endedAt: null,
+        durationSeconds: null,
+        triggeredBy: 'rest_api',
+        note: null,
+      },
+      tasks: [],
+    }),
+  )
+  await page.goto('/proposals')
+
+  // The row's Reject opens the reason field; an empty reason may not be sent.
+  await page.getByRole('button', { name: 'Reject', exact: true }).click()
+  const reason = page.getByLabel('Why are you rejecting this change?')
+  await expect(reason).toBeVisible()
+  const drop = page.getByRole('button', { name: 'Reject and drop the branch' })
+  await expect(drop).toBeDisabled()
+
+  await reason.fill('prices are wrong')
+  await expect(drop).toBeEnabled()
+  await drop.click()
+
+  // One POST with the reason, and the page opens the new reject run.
+  expect(rejections).toHaveLength(1)
+  expect(rejections[0].path).toBe(
+    `/api/pipelines/stardelt/training/runs/${encodeURIComponent(TRAINING_C)}/reject`,
+  )
+  expect(JSON.parse(rejections[0].body)).toEqual({ reason: 'prices are wrong' })
+  await expect(page.getByRole('heading', { level: 1 })).toHaveAttribute('title', REJECTED_RUN)
+})

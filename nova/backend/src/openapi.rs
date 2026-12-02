@@ -180,6 +180,7 @@ pub struct ErrorResponse {
         crate::pipelines::stop,
         crate::pipelines::retry,
         crate::pipelines::approve,
+        crate::pipelines::reject,
         crate::pipelines::logs,
         crate::pipelines::run_notebook,
         crate::trino::run_query,

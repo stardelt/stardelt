@@ -12,10 +12,10 @@ flowchart LR
   end
   subgraph BE["backend/src (axum): areas and modules, production lines"]
     direction TB
-    be_core_identity["<b>Core & identity</b><br/><small>auth 2805 ⚠<br/>main 1569 ⚠<br/>audit 619<br/>openapi 534<br/>token_exchange 407<br/>catalog_token 287<br/>update 202<br/>user_settings 173<br/>embed 153<br/>shared_accounts 135<br/>db 134<br/>people 124<br/>session_store 104<br/>seal 93<br/>metrics 90<br/>api_json 60<br/>version 53<br/>error 47<br/>rfc3339 26</small>"]
+    be_core_identity["<b>Core & identity</b><br/><small>auth 2805 ⚠<br/>main 1569 ⚠<br/>audit 619<br/>openapi 535<br/>token_exchange 407<br/>catalog_token 287<br/>update 202<br/>user_settings 173<br/>embed 153<br/>shared_accounts 135<br/>db 134<br/>people 124<br/>session_store 104<br/>seal 93<br/>metrics 90<br/>api_json 60<br/>version 53<br/>error 47<br/>rfc3339 26</small>"]
     be_catalog["<b>Catalog</b><br/><small>catalog_docs 2702 ⚠<br/>catalog 1425<br/>evals 1048<br/>admin_catalogs 976<br/>verified_queries 836<br/>catalog_metrics 833<br/>access_requests 416<br/>metric_definitions 398<br/>catalog_search 353<br/>catalog_doc_store 242<br/>samples 186<br/>volumes 175<br/>catalog_products 75</small>"]
     be_sql_query_log["<b>SQL & query log</b><br/><small>query_log_api 1729 ⚠<br/>data 856<br/>statements 737<br/>query_log_collector 643<br/>trino 562<br/>query_log_event 549<br/>warehouses 474<br/>saved_queries 384<br/>query_log_store 191<br/>query_hints 176<br/>query_log 111<br/>jobs 109</small>"]
-    be_pipelines_delivery["<b>Pipelines & delivery</b><br/><small>pipelines 9390 ⚠<br/>superset 1588 ⚠<br/>deployments 1180<br/>streams 1047<br/>airflow 942<br/>migrations 862<br/>destinations 647<br/>superset_archive 499<br/>pipeline_notice 462<br/>stages 296<br/>previews 150<br/>bundle_owner 50</small>"]
+    be_pipelines_delivery["<b>Pipelines & delivery</b><br/><small>pipelines 9569 ⚠<br/>superset 1588 ⚠<br/>deployments 1180<br/>streams 1047<br/>airflow 942<br/>migrations 862<br/>destinations 647<br/>superset_archive 499<br/>pipeline_notice 462<br/>stages 296<br/>previews 150<br/>bundle_owner 50</small>"]
     be_notebooks_compute["<b>Notebooks & compute</b><br/><small>notebooks 2371 ⚠<br/>compute 1309<br/>workspace 380</small>"]
     be_connections["<b>Connections</b><br/><small>connection_routes 1949 ⚠<br/>secret_store 699<br/>connections 632</small>"]
     be_lineage["<b>Lineage</b><br/><small>lineage_api 1175<br/>lineage_store 179<br/>lineage_event 170</small>"]
@@ -47,7 +47,7 @@ flowchart LR
   fe_build -->|3| be_catalog
   fe_build -->|4| be_connections
   fe_build -->|15| be_notebooks_compute
-  fe_build -->|26| be_pipelines_delivery
+  fe_build -->|27| be_pipelines_delivery
   fe_build -->|1| be_platform_view
   fe_build -->|3| be_sql_query_log
   fe_detail_pages -->|11| be_ai_ask_mcp_models

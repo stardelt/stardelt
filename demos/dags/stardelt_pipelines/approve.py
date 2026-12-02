@@ -6,6 +6,25 @@ never taken from a run id, because the approval runs in its own DAG run days lat
 """
 
 APPROVE_SUFFIX = "__approve"
+REJECT_SUFFIX = "__reject"
+
+
+def reject_conf(conf: dict | None) -> tuple[str, str] | None:
+    """The branch and reason a reject run drops; `None` for every other run."""
+    if not isinstance(conf, dict):
+        return None
+    reject = conf.get("reject")
+    if reject is None:
+        return None
+    if not isinstance(reject, dict):
+        raise ValueError('a reject run sends {"reject": {"branch": "<branch>", "reason": "<text>"}}')
+    branch = reject.get("branch")
+    reason = reject.get("reason")
+    if not isinstance(branch, str) or not branch:
+        raise ValueError('a reject run names its branch: {"reject": {"branch": "<branch>", ...}}')
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("a reject run carries a reason")
+    return branch, reason.strip()
 
 
 def approve_branch(conf: dict | None) -> str | None:

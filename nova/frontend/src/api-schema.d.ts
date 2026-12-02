@@ -2219,6 +2219,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pipelines/{namespace}/{name}/runs/{run_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Reject a proposal: starts a run of the pipeline's `<dag>__reject` DAG whose conf names the branch and the reviewer's reason, so the pipeline's own principal drops the audit branch now instead of at its expiry. The caller must be the owner group or an administrator (403) and the pipeline must be `publish: wap` or `proposal` (409); the reason must be 1 to 1000 characters (400). The run must have finished and must still hold its audit branch (409). A failed quality check does not block a rejection. Answers 201 with the new run, `queued`. */
+        post: operations["pipelines_run_reject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pipelines/{namespace}/{name}/runs/{run_id}/retry": {
         parameters: {
             query?: never;
@@ -5720,6 +5737,11 @@ export interface components {
         RefreshAccepted: {
             /** @description Always `true`: a `202` is the acceptance, and the round has already started. */
             accepted: boolean;
+        };
+        /** @description The body of `POST …/runs/{run_id}/reject`: why the proposal is refused (stardelt/stardelt#2815). */
+        RejectRequest: {
+            /** @description Why the change is refused: shown in the audit record and the run's note. */
+            reason: string;
         };
         RepeatedQueries: {
             statements: components["schemas"]["RepeatedStatement"][];
@@ -15652,6 +15674,100 @@ export interface operations {
                 };
             };
             /** @description No cluster connection, or the state store is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    pipelines_run_reject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Pipeline's namespace (Nova's own) */
+                namespace: string;
+                /** @description Pipeline name */
+                name: string;
+                /** @description Airflow's run id */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectRequest"];
+            };
+        };
+        responses: {
+            /** @description The new run, queued */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunView"];
+                };
+            };
+            /** @description The reason is empty or longer than 1000 characters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not the owner group */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such pipeline for this caller, or no such run */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The pipeline publishes directly, the run has not finished or left no audit branch, or the reject DAG is not loaded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The scheduler or the cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No cluster connection, or the scheduler is not configured */
             503: {
                 headers: {
                     [name: string]: unknown;

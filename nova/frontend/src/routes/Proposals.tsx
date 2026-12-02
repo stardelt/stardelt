@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, type RunsListRow } from '../api'
@@ -10,7 +11,7 @@ import { RunStateBadge, formatWhen } from './Pipelines'
  * that did not publish left its audit branch behind; the branch, its declared checks and the
  * tables it wrote are the evidence a reviewer decides on. The list is read-only for a caller who
  * may not change the pipeline; an owner approves, and the pipeline's own principal publishes the
- * branch (slice 2b-iii). Reject arrives in a later slice.
+ * branch (slice 2b-iii), or rejects with a reason and the branch is dropped (slice 2b-iv).
  */
 
 /** The most checks requests one page load makes; `GET /api/runs` answers 100 failed runs. */
@@ -57,6 +58,20 @@ export default function Proposals() {
     onSuccess: (run, row) => {
       void queryClient.invalidateQueries({ queryKey: ['runs'] })
       // The branch is computed on the server; the answer names the new `<dag>__approve` run.
+      navigate(runHref({ ...row, runId: run.runId }))
+    },
+  })
+  // One rejection form is open at a time: the row it belongs to and its reason.
+  const [rejecting, setRejecting] = useState<string | null>(null)
+  const [rejectReason, setRejectReason] = useState('')
+  const reject = useMutation({
+    mutationFn: ({ row, reason }: { row: RunsListRow; reason: string }) =>
+      api.rejectPipelineRun(row.namespace, row.name, row.runId, reason),
+    onSuccess: (run, { row }) => {
+      setRejecting(null)
+      setRejectReason('')
+      void queryClient.invalidateQueries({ queryKey: ['runs'] })
+      // The answer names the new `<dag>__reject` run, which carries the drop.
       navigate(runHref({ ...row, runId: run.runId }))
     },
   })
@@ -109,11 +124,13 @@ export default function Proposals() {
       <header className="min-w-0">
         <h1 className="text-2xl font-bold tracking-tight">Proposals</h1>
         <p className="text-text-dim text-sm mt-1">
-          Approve publishes the branch as the owner group; reject arrives in a later slice.
+          Approve publishes the branch as the owner group; reject drops it and keeps the reason
+          in the run's audit.
         </p>
       </header>
 
       {approve.error && <ErrorBox error={approve.error} />}
+      {reject.error && <ErrorBox error={reject.error} />}
 
       {loading && <p className="text-sm text-text-mute">Loading…</p>}
       {pipelines.isError && (
@@ -187,27 +204,74 @@ export default function Proposals() {
                       <code className="font-mono text-xs">{auditBranch}</code>
                     </td>
                     <td className="td px-3">
-                      {mayEdit.get(key) !== true ? (
-                        <button type="button" className="btn-ghost px-2.5 py-1 text-xs" disabled>
-                          Only the owner group can approve.
-                        </button>
-                      ) : failedChecks.length > 0 ? (
-                        <button
-                          type="button"
-                          className="btn-ghost px-2.5 py-1 text-xs"
-                          disabled
-                          title={failedChecks.map((check) => check.name).join(', ')}
-                        >
-                          The checks failed: {failedChecks.map((check) => check.name).join(', ')}.
-                        </button>
+                      {rejecting === `${key}/${row.runId}` ? (
+                        <div className="min-w-56 space-y-1.5">
+                          <textarea
+                            aria-label="Why are you rejecting this change?"
+                            className="input min-h-[4rem] resize-y text-xs"
+                            maxLength={1000}
+                            value={rejectReason}
+                            onChange={(event) => setRejectReason(event.target.value)}
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              className="btn-ghost px-2.5 py-1 text-xs"
+                              disabled={rejectReason.trim() === '' || reject.isPending}
+                              onClick={() =>
+                                reject.mutate({ row, reason: rejectReason.trim() })
+                              }
+                            >
+                              Reject and drop the branch
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost px-2.5 py-1 text-xs"
+                              onClick={() => {
+                                setRejecting(null)
+                                setRejectReason('')
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
                       ) : (
-                        <button
-                          type="button"
-                          className="btn-ghost px-2.5 py-1 text-xs"
-                          onClick={() => approve.mutate(row)}
-                        >
-                          Approve and publish
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {mayEdit.get(key) !== true ? (
+                            <button type="button" className="btn-ghost px-2.5 py-1 text-xs" disabled>
+                              Only the owner group can approve.
+                            </button>
+                          ) : failedChecks.length > 0 ? (
+                            <button
+                              type="button"
+                              className="btn-ghost px-2.5 py-1 text-xs"
+                              disabled
+                              title={failedChecks.map((check) => check.name).join(', ')}
+                            >
+                              The checks failed: {failedChecks.map((check) => check.name).join(', ')}.
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-ghost px-2.5 py-1 text-xs"
+                              onClick={() => approve.mutate(row)}
+                            >
+                              Approve and publish
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn-ghost px-2.5 py-1 text-xs"
+                            disabled={mayEdit.get(key) !== true}
+                            onClick={() => {
+                              setRejecting(`${key}/${row.runId}`)
+                              setRejectReason('')
+                            }}
+                          >
+                            Reject
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
