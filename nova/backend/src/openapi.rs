@@ -208,6 +208,7 @@ pub struct ErrorResponse {
         crate::notebooks::publish,
         crate::notebooks::remove,
         crate::notebooks::list,
+        crate::volumes::list,
         crate::notebooks::versions,
         crate::notebooks::parameters,
         crate::notebooks::content,

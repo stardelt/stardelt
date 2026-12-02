@@ -173,6 +173,7 @@ mod update;
 mod user_settings;
 mod verified_queries;
 mod version;
+mod volumes;
 mod warehouses;
 mod workspace;
 
@@ -790,6 +791,8 @@ fn api_router() -> Router<Arc<AppState>> {
         // The SQL compute classes and the one this caller lands in (stardelt-nova#236): read
         // from the `SqlWarehouse` objects, non-authoritative — the engine selects by identity.
         .route("/warehouses", get(warehouses::list))
+        // The volumes the caller may use, with the caller's own verbs (stardelt/stardelt#2768).
+        .route("/volumes", get(volumes::list))
         // Keep one class warm (platform#131 step A): Nova writes the activity annotation the
         // engine's scaler reads; the replica count stays the scaler's.
         .route("/warehouses/{name}/start", post(warehouses::start))
