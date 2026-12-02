@@ -718,8 +718,9 @@ pub fn batch_config_map_guard_binding(namespace: &str) -> ValidatingAdmissionPol
 }
 
 /// What a pod created by a `SparkCluster` driver may be (operator#773): the batch policy's shape,
-/// keyed to [`CLUSTER_DRIVER`]. A per-group cluster runs the group's own code, so it gets the same
-/// allow-list and no catalog-Secret arm.
+/// keyed to [`CLUSTER_DRIVER`]. A per-group cluster reads the catalog through the driver's
+/// projected token and vended table credentials, so — unlike the batch path until #494 — its
+/// executors may read no Secret at all (#75, stardelt/stardelt#1829).
 pub fn cluster_pod_guard_policy() -> ValidatingAdmissionPolicy {
     ValidatingAdmissionPolicy {
         metadata: ObjectMeta {
@@ -750,8 +751,8 @@ pub fn cluster_pod_guard_policy() -> ValidatingAdmissionPolicy {
                 validation("object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || c.securityContext.privileged != true)", "the Spark Connect driver may not create a privileged container"),
                 validation("object.spec.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))", "the Spark Connect driver may not bind a host port"),
                 validation("!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.configMap) || has(v.emptyDir))", "executor pods may mount only configMap and emptyDir volumes (no secret, hostPath, PVC, projected or csi volume)"),
-                validation("object.spec.containers.all(c, !has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || e.valueFrom.secretKeyRef.name == 'stardelt-s3-creds'))", "executor pods may read only Secret stardelt-s3-creds (secretKeyRef)"),
-                validation("object.spec.containers.all(c, !has(c.envFrom) || c.envFrom.all(e, !has(e.secretRef) || e.secretRef.name == 'stardelt-s3-creds'))", "executor pods may read only Secret stardelt-s3-creds (envFrom)"),
+                validation("object.spec.containers.all(c, !has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef)))", "executor pods may read no Secret (secretKeyRef)"),
+                validation("object.spec.containers.all(c, !has(c.envFrom) || c.envFrom.all(e, !has(e.secretRef)))", "executor pods may read no Secret (envFrom)"),
             ]),
             ..ValidatingAdmissionPolicySpec::default()
         }),
@@ -1209,10 +1210,34 @@ mod tests {
     }
 
     #[test]
-    fn the_cluster_validations_are_the_batch_validations() {
-        assert_eq!(
-            cluster_pod_guard_policy().spec.unwrap().validations,
-            batch_pod_guard_policy().spec.unwrap().validations
+    fn the_cluster_validations_are_the_batch_validations_without_their_secret_arm() {
+        let cluster = cluster_pod_guard_policy()
+            .spec
+            .unwrap()
+            .validations
+            .unwrap();
+        let batch = batch_pod_guard_policy().spec.unwrap().validations.unwrap();
+        let secret = |v: &Validation| {
+            v.expression.contains("secretKeyRef") || v.expression.contains("secretRef")
+        };
+        let cluster_plain: Vec<_> = cluster.iter().filter(|v| !secret(v)).cloned().collect();
+        let batch_plain: Vec<_> = batch.iter().filter(|v| !secret(v)).cloned().collect();
+        assert_eq!(cluster_plain, batch_plain);
+        // The two Secret rules differ: the batch path may read stardelt-s3-creds until #494,
+        // a group cluster's executors may read no Secret at all (#75).
+        for rule in cluster.iter().filter(|v| secret(v)) {
+            assert!(
+                !rule.expression.contains("stardelt-s3-creds"),
+                "{}",
+                rule.expression
+            );
+        }
+        assert!(
+            batch
+                .iter()
+                .filter(|v| secret(v))
+                .all(|v| v.expression.contains("stardelt-s3-creds")),
+            "the batch path's two Secret rules still name the platform key"
         );
     }
 
