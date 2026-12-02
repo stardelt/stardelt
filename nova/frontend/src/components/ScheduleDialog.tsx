@@ -770,7 +770,7 @@ export default function ScheduleDialog({
           <Button type="submit" form={formId} disabled={disabled}>
             {submitting ? (editing ? 'Saving…' : 'Creating…') : submitLabel}
           </Button>
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          <Button variant="raised" type="button" onClick={onClose}>Cancel</Button>
         </>
       }
     >
@@ -1040,14 +1040,14 @@ export default function ScheduleDialog({
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor={statementId} className="label">Statement</label>
-            <button
+            <Button variant="raised"
               type="button"
-              className="btn-ghost py-1 px-2 text-xs"
+              className="py-1 px-2 text-xs"
               disabled={statementText === '' || !parametersOk || unknown.length > 0 || check.kind === 'checking'}
               onClick={() => void checkStatement()}
             >
               Check statement
-            </button>
+            </Button>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {chips.map((chip) => (
@@ -1164,28 +1164,28 @@ export default function ScheduleDialog({
                       spellCheck={false}
                       onChange={(event) => updateParameter(row.key, 'value', event.target.value)}
                     />
-                    <button
+                    <Button variant="raised"
                       type="button"
-                      className="btn-ghost py-1.5 px-2 text-xs justify-self-start sm:justify-self-auto"
+                      className="py-1.5 px-2 text-xs justify-self-start sm:justify-self-auto"
                       aria-label={`Remove parameter ${index + 1}`}
                       onClick={() => removeParameter(row.key)}
                     >
                       Remove
-                    </button>
+                    </Button>
                   </div>
                 )
               })}
             </div>
           )}
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <button
+            <Button variant="raised"
               type="button"
-              className="btn-ghost py-1 px-2 text-xs"
+              className="py-1 px-2 text-xs"
               disabled={params.length >= MAX_PARAMS}
               onClick={addParameter}
             >
               Add parameter
-            </button>
+            </Button>
             <p id={paramsHintId} className="text-xs text-text-mute">{PARAMS_HINT}</p>
           </div>
           {problems.length > 0 && (
@@ -1487,9 +1487,9 @@ export function DeletePipelineDialog({
           <Button type="button" variant="destructive" disabled={submitting || !confirm.ok} onClick={() => void remove()}>
             {submitting ? 'Deleting…' : 'Delete pipeline'}
           </Button>
-          <button type="button" className="btn-ghost" onClick={onClose} data-autofocus>
+          <Button variant="raised" type="button" onClick={onClose} data-autofocus>
             Cancel
-          </button>
+          </Button>
         </>
       }
     >

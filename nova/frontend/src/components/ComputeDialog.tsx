@@ -550,13 +550,13 @@ export default function ComputeDialog({
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <span id={envId} className="label">Environment</span>
-              <button
+              <Button variant="raised"
                 type="button"
-                className="btn-ghost px-2.5 py-1 text-xs"
+                className="px-2.5 py-1 text-xs"
                 onClick={() => setEnv((rows) => [...rows, { name: '', value: '' }])}
               >
                 Add variable
-              </button>
+              </Button>
             </div>
             {env.length === 0 && <p className={hintClass}>none; values appear in the pods, not in this form again</p>}
             <div className="space-y-2" aria-labelledby={envId}>
@@ -590,14 +590,14 @@ export default function ComputeDialog({
                         )
                       }
                     />
-                    <button
+                    <Button variant="raised"
                       type="button"
-                      className="btn-ghost px-2.5 py-1 text-xs"
+                      className="px-2.5 py-1 text-xs"
                       aria-label={`Remove environment variable ${index + 1}`}
                       onClick={() => setEnv((rows) => rows.filter((_, i) => i !== index))}
                     >
                       Remove
-                    </button>
+                    </Button>
                   </div>
                   {envProblems[index] && <p className={problemClass}>{envProblems[index]}</p>}
                 </div>
@@ -608,13 +608,13 @@ export default function ComputeDialog({
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <span id={confId} className="label">Spark settings</span>
-              <button
+              <Button variant="raised"
                 type="button"
-                className="btn-ghost px-2.5 py-1 text-xs"
+                className="px-2.5 py-1 text-xs"
                 onClick={() => setConf((rows) => [...rows, { name: '', value: '' }])}
               >
                 Add setting
-              </button>
+              </Button>
             </div>
             {conf.length === 0 && <p className={hintClass}>none; the runtime&rsquo;s defaults apply</p>}
             <div className="space-y-2" aria-labelledby={confId}>
@@ -648,14 +648,14 @@ export default function ComputeDialog({
                         )
                       }
                     />
-                    <button
+                    <Button variant="raised"
                       type="button"
-                      className="btn-ghost px-2.5 py-1 text-xs"
+                      className="px-2.5 py-1 text-xs"
                       aria-label={`Remove spark setting ${index + 1}`}
                       onClick={() => setConf((rows) => rows.filter((_, i) => i !== index))}
                     >
                       Remove
-                    </button>
+                    </Button>
                   </div>
                   {confProblems[index] && <p className={problemClass}>{confProblems[index]}</p>}
                 </div>
@@ -670,18 +670,18 @@ export default function ComputeDialog({
 
           <DialogFooter className="border-t border-border px-5 py-3">
             {editing && (
-              <button
+              <Button variant="raised"
                 type="button"
-                className="btn-ghost mr-auto text-bad"
+                className="mr-auto text-bad"
                 disabled={saving || deleting}
                 onClick={() => void remove()}
               >
                 {confirmDelete ? 'Confirm delete' : 'Delete'}
-              </button>
+              </Button>
             )}
-            <button type="button" className="btn-ghost" onClick={onClose} disabled={saving || deleting}>
+            <Button variant="raised" type="button" onClick={onClose} disabled={saving || deleting}>
               Cancel
-            </button>
+            </Button>
             <Button type="submit" disabled={!canSave}>
               {saving ? 'Saving…' : 'Save'}
             </Button>

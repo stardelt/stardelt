@@ -158,9 +158,9 @@ export default function DefinitionEditor({
         <Button type="button" className="py-1.5 text-xs" disabled={!canApply} onClick={() => void apply()}>
           {saving ? 'Applying…' : 'Apply changes'}
         </Button>
-        <button type="button" className="btn-ghost py-1.5 text-xs" onClick={onClose}>
+        <Button variant="raised" type="button" className="py-1.5 text-xs" onClick={onClose}>
           Cancel
-        </button>
+        </Button>
       </div>
     </div>
   )

@@ -64,7 +64,7 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, children,
           }}
         />
         {busy ? (
-          <button type="button" className="btn-ghost px-2.5 py-2" aria-label="Stop" onClick={onStop}>Stop</button>
+          <Button variant="raised" type="button" className="px-2.5 py-2" aria-label="Stop" onClick={onStop}>Stop</Button>
         ) : (
           <Button type="submit" className="px-2.5 py-2" aria-label="Send the question">↵</Button>
         )}

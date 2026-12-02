@@ -252,15 +252,15 @@ export default function TableAbout({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <h2 id={`${id}-title`} className="label">About this table</h2>
         {doc?.canEdit && !editing && (
-          <button
+          <Button variant="raised"
             ref={editButton}
             type="button"
             aria-label="Edit about this table"
-            className="btn-ghost py-1 px-2.5 text-xs"
+            className="py-1 px-2.5 text-xs"
             onClick={openEdit}
           >
             Edit
-          </button>
+          </Button>
         )}
       </div>
 
@@ -500,7 +500,7 @@ export default function TableAbout({
             <Button type="submit" disabled={!canSave}>
               {saving ? 'Saving…' : 'Save'}
             </Button>
-            <button type="button" className="btn-ghost" onClick={closeEdit}>Cancel</button>
+            <Button variant="raised" type="button" onClick={closeEdit}>Cancel</Button>
           </div>
         </form>
       )}
