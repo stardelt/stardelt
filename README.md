@@ -2,9 +2,10 @@
   <img src="https://raw.githubusercontent.com/stardelt/.github/main/profile/logo-wordmark.svg" alt="stardelt" height="64" />
 </p>
 
-<h3 align="center">The open-source data platform you actually own.</h3>
+<h3 align="center">Own your data stack.</h3>
 
 <p align="center">
+Data, catalog, sign-in, secrets, pipelines and the AI model run where you choose — and you can leave any day with your tables intact.<br/>
 SQL over Iceberg tables, notebooks, scheduled pipelines and dashboards behind one sign-in, on any Kubernetes cluster.<br/>
 Permissive licences only. No phone-home. No licence server.
 </p>
