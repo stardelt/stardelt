@@ -1082,17 +1082,22 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                 return ERROR
             return OK
         if args.command == "agent":
+            pinned = args.endpoint or environ.get("STARDELT_AGENT_ENDPOINT", "").strip()
+            try:
+                endpoint_rows = nova.call("model_endpoints_list") or []
+            except api.StardeltApiError:
+                if not pinned:
+                    raise  # main prints it and exits, as it does today
+                endpoint_rows = []  # a pinned endpoint still runs; its rows stay off
             if args.agent_command == "serve":
                 if args.once is not None:
                     stderr.write("stardelt: --once and serve are two modes: pick one\n")
                     return USAGE
-                endpoint = args.endpoint or environ.get("STARDELT_AGENT_ENDPOINT", "").strip()
-                if not endpoint:
-                    try:
-                        endpoint = agent.pick_endpoint(nova.call("model_endpoints_list"))
-                    except ValueError as err:
-                        stderr.write(f"stardelt: {err}\n")
-                        return ERROR
+                try:
+                    endpoint = pinned or agent.pick_endpoint(endpoint_rows)
+                except ValueError as err:
+                    stderr.write(f"stardelt: {err}\n")
+                    return ERROR
                 try:
                     return agent_serve.serve(
                         nova,
@@ -1100,21 +1105,25 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                         bind=args.bind,
                         port=args.port,
                         max_steps=args.max_steps,
+                        send_rows=agent.endpoint_send_rows(endpoint_rows, endpoint),
                         log=lambda line: stderr.write(line + "\n"),
                     )
                 except OSError as err:
                     stderr.write(f"stardelt: cannot listen on {args.bind}:{args.port}: {err.strerror or err}\n")
                     return ERROR
             try:
-                endpoint = agent.pick_endpoint(nova.call("model_endpoints_list"), args.endpoint)
+                endpoint = agent.pick_endpoint(endpoint_rows, pinned)
             except ValueError as err:
                 stderr.write(f"stardelt: {err}\n")
                 return ERROR
+            send_rows = agent.endpoint_send_rows(endpoint_rows, endpoint)
             tools_server = mcp.Server(nova)
             say = lambda line: stderr.write(line + "\n")  # noqa: E731
             if args.once is not None:
                 messages = [{"role": "user", "content": args.once}]
-                stdout.write(agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, say=say) + "\n")
+                stdout.write(
+                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, send_rows=send_rows, say=say) + "\n"
+                )
                 return OK
             messages = []
             while True:
@@ -1127,7 +1136,9 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                 if not question or question == "exit":
                     return OK
                 messages.append({"role": "user", "content": question})
-                stdout.write(agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, say=say) + "\n")
+                stdout.write(
+                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, send_rows=send_rows, say=say) + "\n"
+                )
         if args.command == "mcp":
             allowed = list(mcp.DEFAULT_TOOLS) + [n for n in args.allow if n not in mcp.DEFAULT_TOOLS]
             log = lambda name, failed: stderr.write(f"stardelt-mcp: {name} {'error' if failed else 'ok'}\n")  # noqa: E731
