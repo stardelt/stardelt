@@ -4,6 +4,9 @@
 #  1. A pod in phase Failed older than MAX_AGE_MINUTES (default 60) — the corpse an eviction
 #     leaves. verify-restarts reads restart-prone Deployments only, so an Evicted StatefulSet pod
 #     (the four CNPG instances on 2026-11-28) or a check's own leaked pod is invisible to it.
+#     A Failed pod of a CronJob's Job is not counted once that CronJob's
+#     `status.lastSuccessfulTime` is later than the pod's start: the Job history keeps the
+#     corpse after the job recovered (stardelt/stardelt#2601); it is printed as a `·` line.
 #  2. Every CloudNativePG Cluster healthy: `status.phase: Cluster in healthy state` and
 #     Ready=True. On 2026-11-28 four clusters sat on `Cluster cannot proceed to reconciliation`
 #     for 11 h and no gate row said so.
@@ -31,15 +34,38 @@ if ! clusters="$(kubectl -n "$NS" get clusters.postgresql.cnpg.io -o json 2>&1)"
   echo "UNVERIFIED (cannot list CNPG clusters in $NS: $clusters)"
   exit 3
 fi
+# A Failed pod of a CronJob's Job is superseded when that CronJob has succeeded since the pod
+# started (stardelt/stardelt#2601): the Job history keeps the corpse, the gate does not count it.
+if ! jobs="$(kubectl -n "$NS" get jobs -o json 2>&1)"; then
+  echo "UNVERIFIED (cannot list Jobs in $NS: $jobs)"
+  exit 3
+fi
+if ! cronjobs="$(kubectl -n "$NS" get cronjobs -o json 2>&1)"; then
+  echo "UNVERIFIED (cannot list CronJobs in $NS: $cronjobs)"
+  exit 3
+fi
 
-failed="$(printf '%s' "$pods" | jq -r --argjson age "$((MAX_AGE_MINUTES * 60))" '
+leftovers="$(printf '%s\n%s\n%s\n' "$pods" "$jobs" "$cronjobs" | jq -rs --argjson age "$((MAX_AGE_MINUTES * 60))" '
   (now - $age) as $cutoff
-  | [.items[] | select(.status.phase == "Failed")
+  | (.[1].items | map({key: .metadata.name,
+                       value: ([.metadata.ownerReferences[]? | select(.kind == "CronJob") | .name][0])})
+     | from_entries) as $cron_of
+  | (.[2].items | map({key: .metadata.name, value: .status.lastSuccessfulTime}) | from_entries) as $last_ok
+  | [.[0].items[] | select(.status.phase == "Failed")
      | (.metadata.creationTimestamp | fromdateiso8601) as $created
      | select($cutoff > $created)]
   | sort_by(.metadata.creationTimestamp)
   | .[]
-  | "✗ pod \(.metadata.name) Failed (\(.status.reason // "-")) since \(.metadata.creationTimestamp)"')"
+  | ([.metadata.ownerReferences[]? | select(.kind == "Job") | .name][0]) as $job
+  | (if $job then $cron_of[$job] else null end) as $cron
+  | (if $cron then $last_ok[$cron] else null end) as $ok
+  | (.status.startTime // .metadata.creationTimestamp) as $started
+  | if $ok != null and ($ok | fromdateiso8601) > ($started | fromdateiso8601)
+    then "· pod \(.metadata.name) Failed, superseded: CronJob \($cron) succeeded at \($ok)"
+    else "✗ pod \(.metadata.name) Failed (\(.status.reason // "-")) since \(.metadata.creationTimestamp)"
+    end')"
+failed="$(printf '%s\n' "$leftovers" | grep '^✗' || true)"
+superseded="$(printf '%s\n' "$leftovers" | grep '^·' || true)"
 bad_clusters="$(printf '%s' "$clusters" | jq -r '
   .items[]
   | . as $c
@@ -51,6 +77,7 @@ total_clusters="$(printf '%s' "$clusters" | jq -r '.items | length')"
 failed_count="$(printf '%s' "$failed" | grep -c '^✗' || true)"
 bad_cluster_count="$(printf '%s' "$bad_clusters" | grep -c '^✗' || true)"
 
+[ -n "$superseded" ] && printf '%s\n' "$superseded"
 [ -n "$failed" ] && printf '%s\n' "$failed"
 [ -n "$bad_clusters" ] && printf '%s\n' "$bad_clusters"
 
