@@ -8,6 +8,7 @@
  */
 import { useState } from 'react'
 import type { ModelEndpoint } from '../api'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 
 /** Where this browser keeps the person's endpoint choice (`auto` when nothing is stored). */
 const ENDPOINT_KEY = 'stardelt.ask.endpoint'
@@ -75,22 +76,31 @@ export function AgentModelPicker({ endpoints, selected, onSelect, promise, id }:
   const cloud = selected === 'auto'
     ? endpoints.some(e => e.location === 'cloud')
     : endpoints.find(e => e.name === selected)?.location === 'cloud'
+  // The labels live in one list: `SelectValue` resolves the closed trigger's text from `items`
+  // (Base UI's rule), and the popup renders the same strings.
+  const auto = endpoints.some(e => e.location === 'cloud') ? 'Auto · may use a cloud model' : 'Auto'
+  const labelOf = (e: ModelEndpoint) => `${e.model} · ${e.location === 'cloud' ? 'cloud' : 'on-premise'}`
+  const choices = [{ value: 'auto', label: auto }, ...endpoints.map(e => ({ value: e.name, label: labelOf(e) }))]
   return (
     <div className="text-[11px] flex flex-wrap items-center gap-x-2 gap-y-1">
       <label htmlFor={id} className="text-text-mute">Model</label>
-      <select
-        id={id}
-        className="input w-auto max-w-[260px] py-0.5 text-[11px]"
+      <Select
         value={selected}
-        onChange={e => onSelect(e.target.value)}
+        onValueChange={(next) => { if (next !== null) onSelect(next) }}
+        items={choices}
       >
-        <option value="auto">{endpoints.some(e => e.location === 'cloud') ? 'Auto · may use a cloud model' : 'Auto'}</option>
-        {endpoints.map(e => (
-          <option key={e.name} value={e.name} title={e.name}>
-            {e.model} · {e.location === 'cloud' ? 'cloud' : 'on-premise'}
-          </option>
-        ))}
-      </select>
+        <SelectTrigger id={id} aria-label="Model" className="input h-auto w-auto max-w-[260px] py-0.5 text-[11px]">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="auto">{auto}</SelectItem>
+          {endpoints.map(e => (
+            <SelectItem key={e.name} value={e.name} title={e.name}>
+              {labelOf(e)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
       <span className={cloud ? 'text-warn' : 'text-text-mute'}>{promise}</span>
     </div>
   )
