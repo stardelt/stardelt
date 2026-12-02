@@ -10,6 +10,7 @@ import SqlCompute from '../components/SqlCompute'
 import { isAdmin } from '../roles'
 import { formatWhen } from './Pipelines'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 const NEUTRAL = 'border-border bg-bg-soft text-text-dim'
 const GOOD = 'border-emerald-400/40 bg-emerald-400/10 text-ok'
@@ -105,31 +106,30 @@ export default function Compute() {
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Compute kinds">
-        {([
-          ['spark', 'Spark'],
-          ['sql', 'SQL'],
-        ] as const).map(([key, label]) => (
-          <button
-            key={key}
-            role="tab"
-            onClick={() => setParams(key === 'spark' ? {} : { tab: 'sql' })}
-            aria-selected={tab === key}
-            className={[
-              'px-3 py-1.5 rounded-[8px] text-sm border',
-              tab === key
-                ? 'bg-accent/15 border-accent/30 text-text'
-                : 'border-border text-text-dim hover:text-text',
-            ].join(' ')}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        value={tab}
+        onValueChange={(key) => setParams(key === 'spark' ? {} : { tab: 'sql' })}
+        className="flex flex-col gap-4"
+      >
+        <TabsList aria-label="Compute kinds" activateOnFocus className="flex flex-wrap gap-2">
+          {([
+            ['spark', 'Spark'],
+            ['sql', 'SQL'],
+          ] as const).map(([key, label]) => (
+            <TabsTrigger
+              key={key}
+              value={key}
+              className="px-3 py-1.5 rounded-[8px] text-sm border data-active:bg-accent/15 data-active:border-accent/30 text-text border-border text-text-dim hover:text-text"
+            >
+              {label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
 
-      {tab === 'sql' && <SqlCompute />}
+        <TabsContent value="sql">{tab === 'sql' && <SqlCompute />}</TabsContent>
 
-      {tab === 'spark' && clusters.isError && <ErrorBox error={clusters.error} onRetry={() => clusters.refetch()} />}
+        <TabsContent value="spark">
+          {tab === 'spark' && clusters.isError && <ErrorBox error={clusters.error} onRetry={() => clusters.refetch()} />}
 
       {tab === 'spark' && clusters.data && clusters.data.clusters.length === 0 && (
         <EmptyState icon="spark" title="No compute clusters">
@@ -280,20 +280,22 @@ export default function Compute() {
         </>
       )}
 
-      {tab === 'spark' && editing && (
-        <ComputeDialog
-          cluster={editing.cluster}
-          onClose={() => setEditing(null)}
-          onSaved={() => {
-            void qc.invalidateQueries({ queryKey: ['compute'] })
-            setEditing(null)
-          }}
-          onDeleted={() => {
-            void qc.invalidateQueries({ queryKey: ['compute'] })
-            setEditing(null)
-          }}
-        />
-      )}
+          {tab === 'spark' && editing && (
+            <ComputeDialog
+              cluster={editing.cluster}
+              onClose={() => setEditing(null)}
+              onSaved={() => {
+                void qc.invalidateQueries({ queryKey: ['compute'] })
+                setEditing(null)
+              }}
+              onDeleted={() => {
+                void qc.invalidateQueries({ queryKey: ['compute'] })
+                setEditing(null)
+              }}
+            />
+          )}
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }
