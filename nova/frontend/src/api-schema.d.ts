@@ -275,7 +275,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.
-         * @description Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{"text": "..."}`, or one `error` event with `{"error": "...", "status": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a door that cannot be reached answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.
+         * @description Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{"text": "..."}`, or one `error` event with `{"error": "...", "status": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential, or a door that cannot be reached, answers `503`. `status.lastUsedAt` is written before the stream starts, so the idle stop does not cut a long answer.
          */
         post: operations["agent_pods_ask"];
         delete?: never;
