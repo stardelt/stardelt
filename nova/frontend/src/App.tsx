@@ -8,6 +8,7 @@ import DataProducts from './routes/DataProducts'
 import Evals from './routes/Evals'
 import Query from './routes/Query'
 import Data from './routes/Data'
+import Volumes from './routes/Volumes'
 import Connections from './routes/Connections'
 import Destinations from './routes/Destinations'
 import Pipelines from './routes/Pipelines'
@@ -44,6 +45,7 @@ export default function App() {
       <Route element={<Shell />}>
         <Route path="/"           element={<Overview   />} />
         <Route path="/catalog"    element={<Catalog    />} />
+        <Route path="/volumes" element={<Volumes />} />
         <Route path="/agent"      element={<Agent      />} />
         <Route path="/products"    element={<DataProducts />} />
         <Route path="/evals"       element={<Evals       />} />
