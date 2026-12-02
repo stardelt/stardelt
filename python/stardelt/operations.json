@@ -1322,6 +1322,21 @@
         "exposed": true
       }
     },
+    "pipelines_run_reject": {
+      "method": "POST",
+      "path": "/api/pipelines/{namespace}/{name}/runs/{run_id}/reject",
+      "path_params": [
+        "namespace",
+        "name",
+        "run_id"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
+    },
     "pipelines_run_retry": {
       "method": "POST",
       "path": "/api/pipelines/{namespace}/{name}/runs/{run_id}/retry",
