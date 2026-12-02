@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { Me } from '../api'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 
 /**
  * The top-left card answers "where am I working?": the stage this Nova is (one
@@ -19,10 +25,6 @@ function hostOf(url: string): string {
 }
 
 export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed: boolean }) {
-  const [open, setOpen] = useState(false)
-  const wrapper = useRef<HTMLDivElement>(null)
-  const button = useRef<HTMLButtonElement>(null)
-
   const name = me?.stage_name ?? window.location.host
   const kind = me?.stage_kind ?? null
   const peers = me?.peers ?? []
@@ -30,26 +32,6 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
 
   const dotColour =
     kind === 'prod' ? 'bg-amber-500' : kind === 'test' ? 'bg-accent' : 'bg-text-mute'
-
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setOpen(false)
-        button.current?.focus()
-      }
-    }
-    const onClick = (e: MouseEvent) => {
-      if (wrapper.current && !wrapper.current.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener('keydown', onKey)
-    document.addEventListener('mousedown', onClick)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('mousedown', onClick)
-    }
-  }, [open])
 
   // A peer opens another deployment: same page, other host.
   const here = window.location.pathname + window.location.search
@@ -79,51 +61,33 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
     collapsed ? 'md:justify-center md:px-2 md:py-2 px-3 py-2' : 'px-3 py-2',
   ].filter(Boolean).join(' ')
 
+  if (!switchable) {
+    return <div className={cardClass} title={collapsed ? name : undefined}>{body}</div>
+  }
+
   return (
-    <div ref={wrapper} className="relative">
-      {switchable ? (
-        <button
-          ref={button}
-          type="button"
-          className={cardClass}
-          title={collapsed ? name : 'Switch stage'}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={() => setOpen(v => !v)}
-        >
-          {body}
-        </button>
-      ) : (
-        <div className={cardClass} title={collapsed ? name : undefined}>{body}</div>
-      )}
-      {open && switchable && (
-        <div
-          role="menu"
-          aria-label="Switch stage"
-          className="absolute left-0 top-full mt-1 z-50 min-w-[15rem] rounded-[12px] border border-border bg-bg-elev shadow-2xl p-1.5"
-        >
-          {peers.map(peer => (
-            <a
-              key={peer.url}
-              role="menuitem"
-              href={peer.url.replace(/\/$/, '') + here}
-              className="flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] text-sm hover:bg-bg-soft focus:bg-bg-soft outline-none"
-            >
-              <span className="truncate">{peer.name}</span>
-              <span className="text-[11px] text-text-mute truncate">{hostOf(peer.url)}</span>
-            </a>
-          ))}
-          <div className="my-1 border-t border-border" />
-          <Link
-            to="/deployments"
-            role="menuitem"
-            className="flex items-center px-3 py-2 rounded-[8px] text-sm hover:bg-bg-soft focus:bg-bg-soft outline-none"
-            onClick={() => setOpen(false)}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        type="button"
+        className={cardClass}
+        title={collapsed ? name : 'Switch stage'}
+      >
+        {body}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" aria-label="Switch stage" className="min-w-[15rem]">
+        {peers.map((peer) => (
+          <DropdownMenuItem
+            key={peer.url}
+            className="justify-between gap-3"
+            render={<a href={peer.url.replace(/\/$/, '') + here} />}
           >
-            Compare stages
-          </Link>
-        </div>
-      )}
-    </div>
+            <span className="truncate">{peer.name}</span>
+            <span className="text-[11px] text-text-mute truncate">{hostOf(peer.url)}</span>
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem render={<Link to="/deployments" />}>Compare stages</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
