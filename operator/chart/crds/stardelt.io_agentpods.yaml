@@ -79,6 +79,8 @@ spec:
               rule: '!has(self.groups) || self.groups.all(g, g.matches(''^[A-Za-z0-9][A-Za-z0-9._-]*$'') && g.size() <= 64)'
             - message: spec.groups names each group once
               rule: '!has(self.groups) || self.groups.all(g, self.groups.exists_one(h, h == g))'
+            - message: 'spec.owner is fixed: the pod acts as the person it was created for'
+              rule: self.owner == oldSelf.owner
           status:
             description: What the operator last did with the pod.
             nullable: true
