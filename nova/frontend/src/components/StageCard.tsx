@@ -62,7 +62,7 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
   ].filter(Boolean).join(' ')
 
   if (!switchable) {
-    return <div className={cardClass} title={collapsed ? name : undefined}>{body}</div>
+    return <div className={cardClass} data-testid="stage-card" title={collapsed ? name : undefined}>{body}</div>
   }
 
   return (
@@ -70,6 +70,7 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
       <DropdownMenuTrigger
         type="button"
         className={cardClass}
+        data-testid="stage-card"
         title={collapsed ? name : 'Switch stage'}
       >
         {body}
