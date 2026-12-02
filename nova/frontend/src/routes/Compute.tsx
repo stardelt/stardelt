@@ -224,7 +224,10 @@ export default function Compute() {
                   ) : (
                     <>
                       <p className="text-sm text-text-dim">
-                        {since ? `Running since ${since} · ` : ''}Stops after {c.idleStopMinutes} min idle
+                        {since ? `Running since ${since} · ` : ''}
+                        {c.idleStopMinutes === 0
+                          ? 'Never stops when idle'
+                          : `Stops after ${c.idleStopMinutes} min idle`}
                       </p>
                       {c.phase === 'Failed' && c.message && (
                         <p className="text-sm text-bad">{c.message}</p>

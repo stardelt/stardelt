@@ -70,6 +70,25 @@ test('the new-cluster dialog submits idleStopMinutes 0 (never stops)', async ({ 
   await expect(dialog).toHaveCount(0)
 })
 
+test('a cluster that never stops says so on its card', async ({ page }) => {
+  await page.route('**/api/compute', (route) =>
+    json(route, {
+      clusters: [
+        {
+          name: 'never', displayName: null, kind: 'cluster',
+          owner: { group: 'analytics', user: null }, ownerMine: true,
+          size: 'small', runtime: 'spark-4.1-py3.13', phase: 'Running',
+          canUse: true, canAct: true, viewers: [], idleStopMinutes: 0, maxExecutors: 2,
+        },
+      ],
+    }),
+  )
+  await page.goto('/compute')
+  const card = page.locator('article').filter({ hasText: 'never' })
+  await expect(card.getByText('Never stops when idle')).toBeVisible()
+  await expect(card.getByText(/Stops after 0 min/)).toHaveCount(0)
+})
+
 // Compute → SQL (#605): the class this person's queries run in, and every class the engine
 // defines. The sidebar card no longer carries the class.
 
