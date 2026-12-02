@@ -63,6 +63,18 @@ def test_create_branch_posts_the_ref_update():
     )
 
 
+def test_a_proposal_branch_lasts_fourteen_days():
+    seen = {}
+
+    def handler(request):
+        seen["body"] = request.content.decode()
+        return httpx.Response(200, json={})
+
+    with client(handler) as http:
+        wap.create_branch(http, BASE, TABLE, BRANCH, 7, ttl_ms=wap.PROPOSAL_BRANCH_TTL_MS)
+    assert '"max-ref-age-ms":1209600000' in seen["body"]
+
+
 def test_publish_reads_the_branch_and_asserts_main():
     calls = []
 

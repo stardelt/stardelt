@@ -87,7 +87,8 @@
           "description": "`direct` (default) or `wap`; `wap` needs a `quality` task with at least one check\n(nova#628 decision 1).",
           "enum": [
             "direct",
-            "wap"
+            "wap",
+            "proposal"
           ],
           "type": "string"
         },
@@ -435,15 +436,15 @@
         },
         {
           "message": "publish: wap needs a quality task with at least one check",
-          "rule": "!has(self.publish) || self.publish != 'wap' || self.tasks.exists(t, t.kind == 'quality' && has(t.checks) && size(t.checks) > 0)"
+          "rule": "!has(self.publish) || !(self.publish in ['wap', 'proposal']) || self.tasks.exists(t, t.kind == 'quality' && has(t.checks) && size(t.checks) > 0)"
         },
         {
           "message": "publish: wap needs a task that writes at least one table",
-          "rule": "!has(self.publish) || self.publish != 'wap' || self.tasks.exists(t, (t.kind == 'notebook' || t.kind == 'spark-pipeline') && has(t.writes) && size(t.writes) > 0)"
+          "rule": "!has(self.publish) || !(self.publish in ['wap', 'proposal']) || self.tasks.exists(t, (t.kind == 'notebook' || t.kind == 'spark-pipeline') && has(t.writes) && size(t.writes) > 0)"
         },
         {
           "message": "publish: wap moves main from the audit branch, so a sql task cannot declare writes: only a notebook or spark-pipeline task writes under wap",
-          "rule": "!has(self.publish) || self.publish != 'wap' || self.tasks.all(t, t.kind != 'sql' || !has(t.writes) || size(t.writes) == 0)"
+          "rule": "!has(self.publish) || !(self.publish in ['wap', 'proposal']) || self.tasks.all(t, t.kind != 'sql' || !has(t.writes) || size(t.writes) == 0)"
         },
         {
           "message": "notify needs an ownerGroup: only a pipeline's owner group can name destinations",

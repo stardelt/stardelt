@@ -48,6 +48,9 @@ pub enum PipelinePublish {
     Direct,
     /// Write to an `audit_<run>` branch, run the quality checks, then move `main` (nova#628).
     Wap,
+    /// Write to an `audit_<run>` branch, run the quality checks, and stop before `main`:
+    /// the branch waits for a person to decide (#123).
+    Proposal,
 }
 
 /// One SQL assertion of a `quality` task: the check passes when the query returns no rows.
@@ -368,15 +371,15 @@ pub enum PipelineConcurrency {
         "message": "a sql task needs a sql statement"
     },
     {
-        "rule": "!has(self.publish) || self.publish != 'wap' || self.tasks.exists(t, t.kind == 'quality' && has(t.checks) && size(t.checks) > 0)",
+        "rule": "!has(self.publish) || !(self.publish in ['wap', 'proposal']) || self.tasks.exists(t, t.kind == 'quality' && has(t.checks) && size(t.checks) > 0)",
         "message": "publish: wap needs a quality task with at least one check"
     },
     {
-        "rule": "!has(self.publish) || self.publish != 'wap' || self.tasks.exists(t, (t.kind == 'notebook' || t.kind == 'spark-pipeline') && has(t.writes) && size(t.writes) > 0)",
+        "rule": "!has(self.publish) || !(self.publish in ['wap', 'proposal']) || self.tasks.exists(t, (t.kind == 'notebook' || t.kind == 'spark-pipeline') && has(t.writes) && size(t.writes) > 0)",
         "message": "publish: wap needs a task that writes at least one table"
     },
     {
-        "rule": "!has(self.publish) || self.publish != 'wap' || self.tasks.all(t, t.kind != 'sql' || !has(t.writes) || size(t.writes) == 0)",
+        "rule": "!has(self.publish) || !(self.publish in ['wap', 'proposal']) || self.tasks.all(t, t.kind != 'sql' || !has(t.writes) || size(t.writes) == 0)",
         "message": "publish: wap moves main from the audit branch, so a sql task cannot declare writes: only a notebook or spark-pipeline task writes under wap"
     },
     {
@@ -728,27 +731,31 @@ impl PipelineSpec {
                 }
             }
         }
-        if self.publish == PipelinePublish::Wap
-            && !self
-                .tasks
-                .iter()
-                .any(|t| t.kind == TaskKind::Quality && !t.checks.is_empty())
+        if matches!(
+            self.publish,
+            PipelinePublish::Wap | PipelinePublish::Proposal
+        ) && !self
+            .tasks
+            .iter()
+            .any(|t| t.kind == TaskKind::Quality && !t.checks.is_empty())
         {
             return Err("publish: wap needs a quality task with at least one check".to_string());
         }
-        if self.publish == PipelinePublish::Wap
-            && !self.tasks.iter().any(|t| {
-                matches!(t.kind, TaskKind::Notebook | TaskKind::SparkPipeline)
-                    && !t.writes.is_empty()
-            })
-        {
+        if matches!(
+            self.publish,
+            PipelinePublish::Wap | PipelinePublish::Proposal
+        ) && !self.tasks.iter().any(|t| {
+            matches!(t.kind, TaskKind::Notebook | TaskKind::SparkPipeline) && !t.writes.is_empty()
+        }) {
             return Err("publish: wap needs a task that writes at least one table".to_string());
         }
-        if self.publish == PipelinePublish::Wap
-            && self
-                .tasks
-                .iter()
-                .any(|t| t.kind == TaskKind::Sql && !t.writes.is_empty())
+        if matches!(
+            self.publish,
+            PipelinePublish::Wap | PipelinePublish::Proposal
+        ) && self
+            .tasks
+            .iter()
+            .any(|t| t.kind == TaskKind::Sql && !t.writes.is_empty())
         {
             return Err(
                 "publish: wap moves main from the audit branch, so a sql task cannot declare writes: \

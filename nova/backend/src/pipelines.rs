@@ -1198,8 +1198,8 @@ struct QualityCheck {
 
 /// The `quality` task's checks, checked the way `plan.py`'s `_quality_checks` checks them: 1 to
 /// 50 assertions, a unique loader-shaped name each, non-empty SQL, with `${table}` only when the
-/// pipeline has `publish: wap` (the audit branch), and `error` or `warn`. `Err` is the sentence
-/// the caller sees.
+/// pipeline has `publish: wap` or `publish: proposal` (the audit branch), and `error` or `warn`.
+/// `Err` is the sentence the caller sees.
 fn quality_config(
     request: &QualityRequest,
     publish: Option<Publish>,
@@ -1218,7 +1218,9 @@ fn quality_config(
         if check.sql.is_empty() || check.sql.chars().count() > MAX_CHECK_SQL_CHARS {
             return Err(QUALITY_CHECK_NEEDS_SQL.into());
         }
-        if check.sql.contains("${table}") && publish != Some(Publish::Wap) {
+        if check.sql.contains("${table}")
+            && !matches!(publish, Some(Publish::Wap | Publish::Proposal))
+        {
             return Err(QUALITY_CHECK_AUDIT_TABLE.into());
         }
         let severity = match check.severity.as_deref() {
@@ -1856,12 +1858,13 @@ async fn checked_tasks(
 
 /// `publish: wap` moves `main` only after a `quality` task's checks passed, and only for the
 /// tables a `spark-pipeline` or `notebook` task writes, and never when a `sql` task writes: a
-/// body that asks for it without all of that is refused here, the same rules the CRD carries (#114).
+/// body that asks for it (or for `proposal`, which runs the same checks) without all of that is
+/// refused here, the same rules the CRD carries (#114, #123).
 fn check_publish(
     publish: Option<Publish>,
     tasks: Option<&[PipelineTaskRequest]>,
 ) -> Result<(), ActionError> {
-    if publish != Some(Publish::Wap) {
+    if !matches!(publish, Some(Publish::Wap | Publish::Proposal)) {
         return Ok(());
     }
     let ready = tasks.is_some_and(|tasks| {
@@ -2615,8 +2618,10 @@ fn pipeline_resource(
     if let Some(line) = description {
         spec["description"] = json!(line);
     }
-    if publish == Some(Publish::Wap) {
-        spec["publish"] = json!("wap");
+    match publish {
+        Some(Publish::Wap) => spec["publish"] = json!("wap"),
+        Some(Publish::Proposal) => spec["publish"] = json!("proposal"),
+        Some(Publish::Direct) | None => {}
     }
     let mut labels = serde_json::Map::new();
     labels.insert(MANAGED_BY_LABEL.to_string(), json!(MANAGED_BY_NOVA));
@@ -2759,6 +2764,7 @@ fn updated_resource(
     // audited pipeline into a direct one.
     match publish {
         Some(Publish::Wap) => updated["spec"]["publish"] = json!("wap"),
+        Some(Publish::Proposal) => updated["spec"]["publish"] = json!("proposal"),
         Some(Publish::Direct) => {
             if let Some(spec) = updated.get_mut("spec").and_then(Value::as_object_mut) {
                 spec.remove("publish");
@@ -3102,6 +3108,8 @@ pub enum Publish {
     #[default]
     Direct,
     Wap,
+    /// Prepare the `audit_<run>` branch and stop before `main`: a person decides (#123).
+    Proposal,
 }
 
 /// One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a
@@ -3592,8 +3600,9 @@ pub struct PipelineView {
     pub run_as: Option<String>,
     /// `spec.concurrency` as the resource carries it (`Allow`, `Forbid`, `Replace`).
     pub concurrency: String,
-    /// `spec.publish`: `direct` (the default) or `wap` — a `wap` run writes an audit
-    /// branch, runs its checks, and only a passing run publishes (#114).
+    /// `spec.publish`: `direct` (the default) or `wap` — a run writes an audit branch, runs its
+    /// checks, and only a passing run publishes — or `proposal`, which stops before `main` and
+    /// keeps the branch for a person (#114, #123).
     pub publish: String,
     /// `metadata.creationTimestamp` as the cluster wrote it (RFC 3339); `None` for a malformed
     /// resource.
@@ -5084,6 +5093,7 @@ fn spec_response(resource: &Value) -> PipelineSpecResponse {
             viewers: viewers_of(spec),
             publish: match spec.get("publish").and_then(Value::as_str) {
                 Some("wap") => Some(Publish::Wap),
+                Some("proposal") => Some(Publish::Proposal),
                 _ => None,
             },
         },
@@ -5297,9 +5307,10 @@ async fn task_logs(
     Ok(log_view(page))
 }
 
-/// Whether the run still has an audit branch to inspect: `publish: wap`, `wap-prepare` succeeded
-/// and `wap-publish` did not. A passing run publishes and drops its branch
-/// (`demos/dags/pipeline_loader.py`, `_wap_publish`), so it has none.
+/// Whether the run still has an audit branch to inspect: `publish: wap` (or `proposal`, which
+/// never publishes), `wap-prepare` succeeded and `wap-publish` did not. A passing `wap` run
+/// publishes and drops its branch (`demos/dags/pipeline_loader.py`, `_wap_publish`), so it has
+/// none.
 fn wap_branch_present(publish: Option<&str>, instances: &[crate::airflow::TaskInstance]) -> bool {
     let state = |task: &str| {
         instances
@@ -5307,7 +5318,7 @@ fn wap_branch_present(publish: Option<&str>, instances: &[crate::airflow::TaskIn
             .find(|instance| instance.task_id == task)
             .and_then(|instance| instance.state.as_deref())
     };
-    publish == Some("wap")
+    matches!(publish, Some("wap") | Some("proposal"))
         && state("wap-prepare") == Some("success")
         && state("wap-publish") != Some("success")
 }
@@ -5410,7 +5421,7 @@ async fn run_checks(
         .get("spec")
         .and_then(|s| s.get("publish"))
         .and_then(Value::as_str);
-    let wap = publish == Some("wap");
+    let wap = matches!(publish, Some("wap") | Some("proposal"));
     Ok(ChecksResponse {
         checks,
         audit_branch: wap_branch_present(publish, &instances).then(|| audit_branch(run_id)),

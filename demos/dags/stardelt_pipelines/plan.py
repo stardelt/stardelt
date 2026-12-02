@@ -166,8 +166,8 @@ QUALITY_CHECK_AUDIT_TABLE = (
 )
 # `publish: wap` (#114): the run writes an `audit_<hash>` branch, the quality task checks that
 # branch and `main` moves only when the checks pass.
-PUBLISH_VALUES = ("direct", "wap")
-PUBLISH_BAD = "publish must be direct or wap (found `{publish}`)"
+PUBLISH_VALUES = ("direct", "wap", "proposal")
+PUBLISH_BAD = "publish must be direct, wap or proposal (found `{publish}`)"
 WRITES_NOT_TABLE = "task `{task}` writes `{table}`, which is not catalog.schema.table"
 WRITES_ONLY_NOTEBOOK = (
     "task `{task}` cannot write a table: only a sql, notebook or spark-pipeline task declares writes"
@@ -496,11 +496,13 @@ def plan(
                     f"task `{task.name}` depends on `{dep}`, which is not another task of this pipeline"
                 )
     _reject_cycles(tasks)
-    if publish == "wap" and not any(
+    if publish in ("wap", "proposal") and not any(
         task.writes for task in tasks if task.kind in ("notebook", "spark-pipeline")
     ):
         raise PlanError(WAP_NEEDS_WRITER)
-    if publish == "wap" and any(task.writes for task in tasks if task.kind == "sql"):
+    if publish in ("wap", "proposal") and any(
+        task.writes for task in tasks if task.kind == "sql"
+    ):
         raise PlanError(WAP_SQL_WRITES)
 
     schedule = spec.get("schedule") or {}
@@ -735,9 +737,14 @@ def _spark_pipeline_config(
     )
 
 
+def wap_phases(publish: str) -> tuple[bool, bool]:
+    """`(prepare, publish)`: a wap run does both; a proposal prepares and stops (#123)."""
+    return publish in ("wap", "proposal"), publish == "wap"
+
+
 def refuse_unrunnable(p: PipelinePlan) -> None:
     """Refuse a plan the loader cannot run as declared; called by the DAG, not by `plan`."""
-    if p.publish != "wap":
+    if not wap_phases(p.publish)[0]:
         return
     tables = sorted({table for task in p.tasks for table in task.writes})
     placeholder = any("${table}" in check.sql for task in p.tasks for check in task.checks)
@@ -791,7 +798,7 @@ def _quality_checks(task_name: str, raw, publish: str) -> tuple[Check, ...]:
         sql = item.get("sql")
         if not isinstance(sql, str) or not sql or len(sql) > MAX_CHECK_SQL:
             raise PlanError(QUALITY_CHECK_NEEDS_SQL.format(check=name, task=task_name))
-        if "${table}" in sql and publish != "wap":
+        if "${table}" in sql and publish not in ("wap", "proposal"):
             raise PlanError(QUALITY_CHECK_AUDIT_TABLE.format(check=name, task=task_name))
         severity = item.get("severity", "error")
         if severity not in SEVERITIES:

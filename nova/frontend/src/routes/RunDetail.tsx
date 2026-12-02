@@ -196,7 +196,7 @@ export default function RunDetail() {
         <RunCheckTable
           checks={checks.data?.checks ?? []}
           error={checks.error}
-          wap={pipeline.data?.publish === 'wap'}
+          wap={['wap', 'proposal'].includes(pipeline.data?.publish ?? '')}
           auditBranch={checks.data?.auditBranch}
           auditedTables={checks.data?.auditedTables ?? []}
         />

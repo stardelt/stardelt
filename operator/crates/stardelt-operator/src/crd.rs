@@ -4599,6 +4599,22 @@ mod tests {
     }
 
     #[test]
+    fn proposal_is_held_to_the_wap_rules() {
+        let mut spec = spec_of(vec![task("load", TaskKind::SparkPipeline, &[])]);
+        spec.tasks[0].project = Some("graphs/shop".into());
+        spec.tasks[0].writes = vec!["mobility.silver.trips".to_string()];
+        spec.publish = PipelinePublish::Proposal;
+        assert_eq!(
+            spec.validate().unwrap_err(),
+            "publish: wap needs a quality task with at least one check"
+        );
+        assert_eq!(
+            serde_json::to_value(PipelinePublish::Proposal).expect("serialize"),
+            serde_json::json!("proposal")
+        );
+    }
+
+    #[test]
     fn wap_needs_a_notebook_or_spark_writer_even_when_a_sql_task_writes() {
         let mut spec = spec_of(vec![
             task("load", TaskKind::Sql, &[]),

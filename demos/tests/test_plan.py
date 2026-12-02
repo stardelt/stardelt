@@ -8,6 +8,7 @@ from stardelt_pipelines.plan import (
     parse_duration,
     plan,
     refuse_unrunnable,
+    wap_phases,
 )
 
 
@@ -651,6 +652,26 @@ def test_publish_wap_refuses_a_sql_task_that_declares_writes():
         "publish: wap moves main from the audit branch, so a sql task cannot declare writes: "
         "only a notebook or spark-pipeline task writes under wap"
     )
+
+
+def test_publish_proposal_accepts_what_wap_accepts():
+    refuse_unrunnable(plan(*owned(spark(), publish="proposal")))
+
+
+def test_publish_proposal_refuses_a_sql_writer():
+    # A proposal writes the audit branch and stops before `main`; a sql task would write `main`.
+    with pytest.raises(PlanError) as error:
+        plan(*owned(spark(), {**sql("a"), "writes": ["m.b.t"]}, publish="proposal"))
+    assert str(error.value) == (
+        "publish: wap moves main from the audit branch, so a sql task cannot declare writes: "
+        "only a notebook or spark-pipeline task writes under wap"
+    )
+
+
+def test_wap_phases_names_a_proposal():
+    assert wap_phases("wap") == (True, True)
+    assert wap_phases("proposal") == (True, False)
+    assert wap_phases("direct") == (False, False)
 
 
 def test_a_sql_task_may_declare_the_tables_it_writes():
