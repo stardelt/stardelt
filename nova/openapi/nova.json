@@ -1156,8 +1156,28 @@
               }
             }
           },
+          "403": {
+            "description": "The caller is not in a team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "The pod changed while it was created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "20 managed agent pods are already active",
             "content": {
               "application/json": {
                 "schema": {

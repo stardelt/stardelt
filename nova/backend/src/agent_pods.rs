@@ -78,6 +78,17 @@ fn groups_for(groups: &[String]) -> Vec<String> {
     kept
 }
 
+/// Whether this person may have a managed pod: administrators always, otherwise anyone
+/// with at least one group that is not the visitors role. Dev mode's administrator has no
+/// groups and is still allowed (Identity::is_admin).
+fn may_start_a_pod(who: &crate::auth::Identity) -> bool {
+    who.is_admin
+        || who
+            .groups
+            .iter()
+            .any(|group| group != "visitors" && group != "/visitors")
+}
+
 /// The `AgentPod` resources of Nova's namespace. `None` without a cluster connection.
 fn agent_pods_api(state: &AppState) -> Result<Api<DynamicObject>, Fail> {
     let Some(client) = state.kube.clone() else {
@@ -264,7 +275,9 @@ pub(crate) async fn list(
         (status = 200, description = "The caller's pod, created or updated", body = AgentPodView),
         (status = 400, description = "`idleStopMinutes` is outside 1–1440", body = crate::openapi::ErrorResponse),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller is not in a team", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The pod changed while it was created", body = crate::openapi::ErrorResponse),
+        (status = 429, description = "20 managed agent pods are already active", body = crate::openapi::ErrorResponse),
         (status = 503, description = "Managed agent pods are not configured, or there is no cluster connection", body = crate::openapi::ErrorResponse),
     )
 )]
@@ -291,7 +304,43 @@ async fn create_pod(
     }
     let api = agent_pods_api(state)?;
     let who = actor(principal, state);
+    if !may_start_a_pod(&who) {
+        return Err(Fail::new(
+            StatusCode::FORBIDDEN,
+            "managed agent pods are for members of a team; ask an administrator to add you to a group",
+        ));
+    }
     let name = name_for(&who.sub);
+    let pods = api
+        .list(&kube::api::ListParams::default())
+        .await
+        .map_err(unavailable)?;
+    let active = pods
+        .items
+        .iter()
+        .filter(|object| {
+            let phase = object
+                .data
+                .pointer("/status/phase")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            phase != "Stopped" && phase != "Failed"
+        })
+        .count();
+    // The caller's own pod is brought up to date, not counted as a new one: it may be
+    // `Stopped`/`Failed` (deleted and created again below) or already `Running`.
+    let own_pod_listed = pods
+        .items
+        .iter()
+        .any(|object| object.metadata.name.as_deref() == Some(name.as_str()));
+    if active >= MAX_ACTIVE_AGENT_PODS && !own_pod_listed {
+        return Err(Fail::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "the platform runs at most {MAX_ACTIVE_AGENT_PODS} managed agent pods at a time; stop one and try again"
+            ),
+        ));
+    }
     let model_endpoint = body.model_endpoint;
     let spec = json!({
         "owner": who.sub,
@@ -494,6 +543,8 @@ const ASK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 /// How often `status.lastUsedAt` is refreshed while the answer streams (#2944). The idle stop
 /// counts from that write, so a long answer is not cut by `idleStopMinutes`.
 const ASK_HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+/// The most managed agent pods that may be active (`Pending` or `Running`) at once (#2945).
+const MAX_ACTIVE_AGENT_PODS: usize = 20;
 /// The most turns a question may carry, as `/api/ask` allows.
 const MAX_THREAD_TURNS: usize = 10;
 
@@ -756,6 +807,7 @@ mod tests {
             pub patches: Vec<Value>,
             pub created: Vec<Value>,
             pub deleted: Vec<String>,
+            pub lists: usize,
         }
 
         pub type Shared = Arc<Mutex<Fake>>;
@@ -774,7 +826,8 @@ mod tests {
         }
 
         async fn many(State(state): State<Shared>) -> Json<Value> {
-            let state = state.lock().unwrap();
+            let mut state = state.lock().unwrap();
+            state.lists += 1;
             Json(json!({
                 "apiVersion": "stardelt.io/v1alpha1",
                 "kind": "AgentPodList",
@@ -878,6 +931,7 @@ mod tests {
                 patches: Vec::new(),
                 created: Vec::new(),
                 deleted: Vec::new(),
+                lists: 0,
             }));
             let app = Router::new()
                 .route(
@@ -960,6 +1014,14 @@ mod tests {
 
     /// The agent-pod routes on a test state, the given subject signed in.
     fn router_for_sub(state: std::sync::Arc<crate::AppState>, sub: &str) -> axum::Router {
+        router_for_identity(state, principal_for(sub).identity)
+    }
+
+    /// The agent-pod routes on a test state, the given identity signed in.
+    fn router_for_identity(
+        state: std::sync::Arc<crate::AppState>,
+        identity: crate::auth::Identity,
+    ) -> axum::Router {
         axum::Router::new()
             .route(
                 "/agent-pods",
@@ -972,7 +1034,12 @@ mod tests {
             )
             .route("/agent-pods/{name}/ask", axum::routing::post(super::ask))
             .with_state(state)
-            .layer(axum::Extension(principal_for(sub)))
+            .layer(axum::Extension(crate::auth::Principal {
+                identity,
+                via: "session",
+                access_token: None,
+                client_id: None,
+            }))
     }
 
     /// The agent-pod routes on a test state with a fake API server, Alice signed in.
@@ -987,6 +1054,51 @@ mod tests {
         let (client, shared) = fake_kube::start(items).await;
         let state = crate::router_tests::test_state_with_agent_door(client, door);
         (router_for(state), shared)
+    }
+
+    /// An identity with Alice's subject, the given groups and administrator flag.
+    fn identity_with(groups: &[&str], is_admin: bool) -> crate::auth::Identity {
+        crate::auth::Identity {
+            sub: SUB.into(),
+            display_name: "Alice".into(),
+            email: None,
+            name: None,
+            groups: groups.iter().map(|group| (*group).to_string()).collect(),
+            roles: Vec::new(),
+            groups_overage: false,
+            is_admin,
+        }
+    }
+
+    /// Another person's pod in the given phase, named `h00`, `h01`, … (`twenty_active_pods_answer_429`).
+    fn other_pod(index: usize, phase: &str) -> Value {
+        json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "AgentPod",
+            "metadata": {
+                "name": format!("h{index:02}"),
+                "namespace": crate::cluster::namespace(),
+            },
+            "spec": {
+                "owner": format!("person{index}@example.org"),
+                "groups": ["demo"],
+                "image": configured_image(),
+                "modelEndpoint": "default",
+                "idleStopMinutes": 60,
+            },
+            "status": {"phase": phase},
+        })
+    }
+
+    /// The agent-pod routes on a test state with a fake API server, the given identity signed in.
+    async fn app_for(
+        items: Vec<Value>,
+        identity: crate::auth::Identity,
+    ) -> (axum::Router, fake_kube::Shared) {
+        let (client, shared) = fake_kube::start(items).await;
+        let state =
+            crate::router_tests::test_state_with_kube_and_image(client, Some(&configured_image()));
+        (router_for_identity(state, identity), shared)
     }
 
     async fn call(
@@ -1196,6 +1308,166 @@ mod tests {
         assert_eq!(state.deleted.len(), 0);
         assert_eq!(state.patches.len(), 1, "one merge patch");
         assert_eq!(state.patches[0]["spec"]["modelEndpoint"], json!("default"));
+    }
+
+    /// #2945: a person whose token carries only the visitors role cannot start a pod.
+    #[tokio::test]
+    async fn a_visitor_cannot_start_a_pod() {
+        let (app, shared) = app_for(Vec::new(), identity_with(&["visitors"], false)).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            body["error"].as_str().unwrap_or_default().contains("team"),
+            "the sentence names a team: {body}"
+        );
+        let state = shared.lock().unwrap();
+        assert_eq!(state.lists, 0, "the gate answers before any API call");
+        assert!(state.created.is_empty(), "nothing is created");
+    }
+
+    /// #2945: no groups at all is not a team either.
+    #[tokio::test]
+    async fn a_person_with_no_groups_cannot_start_a_pod() {
+        let (app, shared) = app_for(Vec::new(), identity_with(&[], false)).await;
+        let (status, _) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            shared.lock().unwrap().created.is_empty(),
+            "nothing is created"
+        );
+    }
+
+    /// #2945: dev mode's administrator has no groups and is still allowed.
+    #[tokio::test]
+    async fn an_administrator_with_no_groups_may_start_a_pod() {
+        let (app, shared) = app_for(Vec::new(), identity_with(&[], true)).await;
+        let (status, _) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(shared.lock().unwrap().created.len(), 1, "one create");
+    }
+
+    /// #2945: the visitors role alongside a real team does not close the door.
+    #[tokio::test]
+    async fn a_group_that_is_not_visitors_is_enough() {
+        let (app, shared) = app_for(Vec::new(), identity_with(&["visitors", "demo"], false)).await;
+        let (status, _) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(shared.lock().unwrap().created.len(), 1, "one create");
+    }
+
+    /// #2945: the platform runs at most `MAX_ACTIVE_AGENT_PODS` (20) active pods at once.
+    #[tokio::test]
+    async fn twenty_active_pods_answer_429() {
+        let items: Vec<Value> = (0..MAX_ACTIVE_AGENT_PODS)
+            .map(|index| other_pod(index, "Running"))
+            .collect();
+        let (app, shared) = app_for(items, identity_with(&["demo"], false)).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(
+            body["error"].as_str().unwrap_or_default().contains("20"),
+            "the sentence names the cap: {body}"
+        );
+        let state = shared.lock().unwrap();
+        assert!(state.created.is_empty(), "nothing is created");
+        assert!(state.deleted.is_empty(), "nothing is deleted");
+        assert!(state.patches.is_empty(), "nothing is patched");
+    }
+
+    /// #2945: the cap never refuses the caller's own pod — running and up to date it is patched,
+    /// stopped it is deleted and created again, even with 20 other active pods.
+    #[tokio::test]
+    async fn the_callers_own_pod_is_not_refused_by_the_cap() {
+        // Alice's own `Running` pod plus 19 others: 20 active, and Alice's is one of them.
+        let mut items: Vec<Value> = (0..19).map(|index| other_pod(index, "Running")).collect();
+        items.push(alice_pod("Running", "other"));
+        let (app, shared) = app_for(items, identity_with(&["demo"], false)).await;
+        let (status, _) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        {
+            let state = shared.lock().unwrap();
+            assert!(
+                state.created.is_empty(),
+                "the running pod is not created again"
+            );
+            assert_eq!(state.patches.len(), 1, "it is brought up to date instead");
+        }
+
+        // Alice's own pod is `Stopped` and 20 others are active: the recreate goes through.
+        let mut items: Vec<Value> = (0..MAX_ACTIVE_AGENT_PODS)
+            .map(|index| other_pod(index, "Running"))
+            .collect();
+        items.push(alice_pod("Stopped", "default"));
+        let (app, shared) = app_for(items, identity_with(&["demo"], false)).await;
+        let (status, _) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let state = shared.lock().unwrap();
+        assert_eq!(
+            state.deleted,
+            vec![name_for(SUB)],
+            "the stopped pod is deleted"
+        );
+        assert_eq!(state.created.len(), 1, "and created again");
+    }
+
+    /// #2945: a stopped pod is not active, so 20 of them leave room for a new one.
+    #[tokio::test]
+    async fn a_stopped_pod_does_not_fill_the_cap() {
+        let items: Vec<Value> = (0..MAX_ACTIVE_AGENT_PODS)
+            .map(|index| other_pod(index, "Stopped"))
+            .collect();
+        let (app, shared) = app_for(items, identity_with(&["demo"], false)).await;
+        let (status, _) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "default"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(shared.lock().unwrap().created.len(), 1, "one create");
     }
 
     /// #2384 hardening: each create writes a fresh door token on the `AgentPod`, 24 bytes as
