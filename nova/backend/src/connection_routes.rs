@@ -4065,6 +4065,18 @@ mod tests {
         assert_eq!(meta.custom_metadata["type"], "s3", "the enum is kebab-case");
         assert_eq!(meta.custom_metadata["keys"], "accessKeyId,secretAccessKey");
         assert_eq!(meta.custom_metadata["config.bucket"], "shop");
+
+        // `rest-api` is the one multi-word type, so it pins kebab-case: a regression to
+        // lowercase would still pass the `s3` assertion above.
+        let rest = connection(json!({
+            "metadata": { "name": "warehouse-api" },
+            "spec": { "type": "rest-api" },
+        }));
+        assert_eq!(
+            meta_from_resource(&rest).custom_metadata["type"],
+            "rest-api",
+            "kebab-case, not lowercase"
+        );
     }
 
     #[test]
