@@ -86,9 +86,9 @@ test('the palette finds a pipeline and opens its page', async ({ page }) => {
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
   const input = page.getByRole('combobox', { name: 'Search pages, catalogs, schemas, tables and queries' })
-  // "Pipelines" is also a navigation page, so the group heading is matched on the
-  // presentation row that the group label renders as, not on any text in the dialog.
-  const pipelineHeading = dialog.locator('li[role="presentation"]').filter({ hasText: /^Pipelines$/ })
+  // "Pipelines" is also a navigation page, so the group heading is the element cmdk renders
+  // from the group's `heading` prop, not any text in the dialog.
+  const pipelineHeading = dialog.locator('[cmdk-group-heading]').filter({ hasText: /^Pipelines$/ })
 
   // An empty query shows no pipeline rows, even though the list is loaded.
   await expect(pipelineHeading).toHaveCount(0)
