@@ -947,11 +947,18 @@ const MAX_NOTEBOOK_PARAMS: usize = 32;
 const MAX_NOTEBOOK_PARAM_VALUE_CHARS: usize = 256;
 /// The longest the `params` JSON object string may be — the CRD's CEL limit.
 const MAX_NOTEBOOK_PARAMS_JSON_CHARS: usize = 4096;
+/// The longest a python task's `config.params` JSON object string may be — the CRD's CEL limit.
+const MAX_PYTHON_PARAMS_JSON_CHARS: usize = 4096;
 
-const ONE_OF_STATEMENT_NOTEBOOK_OR_DBT: &str =
-    "give a statement, a notebook, a dbt run, a quality run or a spark-pipeline graph";
+const ONE_OF_STATEMENT_NOTEBOOK_OR_DBT: &str = "give a statement, a notebook, a python task, a dbt run, a quality run or a spark-pipeline graph";
 const NOTEBOOK_NAME_RULE: &str = "the notebook name is a .ipynb file name (letters, digits, \
                                   dots, dashes, underscores and spaces)";
+const PYTHON_NAME_RULE: &str = "a python task names a .py file: a letter or digit, then \
+                                letters, digits, dots, dashes, underscores and spaces, \
+                                ending in .py";
+const PYTHON_NEEDS_VERSION: &str =
+    "a python task needs config.objectVersion (the published version)";
+const PYTHON_PARAMS_TOO_LONG: &str = "the python parameters are too long";
 const NOTEBOOK_PARAM_NAMES: &str = "parameter names are letters, digits and underscores";
 const NOTEBOOK_TOO_MANY_PARAMS: &str = "at most 32 parameters";
 const NOTEBOOK_PARAM_VALUE: &str = "a parameter value is at most 256 characters";
@@ -1005,6 +1012,41 @@ fn validate_notebook(notebook: &NotebookRequest) -> Result<String, String> {
         return Err(CONNECTION_RULE.into());
     }
     Ok(params)
+}
+
+/// `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.py$`, without a regex dependency — the CRD's rule.
+fn valid_python_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".py") else {
+        return false;
+    };
+    if stem.is_empty() || stem.len() > 128 {
+        return false;
+    }
+    let mut chars = stem.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return false;
+    }
+    stem.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'))
+}
+
+/// The file, version and parameter JSON of a `python` task, or the sentence the caller sees.
+fn python_config(request: &PythonRequest) -> Result<(String, String, String), String> {
+    if !valid_python_name(&request.file) {
+        return Err(PYTHON_NAME_RULE.into());
+    }
+    if request.object_version.is_empty()
+        || request.object_version.len() > 128
+        || request.object_version.chars().any(char::is_whitespace)
+    {
+        return Err(PYTHON_NEEDS_VERSION.into());
+    }
+    let params =
+        serde_json::to_string(&request.params).map_err(|_| PYTHON_PARAMS_TOO_LONG.to_string())?;
+    if params.chars().count() > MAX_PYTHON_PARAMS_JSON_CHARS {
+        return Err(PYTHON_PARAMS_TOO_LONG.into());
+    }
+    Ok((request.file.clone(), request.object_version.clone(), params))
 }
 
 /// The CRD's rule for `tasks[].connection` (`crd.rs`: `^[a-z]([a-z0-9-]*[a-z0-9])?$`, ≤ 40).
@@ -1372,7 +1414,7 @@ struct SparkPipelineShape {
 }
 
 /// The `run` task of a Nova-written pipeline as a write stores it (#210, #237): exactly one of a
-/// statement and a pinned notebook version.
+/// statement, a pinned notebook version or a published `.py` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Statement {
     /// The statement as stored: trimmed, one trailing `;` dropped.
@@ -1386,6 +1428,13 @@ enum Statement {
         /// The `Connection` the task names (`tasks[].connection`), shape-checked only.
         connection: Option<String>,
     },
+    /// A `python` task of a task list (#14): the published `.py` file, its version and the
+    /// parameter JSON text with sorted keys.
+    Python {
+        file: String,
+        object_version: String,
+        params: String,
+    },
     /// A `dbt` task of a task list (`#112`): exactly the CRD's `config` map.
     Dbt(BTreeMap<String, String>),
     /// A `quality` task of a task list (`#114`): the SQL assertions, severity resolved.
@@ -1398,11 +1447,12 @@ enum Statement {
 
 /// The body's statement with the rules of its kind applied: the SQL ones (statement, template
 /// parameters, placeholders), the notebook ones (name, parameters, and a pinned version that
+/// exists in the group), the python ones (the CRD's file and version rules, and a version that
 /// exists in the group), the dbt ones (`plan.py`'s config rules), the quality ones (`plan.py`'s
 /// check rules), or the spark-pipeline ones (the CRD's project, refresh and fullRefresh rules).
 /// `Err` is the sentence and the audit's reason. A body gives exactly one of a non-empty `sql`,
-/// a `notebook`, a `dbt` run, a `quality` run and a `sparkPipeline` graph; two of them or none is
-/// the same sentence (#237, #112, #114, #80).
+/// a `notebook`, a `python` task, a `dbt` run, a `quality` run and a `sparkPipeline` graph; two
+/// of them or none is the same sentence (#237, #112, #114, #80, #14).
 #[allow(clippy::too_many_arguments)]
 async fn checked_statement(
     sql: &str,
@@ -1413,6 +1463,7 @@ async fn checked_statement(
     group: &str,
     quality: Option<&QualityRequest>,
     spark_pipeline: Option<&SparkPipelineRequest>,
+    python: Option<&PythonRequest>,
     publish: Option<Publish>,
 ) -> Result<Statement, ActionError> {
     let refused = |reason: &'static str, message: String| {
@@ -1424,24 +1475,41 @@ async fn checked_statement(
         dbt,
         quality,
         spark_pipeline,
+        python,
     ) {
-        (true, None, Some(dbt), None, None) => dbt_config(dbt)
+        (true, None, Some(dbt), None, None, None) => dbt_config(dbt)
             .map(Statement::Dbt)
             .map_err(|message| refused("dbt", message)),
-        (true, None, None, Some(quality), None) => quality_config(quality, publish)
+        (true, None, None, Some(quality), None, None) => quality_config(quality, publish)
             .map(Statement::Quality)
             .map_err(|message| refused("quality", message)),
-        (true, None, None, None, Some(graph)) => spark_pipeline_config(graph)
+        (true, None, None, None, Some(graph), None) => spark_pipeline_config(graph)
             .map(Statement::SparkPipeline)
             .map_err(|message| refused("spark-pipeline", message)),
-        (false, None, None, None, None) => {
+        (true, None, None, None, None, Some(python)) => {
+            let (file, object_version, params) =
+                python_config(python).map_err(|message| refused("python", message))?;
+            if !notebooks::object_version_ok(&object_version) {
+                return Err(refused("version", no_such_python_version_message(group)));
+            }
+            match notebooks::head_version(notebooks, group, &file, &object_version).await {
+                Ok(true) => Ok(Statement::Python {
+                    file,
+                    object_version,
+                    params,
+                }),
+                Ok(false) => Err(refused("version", no_such_python_version_message(group))),
+                Err(fail) => Err(ActionError::refused("store", fail)),
+            }
+        }
+        (false, None, None, None, None, None) => {
             let sql = validate_sql(sql).map_err(|message| refused("sql", message))?;
             validate_params(template_params).map_err(|message| refused("params", message))?;
             check_placeholders(&sql, template_params)
                 .map_err(|message| refused("params", message))?;
             Ok(Statement::Sql(sql))
         }
-        (true, Some(notebook), None, None, None) => {
+        (true, Some(notebook), None, None, None, None) => {
             let params =
                 validate_notebook(notebook).map_err(|message| refused("notebook", message))?;
             if !notebooks::object_version_ok(&notebook.object_version) {
@@ -1500,6 +1568,17 @@ fn task_json(task: &TaskStatement) -> Value {
                 value["connection"] = json!(connection);
             }
             value
+        }
+        Statement::Python {
+            file,
+            object_version,
+            params,
+        } => {
+            let mut config = json!({ "file": file, "objectVersion": object_version });
+            if params != "{}" {
+                config["params"] = json!(params);
+            }
+            json!({ "name": task.name, "kind": "python", "config": config })
         }
         // `checked_statement` never answers a task list.
         Statement::Dbt(config) => json!({ "name": task.name, "kind": "dbt", "config": config }),
@@ -1721,6 +1800,7 @@ async fn checked_tasks(
             group,
             task.quality.as_ref(),
             task.spark_pipeline.as_ref(),
+            task.python.as_ref(),
             publish,
         )
         .await
@@ -1845,6 +1925,7 @@ async fn checked_run(
                 group,
                 None,
                 None,
+                None,
                 publish,
             )
             .await
@@ -1870,15 +1951,15 @@ async fn checked_run(
 enum StoredShape {
     /// The form's single `run` task, of this kind (`sql` or `notebook`).
     Run(&'static str),
-    /// A task list: every task is `sql`, `notebook`, `dbt`, `quality` or `spark-pipeline`, and
-    /// it is not the single `run` task.
+    /// A task list: every task is `sql`, `notebook`, `python`, `dbt`, `quality` or
+    /// `spark-pipeline`, and it is not the single `run` task.
     Tasks,
     /// A shape Nova does not write (another kind, or no tasks at all).
     Other,
 }
 
-/// A task list is a task list whatever each task runs: `sql`, `notebook`, `dbt`, `quality` or
-/// `spark-pipeline`.
+/// A task list is a task list whatever each task runs: `sql`, `notebook`, `python`, `dbt`,
+/// `quality` or `spark-pipeline`.
 fn is_task_list(resource: &Value) -> bool {
     if run_task_kind(resource).is_some() {
         return false;
@@ -1893,8 +1974,21 @@ fn is_task_list(resource: &Value) -> bool {
                     matches!(
                         task.get("kind").and_then(Value::as_str),
                         Some("sql" | "notebook" | "dbt" | "quality" | "spark-pipeline")
-                    )
+                    ) || is_python_task(task)
                 })
+        })
+}
+
+/// A `python` task the form can read back: the CRD's `config.file` and `config.objectVersion`
+/// (stardelt/stardelt#2596). A python task without them is a shape Nova does not write.
+fn is_python_task(task: &Value) -> bool {
+    task.get("kind").and_then(Value::as_str) == Some("python")
+        && task.get("config").is_some_and(|config| {
+            config.get("file").and_then(Value::as_str).is_some()
+                && config
+                    .get("objectVersion")
+                    .and_then(Value::as_str)
+                    .is_some()
         })
 }
 
@@ -1920,6 +2014,11 @@ fn run_word(resource: &Value) -> &'static str {
 /// The sentence a version that is not in the store answers (#237).
 fn no_such_version_message(group: &str) -> String {
     format!("that notebook version does not exist in group {group}")
+}
+
+/// The sentence a python task's version answers when the store does not hold it (#14).
+fn no_such_python_version_message(group: &str) -> String {
+    format!("that .py version does not exist in group {group}")
 }
 
 /// One `${…}` the loader's `expand.py` would replace: the offset of its `${`, the offset just
@@ -2454,6 +2553,8 @@ fn pipeline_resource(
         Statement::Tasks(tasks) => Value::Array(tasks.iter().map(task_json).collect()),
         // A top-level body never carries a `dbt` run: only a task list does (#112).
         Statement::Dbt(_) => unreachable!("a dbt run is one task of a task list"),
+        // Nor a python task (#14).
+        Statement::Python { .. } => unreachable!("a python task is one task of a task list"),
         // Nor a `quality` run (#114).
         Statement::Quality(_) => unreachable!("a quality run is one task of a task list"),
         // Nor a `spark-pipeline` graph (#80).
@@ -2553,6 +2654,8 @@ fn updated_resource(
         }
         // An update body never carries a `dbt` run: it names no `dbt` field (#112).
         Statement::Dbt(_) => unreachable!("a dbt run is one task of a task list"),
+        // Nor a python task (#14).
+        Statement::Python { .. } => unreachable!("a python task is one task of a task list"),
         // Nor a `quality` run (#114).
         Statement::Quality(_) => unreachable!("a quality run is one task of a task list"),
         // Nor a `spark-pipeline` graph (#80).
@@ -2889,6 +2992,20 @@ pub struct NotebookRequest {
     pub connection: Option<String>,
 }
 
+/// A `python` task (#14): a published `.py` file, pinned by its immutable version, run like a
+/// notebook task. The CRD's rules (stardelt/stardelt#2596) are checked here too.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PythonRequest {
+    /// The `.py` file name under the pipeline's `ownerGroup`, as `notebooks_publish` stored it.
+    pub file: String,
+    /// The S3 object version, never a branch or a tag.
+    pub object_version: String,
+    /// The run's parameters, written as the task's `config.params` JSON object string.
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+}
+
 /// A `dbt` task of a task list (`#112`): a project of the tool image, one selector or a chain
 /// of batches, the threads and the `--vars` text. The rules are `demos/dags/stardelt_pipelines/
 /// plan.py`'s, so Nova refuses what the loader would refuse.
@@ -2963,29 +3080,32 @@ pub enum Publish {
 }
 
 /// One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a
-/// notebook, a dbt run, a quality run and a spark-pipeline graph, and the tasks that must succeed
-/// first.
+/// notebook, a python task, a dbt run, a quality run and a spark-pipeline graph, and the tasks
+/// that must succeed first.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineTaskRequest {
     /// Unique within the pipeline: `[a-z0-9][a-z0-9_-]{0,62}` (the CRD also accepts capitals).
     pub name: String,
-    /// The statement to run; exactly one of this, `notebook`, `dbt`, `quality` and
+    /// The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality` and
     /// `sparkPipeline` is given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sql: String,
-    /// A published notebook version to run instead (#237).
+    /// A published notebook version to run instead (#237): exactly one of the six.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notebook: Option<NotebookRequest>,
-    /// A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the five.
+    /// A published `.py` file to run instead (#14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<PythonRequest>,
+    /// A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the six.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dbt: Option<DbtRequest>,
     /// SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of
-    /// the five.
+    /// the six.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<QualityRequest>,
     /// A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks
-    /// (#80): exactly one of the five.
+    /// (#80): exactly one of the six.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spark_pipeline: Option<SparkPipelineRequest>,
     /// The tables a `sql`, `spark-pipeline` or `notebook` task writes, as `catalog.schema.table`; at most 16.
@@ -4742,6 +4862,7 @@ fn task_requests_of(spec: &Value) -> Option<Vec<PipelineTaskRequest>> {
             name: task.get("name")?.as_str()?.to_string(),
             sql: String::new(),
             notebook: None,
+            python: None,
             dbt: None,
             quality: None,
             spark_pipeline: None,
@@ -4772,6 +4893,20 @@ fn task_requests_of(spec: &Value) -> Option<Vec<PipelineTaskRequest>> {
                         .get("connection")
                         .and_then(Value::as_str)
                         .map(str::to_string),
+                });
+            }
+            "python" => {
+                let config = task.get("config")?;
+                let params = match config.get("params").and_then(Value::as_str) {
+                    Some(params) => {
+                        serde_json::from_str::<BTreeMap<String, String>>(params).ok()?
+                    }
+                    None => BTreeMap::new(),
+                };
+                request.python = Some(PythonRequest {
+                    file: config.get("file")?.as_str()?.to_string(),
+                    object_version: config.get("objectVersion")?.as_str()?.to_string(),
+                    params,
                 });
             }
             "dbt" => {

@@ -20424,7 +20424,7 @@
       },
       "PipelineTaskRequest": {
         "type": "object",
-        "description": "One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a\nnotebook, a dbt run, a quality run and a spark-pipeline graph, and the tasks that must succeed\nfirst.",
+        "description": "One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a\nnotebook, a python task, a dbt run, a quality run and a spark-pipeline graph, and the tasks\nthat must succeed first.",
         "required": [
           "name"
         ],
@@ -20433,7 +20433,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DbtRequest",
-                "description": "A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the five."
+                "description": "A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the six."
               },
               {
                 "type": "null"
@@ -20455,7 +20455,18 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/NotebookRequest",
-                "description": "A published notebook version to run instead (#237)."
+                "description": "A published notebook version to run instead (#237): exactly one of the six."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "python": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PythonRequest",
+                "description": "A published `.py` file to run instead (#14)."
               },
               {
                 "type": "null"
@@ -20466,7 +20477,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/QualityRequest",
-                "description": "SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of\nthe five."
+                "description": "SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of\nthe six."
               },
               {
                 "type": "null"
@@ -20477,7 +20488,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SparkPipelineRequest",
-                "description": "A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks\n(#80): exactly one of the five."
+                "description": "A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks\n(#80): exactly one of the six."
               },
               {
                 "type": "null"
@@ -20486,7 +20497,7 @@
           },
           "sql": {
             "type": "string",
-            "description": "The statement to run; exactly one of this, `notebook`, `dbt`, `quality` and\n`sparkPipeline` is given."
+            "description": "The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality` and\n`sparkPipeline` is given."
           },
           "writes": {
             "type": "array",
@@ -21036,6 +21047,35 @@
             "description": "`true` when the newest version already holds these exact bytes: nothing was stored and\n`objectVersion` is that version."
           }
         }
+      },
+      "PythonRequest": {
+        "type": "object",
+        "description": "A `python` task (#14): a published `.py` file, pinned by its immutable version, run like a\nnotebook task. The CRD's rules (stardelt/stardelt#2596) are checked here too.",
+        "required": [
+          "file",
+          "objectVersion"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The `.py` file name under the pipeline's `ownerGroup`, as `notebooks_publish` stored it."
+          },
+          "objectVersion": {
+            "type": "string",
+            "description": "The S3 object version, never a branch or a tag."
+          },
+          "params": {
+            "type": "object",
+            "description": "The run's parameters, written as the task's `config.params` JSON object string.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "QualityCheckRequest": {
         "type": "object",

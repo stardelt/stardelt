@@ -5202,8 +5202,8 @@ export interface components {
         };
         /**
          * @description One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a
-         *     notebook, a dbt run, a quality run and a spark-pipeline graph, and the tasks that must succeed
-         *     first.
+         *     notebook, a python task, a dbt run, a quality run and a spark-pipeline graph, and the tasks
+         *     that must succeed first.
          */
         PipelineTaskRequest: {
             dbt?: components["schemas"]["DbtRequest"] | null;
@@ -5212,10 +5212,11 @@ export interface components {
             /** @description Unique within the pipeline: `[a-z0-9][a-z0-9_-]{0,62}` (the CRD also accepts capitals). */
             name: string;
             notebook?: components["schemas"]["NotebookRequest"] | null;
+            python?: components["schemas"]["PythonRequest"] | null;
             quality?: components["schemas"]["QualityRequest"] | null;
             sparkPipeline?: components["schemas"]["SparkPipelineRequest"] | null;
             /**
-             * @description The statement to run; exactly one of this, `notebook`, `dbt`, `quality` and
+             * @description The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality` and
              *     `sparkPipeline` is given.
              */
             sql?: string;
@@ -5441,6 +5442,20 @@ export interface components {
              *     `objectVersion` is that version.
              */
             unchanged: boolean;
+        };
+        /**
+         * @description A `python` task (#14): a published `.py` file, pinned by its immutable version, run like a
+         *     notebook task. The CRD's rules (stardelt/stardelt#2596) are checked here too.
+         */
+        PythonRequest: {
+            /** @description The `.py` file name under the pipeline's `ownerGroup`, as `notebooks_publish` stored it. */
+            file: string;
+            /** @description The S3 object version, never a branch or a tag. */
+            objectVersion: string;
+            /** @description The run's parameters, written as the task's `config.params` JSON object string. */
+            params?: {
+                [key: string]: string;
+            };
         };
         /**
          * @description One SQL assertion of a `quality` task (`#114`): a name the task log shows, the statement that

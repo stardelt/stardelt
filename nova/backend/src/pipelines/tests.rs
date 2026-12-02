@@ -5064,6 +5064,7 @@ fn pipeline_task(name: &str, sql: &str, depends_on: &[&str]) -> PipelineTaskRequ
         name: name.into(),
         sql: sql.into(),
         notebook: None,
+        python: None,
         dbt: None,
         quality: None,
         spark_pipeline: None,
@@ -5078,6 +5079,7 @@ fn dbt_task(name: &str, dbt: DbtRequest, depends_on: &[&str]) -> PipelineTaskReq
         name: name.into(),
         sql: String::new(),
         notebook: None,
+        python: None,
         dbt: Some(dbt),
         quality: None,
         spark_pipeline: None,
@@ -5096,6 +5098,7 @@ fn quality_task(
         name: name.into(),
         sql: String::new(),
         notebook: None,
+        python: None,
         dbt: None,
         quality: Some(QualityRequest { checks }),
         spark_pipeline: None,
@@ -5125,6 +5128,7 @@ fn spark_pipeline_task(
         name: name.into(),
         sql: String::new(),
         notebook: None,
+        python: None,
         dbt: None,
         quality: None,
         spark_pipeline: Some(SparkPipelineRequest {
@@ -5224,6 +5228,7 @@ fn a_notebook_task_list_is_a_notebook_body() {
             name: "report".into(),
             sql: String::new(),
             notebook: Some(report.clone()),
+            python: None,
             dbt: None,
             quality: None,
             spark_pipeline: None,
@@ -6106,6 +6111,7 @@ async fn create_with_tasks_accepts_a_notebook_task() {
                 params: BTreeMap::new(),
                 connection: None,
             }),
+            python: None,
             dbt: None,
             quality: None,
             spark_pipeline: None,
@@ -6156,6 +6162,7 @@ async fn a_notebook_task_keeps_its_connection() {
             params: BTreeMap::new(),
             connection: Some("crm-db".into()),
         }),
+        python: None,
         dbt: None,
         quality: None,
         spark_pipeline: None,
@@ -6344,6 +6351,7 @@ async fn a_dbt_task_cannot_also_carry_a_statement() {
         name: "build".into(),
         sql: "select 1".into(),
         notebook: None,
+        python: None,
         dbt: Some(DbtRequest {
             project: "shop".into(),
             select: Some("tag:load".into()),
@@ -6481,6 +6489,7 @@ async fn a_quality_task_cannot_also_carry_a_statement() {
         name: "gate".into(),
         sql: "select 1".into(),
         notebook: None,
+        python: None,
         dbt: None,
         quality: Some(QualityRequest {
             checks: vec![check("no_null_ids", "select 1", None)],
@@ -7275,6 +7284,238 @@ async fn update_replaces_a_spark_pipeline_task_list() {
             "dependsOn": ["load"],
             "writes": ["gold.shop.t"],
         })
+    );
+}
+
+/// A published `.py` file is a task the API accepts, and the resource carries the CRD's shape
+/// (stardelt/stardelt#2716, #14): `config.params` is the JSON object *string* the loader reads.
+#[tokio::test]
+async fn create_with_tasks_accepts_a_python_task() {
+    let resources = analytics_ready();
+    let s3 = FakeS3::start().await;
+    let version = s3.put_raw("analytics/enrich.py", b"print(1)\n", "ada");
+    let store = notebook_store(&s3.base);
+    let ada = who("sub-ada", &["analytics"], false);
+    let mut body = create_body("nightly-python", "analytics", "");
+    body.tasks = Some(vec![PipelineTaskRequest {
+        name: "enrich".into(),
+        sql: String::new(),
+        notebook: None,
+        python: Some(PythonRequest {
+            file: "enrich.py".into(),
+            object_version: version.clone(),
+            params: BTreeMap::from([("day".into(), "2026-12-01".into())]),
+        }),
+        dbt: None,
+        quality: None,
+        spark_pipeline: None,
+        writes: Vec::new(),
+        depends_on: Vec::new(),
+    }]);
+    create_pipeline(
+        Some(&resources),
+        None,
+        Some(&store),
+        &create_limiter(),
+        &ada,
+        body,
+    )
+    .await
+    .expect("a python task list");
+    let stored = stored_pipeline(&resources, "nightly-python")
+        .await
+        .expect("written");
+    assert_eq!(
+        stored["spec"]["tasks"][0],
+        json!({
+            "name": "enrich",
+            "kind": "python",
+            "config": {
+                "file": "enrich.py",
+                "objectVersion": version,
+                "params": "{\"day\":\"2026-12-01\"}"
+            }
+        })
+    );
+}
+
+/// A well-formed python task is read back as the document's `python` field, so `editable` and
+/// `tasks` agree (#2716).
+#[tokio::test]
+async fn spec_returns_a_task_list_with_a_python_task() {
+    let mut stored = nova_pipeline("nightly-python", "analytics");
+    stored["spec"]["tasks"] = json!([{
+        "name": "enrich",
+        "kind": "python",
+        "config": {
+            "file": "enrich.py",
+            "objectVersion": "v1",
+            "params": "{\"day\":\"2026-12-01\"}"
+        }
+    }]);
+    let resources = memory_with(&[("nightly-python", stored)], &analytics_principal());
+    let ada = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let answer = pipeline_spec(Some(&resources), &ada, &namespace, "nightly-python")
+        .await
+        .expect("visible to its group");
+
+    assert!(
+        answer.editable,
+        "a Nova-written task list is edited whole (#762)"
+    );
+    assert_eq!(
+        serde_json::to_value(&answer.document).unwrap()["tasks"],
+        json!([{
+            "name": "enrich",
+            "python": {
+                "file": "enrich.py",
+                "objectVersion": "v1",
+                "params": { "day": "2026-12-01" }
+            }
+        }])
+    );
+}
+
+/// An update replaces a python task list whole, parameters included (#2716).
+#[tokio::test]
+async fn update_replaces_a_python_task_list() {
+    let resources = analytics_ready();
+    let s3 = FakeS3::start().await;
+    let version = s3.put_raw("analytics/enrich.py", b"print(1)\n", "ada");
+    let store = notebook_store(&s3.base);
+    let ada = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+    let python_task = |day: &str| PipelineTaskRequest {
+        name: "enrich".into(),
+        sql: String::new(),
+        notebook: None,
+        python: Some(PythonRequest {
+            file: "enrich.py".into(),
+            object_version: version.clone(),
+            params: BTreeMap::from([("day".into(), day.into())]),
+        }),
+        dbt: None,
+        quality: None,
+        spark_pipeline: None,
+        writes: Vec::new(),
+        depends_on: Vec::new(),
+    };
+    let mut body = create_body("nightly-python", "analytics", "");
+    body.tasks = Some(vec![python_task("2026-12-01")]);
+    create_pipeline(
+        Some(&resources),
+        None,
+        Some(&store),
+        &create_limiter(),
+        &ada,
+        body,
+    )
+    .await
+    .expect("created");
+
+    let mut update = update_body("");
+    update.tasks = Some(vec![python_task("2026-12-02")]);
+    update_pipeline(
+        Some(&resources),
+        None,
+        Some(&store),
+        None,
+        &ada,
+        &namespace,
+        "nightly-python",
+        update,
+    )
+    .await
+    .expect("updated");
+    let stored = stored_pipeline(&resources, "nightly-python")
+        .await
+        .expect("stored");
+    assert_eq!(
+        stored["spec"]["tasks"][0]["config"]["params"],
+        json!("{\"day\":\"2026-12-02\"}")
+    );
+}
+
+/// The CRD's `config.file` rule, in Nova's words (#2716).
+#[tokio::test]
+async fn a_python_task_refuses_a_non_py_file_name() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let mut body = create_body("nightly-python", "analytics", "");
+    body.tasks = Some(vec![PipelineTaskRequest {
+        name: "enrich".into(),
+        sql: String::new(),
+        notebook: None,
+        python: Some(PythonRequest {
+            file: "enrich.txt".into(),
+            object_version: "v1".into(),
+            params: BTreeMap::new(),
+        }),
+        dbt: None,
+        quality: None,
+        spark_pipeline: None,
+        writes: Vec::new(),
+        depends_on: Vec::new(),
+    }]);
+    let error = create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect_err("not a .py file");
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error.message(),
+        format!("task `enrich`: {PYTHON_NAME_RULE}")
+    );
+}
+
+/// A version the store does not hold is refused with the python sentence, not the notebook one
+/// (#2716).
+#[tokio::test]
+async fn a_python_task_refuses_a_version_the_store_does_not_hold() {
+    let resources = analytics_ready();
+    let s3 = FakeS3::start().await;
+    s3.put_raw("analytics/enrich.py", b"print(1)\n", "ada");
+    let store = notebook_store(&s3.base);
+    let ada = who("sub-ada", &["analytics"], false);
+    let mut body = create_body("nightly-python", "analytics", "");
+    body.tasks = Some(vec![PipelineTaskRequest {
+        name: "enrich".into(),
+        sql: String::new(),
+        notebook: None,
+        python: Some(PythonRequest {
+            file: "enrich.py".into(),
+            object_version: "v99".into(),
+            params: BTreeMap::new(),
+        }),
+        dbt: None,
+        quality: None,
+        spark_pipeline: None,
+        writes: Vec::new(),
+        depends_on: Vec::new(),
+    }]);
+    let error = create_pipeline(
+        Some(&resources),
+        None,
+        Some(&store),
+        &create_limiter(),
+        &ada,
+        body,
+    )
+    .await
+    .expect_err("no such version");
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error.message(),
+        format!(
+            "task `enrich`: {}",
+            no_such_python_version_message("analytics")
+        )
+    );
+    assert!(
+        stored_pipeline(&resources, "nightly-python")
+            .await
+            .is_none()
     );
 }
 
