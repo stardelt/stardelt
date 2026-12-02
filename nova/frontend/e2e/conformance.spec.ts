@@ -1030,7 +1030,7 @@ test.describe('break-glass', () => {
   async function reveal(page: Page) {
     await page.getByRole('button', { name: 'Read team-db as admin; the read is logged' }).click()
     // The page keeps a closed break-glass dialog mounted; only one is open at a time.
-    const dialog = page.locator('dialog[open]')
+    const dialog = page.getByRole('dialog')
     await dialog.getByLabel('Reason').fill(REASON)
     await dialog.getByRole('button', { name: 'Read the credential' }).click()
     await expect(dialog).toContainText('Credential team-db')
@@ -2220,11 +2220,23 @@ test.describe('pipelines', () => {
 
     const opener = page.getByRole('button', { name: `Stop run ${running.runId}` })
     await expect(opener).toBeVisible()
-    await opener.click()
+    // Keyboard only: Enter on the opener, Tab to the destructive button and back.
+    await opener.focus()
+    await page.keyboard.press('Enter')
     const dialog = page.getByRole('dialog', { name: 'Stop this run?' })
     await expect(dialog).toBeVisible()
     await expect(dialog).toContainText(running.runId)
-    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    const cancel = dialog.getByRole('button', { name: 'Cancel' })
+    await expect(cancel).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(dialog.getByRole('button', { name: 'Stop run' })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(cancel).toBeFocused()
+    expect(postsTo(requests, '/stop')).toBe(0)
+
+    // A press on the backdrop leaves a destructive confirmation open.
+    await page.mouse.click(8, 8)
+    await expect(dialog).toBeVisible()
     expect(postsTo(requests, '/stop')).toBe(0)
 
     await page.keyboard.press('Escape')
@@ -2243,6 +2255,35 @@ test.describe('pipelines', () => {
     await expect(page.getByRole('status')).toHaveText(`Stopped run ${running.runId}.`)
     await expect(dialog).toHaveCount(0)
     expect(postsTo(requests, '/stop')).toBe(2)
+    await context.close()
+  })
+
+  test('backfill: the range form is reachable by keyboard and Escape returns focus', async ({ browser }) => {
+    const detail = { ...pipeline({ name: 'team-a' }), runs: [], params: {}, retries: null }
+    const { context, page } = await open(browser, {
+      start: `/pipelines/${NS}/team-a`,
+      read: (route, path, method) => {
+        if (method !== 'GET' || path !== `/api/pipelines/${NS}/team-a`) return false
+        json(route, detail)
+        return true
+      },
+    })
+
+    const opener = page.getByRole('button', { name: 'Run for a range' })
+    await opener.focus()
+    await page.keyboard.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Run team-a for a range' })
+    await expect(dialog).toBeVisible()
+    // Focus starts on Cancel, as the native dialog did; the primary action is one Tab away.
+    const cancel = dialog.getByRole('button', { name: 'Cancel' })
+    await expect(cancel).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(dialog.getByRole('button', { name: 'Start backfill' })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(cancel).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
     await context.close()
   })
 
@@ -3377,12 +3418,19 @@ test.describe('schedule', () => {
     })
 
     const opener = page.getByRole('button', { name: 'Delete pipeline' })
-    await opener.click()
+    // Keyboard only: Enter on the opener, Tab to the destructive button and back.
+    await opener.focus()
+    await page.keyboard.press('Enter')
     const confirm = page.getByRole('dialog', { name: 'Delete team-smoke?' })
     await expect(confirm).toContainText(
       'The pipeline and its schedule are removed. Past runs stay readable for a while in Airflow but disappear from this page.',
     )
-    await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    const cancel = confirm.getByRole('button', { name: 'Cancel' })
+    await expect(cancel).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(confirm.getByRole('button', { name: 'Delete pipeline' })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(cancel).toBeFocused()
     expect(requests.filter((request) => request.method === 'DELETE')).toEqual([])
 
     await page.keyboard.press('Escape')

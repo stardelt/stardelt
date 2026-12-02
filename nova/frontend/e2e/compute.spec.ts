@@ -1,6 +1,6 @@
 import { copyFileSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { expect, test, type Route } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 
 // The page against the real backend in its no-cluster dev mode (`playwright.config.ts`):
 // `state.kube` is None, so `GET /api/compute` answers an empty list — there is no shared
@@ -25,7 +25,7 @@ test('the sidebar links to Compute', async ({ page }) => {
 test('an administrator opens the new-cluster dialog and it validates a bad name', async ({ page }) => {
   await page.goto('/compute')
   await page.getByRole('button', { name: 'New cluster' }).click()
-  const dialog = page.locator('dialog')
+  const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: 'New cluster' })).toBeVisible()
   await dialog.getByLabel('Name', { exact: true }).fill('Bad Name')
   await expect(dialog.getByText(/use lower-case letters, digits and dashes/)).toBeVisible()
@@ -37,7 +37,7 @@ test('an administrator opens the new-cluster dialog and it validates a bad name'
 test('the new-cluster dialog validates the viewers field', async ({ page }) => {
   await page.goto('/compute')
   await page.getByRole('button', { name: 'New cluster' }).click()
-  const dialog = page.locator('dialog')
+  const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Viewers').fill('not a group')
   await expect(dialog.getByText(/a group of your sign-in provider/)).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
@@ -54,7 +54,7 @@ test('the new-cluster dialog submits idleStopMinutes 0 (never stops)', async ({ 
   })
   await page.goto('/compute')
   await page.getByRole('button', { name: 'New cluster' }).click()
-  const dialog = page.locator('dialog')
+  const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Name', { exact: true }).fill('never')
   // The owner field has no label of its own; the label names the group/user select beside it.
   await dialog
@@ -68,6 +68,33 @@ test('the new-cluster dialog submits idleStopMinutes 0 (never stops)', async ({ 
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect.poll(() => sent?.idleStopMinutes).toBe(0)
   await expect(dialog).toHaveCount(0)
+})
+
+test('the new-cluster dialog is reachable by keyboard and Escape returns focus', async ({ page }) => {
+  await page.goto('/compute')
+  const opener = page.getByRole('button', { name: 'New cluster' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'New cluster' })
+  const name = dialog.getByLabel('Name', { exact: true })
+  await expect(name).toBeFocused()
+  // A valid name and an owner enable Save; Cancel then Save are the last two controls.
+  await page.keyboard.type('keyboard-cluster')
+  await dialog
+    .locator('label', { hasText: 'Owner' })
+    .locator('xpath=..')
+    .locator('input')
+    .fill('analytics')
+  await name.focus()
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
+  const save = dialog.getByRole('button', { name: 'Save' })
+  // Save is the last control; a focus guard can take the first backwards Tab and hand
+  // focus on asynchronously, so each press settles before the next one.
+  await shiftTabUntilFocused(page, save)
+  await expect(save).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
 })
 
 test('a cluster that never stops says so on its card', async ({ page }) => {
@@ -143,3 +170,15 @@ test('the sidebar card no longer shows the SQL class', async ({ page }) => {
   await page.goto('/')
   await expect(page.locator('#primary-nav').locator('..').getByText(/^SQL: /)).toHaveCount(0)
 })
+
+// A dialog's focus guard can take the first backwards Tab and hand focus on a moment later;
+// let two frames pass so the next press starts from where focus really is.
+async function shiftTabUntilFocused(page: Page, target: Locator): Promise<void> {
+  for (let i = 0; i < 4; i += 1) {
+    if (await target.evaluate((el) => el === document.activeElement)) return
+    await page.keyboard.press('Shift+Tab')
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    )
+  }
+}

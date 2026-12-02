@@ -50,11 +50,15 @@ test('a new connection in external mode names a path in the store (#1428)', asyn
   await expect(
     page.getByText("This install reads connections from your enterprise's secret store.", { exact: false }),
   ).toBeVisible()
-  await page.getByRole('button', { name: 'New connection' }).click()
+  const opener = page.getByRole('button', { name: 'New connection' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
 
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByLabel('Path in the store', { exact: true })).toBeVisible()
   await expect(dialog.getByLabel('Password', { exact: true })).toHaveCount(0)
+  // There is no scope field in this mode; the owner group is the first control.
+  await expect(dialog.getByRole('combobox', { name: 'Owner group' })).toBeFocused()
 
   await dialog.getByLabel('Name', { exact: true }).fill('crm-db')
   await dialog.getByLabel('Host', { exact: true }).fill('db.shop.example.com')
@@ -63,11 +67,18 @@ test('a new connection in external mode names a path in the store (#1428)', asyn
   const posted = page.waitForRequest(
     (request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/connections',
   )
-  await dialog.getByRole('button', { name: 'Create connection' }).click()
+  // From the path field: the optional field-names input, the Advanced summary, then Create.
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Create connection' })).toBeFocused()
+  await page.keyboard.press('Enter')
   const body = (await posted).postDataJSON() as Record<string, unknown>
 
   expect(body.remoteRef).toBe('apps/shop/db')
   expect(body.secretKeys).toEqual(['user', 'password'])
   expect(body.secret).toEqual({})
   expect(body.scope).toBe('group')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(opener).toBeFocused()
 })

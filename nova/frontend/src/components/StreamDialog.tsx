@@ -2,14 +2,21 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { useQuery } from '@tanstack/react-query'
 import { api, ApiError, errorMessage, type StreamView, type StreamWriteBody } from '../api'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 /**
  * The create dialog of the Streams page (stardelt/stardelt#1977).
  *
  * It writes nothing until `POST /api/streams/validate` answers `ok`: the server's refusal
- * sentences are shown in place and the create is never sent. A native `<dialog>` opened with
- * `showModal()`, like the connection dialogs: focus trapping, Escape and the inert background
- * are the browser's job, and focus returns to the button that opened it.
+ * sentences are shown in place and the create is never sent. The generated dialog traps
+ * focus, closes on Escape, keeps the page behind it inert and returns focus to the button
+ * that opened it.
  */
 
 const NAME_RE = /^[a-z][a-z0-9-]{0,39}$/
@@ -46,39 +53,29 @@ function DialogFrame({
   children: ReactNode
   footer: ReactNode
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
-
-  useEffect(() => {
-    const dialog = ref.current
-    if (!dialog) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!dialog.open) dialog.showModal()
-    const target = dialog.querySelector<HTMLElement>(initialFocus)
-    target?.focus()
-    return () => {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-    }
-  }, [initialFocus])
+  const content = useRef<HTMLDivElement>(null)
 
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(event) => { event.preventDefault(); onClose() }}
-      className="m-auto w-[min(44rem,calc(100vw_-_2rem))] max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60"
-    >
-      <div className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold break-words">{title}</h2>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        ref={content}
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={() => content.current?.querySelector<HTMLElement>(initialFocus) ?? null}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(44rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-words">{title}</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 overflow-y-auto px-5 py-4">{children}</div>
+          <DialogFooter className="border-t border-border px-5 py-3">
+            {footer}
+          </DialogFooter>
         </div>
-        <div className="min-h-0 overflow-y-auto px-5 py-4">{children}</div>
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          {footer}
-        </div>
-      </div>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   )
 }
 

@@ -42,16 +42,22 @@ import {
   type WhenState,
 } from '../schedule'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 /**
  * The two dialogs of *Schedule* (stardelt-nova#211): the one that creates or changes a
  * pipeline's cadence, statement and group, and the one destructive confirmation of the
  * pipeline page.
  *
- * Both are native `<dialog>` elements opened with `showModal()`: the browser traps focus,
- * makes the page behind inert and closes on Escape. Focus starts on the first sensible
- * control, returns to the button that opened the dialog, and returns exactly one request for
- * one confirmation.
+ * Both use the generated dialog component: it traps focus, makes the page behind inert and
+ * closes on Escape. Focus starts on the first sensible control, returns to the button that
+ * opened the dialog, and the dialog sends exactly one request for one confirmation.
  *
  * The sentences shown for a refusal are the API's own (`{"error": "…"}`); the cron check is
  * the same function the API applies (`schedule.ts`), so the preview, the inline message and
@@ -126,7 +132,7 @@ function DialogFrame({
   title,
   titleId,
   initialFocus,
-  width = 'w-[min(44rem,calc(100vw_-_2rem))]',
+  width = 'sm:max-w-[min(44rem,calc(100vw-2rem))]',
   onClose,
   children,
   footer,
@@ -135,46 +141,35 @@ function DialogFrame({
   titleId: string
   /** A CSS selector inside the dialog; the first match gets focus on open. */
   initialFocus: string
+  /** The width utility at `sm` and up; the generated default caps phones. */
   width?: string
   onClose: () => void
   children: ReactNode
   footer: ReactNode
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
-
-  useEffect(() => {
-    const dialog = ref.current
-    if (!dialog) return
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (!dialog.open) dialog.showModal()
-    dialog.querySelector<HTMLElement>(initialFocus)?.focus()
-    return () => {
-      if (dialog.open) dialog.close()
-      opener.current?.focus()
-    }
-  }, [initialFocus])
+  const content = useRef<HTMLDivElement>(null)
 
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      className={`m-auto ${width} max-w-none rounded-[14px] border border-border bg-bg-elev p-0 text-text shadow-2xl backdrop:bg-black/60`}
-    >
-      <div className="flex max-h-[85vh] flex-col">
-        <div className="px-5 pt-5">
-          <h2 id={titleId} className="text-lg font-semibold break-words">{title}</h2>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        ref={content}
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        initialFocus={() => content.current?.querySelector<HTMLElement>(initialFocus) ?? null}
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className={`${width} gap-0 p-0`}
+      >
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-words">{title}</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 overflow-y-auto px-5 py-4">{children}</div>
+          <DialogFooter className="border-t border-border px-5 py-3">
+            {footer}
+          </DialogFooter>
         </div>
-        <div className="min-h-0 overflow-y-auto px-5 py-4">{children}</div>
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
-          {footer}
-        </div>
-      </div>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   )
 }
 

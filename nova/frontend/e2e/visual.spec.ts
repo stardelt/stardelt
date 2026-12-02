@@ -198,7 +198,7 @@ const SCREENS: Screen[] = [
     } },
   { name: 'agent-page', open: async (p) => { await p.goto('/agent') } },
   { name: 'preferences', open: async (p) => { await p.goto('/preferences') } },
-  // A native <dialog> the later slices replace (phase 1, last).
+  // The connections dialog: the component dialogs are the generated Dialog (phase 1 slice 6b).
   { name: 'dialog', target: (p) => p.getByRole('dialog'), open: async (p) => {
       await p.goto('/connections')
       await p.getByRole('button', { name: 'New connection' }).click()
