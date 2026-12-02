@@ -45,18 +45,14 @@ test('a visitor sees the demo catalogs, can query and write, and is closed out o
   await expect(page.locator('tbody tr')).toHaveCount(1, { timeout: 60_000 })
   await expect(page.locator('tbody tr td').first()).toHaveText(/^\d+$/)
 
-  // playground write: a visitor may create, read and drop a table of their own.
+  // playground write: a visitor may create and read a table of their own. Dropping is an
+  // administrator action since platform#1130 (`write` is data changes, not drop), so this
+  // run leaves the table behind and the nightly `make demo-reset` empties `playground.scratch`.
   const table = `playground.scratch.check_${Date.now()}`
-  try {
-    await run(`create table ${table} as select 1 as x`)
-    await expect(page.locator('tbody')).toContainText('1', { timeout: 60_000 })
-    await run(`select * from ${table}`)
-    await expect(page.locator('tbody')).toContainText('1', { timeout: 60_000 })
-  } finally {
-    // Always drop it: the nightly reset is small only if acceptance runs clean up after themselves.
-    await run(`drop table if exists ${table}`)
-    await expect(page.getByText('0 rows')).toBeVisible({ timeout: 60_000 })
-  }
+  await run(`create table ${table} as select 1 as x`)
+  await expect(page.locator('tbody')).toContainText('1', { timeout: 60_000 })
+  await run(`select * from ${table}`)
+  await expect(page.locator('tbody')).toContainText('1', { timeout: 60_000 })
 
   // closed apps: notebooks — the hub has never seen this person, so Start is refused and the
   // workspace stays stopped (the hub's 404 for an unknown user answers `stopped`).
