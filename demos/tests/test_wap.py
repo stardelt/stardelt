@@ -103,6 +103,52 @@ def test_publish_reads_the_branch_and_asserts_main():
     )
 
 
+def test_publish_without_expected_main_reads_the_recorded_base():
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.content.decode()))
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "metadata": {
+                        "refs": {BRANCH: {"snapshot-id": 8, "type": "branch"}},
+                        "properties": {"stardelt.wap.base." + BRANCH: "6"},
+                    }
+                },
+            )
+        return httpx.Response(200, json={})
+
+    with client(handler) as http:
+        wap.publish(http, BASE, TABLE, BRANCH)
+    assert calls[1][0] == "POST"
+    assert (
+        '"requirements":[{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":6}]'
+        in calls[1][1]
+    )
+
+
+def test_a_branch_without_a_recorded_base_is_named():
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "metadata": {
+                    "refs": {BRANCH: {"snapshot-id": 8, "type": "branch"}},
+                    "properties": {},
+                }
+            },
+        )
+
+    with client(handler) as http, pytest.raises(WapError) as error:
+        wap.publish(http, BASE, TABLE, BRANCH)
+    assert str(error.value) == (
+        "`gold.shop.t` has no recorded base for branch `audit_0123456789abcdef`: "
+        "it was not created by a proposal run"
+    )
+
+
 def test_a_stale_assert_is_the_rerun_sentence():
     def handler(request):
         if request.method == "GET":
@@ -135,8 +181,9 @@ def test_drop_branch_posts_the_ref_removal():
         wap.drop_branch(http, BASE, TABLE, BRANCH)
     assert seen["path"] == f"/catalog/v1/{PREFIX}/namespaces/shop/tables/t"
     assert seen["body"] == (
-        '{"requirements":[],"updates":[{"action":"remove-snapshot-ref","ref-name":"%s"}]}'
-        % BRANCH
+        '{"requirements":[],"updates":[{"action":"remove-snapshot-ref","ref-name":"%s"},'
+        '{"action":"set-properties","updates":{"stardelt.wap.base.%s":null}}]}'
+        % (BRANCH, BRANCH)
     )
 
 
@@ -195,12 +242,16 @@ def test_prepare_creates_each_branch_from_main():
         }
         assert branch[2]["updates"] == [
             {
+                "action": "set-properties",
+                "updates": {f"stardelt.wap.base.audit_ab": str(snapshot)},
+            },
+            {
                 "action": "set-snapshot-ref",
                 "ref-name": "audit_ab",
                 "snapshot-id": snapshot,
                 "type": "branch",
                 "max-ref-age-ms": wap.FAILED_BRANCH_TTL_MS,
-            }
+            },
         ]
 
 

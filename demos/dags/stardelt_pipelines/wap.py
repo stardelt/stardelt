@@ -9,6 +9,9 @@ BRANCH_PREFIX = "audit_"
 FAILED_BRANCH_TTL_MS = 7 * 24 * 60 * 60 * 1000
 # A proposal waits for a person; the design gives it 14 days (#123).
 PROPOSAL_BRANCH_TTL_MS = 14 * 24 * 60 * 60 * 1000
+# Where a branch records the `main` snapshot it was cut from, so an approval days later can
+# still assert that `main` has not moved (stardelt/stardelt#123): `stardelt.wap.base.<branch>`.
+BASE_PROPERTY_PREFIX = "stardelt.wap.base."
 # The CRD's `writes` pattern: catalog.schema.table, three parts, no spaces or dots inside.
 TABLE = re.compile(r"^[^ .]+[.][^ .]+[.][^ .]+$")
 
@@ -67,13 +70,34 @@ def table_url(client, base_url: str, table: str) -> str:
     return f"{catalog_base(base_url)}/catalog/v1/{prefix}/namespaces/{schema}/tables/{name}"
 
 
-def refs(client, base_url: str, table: str) -> dict:
-    """The table's `metadata.refs` (one GET with `?snapshots=all`)."""
+def metadata(client, base_url: str, table: str) -> dict:
+    """The table's `metadata` (one GET with `?snapshots=all`)."""
     url = table_url(client, base_url, table) + "?snapshots=all"
     response = client.get(url)
     if response.status_code >= 400:
         raise WapError(f"the catalog could not load `{table}` ({response.status_code}) at {url}")
-    return (response.json().get("metadata") or {}).get("refs") or {}
+    return response.json().get("metadata") or {}
+
+
+def refs(client, base_url: str, table: str) -> dict:
+    """The table's `metadata.refs` (one GET with `?snapshots=all`)."""
+    return metadata(client, base_url, table).get("refs") or {}
+
+
+def base_property(branch: str) -> str:
+    """The table property that records the `main` snapshot a branch was cut from."""
+    return BASE_PROPERTY_PREFIX + branch
+
+
+def branch_base(meta: dict, table: str, branch: str) -> int:
+    """The recorded `main` of `branch`, or a `WapError` when the branch has none."""
+    recorded = (meta.get("properties") or {}).get(base_property(branch))
+    if recorded is None:
+        raise WapError(
+            f"`{table}` has no recorded base for branch `{branch}`: "
+            "it was not created by a proposal run"
+        )
+    return int(recorded)
 
 
 def create_branch(
@@ -83,21 +107,22 @@ def create_branch(
     branch: str,
     snapshot_id: int,
     ttl_ms: int = FAILED_BRANCH_TTL_MS,
+    base_main: int | None = None,
 ) -> None:
     """Point a new branch ref at `snapshot_id`; the TTL is the failed run's cleanup."""
-    commit(
-        client,
-        base_url,
-        table,
-        [],
-        [{
-            "action": "set-snapshot-ref",
-            "ref-name": branch,
-            "snapshot-id": int(snapshot_id),
-            "type": "branch",
-            "max-ref-age-ms": ttl_ms,
-        }],
-    )
+    updates = []
+    if base_main is not None:
+        updates.append(
+            {"action": "set-properties", "updates": {base_property(branch): str(int(base_main))}}
+        )
+    updates.append({
+        "action": "set-snapshot-ref",
+        "ref-name": branch,
+        "snapshot-id": int(snapshot_id),
+        "type": "branch",
+        "max-ref-age-ms": ttl_ms,
+    })
+    commit(client, base_url, table, [], updates)
 
 
 def main_snapshot(client, base_url: str, table: str) -> int:
@@ -143,15 +168,26 @@ def prepare(
     for table in tables:
         main[table] = main_snapshot(client, base_url, table)
         enable_branch_writes(client, base_url, table)
-        create_branch(client, base_url, table, branch, main[table], ttl_ms=ttl_ms)
+        create_branch(
+            client, base_url, table, branch, main[table], ttl_ms=ttl_ms, base_main=main[table]
+        )
     return main
 
 
-def publish(client, base_url: str, table: str, branch: str, expected_main: int) -> None:
+def publish(
+    client,
+    base_url: str,
+    table: str,
+    branch: str,
+    expected_main: int | None = None,
+) -> None:
     """Move `main` to the branch's snapshot, only while `main` is still `expected_main`."""
-    branch_snapshot = (refs(client, base_url, table).get(branch) or {}).get("snapshot-id")
+    meta = metadata(client, base_url, table)
+    branch_snapshot = (meta.get("refs") or {}).get(branch, {}).get("snapshot-id")
     if branch_snapshot is None:
         raise WapError(f"`{table}` has no branch `{branch}` to publish")
+    if expected_main is None:
+        expected_main = branch_base(meta, table, branch)
     commit(
         client,
         base_url,
@@ -173,7 +209,10 @@ def drop_branch(client, base_url: str, table: str, branch: str) -> None:
         base_url,
         table,
         [],
-        [{"action": "remove-snapshot-ref", "ref-name": branch}],
+        [
+            {"action": "remove-snapshot-ref", "ref-name": branch},
+            {"action": "set-properties", "updates": {base_property(branch): None}},
+        ],
     )
 
 
