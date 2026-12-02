@@ -24,14 +24,14 @@ const PIPELINES = {
   ],
 }
 
-function run(name: string, runId: string) {
+function run(name: string, runId: string, state = 'failed') {
   return {
     namespace: 'stardelt',
     name,
     ownerGroup: 'sales',
     kind: 'pipeline',
     runId,
-    state: 'failed',
+    state,
     type: 'scheduled',
     logicalDate: null,
     startedAt: '2026-12-01T02:00:00Z',
@@ -62,8 +62,8 @@ const NO_BRANCH_CHECKS = {
   checks: [{ task: 'quality', name: 'unique_id', severity: 'error', rows: 0, passed: true }],
 }
 
-/** Every checks path the page asked for; the assertions read it after the row settles. */
-type Calls = { checks: string[] }
+/** Every runs and checks path the page asked for; the assertions read it after the row settles. */
+type Calls = { checks: string[]; runs: string[] }
 
 async function stub(
   page: Page,
@@ -71,12 +71,15 @@ async function stub(
   runs: unknown = RUNS,
   pipelines: unknown = PIPELINES,
 ): Promise<Calls> {
-  const calls: Calls = { checks: [] }
+  const calls: Calls = { checks: [], runs: [] }
   await page.route('**/api/**', (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === '/api/me') return json(route, ME)
     if (url.pathname === '/api/pipelines') return json(route, pipelines)
-    if (url.pathname === '/api/runs') return json(route, runs)
+    if (url.pathname === '/api/runs') {
+      calls.runs.push(url.searchParams.get('state') ?? '')
+      return json(route, runs)
+    }
     const checks = url.pathname.match(/^\/api\/pipelines\/([^/]+)\/([^/]+)\/runs\/([^/]+)\/checks$/)
     if (checks) {
       calls.checks.push(url.pathname)
@@ -126,6 +129,35 @@ test('a failed wap run with an audit branch is one proposal with its evidence', 
   // The WAP filter runs before the fan-out: both `training` runs were asked, `direct-one` never.
   expect(calls.checks).toHaveLength(2)
   expect(calls.checks.some((path) => path.includes('/direct-one/'))).toBe(false)
+})
+
+/** A `publish: proposal` pipeline whose run stopped after its checks: `success`, branch kept. */
+const PROPOSAL_RUNS = {
+  runs: [run('proposal-one', 'scheduled__2026-12-02T03:00:00+00:00', 'success')],
+  groups: ['sales'],
+}
+
+const PROPOSAL_PIPELINES = {
+  pipelines: [
+    { namespace: 'stardelt', name: 'proposal-one', ownerGroup: 'sales', publish: 'proposal' },
+  ],
+}
+
+test('a successful publish: proposal run is one proposal', async ({ page }) => {
+  const calls = await stub(
+    page,
+    () => PROPOSAL_CHECKS,
+    PROPOSAL_RUNS,
+    PROPOSAL_PIPELINES,
+  )
+  await page.goto('/proposals')
+
+  const table = page.getByRole('table', { name: 'The changes waiting for a person.' })
+  await expect(table.getByRole('row')).toHaveCount(2)
+  await expect(page.getByRole('link', { name: 'proposal-one' })).toHaveCount(1)
+  await expect(page.getByText('audit_abc123')).toBeVisible()
+  expect(calls.runs.sort()).toEqual(['failed', 'success'])
+  expect(calls.checks).toHaveLength(1)
 })
 
 test('no audit branch anywhere shows the empty state and asks no direct pipeline', async ({ page }) => {
