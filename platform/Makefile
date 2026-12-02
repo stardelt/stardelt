@@ -78,7 +78,7 @@ CHART_EXTRA ?=
 # client redirect URIs on the app subdomains. Same default as `dev-dns`.
 BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 
-.PHONY: _context help deps lint install install-core install-notebooks install-spark install-spark-demo install-identity install-operator openfga trino catalogs upgrade uninstall build-superset-image push-superset-image build-jupyter-image push-jupyter-image pf pin pin-images dev-refresh dev-watch dev-status check-pins check-cnpg-pin verify-pins spike-superset-dashboards spike-spark-pipeline-dry-run spike-pyiceberg-catalog-token verify-spark-guard verify-spark-group-write verify-spark-demo-sandbox verify-demo-visitor dev-up dev-down dev-dns dev-dns-down platform-config check-hub-config demo-inventory demo-inventory-check demo-notebook exit-status verify-product-path verify-product-path-create verify-usage perf-smoke verify-cli spike-trino-idle spike-trino-row-filters perf-compare verify-perf perf-pipelines perf-concurrency perf-spark perf-highwater perf-ingest perf-report
+.PHONY: _context help deps lint install install-core install-notebooks install-spark install-spark-demo install-identity install-operator openfga trino catalogs upgrade uninstall build-superset-image push-superset-image build-jupyter-image push-jupyter-image pf pin pin-images dev-refresh dev-watch dev-status check-pins check-cnpg-pin verify-pins spike-superset-dashboards spike-pyiceberg-catalog-token verify-spark-guard verify-spark-group-write verify-spark-demo-sandbox verify-demo-visitor dev-up dev-down dev-dns dev-dns-down platform-config check-hub-config demo-inventory demo-inventory-check demo-notebook exit-status verify-product-path verify-product-path-create verify-usage perf-smoke verify-cli spike-trino-idle spike-trino-row-filters perf-compare verify-perf perf-pipelines perf-concurrency perf-spark perf-highwater perf-ingest perf-report
 .PHONY: chart-deps chart-template chart-install
 .PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
@@ -253,8 +253,8 @@ verify-spark-group-write: _context ## A session on a group SparkCluster writes I
 	@NS=$(NAMESPACE) bash scripts/verify-spark-cluster-write.sh
 
 .PHONY: verify-spark-pipeline
-verify-spark-pipeline: _context ## One spark-pipeline task pod: run a graph as the demo principal, read the table back (manual; creates and drops a schema)
-	@NAMESPACE=$(NAMESPACE) bash scripts/verify-spark-pipeline.sh
+verify-spark-pipeline: _context ## One spark-pipeline task pod: run a graph as the demo principal, read the table back (manual; creates and drops a schema; CLUSTER defaults to GROUP (demo) and names a cluster whose owner group is GROUP)
+	@NAMESPACE=$(NAMESPACE) CLUSTER=$(CLUSTER) bash scripts/verify-spark-pipeline.sh
 
 .PHONY: verify-wap
 verify-wap: _context ## A publish: wap run publishes on a passing check and publishes nothing on a failing one (#114)
@@ -421,10 +421,6 @@ spike-point-in-time-join: _context ## Does Trino 484 join features as of each ev
 .PHONY: spike-superset-dashboards
 spike-superset-dashboards: _context ## Measure Superset's dashboard export/import API (#115)
 	@bash scripts/spike-superset-dashboards.sh
-
-.PHONY: spike-spark-pipeline-dry-run
-spike-spark-pipeline-dry-run: _context ## Measure the dry run: duration, error quality, catalog dependency (#80)
-	@NS=$(NAMESPACE) bash scripts/spike-spark-pipeline-dry-run.sh
 
 .PHONY: spike-pyiceberg-catalog-token
 spike-pyiceberg-catalog-token: _context ## Measure PyIceberg with the projected catalog token (#492)

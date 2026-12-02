@@ -12,7 +12,7 @@
 # someone runs a pipeline by hand.
 #
 # This check proves, in one run:
-#   run    a pod of the image the shared Connect server runs starts its `spark-pipelines run`
+#   run    a pod of the image a group cluster's Connect server runs starts its `spark-pipelines run`
 #          and the graph completes against that server;
 #   flows  at least one flow of the graph reports COMPLETED;
 #   table  Lakekeeper's REST catalog answers 200 for the table, with a main snapshot — the
@@ -43,9 +43,10 @@ CATALOG="${CATALOG:-gold}"
 SCHEMA="${SCHEMA:-verify_spark_pipeline}"
 TABLE="${TABLE:-range_ten}"
 GROUP="${GROUP:-demo}"
+CLUSTER="${CLUSTER:-$GROUP}"
 PRINCIPAL_SECRET="${PRINCIPAL_SECRET:-sp-pipeline-$GROUP}"
 PRINCIPAL_SA="${PRINCIPAL_SA:-sp-pipeline-$GROUP}"
-CONNECT_URL="${CONNECT_URL:-sc://spark-connect.$NS.svc.cluster.local:15002}"
+CONNECT_URL="${CONNECT_URL:-sc://spc-$CLUSTER-server.$NS.svc.cluster.local:15002}"
 BUCKET="${BUCKET:-lakehouse}"
 CM="${CM:-verify-spark-pipeline-graph}"
 POD="${POD:-verify-spark-pipeline}"
@@ -176,9 +177,9 @@ for tool in kubectl curl jq python3 base64; do
   command -v "$tool" >/dev/null 2>&1 || { echo "verify-spark-pipeline: UNVERIFIED ($tool not found)"; exit 3; }
 done
 
-# --- the shared server, the principal, the identity endpoint ------------------------------
-if ! kubectl -n "$NS" get deploy spark-connect >/dev/null 2>&1; then
-  echo "verify-spark-pipeline: UNVERIFIED (the shared Connect server is not installed)"
+# --- the group cluster's server, the principal, the identity endpoint ---------------------
+if ! kubectl -n "$NS" get sparkconnect "spc-$CLUSTER" >/dev/null 2>&1; then
+  echo "verify-spark-pipeline: UNVERIFIED (SparkCluster $CLUSTER has no Connect server — is it Running?)"
   exit 3
 fi
 if ! kubectl -n "$NS" get secret "$PRINCIPAL_SECRET" >/dev/null 2>&1; then
@@ -192,10 +193,10 @@ if [ -z "$token_url" ]; then
 fi
 
 # --- step 2: the image under test comes from the cluster, not a literal -------------------
-IMAGE="$(kubectl -n "$NS" get deploy spark-connect -o jsonpath='{.spec.template.spec.containers[0].image}')"
+IMAGE="$(kubectl -n "$NS" get sparkconnect "spc-$CLUSTER" -o jsonpath='{.spec.image}')"
 case "$IMAGE" in
   *@sha256:*) : ;;
-  *) echo "verify-spark-pipeline: UNVERIFIED (spark-connect runs $IMAGE, no digest)"; exit 3 ;;
+  *) echo "verify-spark-pipeline: UNVERIFIED (the Connect server for cluster $CLUSTER runs $IMAGE, no digest)"; exit 3 ;;
 esac
 echo "image=$IMAGE"
 
