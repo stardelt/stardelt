@@ -1,6 +1,7 @@
 import { useMe } from '../hooks'
-import { useState, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { toast } from 'sonner'
 import ErrorBox from '../components/ErrorBox'
 import NotebookConnections, { useNotebookConnectionsAvailable } from '../components/NotebookConnections'
 import { useYourWarehouse, warehouseHint, warehouseText } from '../components/WarehouseNote'
@@ -40,18 +41,13 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 /** The user id with Copy; the text stays selectable when the clipboard refuses. */
 function UserId({ sub }: { sub: string }) {
-  const [copied, setCopied] = useState(false)
-  const [failed, setFailed] = useState(false)
-
   async function copy() {
-    setCopied(false)
-    setFailed(false)
     try {
       if (!navigator.clipboard) throw new Error('no clipboard')
       await navigator.clipboard.writeText(sub)
-      setCopied(true)
+      toast.success('Copied')
     } catch {
-      setFailed(true)
+      toast.error('Copy failed: select the user id and copy it')
     }
   }
 
@@ -66,16 +62,6 @@ function UserId({ sub }: { sub: string }) {
       >
         Copy
       </button>
-      {copied && (
-        <span role="status" className="text-xs text-ok">
-          Copied
-        </span>
-      )}
-      {failed && (
-        <span role="alert" className="text-xs text-bad break-words">
-          Copy failed: select the user id and copy it
-        </span>
-      )}
     </span>
   )
 }

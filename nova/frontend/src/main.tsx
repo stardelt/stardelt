@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import App from './App'
 import { TooltipProvider } from './components/ui/tooltip'
+import { Toaster } from './components/ui/sonner'
 import { ApiError, api } from './api'
 import { hasTimeChoice, setTimeDisplay } from './format'
 import { applyTheme, hasThemeChoice, initTheme, isTheme } from './theme'
@@ -49,6 +50,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <BrowserRouter>
         <TooltipProvider>
           <App />
+          <Toaster />
         </TooltipProvider>
       </BrowserRouter>
     </QueryClientProvider>

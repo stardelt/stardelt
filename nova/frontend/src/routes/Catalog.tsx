@@ -2,6 +2,7 @@ import { useMe } from '../hooks'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
+import { toast } from 'sonner'
 import { ApiError, api, errorMessage, formatCell, type ColumnSource, type IcebergField, type QueryResult, type TableDocumentation, type TableMetadata } from '../api'
 import { useCatalogs } from '../components/CatalogSelect'
 import CatalogBreadcrumb from '../components/CatalogBreadcrumb'
@@ -331,29 +332,20 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
   )
 }
 
-/** One header button that copies its text; the clipboard may refuse, so failure is a sentence. */
+/** One header button that copies its text; the clipboard may refuse, so failure is a toast. */
 function CopyAction({ label, text }: { label: string; text: string }) {
-  const [copied, setCopied] = useState(false)
-  const [failed, setFailed] = useState(false)
-
   async function copy() {
-    setCopied(false)
-    setFailed(false)
     try {
       if (!navigator.clipboard) throw new Error('no clipboard')
       await navigator.clipboard.writeText(text)
-      setCopied(true)
+      toast.success('Copied')
     } catch {
-      setFailed(true)
+      toast.error('Could not copy.')
     }
   }
 
   return (
-    <>
-      <button type="button" className="btn-ghost" onClick={() => void copy()}>{label}</button>
-      {copied && <span role="status" className="text-xs text-ok self-center">Copied</span>}
-      {failed && <span role="status" className="text-xs text-warn self-center">Could not copy.</span>}
-    </>
+    <button type="button" className="btn-ghost" onClick={() => void copy()}>{label}</button>
   )
 }
 

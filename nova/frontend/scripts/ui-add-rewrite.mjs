@@ -48,5 +48,47 @@ if (match) {
 // compile. Both become our own hover pair.
 source = source.replaceAll('bg-accent', 'bg-bg-soft').replaceAll('text-accent-foreground', 'text-text')
 
+// shadcn's `sonner` component reads next-themes; Nova has its own four-theme store, and
+// graphite/silver are not Sonner themes. The registry also ships success/error icons, a
+// radius and a `cn-toast` class list this repository does not paint. Without this,
+// `nova/frontend/scripts/ui-add.sh sonner` writes a file that no longer matches the
+// repository (stardelt/stardelt#2614 phase 1 slice 5). The doc comment is the one the
+// committed component carries.
+const SONNER_DOC = [
+  '/**',
+  " * Sonner's toaster on our tokens (stardelt/stardelt#2614 phase 1 slice 5): the phase 0d",
+  ' * bridge paints it from `--popover` and `--border`, and the four themes map onto the two',
+  ' * Sonner knows — dark and graphite are dark, light and silver are light.',
+  ' */',
+  '',
+].join('\n')
+
+if (source.includes('next-themes')) {
+  source = source
+    .replace(/^import \{ useTheme \} from "next-themes"$/m, 'import { useTheme } from "@/theme"')
+    .replaceAll('const { theme = "system" } = useTheme()', 'const theme = useTheme()')
+    .replaceAll(
+      'theme={theme as ToasterProps["theme"]}',
+      'theme={theme === "dark" || theme === "graphite" ? "dark" : "light"}',
+    )
+    // Not one of our toasts: the registry icon set, its import, the radius and the class list.
+    .replace(/^import \{ Icon \} from "@\/components\/Icon"\n/m, '')
+    .replace(/^ {6}icons=\{\{\n[\s\S]*?^ {6}\}\}\n/m, '')
+    .replace(/^ {10}"--border-radius": "var\(--radius\)",\n/m, '')
+    .replace(/^ {6}toastOptions=\{\{\n[\s\S]*?^ {6}\}\}\n/m, '')
+    // The React namespace is not imported; import the type it named instead, in the order
+    // the committed file lists its imports.
+    .replace('} as React.CSSProperties', '} as CSSProperties')
+    .replace(/^import \{ useTheme \} from "@\/theme"\n/m, '')
+    .replace(
+      'import { Toaster as Sonner, type ToasterProps } from "sonner"',
+      'import type { CSSProperties } from "react"\nimport { Toaster as Sonner, type ToasterProps } from "sonner"\nimport { useTheme } from "@/theme"',
+    )
+    .replace('const Toaster = ({ ...props }: ToasterProps) => {', `${SONNER_DOC}const Toaster = ({ ...props }: ToasterProps) => {`)
+}
+if (source.includes('next-themes')) {
+  throw new Error('sonner: the generated file still names next-themes; update this rewrite')
+}
+
 writeFileSync(file, source)
 console.log(`rewrote ${file}`)
