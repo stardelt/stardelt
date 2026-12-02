@@ -17,6 +17,7 @@ import TableHealth from '../components/TableHealth'
 import { formatBytes, formatCount, formatTime, relativeTime, sqlTableRef, rowsLabel, sqlIdent } from '../format'
 import { isAdmin } from '../roles'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 type Sel = { ns: string; tbl: string; kind?: 'table' | 'view' }
 
@@ -287,47 +288,56 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
       {!isView && <TableFreshness ns={ns} tbl={tbl} catalog={catalog} />}
       {!isView && <TableHealth ns={ns} tbl={tbl} catalog={catalog} />}
 
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Table views">
-        {tabs.map(t => (
-          <button
-            key={t}
-            role="tab"
-            onClick={() => setTab(t)}
-            aria-selected={tab === t}
-            className={[
-              'px-3 py-1.5 rounded-[8px] text-sm border capitalize',
-              tab === t
-                ? 'bg-accent/15 border-accent/30 text-text'
-                : 'border-border text-text-dim hover:text-text',
-            ].join(' ')}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        value={tab}
+        onValueChange={(value) => setTab(value as typeof tab)}
+        className="flex flex-col gap-4"
+      >
+        <TabsList aria-label="Table views" activateOnFocus className="flex flex-wrap gap-2">
+          {tabs.map(t => (
+            <TabsTrigger
+              key={t}
+              value={t}
+              className="px-3 py-1.5 rounded-[8px] text-sm border capitalize data-active:bg-accent/15 data-active:border-accent/30 text-text border-border text-text-dim hover:text-text"
+            >
+              {t}
+            </TabsTrigger>
+          ))}
+        </TabsList>
 
-      {meta.isError && <ErrorBox error={meta.error} onRetry={() => meta.refetch()} />}
+        {meta.isError && <ErrorBox error={meta.error} onRetry={() => meta.refetch()} />}
 
-      {tab === 'preview' && <Preview q={preview} />}
+        <TabsContent value="preview">{tab === 'preview' && <Preview q={preview} />}</TabsContent>
 
-      {tab === 'profile' && <Profile ns={ns} tbl={tbl} catalog={catalog} fields={schema?.fields} />}
+        <TabsContent value="profile">
+          {tab === 'profile' && <Profile ns={ns} tbl={tbl} catalog={catalog} fields={schema?.fields} />}
+        </TabsContent>
 
-      {tab === 'columns' && (
-        <ColumnsTab
-          ns={ns}
-          tbl={tbl}
-          catalog={catalogName ?? catalog}
-          fields={schema?.fields}
-          docs={docs}
-          onSaved={onDocsSaved}
-        />
-      )}
+        <TabsContent value="columns">
+          {tab === 'columns' && (
+            <ColumnsTab
+              ns={ns}
+              tbl={tbl}
+              catalog={catalogName ?? catalog}
+              fields={schema?.fields}
+              docs={docs}
+              onSaved={onDocsSaved}
+            />
+          )}
+        </TabsContent>
 
-      {tab === 'details' && meta.data && <Details meta={meta.data} partition={partSpec} />}
+        <TabsContent value="details">
+          {tab === 'details' && meta.data && <Details meta={meta.data} partition={partSpec} />}
+        </TabsContent>
 
-      {tab === 'history' && <HistoryTab ns={ns} tbl={tbl} catalog={catalog} />}
+        <TabsContent value="history">
+          {tab === 'history' && <HistoryTab ns={ns} tbl={tbl} catalog={catalog} />}
+        </TabsContent>
 
-      {tab === 'lineage' && <LineageTab ns={ns} tbl={tbl} catalog={catalogName} />}
+        <TabsContent value="lineage">
+          {tab === 'lineage' && <LineageTab ns={ns} tbl={tbl} catalog={catalogName} />}
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

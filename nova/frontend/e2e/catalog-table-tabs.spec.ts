@@ -95,3 +95,16 @@ test('on a 390 px screen the tabs wrap and every one is on the screen', async ({
   const last = await page.getByRole('tab', { name: 'Lineage' }).boundingBox()
   expect(last!.y).toBeGreaterThan(first!.y)
 })
+
+test('the arrow keys move between table views', async ({ page }) => {
+  await stub(page)
+  await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders')
+  const preview = page.getByRole('tab', { name: 'Preview' })
+  await preview.focus()
+  await page.keyboard.press('ArrowRight')
+  const profile = page.getByRole('tab', { name: 'Profile' })
+  await expect(profile).toBeFocused()
+  // Base UI selects on focus (automatic activation); if the generated component's
+  // activation mode is manual, assert Enter selects instead and say so in the PR.
+  await expect(profile).toHaveAttribute('aria-selected', 'true')
+})
