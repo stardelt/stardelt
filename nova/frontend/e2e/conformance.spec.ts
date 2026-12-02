@@ -6156,6 +6156,9 @@ test.describe('person menu', () => {
     await expect(page.getByText(evil, { exact: true }).first()).toBeVisible()
     for (const width of [1280, 360]) {
       await page.setViewportSize({ width, height: 800 })
+      // The menu is portaled and placed by the primitive, so after a viewport change the
+      // old placement stays in the document until its next frame; measure after that.
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
       const s = await page.evaluate(() => ({
         xss: (window as unknown as { __xss: number }).__xss,
         imgs: document.querySelectorAll('img[src="x"]').length,
