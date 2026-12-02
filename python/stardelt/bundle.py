@@ -484,7 +484,7 @@ def _quality_problems(where, quality):
 
 
 def _wap_placeholder_problems(where, doc):
-    """A `${table}` check needs `publish: wap` and one written table — the loader's two rules (#114)."""
+    """A `${table}` check needs a publishing mode (`wap` or `proposal`) and one written table — the loader's two rules (#114)."""
     tasks = doc.get("tasks") if isinstance(doc.get("tasks"), list) else []
     checks = [
         check
@@ -494,7 +494,7 @@ def _wap_placeholder_problems(where, doc):
     ]
     if not any(isinstance(check, dict) and "${table}" in str(check.get("sql") or "") for check in checks):
         return []
-    if doc.get("publish") != "wap":
+    if doc.get("publish") not in ("wap", "proposal"):
         return [(where, "a check that names ${table} needs publish: wap in the pipeline")]
     tables = sorted(
         {
@@ -937,9 +937,9 @@ def validate(directory, target=None):
                 ):
                     problems.append((f"{relative} ({tname})",
                                      "viewers must be a list of at most 8 group names (a published notebook's X-Stardelt-Viewers header holds 8)"))
-            if "publish" in doc and doc["publish"] not in ("direct", "wap"):
-                problems.append((f"{relative} ({tname})", "publish must be direct or wap"))
-            if doc.get("publish") == "wap":
+            if "publish" in doc and doc["publish"] not in ("direct", "wap", "proposal"):
+                problems.append((f"{relative} ({tname})", "publish must be direct, wap or proposal"))
+            if doc.get("publish") in ("wap", "proposal"):
                 tasks = doc.get("tasks") if isinstance(doc.get("tasks"), list) else []
                 checked = any(
                     isinstance(task, dict)
