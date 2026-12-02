@@ -34,6 +34,10 @@ fn default_idle_stop_minutes() -> i32 {
     {
         "rule": "!has(self.groups) || self.groups.all(g, self.groups.exists_one(h, h == g))",
         "message": "spec.groups names each group once"
+    },
+    {
+        "rule": "self.owner == oldSelf.owner",
+        "message": "spec.owner is fixed: the pod acts as the person it was created for"
     }
 ]))]
 pub struct AgentPodSpec {

@@ -2647,6 +2647,31 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_pod_schema_locks_the_owner() {
+        let schema = agent_pod_spec_schema();
+        assert!(has_cel_rule(
+            &schema,
+            "self.owner == oldSelf.owner",
+            "spec.owner is fixed: the pod acts as the person it was created for"
+        ));
+        assert!(has_cel_rule(
+            &schema,
+            "self.image.matches('^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$')",
+            "the agent image is ghcr.io/stardelt/agent, by tag, by digest, or both"
+        ));
+        assert!(has_cel_rule(
+            &schema,
+            "!has(self.groups) || self.groups.all(g, g.matches('^[A-Za-z0-9][A-Za-z0-9._-]*$') && g.size() <= 64)",
+            "spec.groups entries are 1 to 64 letters, digits and `.`, `_`, `-`, starting with a letter or digit"
+        ));
+        assert!(has_cel_rule(
+            &schema,
+            "!has(self.groups) || self.groups.all(g, self.groups.exists_one(h, h == g))",
+            "spec.groups names each group once"
+        ));
+    }
+
+    #[test]
     fn model_endpoint_schema_has_the_rules() {
         let crd = ModelEndpoint::crd();
         let schema = serde_json::to_value(
@@ -5419,6 +5444,12 @@ mod tests {
 
     fn spark_spec_schema() -> serde_json::Value {
         let yaml = serde_yaml::to_string(&SparkCluster::crd()).unwrap();
+        let crd: serde_json::Value = serde_yaml::from_str(&yaml).unwrap();
+        crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"].clone()
+    }
+
+    fn agent_pod_spec_schema() -> serde_json::Value {
+        let yaml = serde_yaml::to_string(&AgentPod::crd()).unwrap();
         let crd: serde_json::Value = serde_yaml::from_str(&yaml).unwrap();
         crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"].clone()
     }

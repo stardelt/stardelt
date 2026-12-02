@@ -576,7 +576,7 @@ pub struct AgentPodAskRequest {
     operation_id = "agent_pods_ask",
     path = "/api/agent-pods/{name}/ask",
     tag = "internal",
-    description = "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential, or a door that cannot be reached, answers `503`; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
+    description = "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
     params(
         ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
     ),
@@ -683,10 +683,11 @@ async fn ask_pod(
         .json(&json!({"messages": messages}))
         .send()
         .await
-        .map_err(|e| {
+        .map_err(|error| {
+            tracing::warn!(agent_pod = %name, %error, "the agent pod's door did not answer");
             Fail::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                format!("your managed pod did not answer: {e}"),
+                "your managed pod did not answer; try again",
             )
         })?;
     let status = upstream.status();
@@ -1761,6 +1762,33 @@ mod tests {
             shared.lock().unwrap().patches.is_empty(),
             "no heartbeat without a credential"
         );
+    }
+
+    /// #2946: a door that cannot be reached answers a generic sentence; the URL `reqwest` puts in
+    /// its error (the in-cluster Service name and namespace) stays in the log.
+    #[tokio::test]
+    async fn an_unreachable_door_answers_a_generic_503() {
+        let (app, _shared) =
+            app_with_door(vec![alice_pod("Running", "default")], "http://127.0.0.1:1").await;
+        let (status, body) = call(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let body = body.to_string();
+        assert!(
+            body.contains("did not answer"),
+            "the person is told the pod did not answer: {body}"
+        );
+        for leaked in ["127.0.0.1", "svc.cluster.local", "http"] {
+            assert!(
+                !body.contains(leaked),
+                "the sentence carries no `{leaked}`: {body}"
+            );
+        }
     }
 
     #[tokio::test]
