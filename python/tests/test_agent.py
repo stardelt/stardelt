@@ -193,3 +193,38 @@ def test_sql_read_rows_reach_the_model_only_when_send_rows_is_on():
         "note": agent.ROWS_WITHHELD,
     }
     assert sent(True)["rows"] == [[1]]
+
+
+def test_without_rows_fails_closed_when_mcp_cut_the_result():
+    secret = "SECRET-" + "x" * 190
+    view = dict(
+        SQL_VIEW,
+        columns=[{"name": "c", "type": "varchar"}],
+        rows=[[secret] for _ in range(200)],
+        rowCount=200,
+    )
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("call_1", "sql_read", {"sql": "select c from t"})]),
+        answer(content="done"),
+        operation=view,
+    )
+    messages = [{"role": "user", "content": "what is in c?"}]
+
+    raw = mcp.Server(FakeNova(operation=view)).handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "sql_read", "arguments": {"sql": "select c from t"}},
+        }
+    )["result"]["content"][0]["text"]
+    assert len(raw) > mcp.MAX_TEXT and "SECRET-" in raw  # mcp cut it: not JSON any more
+    agent.ask(nova, mcp.Server(nova), "local", messages)
+
+    sent = nova.bodies[1]["messages"][-1]["content"]
+    assert "SECRET-" not in sent
+    assert json.loads(sent) == {"columns": [], "rowCount": 0, "note": agent.ROWS_WITHHELD}
+
+
+def test_without_rows_keeps_a_sentence_that_is_not_a_result():
+    assert agent.without_rows("cannot reach the platform") == "cannot reach the platform"

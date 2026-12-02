@@ -69,6 +69,10 @@ def without_rows(text):
     try:
         result = json.loads(text)
     except (TypeError, ValueError):
+        # `mcp` cuts a tool result at MAX_TEXT; a cut result is no longer JSON and may end inside a
+        # row. Fail closed: the model gets no rows rather than the raw text.
+        if isinstance(text, str) and text.lstrip().startswith("{"):
+            return json.dumps({"columns": [], "rowCount": 0, "note": ROWS_WITHHELD}, ensure_ascii=False)
         return text
     if not isinstance(result, dict) or "rows" not in result:
         return text
