@@ -169,7 +169,7 @@ def test_a_refused_commit_shows_the_catalogs_sentence():
     assert "missing field 'action'" in str(error.value)
 
 
-def test_drop_branch_posts_the_ref_removal():
+def test_drop_branch_removes_the_ref_and_the_recorded_base():
     seen = {}
 
     def handler(request):
@@ -182,7 +182,7 @@ def test_drop_branch_posts_the_ref_removal():
     assert seen["path"] == f"/catalog/v1/{PREFIX}/namespaces/shop/tables/t"
     assert seen["body"] == (
         '{"requirements":[],"updates":[{"action":"remove-snapshot-ref","ref-name":"%s"},'
-        '{"action":"set-properties","updates":{"stardelt.wap.base.%s":null}}]}'
+        '{"action":"remove-properties","removals":["stardelt.wap.base.%s"]}]}'
         % (BRANCH, BRANCH)
     )
 
