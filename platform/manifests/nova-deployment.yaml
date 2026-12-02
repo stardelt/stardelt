@@ -240,7 +240,7 @@ spec:
         - name: ghcr-creds
       containers:
         - name: nova
-          image: ghcr.io/stardelt/nova:dev@sha256:f07706516d7b2d3a80e737edc270226b28a3d1332187e9299df619ce54f3d158
+          image: ghcr.io/stardelt/nova:dev@sha256:08a194aaac3363c39dd7e8d389bf8e3db1b06b0d23d0f378103592c50eaaaaf2
           # The reference is pinned by digest, so its content never changes and
           # IfNotPresent keeps a cached image usable when GHCR is unreachable or
           # the pull credential has expired — an `Always` policy turned both into
