@@ -160,9 +160,9 @@ export default function BackfillDialog({
             <Button type="submit" disabled={start.isPending}>
               {start.isPending ? 'Starting…' : 'Start backfill'}
             </Button>
-            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>
+            <Button ref={cancel} type="button" variant="raised" onClick={onClose}>
               Cancel
-            </button>
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

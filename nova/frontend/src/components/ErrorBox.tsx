@@ -1,5 +1,6 @@
 import { errorMessage } from '../api'
 import { Icon } from './Icon'
+import { Button } from '@/components/ui/button'
 
 /**
  * A failed load: a calm notice with the message in words and a way to try again.
@@ -14,9 +15,9 @@ export default function ErrorBox({ error, onRetry }: { error: unknown; onRetry?:
       <Icon name="alert" className="w-4 h-4 shrink-0 text-bad" />
       <span className="min-w-0 flex-1 break-words first-letter:uppercase">{errorMessage(error)}</span>
       {onRetry && (
-        <button type="button" className="btn-ghost px-2.5 py-1 text-xs" onClick={onRetry}>
+        <Button type="button" variant="raised" className="px-2.5 py-1 text-xs" onClick={onRetry}>
           Retry
-        </button>
+        </Button>
       )}
     </div>
   )

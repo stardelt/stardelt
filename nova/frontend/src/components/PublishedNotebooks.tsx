@@ -107,13 +107,14 @@ export default function PublishedNotebooks() {
       {rows.length > 0 && shown.length === 0 && (
         <EmptyState icon="notebook" title="No notebook matches">
           Nothing in your groups matches that search.{' '}
-          <button
+          <Button
             type="button"
-            className="btn-ghost px-2 py-1 text-xs"
+            variant="raised"
+            className="px-2 py-1 text-xs"
             onClick={() => { setSearch(''); setGroup('') }}
           >
             Clear
-          </button>
+          </Button>
         </EmptyState>
       )}
       {shown.length > 0 && (
@@ -223,15 +224,16 @@ function NotebookRow({
         </td>
         <td className="td px-3 text-right">
           <div className="flex justify-end gap-1">
-            <button
+            <Button
               type="button"
-              className="btn-ghost py-1 text-xs"
+              variant="raised"
+              className="py-1 text-xs"
               aria-expanded={open}
               aria-controls={detailId}
               onClick={() => setOpen((value) => !value)}
             >
               Versions<span className="sr-only"> of {row.name} in {row.group}</span>
-            </button>
+            </Button>
             <Button
               type="button"
               className="py-1 text-xs"

@@ -28,6 +28,7 @@ import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Button } from '@/components/ui/button'
 
 /** What one question left in the panel: a shared [`Turn`], plus the steps it is taking. */
 type PanelTurn = Turn & { steps: AskStep[] }
@@ -334,15 +335,17 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
       <PanelResizer width={width} onWidth={changeWidth} min={MIN_WIDTH} max={maxWidth} />
       <div className="h-14 shrink-0 border-b border-border px-4 flex items-center gap-2">
         <span className="text-sm font-medium mr-auto">Agent</span>
-        <button
+        <Button
           type="button"
-          className="btn-ghost hidden px-2 py-1 text-xs xl:block"
+          variant="raised"
+          className="hidden px-2 py-1 text-xs xl:block"
           title={width >= maxWidth ? 'Back to the panel’s usual width' : 'Widen the panel as far as this window allows'}
           onClick={() => changeWidth(width >= maxWidth ? DEFAULT_WIDTH : maxWidth)}
-        >{width >= maxWidth ? 'Narrower' : 'Wider'}</button>
-        <button
+        >{width >= maxWidth ? 'Narrower' : 'Wider'}</Button>
+        <Button
           type="button"
-          className="btn-ghost px-2 py-1 text-xs"
+          variant="raised"
+          className="px-2 py-1 text-xs"
           title="Open this conversation on the full page"
           onClick={() => {
             // A question still running is stopped and carried as stopped (#2592, option b):
@@ -358,18 +361,19 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
             onClose()
             navigate('/agent')
           }}
-        >Open full screen</button>
-        <button
+        >Open full screen</Button>
+        <Button
           type="button"
-          className="btn-ghost px-2 py-1 text-xs"
+          variant="raised"
+          className="px-2 py-1 text-xs"
           aria-expanded={showHistory}
           aria-controls="ask-history"
           onClick={() => setShowHistory(v => !v)}
-        >History</button>
+        >History</Button>
         <Tooltip>
           <TooltipTrigger
             render={
-              <button type="button" className="btn-ghost px-2.5 py-2" aria-label="Close Agent" onClick={onClose} />
+              <Button type="button" variant="raised" className="px-2.5 py-2" aria-label="Close Agent" onClick={onClose} />
             }
           >
             ✕
@@ -443,12 +447,13 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
                 {exampleTables.map(table => {
                   const ask = `How many rows did ${table.namespace}.${table.name} get yesterday?`
                   return (
-                    <button
+                    <Button
                       key={`${table.namespace}.${table.name}`}
                       type="button"
-                      className="btn-ghost text-left text-sm w-full"
+                      variant="raised"
+                      className="text-left text-sm w-full"
                       onClick={() => void send(ask)}
-                    >{ask}</button>
+                    >{ask}</Button>
                   )
                 })}
               </div>
@@ -476,9 +481,10 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
             />
           </div>
           {(followUp !== null || conversation !== null) && (
-            <button
+            <Button
               type="button"
-              className="btn-ghost px-2 py-1 text-xs"
+              variant="raised"
+              className="px-2 py-1 text-xs"
               onClick={() => {
                 setFollowUp(null)
                 // A new conversation: the turns so far are not the Agent's context any more,
@@ -486,7 +492,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
                 setThreadStart(turns.length)
                 setConversation(null)
               }}
-            >New question</button>
+            >New question</Button>
           )}
         </AgentComposer>
       </div>
