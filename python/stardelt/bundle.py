@@ -20,7 +20,7 @@ from stardelt import api, apply, lineage, runs
 
 KEYS = {"bundle", "dashboards", "evals", "variables", "include", "files", "migrations", "requires", "targets", "context"}
 KINDS = ("Pipeline", "StreamApp")
-PIPELINE_ONLY = ("sql", "sqlFile", "notebook", "schedule", "params", "tasks", "publish", "triggers")
+PIPELINE_ONLY = ("sql", "sqlFile", "notebook", "python", "schedule", "params", "tasks", "publish", "triggers")
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$")
 PREVIEW = re.compile(r"^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$")
 TASK_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
@@ -33,6 +33,7 @@ VARIABLE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 CONNECTION = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 USE = re.compile(r"\$\{var\.([A-Za-z0-9_]+)\}")
 NOTEBOOK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.ipynb$")
+PYTHON_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.py$")
 DBT_KEYS = ("project", "select", "batches", "threads", "vars")
 DBT_PROJECT = re.compile(r"^[a-z][a-z0-9-]{0,38}$")
 QUALITY_KEYS = ("name", "sql", "severity")
@@ -393,6 +394,32 @@ def _notebook_problems(where, notebook, files):
     return problems
 
 
+def _python_problems(where, python, files):
+    """What a ``python`` task's source must say, offline: a ``.py`` file of the bundle, no version.
+    The version is the deploy's: it publishes the file and pins the ``objectVersion`` it got."""
+    if python is None:
+        return []
+    if not isinstance(python, dict):
+        return [(where, "python must be a mapping with file")]
+    problems = []
+    file = python.get("file")
+    if not isinstance(file, str) or file not in files:
+        problems.append((where, f"python file {file!r} is not among the bundle's files"))
+    elif not PYTHON_NAME.match(PurePosixPath(file).name):
+        problems.append(
+            (where, f"python file {file!r}: the file name must end in .py, start with a letter or digit and use only letters, digits, '.', '_', '-' and spaces (at most 128 characters)")
+        )
+    if {"name", "objectVersion"} & set(python):
+        problems.append((where, "a python task that names a file cannot also name a version: remove name and objectVersion"))
+    params = python.get("params")
+    if params is not None and (
+        not isinstance(params, dict)
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in params.items())
+    ):
+        problems.append((where, "python params must be a mapping of string values"))
+    return problems
+
+
 def _dbt_problems(where, dbt):
     """What a ``dbt`` task must say, offline — the loader's own rules and sentences."""
     if dbt is None:
@@ -649,7 +676,7 @@ def _statement_count_problem(at, text):
 
 def _task_problems(where, tasks, files, root):
     """What a ``tasks`` list must say, offline: names, one source each (``sql``, ``sqlFile``, ``notebook``,
-    ``dbt``, ``quality`` or ``spark-pipeline``), and the dependency graph."""
+    ``python``, ``dbt``, ``quality`` or ``spark-pipeline``), and the dependency graph."""
     problems = []
     if not isinstance(tasks, list) or not tasks:
         return [(where, "tasks must be a non-empty list")]
@@ -668,9 +695,9 @@ def _task_problems(where, tasks, files, root):
         if name in names:
             problems.append((at, "the name is used twice"))
         names.append(name)
-        given = [k for k in ("sql", "sqlFile", "notebook", "dbt", "quality", "spark-pipeline") if k in task]
+        given = [k for k in ("sql", "sqlFile", "notebook", "python", "dbt", "quality", "spark-pipeline") if k in task]
         if len(given) != 1:
-            problems.append((at, "give exactly one of sql, sqlFile, notebook, dbt, quality or spark-pipeline"))
+            problems.append((at, "give exactly one of sql, sqlFile, notebook, dbt, quality, python or spark-pipeline"))
         problems.extend(_dbt_problems(at, task.get("dbt")))
         problems.extend(_quality_problems(at, task.get("quality")))
         problems.extend(_spark_pipeline_problems(at, task, root))
@@ -695,6 +722,7 @@ def _task_problems(where, tasks, files, root):
                     (at, "only a sql, notebook or spark-pipeline task declares writes")
                 )
         problems.extend(_notebook_problems(at, task.get("notebook"), files))
+        problems.extend(_python_problems(at, task.get("python"), files))
         depends = task.get("dependsOn", [])
         if not isinstance(depends, list) or not all(isinstance(d, str) for d in depends):
             problems.append((at, "dependsOn must be a list of task names"))
@@ -1877,6 +1905,45 @@ def _pinned(spec, slot, notebook, answer):
     return {**spec, "tasks": tasks}
 
 
+def _python_slots(spec):
+    """Every ``python: {file}`` task of ``spec``, as ``(task index, python)``."""
+    slots = []
+    for index, task in enumerate(spec.get("tasks") or []):
+        python = task.get("python") if isinstance(task, dict) else None
+        if isinstance(python, dict) and "file" in python:
+            slots.append((index, python))
+    return slots
+
+
+def _publish_python(nova, directory, spec, python, dry_run):
+    """The answer of ``notebooks_publish`` for one ``.py`` file: its text as the JSON string body
+    the client sends, no parse and no parameters."""
+    file = python["file"]
+    text = (Path(directory) / file).read_text(encoding="utf-8")
+    source = source_of(Path(directory) / file)
+    headers = {"X-Stardelt-Source": json.dumps(source)} if source is not None else None
+    try:
+        return nova.call(
+            "notebooks_publish",
+            path={"group": spec["ownerGroup"], "name": PurePosixPath(file).name},
+            query={"dryRun": True} if dry_run else None,
+            body=text,
+            headers=headers,
+        )
+    except api.StardeltApiError as err:
+        raise apply.ApplyError(f"{spec['name']}: {file}: {err}") from err
+
+
+def _pinned_python(spec, index, python, answer):
+    """``spec`` with ``tasks[index].python`` replaced by ``{file, objectVersion[, params]}``."""
+    pinned = {"file": PurePosixPath(python["file"]).name, "objectVersion": answer["objectVersion"]}
+    if python.get("params"):
+        pinned["params"] = python["params"]
+    tasks = list(spec["tasks"])
+    tasks[index] = {**tasks[index], "python": pinned}
+    return {**spec, "tasks": tasks}
+
+
 def _blocked(target, names):
     """The refusals of a ``drift: block`` target for the pipelines in ``names``."""
     return [
@@ -2085,24 +2152,28 @@ def deploy(nova, directory, target, dry_run=False, prune=False, accept_drift=Fal
     results, refused, changed_by_hand, unpublished = list(migration_rows), [], set(), []
     for position, spec in enumerate(specs):
         slots = _notebook_slots(spec)
-        if slots:
+        python_slots = _python_slots(spec)
+        if slots or python_slots:
             answers = []
             try:
                 for slot, notebook in slots:
-                    answers.append((slot, notebook, _publish(nova, directory, spec, notebook, dry_run=True)))
+                    answers.append(("notebook", slot, notebook, _publish(nova, directory, spec, notebook, dry_run=True)))
+                for index, python in python_slots:
+                    answers.append(("python", index, python, _publish_python(nova, directory, spec, python, dry_run=True)))
             except apply.ApplyError as err:
                 refused.append((target, str(err)))
                 continue
-            if any(not answer["unchanged"] for _, _, answer in answers):
+            if any(not answer["unchanged"] for _, _, _, answer in answers):
                 # There is no version to pin yet, so Nova cannot check this pipeline: a deploy publishes first.
                 unpublished.append(position)
-                for slot, notebook, answer in answers:
+                for source_kind, slot, source, answer in answers:
                     if answer["unchanged"]:
                         continue
-                    results.append({"action": "would-publish", "name": spec["name"], "notebook": f"{spec['ownerGroup']}/{PurePosixPath(notebook['file']).name}", "kind": "Pipeline"})
+                    results.append({"action": "would-publish", "name": spec["name"], source_kind: f"{spec['ownerGroup']}/{PurePosixPath(source['file']).name}", "kind": "Pipeline"})
                 continue
-            for slot, notebook, answer in answers:
-                specs[position] = spec = _pinned(spec, slot, notebook, answer)
+            for source_kind, slot, source, answer in answers:
+                specs[position] = spec = (_pinned(spec, slot, source, answer) if source_kind == "notebook"
+                                          else _pinned_python(spec, slot, source, answer))
         try:
             results.append({**apply.apply(nova, spec, dry_run=True), "kind": "Pipeline"})
         except apply.ApplyError as err:
@@ -2162,6 +2233,10 @@ def deploy(nova, directory, target, dry_run=False, prune=False, accept_drift=Fal
                 answer = _publish(nova, directory, spec, notebook, dry_run=False)
                 spec = _pinned(spec, slot, notebook, answer)
                 done.append({"action": "published", "name": spec["name"], "notebook": f"{spec['ownerGroup']}/{PurePosixPath(notebook['file']).name}", "objectVersion": answer["objectVersion"], "kind": "Pipeline"})
+            for index, python in _python_slots(spec):
+                answer = _publish_python(nova, directory, spec, python, dry_run=False)
+                spec = _pinned_python(spec, index, python, answer)
+                done.append({"action": "published", "name": spec["name"], "python": f"{spec['ownerGroup']}/{PurePosixPath(python['file']).name}", "objectVersion": answer["objectVersion"], "kind": "Pipeline"})
         except apply.ApplyError as err:
             try:
                 touched = _touched(nova, specs, done, [])

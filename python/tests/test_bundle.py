@@ -295,6 +295,39 @@ def test_a_pipeline_may_carry_several_tasks(tmp_path):
     ]
 
 
+PYTHON_MANIFEST = MANIFEST.replace("notebooks/*.ipynb", "notebooks/*.ipynb, python/*")
+
+
+def python_bundle(directory, tasks, files=None):
+    """A bundle whose one resource file gives ``tasks``, and whose ``files:`` pattern also carries ``python/``."""
+    resource = "name: shop-gold\ntasks:\n" + "".join(f"  - {task}\n" for task in tasks)
+    return make(
+        directory,
+        manifest=PYTHON_MANIFEST,
+        resources={"gold.yaml": resource},
+        files={**TASK_FILES, **(files if files is not None else {"python/job.py": "print('hi')\n"})},
+    )
+
+
+def test_a_python_task_is_validated_against_the_bundles_files(tmp_path):
+    """`python` (#14 slice 3): the source names a `.py` file that is in the bundle."""
+    python_bundle(tmp_path, ["{name: run, python: {file: python/job.py}}"])
+    assert bundle.validate(tmp_path)[0] == []
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    python_bundle(outside, ["{name: run, python: {file: python/none.py}}"])
+    assert "python file 'python/none.py' is not among the bundle's files" in said(bundle.validate(outside)[0])
+
+
+def test_a_python_task_names_a_py_file_and_no_version(tmp_path):
+    python_bundle(tmp_path, ["{name: run, python: {file: python/job.txt}}"], {"python/job.txt": "print('hi')\n"})
+    assert "must end in .py, start with a letter or digit" in said(bundle.validate(tmp_path)[0])
+    versioned = tmp_path / "versioned"
+    versioned.mkdir()
+    python_bundle(versioned, ["{name: run, python: {file: python/job.py, objectVersion: v1}}"])
+    assert "a python task that names a file cannot also name a version" in said(bundle.validate(versioned)[0])
+
+
 def test_a_dbt_task_validates_and_renders(tmp_path):
     """`dbt` (#112 slice 1b): a task source that names a project already in the tool image."""
     task_bundle(tmp_path, ["{name: build, dbt: {project: shop, select: 'tag:marts', threads: 4}}"])
@@ -391,7 +424,7 @@ def test_quality_task_rules_are_reported(tmp_path):
 
 def test_a_quality_task_cannot_also_give_sql(tmp_path):
     task_bundle(tmp_path, ["{name: gate, sql: select 1, quality: {checks: [{name: c, sql: 'select 2'}]}}"])
-    assert "task 'gate': give exactly one of sql, sqlFile, notebook, dbt, quality or spark-pipeline" in said(bundle.validate(tmp_path)[0])
+    assert "task 'gate': give exactly one of sql, sqlFile, notebook, dbt, quality, python or spark-pipeline" in said(bundle.validate(tmp_path)[0])
 
 
 def test_a_spark_pipeline_task_validates_and_renders(tmp_path):
@@ -795,12 +828,12 @@ def test_a_task_problem_names_the_file_and_the_task(tmp_path):
     task_bundle(tmp_path, ["{name: customer_ltv, sql: select 1, sqlFile: sql/schema.sql}"])
     problems, _, _ = bundle.validate(tmp_path, "prod")
     assert problems[0][0] == "resources/gold.yaml (prod), task 'customer_ltv'"
-    assert problems[0][1] == "give exactly one of sql, sqlFile, notebook, dbt, quality or spark-pipeline"
+    assert problems[0][1] == "give exactly one of sql, sqlFile, notebook, dbt, quality, python or spark-pipeline"
 
 
 def test_task_rules_are_reported(tmp_path):
     rows = [
-        (["{name: x, sql: select 1, sqlFile: sql/schema.sql}"], "task 'x': give exactly one of sql, sqlFile, notebook, dbt, quality or spark-pipeline"),
+        (["{name: x, sql: select 1, sqlFile: sql/schema.sql}"], "task 'x': give exactly one of sql, sqlFile, notebook, dbt, quality, python or spark-pipeline"),
         (["{name: x, sql: select 1}", "{name: x, sql: select 2}"], "the name is used twice"),
         (["{name: x, sql: select 1, dependsOn: [nope]}"], "dependsOn names 'nope'"),
         (["{name: a, sql: select 1, dependsOn: [b]}", "{name: b, sql: select 2, dependsOn: [a]}"], "dependsOn is a cycle"),
