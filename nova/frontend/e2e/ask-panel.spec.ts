@@ -283,6 +283,8 @@ test('the model picker opens and chooses with the keyboard alone', async ({ page
   const panel = page.locator('#ask-panel')
   const trigger = panel.getByRole('combobox', { name: 'Model' })
   await expect(trigger).toBeVisible()
+  // The 11px row's trigger is 20px, not the generated default's 36px (#2866).
+  await expect(trigger).toHaveCSS('height', '20px')
   await trigger.focus()
   await page.keyboard.press('Enter')
   // Auto → cloud → lab; `ENDPOINT` is the on-premise one, and the endpoints are name-sorted.
