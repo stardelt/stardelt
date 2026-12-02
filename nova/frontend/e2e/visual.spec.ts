@@ -230,6 +230,14 @@ const SCREENS: Screen[] = [
     } },
 ]
 
+/** The two shell pieces that print where the recording ran: the stage card prints the host
+ *  when `/api/me` has no `stage_name` (the stubs here have none), and the first-run card
+ *  prints `window.location.origin`. Mask both so no baseline holds a recording port. */
+const hostMask = (page: Page) => [
+  page.getByTestId('stage-card'),
+  page.locator('section[aria-labelledby="first-run-title"]'),
+]
+
 for (const theme of THEMES) {
   for (const screen of SCREENS) {
     test(`${theme} ${screen.name}`, async ({ page }) => {
@@ -242,14 +250,10 @@ for (const theme of THEMES) {
       await screen.open(page)
       // One frame for the fonts and the layout after the last API answer landed.
       await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-      // An overlay is shot as its own box: a change behind it is not a change to it.
+      // An overlay is shot as its own box: a change behind it is not a change to it, and a
+      // change to the shell behind it is not a change to the overlay.
       const target = screen.target?.(page) ?? page
-      // A full-page shot carries the shell: the stage card prints the host when `/api/me` has
-      // no `stage_name` (the stubs here have none), and the first-run card prints
-      // `window.location.origin`. Mask both so no baseline holds a recording port.
-      const mask = screen.target
-        ? []
-        : [page.getByTestId('stage-card'), page.locator('section[aria-labelledby="first-run-title"]')]
+      const mask = screen.target ? [] : hostMask(page)
       await expect(target).toHaveScreenshot(`${screen.name}-${theme}.png`, { mask })
     })
   }
@@ -277,6 +281,6 @@ test.describe('light theme on a dark operating system', () => {
     expect(await trigger.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
     // One frame for the fonts and the layout after the last API answer landed.
     await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
-    await expect(page).toHaveScreenshot('catalog-select-light-dark-os.png')
+    await expect(page).toHaveScreenshot('catalog-select-light-dark-os.png', { mask: hostMask(page) })
   })
 })
