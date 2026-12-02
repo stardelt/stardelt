@@ -312,14 +312,15 @@ The CRD path is the follow-up, not a reason to make this node heavier today.
 ## Limits
 
 Spark Connect has no built-in authentication (upstream points at authenticating
-proxies), so it is reached through two paths. In-cluster clients — notebook pods
-and the library — reach the driver directly through the ClusterIP Service
-`spark-connect`; there the gate is the NetworkPolicy, not a token: anyone whose
-pod the policy admits can open a session and present any token they hold. The
-public route `spark.<baseDomain>` is a second, token-checked path: an Envoy front
-verifies the access token with `jwt_authn` (audience `spark-connect`) and an RBAC
-filter on the identity contract's group claim admits only its member and admin
-groups, so an unsigned call is refused `401`. Behind either path the catalog
+proxies), so each cluster is reached through two paths. In-cluster clients —
+notebook pods and the library — reach the driver directly through the cluster's
+own ClusterIP Service `spc-<cluster>-server`; there the gate is the NetworkPolicy,
+not a token: anyone whose pod the policy admits can open a session and present any
+token they hold. The public route `spark-<cluster>.<baseDomain>` is a second,
+token-checked path: an Envoy front verifies the access token with `jwt_authn`
+(audience `spark-connect`) and an RBAC filter on the identity contract's group
+claim admits only its member and admin groups, so an unsigned call is refused
+`401`. Behind either path the catalog
 decides what the token may read, and a session without a valid `aud=lakekeeper`
 token gets 401 — the Connect endpoint itself is not an identity boundary.
 
