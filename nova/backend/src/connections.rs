@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use stardelt_crds::connection::Connection;
 
 use crate::auth::Identity;
 use crate::secret_store::{SecretMeta, StoreScope, valid_connection_name};
@@ -609,12 +610,18 @@ pub fn view_from_store(
 
 /// The break-glass notice from a `Connection` resource's annotation; an annotation that does not
 /// parse is ignored (a half-written or foreign value must not break the listing).
-pub fn break_glass_notice(resource: &Value) -> Option<BreakGlassNotice> {
-    let text = resource["metadata"]["annotations"]["stardelt.io/break-glass"].as_str()?;
+pub fn break_glass_notice(resource: &Connection) -> Option<BreakGlassNotice> {
+    let text = resource
+        .metadata
+        .annotations
+        .as_ref()?
+        .get("stardelt.io/break-glass")?;
     serde_json::from_str(text).ok()
 }
 
-/// `Ready` and its reason from a `Connection` resource's status.
+/// `Ready` and its reason from a `Connection` resource as JSON. The routes read the typed object
+/// (`connection_routes::sync_of`); this stays for the pure-rules tests below.
+#[cfg(test)]
 pub fn sync_from_resource(resource: &Value) -> Option<SyncView> {
     let cond = resource["status"]["conditions"]
         .as_array()?

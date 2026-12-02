@@ -30,9 +30,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::stream::{self, StreamExt};
-use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, Patch, PatchParams};
+use kube::api::{Api, Patch, PatchParams};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use stardelt_crds::connection::{Connection, ConnectionScope};
 
 use crate::AppState;
 use crate::api_json::ApiJson;
@@ -58,10 +59,10 @@ pub type BreakGlassLimiter = Mutex<HashMap<String, VecDeque<Instant>>>;
 /// The `Connection` resources of the platform namespace: the cluster, or memory in tests.
 pub enum Resources {
     /// Boxed: `Api` carries a whole client config, and the enum is built per request.
-    Kube(Box<Api<DynamicObject>>),
+    Kube(Box<Api<Connection>>),
     #[cfg(test)]
     Memory {
-        items: Arc<std::sync::Mutex<BTreeMap<String, Value>>>,
+        items: Arc<std::sync::Mutex<BTreeMap<String, Connection>>>,
         /// Answer `Unavailable` from `delete`, as an API server that refuses would.
         fail_delete: bool,
         /// Answer `Unavailable` from `annotate`, as an API server that refuses would.
@@ -80,41 +81,33 @@ pub enum ResourceError {
 impl Resources {
     /// The connection resources of Nova's namespace, through the cluster client.
     pub fn cluster(client: kube::Client) -> Self {
-        let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "Connection",
-        ));
-        Self::Kube(Box::new(Api::namespaced_with(
+        Self::Kube(Box::new(Api::namespaced(
             client,
             &crate::cluster::namespace(),
-            &ar,
         )))
     }
 
     /// A real create, not an apply: a name that already exists is [`ResourceError::Exists`], so a
     /// second person cannot silently take over a connection somebody else made.
     async fn create(&self, resource: Value) -> Result<(), ResourceError> {
+        let object = resource_of(resource)?;
         match self {
-            Self::Kube(api) => {
-                let object: DynamicObject = serde_json::from_value(resource)
-                    .map_err(|e| ResourceError::Unavailable(format!("not a resource: {e}")))?;
-                api.create(&kube::api::PostParams::default(), &object)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| match e {
-                        kube::Error::Api(er) if er.code == 409 => ResourceError::Exists,
-                        other => ResourceError::Unavailable(other.to_string()),
-                    })
-            }
+            Self::Kube(api) => api
+                .create(&kube::api::PostParams::default(), &object)
+                .await
+                .map(|_| ())
+                .map_err(|e| match e {
+                    kube::Error::Api(er) if er.code == 409 => ResourceError::Exists,
+                    other => ResourceError::Unavailable(other.to_string()),
+                }),
             #[cfg(test)]
             Self::Memory { items, .. } => {
                 let mut items = items.lock().expect("memory resources poisoned");
-                let name = resource_name(&resource).to_string();
+                let name = resource_name(&object).to_string();
                 if items.contains_key(&name) {
                     return Err(ResourceError::Exists);
                 }
-                items.insert(name, resource);
+                items.insert(name, object);
                 Ok(())
             }
         }
@@ -179,22 +172,10 @@ impl Resources {
                 let Some(resource) = items.get_mut(name) else {
                     return Err(ResourceError::Unavailable("no such resource".into()));
                 };
-                let annotations = resource
-                    .as_object_mut()
-                    .and_then(|o| o.get_mut("metadata"))
-                    .and_then(Value::as_object_mut)
-                    .map(|m| {
-                        m.entry("annotations")
-                            .or_insert_with(|| Value::Object(Default::default()))
-                    });
-                let Some(Value::Object(annotations)) = annotations else {
-                    return Err(ResourceError::Unavailable(
-                        "the resource has no annotation map".into(),
-                    ));
-                };
+                let annotations = resource.metadata.annotations.get_or_insert_default();
                 match value {
                     Some(value) => {
-                        annotations.insert(key.to_string(), Value::String(value.to_string()));
+                        annotations.insert(key.to_string(), value.to_string());
                     }
                     None => {
                         annotations.remove(key);
@@ -207,22 +188,13 @@ impl Resources {
 
     /// Every `Connection` of the namespace. Administrators index the managed ones from here: a
     /// managed value cannot be read, so the resource is what says a connection exists.
-    async fn list(&self) -> Result<Vec<Value>, ResourceError> {
+    async fn list(&self) -> Result<Vec<Connection>, ResourceError> {
         match self {
-            Self::Kube(api) => {
-                let objects = api
-                    .list(&kube::api::ListParams::default())
-                    .await
-                    .map_err(|e| ResourceError::Unavailable(e.to_string()))?;
-                objects
-                    .items
-                    .into_iter()
-                    .map(|o| {
-                        serde_json::to_value(o)
-                            .map_err(|e| ResourceError::Unavailable(e.to_string()))
-                    })
-                    .collect()
-            }
+            Self::Kube(api) => api
+                .list(&kube::api::ListParams::default())
+                .await
+                .map(|objects| objects.items)
+                .map_err(|e| ResourceError::Unavailable(e.to_string())),
             #[cfg(test)]
             Self::Memory { items, .. } => Ok(items
                 .lock()
@@ -234,8 +206,14 @@ impl Resources {
     }
 }
 
-fn resource_name(resource: &Value) -> &str {
-    resource["metadata"]["name"].as_str().unwrap_or_default()
+/// A `Connection` body the routes build, as the type.
+fn resource_of(resource: Value) -> Result<Connection, ResourceError> {
+    serde_json::from_value(resource)
+        .map_err(|e| ResourceError::Unavailable(format!("not a resource: {e}")))
+}
+
+fn resource_name(resource: &Connection) -> &str {
+    resource.metadata.name.as_deref().unwrap_or_default()
 }
 
 fn not_configured() -> Fail {
@@ -380,104 +358,113 @@ fn scope_of(scope: &StoreScope) -> (Scope, Option<&str>) {
     }
 }
 
+/// Whether a resource's `spec.scope` is the scope the caller asked about. A personal connection
+/// has no resource: that scope never matches one.
+fn scope_matches(resource: &Connection, scope: Scope) -> bool {
+    matches!(
+        (scope, resource.spec.scope),
+        (Scope::Group, ConnectionScope::Group) | (Scope::Managed, ConnectionScope::Managed)
+    )
+}
+
 /// The resource row for one connection, when it is there.
 fn resource_row<'a>(
-    rows: &'a [Value],
+    rows: &'a [Connection],
     scope: Scope,
     group: Option<&str>,
     name: &str,
-) -> Option<&'a Value> {
+) -> Option<&'a Connection> {
     rows.iter().find(|r| {
         resource_name(r) == name
-            && r["spec"]["scope"].as_str() == Some(scope_word(scope))
-            && group.is_none_or(|g| r["spec"]["ownerGroup"].as_str() == Some(g))
+            && scope_matches(r, scope)
+            && group.is_none_or(|g| r.spec.owner_group.as_deref() == Some(g))
     })
 }
 
 /// `Ready` and its reason from the resource, for the row the caller asked about.
-fn sync_in(rows: &[Value], scope: Scope, group: Option<&str>, name: &str) -> Option<SyncView> {
-    connections::sync_from_resource(resource_row(rows, scope, group, name)?)
+fn sync_in(rows: &[Connection], scope: Scope, group: Option<&str>, name: &str) -> Option<SyncView> {
+    sync_of(resource_row(rows, scope, group, name)?)
+}
+
+/// `Ready` and its reason from a `Connection`'s status: `status == "True"`, the reason (or
+/// `Unknown` when the operator wrote none) and the message when it is not empty.
+fn sync_of(connection: &Connection) -> Option<SyncView> {
+    let condition = connection
+        .status
+        .as_ref()?
+        .conditions
+        .iter()
+        .find(|c| c.type_ == "Ready")?;
+    Some(SyncView {
+        ready: condition.status == "True",
+        reason: condition
+            .reason
+            .clone()
+            .unwrap_or_else(|| "Unknown".to_string()),
+        message: condition.message.clone().filter(|m| !m.is_empty()),
+    })
 }
 
 /// The groups a managed connection is usable by, as the resource carries them.
-fn usable_by(resource: &Value) -> Vec<String> {
-    resource["spec"]["usableBy"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+fn usable_by(resource: &Connection) -> Vec<String> {
+    resource.spec.usable_by.clone()
 }
 
 /// The groups a connection's `spec.viewers` names, as the resource carries them.
-fn viewers_of(resource: &Value) -> Vec<String> {
-    resource["spec"]["viewers"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+fn viewers_of(resource: &Connection) -> Vec<String> {
+    resource.spec.viewers.clone()
 }
 
 /// The connections a person sees only because their group is in `spec.viewers`: read-only,
 /// built from the resource and never from the store, so no value can be read.
-fn viewed_connections(rows: &[Value], groups: &[String]) -> Vec<ConnectionView> {
+fn viewed_connections(rows: &[Connection], groups: &[String]) -> Vec<ConnectionView> {
     rows.iter()
         .filter(|r| {
-            let scope = r["spec"]["scope"].as_str().unwrap_or("personal");
-            let owner = r["spec"]["ownerGroup"].as_str();
             // A member (or an administrator) already gets the row from the store path.
-            !(scope == "group" && owner.is_some_and(|g| groups.iter().any(|own| own == g)))
+            !(r.spec.scope == ConnectionScope::Group
+                && r.spec
+                    .owner_group
+                    .as_deref()
+                    .is_some_and(|g| groups.iter().any(|own| own == g)))
         })
         .filter(|r| viewers_of(r).iter().any(|v| groups.iter().any(|g| g == v)))
-        .filter_map(|r| {
-            let scope = match r["spec"]["scope"].as_str()? {
-                "group" => Scope::Group,
-                "managed" => Scope::Managed,
-                _ => return None,
+        .map(|r| {
+            let scope = match r.spec.scope {
+                ConnectionScope::Group => Scope::Group,
+                ConnectionScope::Managed => Scope::Managed,
             };
-            Some(connections::view_from_store(
+            connections::view_from_store(
                 resource_name(r),
                 scope,
-                r["spec"]["ownerGroup"].as_str(),
+                r.spec.owner_group.as_deref(),
                 usable_by(r),
                 &meta_from_resource(r),
-                connections::sync_from_resource(r),
+                sync_of(r),
                 false,
-            ))
+            )
         })
         .collect()
 }
 
 /// What the store kept, rebuilt from a `Connection` resource whose secret is gone. A half-finished
 /// delete leaves the resource behind; the row is what lets the person retry the delete.
-fn meta_from_resource(resource: &Value) -> SecretMeta {
+fn meta_from_resource(resource: &Connection) -> SecretMeta {
     let mut custom = BTreeMap::new();
-    if let Some(t) = resource["spec"]["type"].as_str() {
-        custom.insert("type".to_string(), t.to_string());
+    if let Some(t) = serde_json::to_value(resource.spec.type_)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+    {
+        custom.insert("type".to_string(), t);
     }
-    let keys = resource["spec"]["secret"]["keys"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(",")
-        })
+    let keys = resource
+        .spec
+        .secret
+        .as_ref()
+        .map(|s| s.keys.join(","))
         .unwrap_or_default();
     custom.insert("keys".to_string(), keys);
-    if let Some(config) = resource["spec"]["config"].as_object() {
-        for (k, v) in config {
-            if let Some(v) = v.as_str() {
-                custom.insert(format!("config.{k}"), v.to_string());
-            }
-        }
+    for (k, v) in &resource.spec.config {
+        custom.insert(format!("config.{k}"), v.clone());
     }
     SecretMeta {
         version: 0,
@@ -723,16 +710,17 @@ async fn create_by_reference(
                 "a connection by reference is a group connection".to_string(),
             )
         })?;
+    let object = resource_of(resource.clone()).map_err(cluster_fail)?;
     let answer = connections::view_from_store(
         &req.name,
         req.scope,
         req.owner_group.as_deref(),
         req.usable_by.clone(),
-        &meta_from_resource(&resource),
+        &meta_from_resource(&object),
         None,
         true,
     );
-    if let Err(e) = resources.create(resource.clone()).await {
+    if let Err(e) = resources.create(resource).await {
         return Err(cluster_fail(e));
     }
     audit::connection_event(
@@ -982,7 +970,7 @@ async fn list_connections(
     if who.is_admin {
         for resource in cluster_rows
             .iter()
-            .filter(|r| r["spec"]["scope"] == "managed")
+            .filter(|r| r.spec.scope == ConnectionScope::Managed)
         {
             let name = resource_name(resource);
             let Ok(path) = secret_store::secret_path(&StoreScope::Managed, name) else {
@@ -1001,7 +989,7 @@ async fn list_connections(
                 None,
                 usable_by(resource),
                 &meta,
-                connections::sync_from_resource(resource),
+                sync_of(resource),
                 true,
             ));
         }
@@ -1021,10 +1009,10 @@ async fn list_from_resources(resources: Option<&Resources>, who: &Identity) -> V
     };
     let mut views = Vec::new();
     for row in &rows {
-        if row["spec"]["scope"] != "group" {
+        if row.spec.scope != ConnectionScope::Group {
             continue;
         }
-        let Some(group) = row["spec"]["ownerGroup"].as_str() else {
+        let Some(group) = row.spec.owner_group.as_deref() else {
             continue;
         };
         if !who.groups.iter().any(|own| own == group) {
@@ -1036,20 +1024,23 @@ async fn list_from_resources(resources: Option<&Resources>, who: &Identity) -> V
             Some(group),
             usable_by(row),
             &meta_from_resource(row),
-            connections::sync_from_resource(row),
+            sync_of(row),
             true,
         ));
     }
     views.extend(viewed_connections(&rows, &who.groups));
     if who.is_admin {
-        for row in rows.iter().filter(|r| r["spec"]["scope"] == "managed") {
+        for row in rows
+            .iter()
+            .filter(|r| r.spec.scope == ConnectionScope::Managed)
+        {
             views.push(connections::view_from_store(
                 resource_name(row),
                 Scope::Managed,
                 None,
                 usable_by(row),
                 &meta_from_resource(row),
-                connections::sync_from_resource(row),
+                sync_of(row),
                 true,
             ));
         }
@@ -1271,7 +1262,7 @@ async fn rows_from_store(
     scope: &StoreScope,
     view: Scope,
     group: Option<&str>,
-    cluster_rows: &[Value],
+    cluster_rows: &[Connection],
     member: bool,
 ) -> Result<Vec<ConnectionView>, Fail> {
     let map_store_err = |e: StoreError| match (view, group) {
@@ -1329,7 +1320,7 @@ async fn rows_from_store(
 
 /// The resource rows for a write that already succeeded: a failed read only means no `sync`/`usableBy`,
 /// never an error for a write the caller did complete.
-async fn resource_rows(resources: Option<&Resources>, scope: Scope) -> Vec<Value> {
+async fn resource_rows(resources: Option<&Resources>, scope: Scope) -> Vec<Connection> {
     match (resources, scope) {
         (Some(_), Scope::Personal) => Vec::new(),
         (Some(r), _) => r.list().await.unwrap_or_default(),
@@ -2005,7 +1996,7 @@ mod tests {
     }
 
     /// An in-memory cluster with its items, so a test can look at what was written.
-    fn memory() -> (Resources, Arc<Mutex<BTreeMap<String, Value>>>) {
+    fn memory() -> (Resources, Arc<Mutex<BTreeMap<String, Connection>>>) {
         let items = Arc::new(Mutex::new(BTreeMap::new()));
         (
             Resources::Memory {
@@ -2058,17 +2049,24 @@ mod tests {
     fn group_resource() -> Value {
         json!({
             "metadata": { "name": "crm-db" },
-            "spec": { "scope": "group", "ownerGroup": "analytics" },
+            "spec": { "scope": "group", "ownerGroup": "analytics", "type": "sqlserver" },
         })
     }
 
-    fn memory_with(items: &[(&str, Value)]) -> (Resources, Arc<Mutex<BTreeMap<String, Value>>>) {
+    /// A `Connection` as the in-memory cluster holds it, from the JSON the API server would return.
+    fn connection(object: Value) -> Connection {
+        serde_json::from_value(object).expect("a Connection")
+    }
+
+    fn memory_with(
+        items: &[(&str, Value)],
+    ) -> (Resources, Arc<Mutex<BTreeMap<String, Connection>>>) {
         let (resources, stored) = memory();
         for (name, value) in items {
             stored
                 .lock()
                 .unwrap()
-                .insert((*name).to_string(), value.clone());
+                .insert((*name).to_string(), connection(value.clone()));
         }
         (resources, stored)
     }
@@ -2138,15 +2136,22 @@ mod tests {
         );
         let items = items.lock().unwrap();
         let resource = items.get("crm-db").expect("the resource exists");
-        assert!(resource["spec"]["secret"].get("remoteRef").is_none());
+        assert!(
+            resource
+                .spec
+                .secret
+                .as_ref()
+                .and_then(|s| s.remote_ref.as_ref())
+                .is_none()
+        );
         let text = serde_json::to_string(resource).unwrap();
         assert!(
             !text.contains(CANARY) && !text.contains("etl"),
             "no value in the resource: {text}"
         );
         assert_eq!(
-            resource["spec"]["secret"]["keys"],
-            json!(["password", "user"])
+            resource.spec.secret.as_ref().expect("a secret").keys,
+            ["password", "user"]
         );
     }
 
@@ -2177,10 +2182,10 @@ mod tests {
             "an empty secret writes no keys value: {custom:?}"
         );
         let item = items.lock().unwrap();
-        let spec = &item.values().next().expect("the resource is written")["spec"];
+        let spec = &item.values().next().expect("the resource is written").spec;
         assert!(
-            spec.get("secret").is_none(),
-            "a connection whose type needs no field carries no secret block: {spec}"
+            spec.secret.is_none(),
+            "a connection whose type needs no field carries no secret block: {spec:?}"
         );
     }
 
@@ -2188,10 +2193,12 @@ mod tests {
     async fn create_group_rolls_the_store_back_when_the_resource_exists() {
         let (store, fake) = fake::start().await;
         let (resources, items) = memory();
-        items
-            .lock()
-            .unwrap()
-            .insert("crm-db".into(), json!({ "metadata": { "name": "crm-db" } }));
+        items.lock().unwrap().insert(
+            "crm-db".into(),
+            connection(
+                json!({ "metadata": { "name": "crm-db" }, "spec": { "type": "sqlserver" } }),
+            ),
+        );
         let alice = who("sub-alice", &["analytics"], false);
 
         let err = create_connection(
@@ -2281,11 +2288,9 @@ mod tests {
         assert_eq!(view.secret_keys, ["user", "password"]);
         let items = items.lock().unwrap();
         let resource = items.get("crm-db").expect("the resource exists");
-        assert_eq!(resource["spec"]["secret"]["remoteRef"], "apps/crm/db");
-        assert_eq!(
-            resource["spec"]["secret"]["keys"],
-            json!(["user", "password"])
-        );
+        let secret = resource.spec.secret.as_ref().expect("a secret");
+        assert_eq!(secret.remote_ref.as_deref(), Some("apps/crm/db"));
+        assert_eq!(secret.keys, ["user", "password"]);
         let answer = serde_json::to_string(&view).unwrap();
         assert!(
             !answer.contains("p1") && !answer.contains("etl"),
@@ -2314,7 +2319,7 @@ mod tests {
             "ledger",
             json!({
                 "metadata": { "name": "ledger" },
-                "spec": { "scope": "group", "ownerGroup": "finance" },
+                "spec": { "scope": "group", "ownerGroup": "finance", "type": "postgresql" },
             }),
         )]);
         let alice = who("sub-alice", &["analytics"], false);
@@ -2507,10 +2512,12 @@ mod tests {
             &[("user", "u"), ("password", "p")],
             &[("type", "sqlserver"), ("keys", "user,password")],
         );
-        items
-            .lock()
-            .unwrap()
-            .insert("crm-db".into(), json!({ "metadata": { "name": "crm-db" } }));
+        items.lock().unwrap().insert(
+            "crm-db".into(),
+            connection(
+                json!({ "metadata": { "name": "crm-db" }, "spec": { "type": "sqlserver" } }),
+            ),
+        );
         let alice = who("sub-alice", &["analytics"], false);
 
         delete_connection(
@@ -2540,10 +2547,12 @@ mod tests {
     async fn delete_when_the_resource_delete_fails_keeps_the_resource() {
         let (store, fake) = fake::start().await;
         let items = Arc::new(Mutex::new(BTreeMap::new()));
-        items
-            .lock()
-            .unwrap()
-            .insert("crm-db".into(), json!({ "metadata": { "name": "crm-db" } }));
+        items.lock().unwrap().insert(
+            "crm-db".into(),
+            connection(
+                json!({ "metadata": { "name": "crm-db" }, "spec": { "type": "sqlserver" } }),
+            ),
+        );
         let resources = Resources::Memory {
             items: Arc::clone(&items),
             fail_delete: true,
@@ -2624,7 +2633,10 @@ mod tests {
         let (resources, items) = memory();
         items.lock().unwrap().insert(
             "shared-db".into(),
-            json!({ "metadata": { "name": "shared-db" }, "spec": { "scope": "managed" } }),
+            connection(json!({
+                "metadata": { "name": "shared-db" },
+                "spec": { "scope": "managed", "type": "sqlserver" },
+            })),
         );
         let alice = who("sub-alice", &[], false);
 
@@ -2670,7 +2682,7 @@ mod tests {
                 "ledger",
                 json!({
                     "metadata": { "name": "ledger" },
-                    "spec": { "scope": "group", "ownerGroup": "finance" },
+                    "spec": { "scope": "group", "ownerGroup": "finance", "type": "postgresql" },
                     "status": { "conditions": [
                         { "type": "Ready", "status": "False", "reason": "StoreUnavailable" }
                     ]},
@@ -2751,7 +2763,7 @@ mod tests {
             "ledger",
             json!({
                 "metadata": { "name": "ledger" },
-                "spec": { "scope": "group", "ownerGroup": "finance" },
+                "spec": { "scope": "group", "ownerGroup": "finance", "type": "postgresql" },
             }),
         )]);
         let admin = who("sub-admin", &["stardelt-admins"], true);
@@ -3264,8 +3276,12 @@ mod tests {
         assert!(response.read_at.ends_with('Z'), "{}", response.read_at);
 
         let items = items.lock().unwrap();
-        let annotation = items["crm-db"]["metadata"]["annotations"][BREAK_GLASS_ANNOTATION]
-            .as_str()
+        let annotation = items["crm-db"]
+            .metadata
+            .annotations
+            .as_ref()
+            .expect("annotations")
+            .get(BREAK_GLASS_ANNOTATION)
             .expect("the notice is on the resource");
         let notice: Value = serde_json::from_str(annotation).expect("the notice is JSON");
         assert_eq!(notice["by"], "sub-admin");
@@ -3461,7 +3477,7 @@ mod tests {
         items
             .lock()
             .unwrap()
-            .insert("crm-db".into(), group_resource());
+            .insert("crm-db".into(), connection(group_resource()));
         let resources = Resources::Memory {
             items: Arc::clone(&items),
             fail_delete: false,
@@ -3491,8 +3507,9 @@ mod tests {
         assert!(!err.message().contains(CANARY), "no value in the error");
         assert_eq!(record.outcome, "notice-failed");
         assert!(
-            items.lock().unwrap()["crm-db"]["metadata"]
-                .get("annotations")
+            items.lock().unwrap()["crm-db"]
+                .metadata
+                .annotations
                 .is_none(),
             "nothing was announced, so nothing is written"
         );
@@ -3649,7 +3666,7 @@ mod tests {
                 "name": "crm-db",
                 "annotations": { BREAK_GLASS_ANNOTATION: notice },
             },
-            "spec": { "scope": "group", "ownerGroup": "analytics" },
+            "spec": { "scope": "group", "ownerGroup": "analytics", "type": "sqlserver" },
         });
         let (resources, items) = memory_with(&[("crm-db", resource)]);
         let alice = who("sub-alice", &["analytics"], false);
@@ -3670,8 +3687,11 @@ mod tests {
         .expect("rotated");
 
         assert!(
-            items.lock().unwrap()["crm-db"]["metadata"]["annotations"]
-                .get(BREAK_GLASS_ANNOTATION)
+            items.lock().unwrap()["crm-db"]
+                .metadata
+                .annotations
+                .as_ref()
+                .and_then(|a| a.get(BREAK_GLASS_ANNOTATION))
                 .is_none(),
             "a rotation answers the notice"
         );
@@ -3682,10 +3702,13 @@ mod tests {
                 "name": "crm-db",
                 "annotations": { BREAK_GLASS_ANNOTATION: notice },
             },
-            "spec": { "scope": "group", "ownerGroup": "analytics" },
+            "spec": { "scope": "group", "ownerGroup": "analytics", "type": "sqlserver" },
         });
         let items = Arc::new(Mutex::new(BTreeMap::new()));
-        items.lock().unwrap().insert("crm-db".into(), resource);
+        items
+            .lock()
+            .unwrap()
+            .insert("crm-db".into(), connection(resource));
         let resources = Resources::Memory {
             items: Arc::clone(&items),
             fail_delete: false,
@@ -3706,8 +3729,11 @@ mod tests {
         .await
         .expect("the rotation still succeeded");
         assert!(
-            items.lock().unwrap()["crm-db"]["metadata"]["annotations"]
-                .get(BREAK_GLASS_ANNOTATION)
+            items.lock().unwrap()["crm-db"]
+                .metadata
+                .annotations
+                .as_ref()
+                .and_then(|a| a.get(BREAK_GLASS_ANNOTATION))
                 .is_some(),
             "the failed clear left the notice (and only logged it)"
         );
@@ -3741,7 +3767,7 @@ mod tests {
                         "name": "crm-db",
                         "annotations": { BREAK_GLASS_ANNOTATION: notice },
                     },
-                    "spec": { "scope": "group", "ownerGroup": "analytics" },
+                    "spec": { "scope": "group", "ownerGroup": "analytics", "type": "sqlserver" },
                 }),
             ),
             (
@@ -3751,7 +3777,7 @@ mod tests {
                         "name": "shared-db",
                         "annotations": { BREAK_GLASS_ANNOTATION: notice },
                     },
-                    "spec": { "scope": "managed" },
+                    "spec": { "scope": "managed", "type": "sqlserver" },
                 }),
             ),
         ]);
@@ -4003,8 +4029,13 @@ mod tests {
         assert!(err.message().contains("finance"));
     }
 
-    fn connection_row(name: &str, scope: &str, owner: Option<&str>, viewers: &[&str]) -> Value {
-        json!({
+    fn connection_row(
+        name: &str,
+        scope: &str,
+        owner: Option<&str>,
+        viewers: &[&str],
+    ) -> Connection {
+        connection(json!({
             "metadata": { "name": name },
             "spec": {
                 "scope": scope,
@@ -4016,7 +4047,36 @@ mod tests {
                 "viewers": viewers,
             },
             "status": { "conditions": [{ "type": "Ready", "status": "True" }] },
-        })
+        }))
+    }
+
+    #[test]
+    fn a_resource_type_is_the_kebab_case_name_in_the_meta() {
+        let resource = connection(json!({
+            "metadata": { "name": "assets" },
+            "spec": {
+                "type": "s3",
+                "usableBy": ["analytics"],
+                "config": { "bucket": "shop" },
+                "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+            },
+        }));
+        let meta = meta_from_resource(&resource);
+        assert_eq!(meta.custom_metadata["type"], "s3", "the enum is kebab-case");
+        assert_eq!(meta.custom_metadata["keys"], "accessKeyId,secretAccessKey");
+        assert_eq!(meta.custom_metadata["config.bucket"], "shop");
+
+        // `rest-api` is the one multi-word type, so it pins kebab-case: a regression to
+        // lowercase would still pass the `s3` assertion above.
+        let rest = connection(json!({
+            "metadata": { "name": "warehouse-api" },
+            "spec": { "type": "rest-api" },
+        }));
+        assert_eq!(
+            meta_from_resource(&rest).custom_metadata["type"],
+            "rest-api",
+            "kebab-case, not lowercase"
+        );
     }
 
     #[test]
