@@ -26,6 +26,7 @@ test('a saved query opens in the editor, and delete asks by name', async ({ page
     return route.fulfill({ status: 204, body: '' })
   })
 
+  await page.addInitScript(() => localStorage.setItem('stardelt-nova:theme', 'silver'))
   await page.goto('/query')
   await expect(page.getByRole('button', { name: 'Daily trips', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Nightly rollup', exact: true })).toBeVisible()
@@ -35,6 +36,9 @@ test('a saved query opens in the editor, and delete asks by name', async ({ page
 
   await page.getByRole('button', { name: 'Delete “Daily trips”' }).click()
   await expect(page.getByRole('dialog').getByRole('heading', { name: 'Delete “Daily trips”?' })).toBeVisible()
+  // The destructive Button paints from the theme's --destructive (#2866): Silver's --c-bad.
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }))
+    .toHaveCSS('color', 'rgb(185, 28, 28)')
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Daily trips', exact: true })).toBeVisible()
