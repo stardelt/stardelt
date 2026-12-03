@@ -14,7 +14,7 @@
 # the one in the `Pin it:` line (and no other way to tell them apart from the log).
 image:
   repository: ghcr.io/stardelt/stardelt-operator
-  tag: dev@sha256:a5f6ea9d36a93620308b17c4369ef588d9e2c68d5fba792703273165092a2efc
+  tag: dev@sha256:35e3d1f46a0023249836fd2c172344cbed264f17eb1922b14936ca446f563915
   pullPolicy: IfNotPresent
 
 # One replica reconciles at a time (it holds the Lease stardelt-operator-leader); the second
