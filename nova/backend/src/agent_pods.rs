@@ -627,10 +627,48 @@ async fn ask_pod(
     if name != name_for(&who.sub) {
         return Err(not_found());
     }
+    // #2879: a managed pod is Agent mode, so both of the administrator's switches apply.
+    if !state.may_use_agent(principal.as_ref().map(|Extension(p)| &p.identity)) {
+        return Err(Fail::new(
+            StatusCode::FORBIDDEN,
+            crate::ask::AGENT_GROUPS_REFUSAL,
+        ));
+    }
     let object = api.get(name).await.map_err(|e| match e {
         kube::Error::Api(er) if er.code == 404 => not_found(),
         other => unavailable(other),
     })?;
+    // The endpoint the pod reaches through Nova: it may not act until an administrator says so.
+    let endpoint_name = object
+        .data
+        .pointer("/spec/modelEndpoint")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if endpoint_name.is_empty() {
+        // The CRD requires the name, so this is a pod written outside it; ask for a restart
+        // rather than a kube `get` of the empty name (which would read as an upstream failure).
+        return Err(Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "your managed pod names no model endpoint; start it again",
+        ));
+    }
+    let Some(client) = state.kube.clone() else {
+        return Err(Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no cluster connection: Nova cannot read the model endpoint",
+        ));
+    };
+    let endpoint = crate::model_endpoints::endpoints_api(client)
+        .get(&endpoint_name)
+        .await
+        .map_err(unavailable)?;
+    if !endpoint.spec.agent_writes {
+        return Err(Fail::new(
+            StatusCode::FORBIDDEN,
+            crate::ask::AGENT_WRITES_REFUSAL,
+        ));
+    }
     let phase = object
         .data
         .pointer("/status/phase")
@@ -809,6 +847,9 @@ mod tests {
             pub created: Vec<Value>,
             pub deleted: Vec<String>,
             pub lists: usize,
+            /// What the fake `ModelEndpoint` the pods name answers for `spec.agentWrites`
+            /// (stardelt/stardelt#2879).
+            pub agent_writes: bool,
         }
 
         pub type Shared = Arc<Mutex<Fake>>;
@@ -890,6 +931,25 @@ mod tests {
             Ok(Json(item.clone()))
         }
 
+        /// The endpoint a pod names (`spec.modelEndpoint`), with the fake's `agentWrites`.
+        async fn endpoint_one(
+            State(state): State<Shared>,
+            Path((namespace, name)): Path<(String, String)>,
+        ) -> Json<Value> {
+            let agent_writes = state.lock().unwrap().agent_writes;
+            Json(json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "ModelEndpoint",
+                "metadata": {"name": name, "namespace": namespace},
+                "spec": {
+                    "url": "https://llm.internal.example/v1",
+                    "model": "qwen3-4b",
+                    "purposes": ["ask", "agents"],
+                    "agentWrites": agent_writes,
+                },
+            }))
+        }
+
         async fn create_one(
             State(state): State<Shared>,
             Path(_namespace): Path<String>,
@@ -933,6 +993,7 @@ mod tests {
                 created: Vec::new(),
                 deleted: Vec::new(),
                 lists: 0,
+                agent_writes: true,
             }));
             let app = Router::new()
                 .route(
@@ -946,6 +1007,10 @@ mod tests {
                 .route(
                     "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/agentpods/{name}/status",
                     axum::routing::patch(patch_status),
+                )
+                .route(
+                    "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/modelendpoints/{name}",
+                    get(endpoint_one),
                 )
                 .with_state(shared.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1825,6 +1890,48 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"], json!("not found"));
+        assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
+    }
+
+    /// #2879: a managed pod is Agent mode, so an endpoint that may not act is refused before
+    /// the door is called, with the sentence the panel shows.
+    #[tokio::test]
+    async fn ask_refuses_a_pod_endpoint_that_may_not_act() {
+        let (door, seen) = fake_door().await;
+        let (app, shared) = app_with_door(vec![alice_pod("Running", "default")], &door).await;
+        shared.lock().unwrap().agent_writes = false;
+        let (status, body) = call(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], json!(crate::ask::AGENT_WRITES_REFUSAL));
+        assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
+        assert!(
+            shared.lock().unwrap().patches.is_empty(),
+            "no heartbeat for a refused question"
+        );
+    }
+
+    /// #2879: when `NOVA_AGENT_WRITE_GROUPS` is set, a caller outside it cannot use a pod.
+    #[tokio::test]
+    async fn ask_refuses_a_caller_outside_the_named_groups() {
+        let (door, seen) = fake_door().await;
+        let (client, _shared) = fake_kube::start(vec![alice_pod("Running", "default")]).await;
+        let mut state = crate::router_tests::test_state_with_agent_door(client, &door);
+        Arc::get_mut(&mut state).unwrap().agent_write_groups = vec!["data-eng".into()];
+        let (status, body) = call(
+            router_for(state),
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], json!(crate::ask::AGENT_GROUPS_REFUSAL));
         assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
     }
 

@@ -553,6 +553,29 @@ $ kubectl -n stardelt rollout restart deploy/nova
 `MCP_ALLOWED_CLIENTS=… MCP_ALLOWED_GROUPS=… make install-identity` sets them on a fresh install, and
 a re-run keeps the live values unless the variables are given.
 
+Agent mode has its own two switches (stardelt/stardelt#2879). The first is the same ConfigMap's
+`agentWriteGroups` (group names, comma separated), read by Nova as `NOVA_AGENT_WRITE_GROUPS`; empty
+accepts every signed-in person, and a caller in none of the groups is refused:
+
+```console
+$ kubectl -n stardelt patch configmap stardelt-identity --type merge \
+    -p '{"data":{"agentWriteGroups":"agents"}}'
+$ kubectl -n stardelt rollout restart deploy/nova
+```
+
+`AGENT_WRITE_GROUPS=… make install-identity` sets it on a fresh install, and a re-run keeps the live
+value unless the variable is given. On a Helm install the chart sets the same list from
+`nova.agentWriteGroups` in the values file, not from this ConfigMap; the key above is the
+plain-manifest path. The second switch is per model endpoint: it may not act in Agent
+mode until an administrator sets `spec.agentWrites: true` (off by default); Ask works either way.
+
+```console
+$ kubectl -n stardelt patch modelendpoint ernie --type merge -p '{"spec":{"agentWrites":true}}'
+```
+
+An Agent-mode question needs both: the caller in one of the named groups, and an endpoint that
+allows it.
+
 ### TLS on the coordinator (why the in-cluster path is safe)
 
 Two listeners, one behavior:

@@ -1742,7 +1742,7 @@ export interface paths {
         };
         /**
          * `GET /api/model-endpoints`: the models an administrator connected to the platform.
-         * @description Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `["ask","agents"]`), `sendRows` (may query results and pipeline task logs be sent to this model; off by default), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as "no model". Answers `Cache-Control: no-store`.
+         * @description Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `["ask","agents"]`), `sendRows` (may query results and pipeline task logs be sent to this model; off by default), `agentWrites` (may this model act in Agent mode; off by default), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as "no model". Answers `Cache-Control: no-store`.
          */
         get: operations["model_endpoints_list"];
         put?: never;
@@ -4695,6 +4695,11 @@ export interface components {
         Me: {
             /** @description `None` in `dev` mode: there is no IdP, so no console. */
             admin_console_url?: string | null;
+            /**
+             * @description May this caller use Agent mode? Always `true` in `dev` mode, whose administrator has
+             *     no groups (stardelt/stardelt#2879).
+             */
+            agent_writes: boolean;
             auth_mode: string;
             /** @description The peer stages `NOVA_PEER_STAGES` configures, so the Deployments page can offer them. */
             peers: components["schemas"]["Peer"][];
@@ -4779,6 +4784,8 @@ export interface components {
         };
         /** @description One endpoint as the UI and Ask need it. No `url`, no `keyRef`. */
         ModelEndpointRow: {
+            /** @description May this model act in Agent mode; off by default. */
+            agentWrites: boolean;
             checkedAt?: string | null;
             /** Format: int64 */
             contextTokens?: number | null;
@@ -5096,6 +5103,12 @@ export interface components {
              *     when neither is configured (#213).
              */
             admin_group?: string | null;
+            /**
+             * @description May this caller use Agent mode? `NOVA_AGENT_WRITE_GROUPS` is unset, or one of the
+             *     caller's groups is in it (stardelt/stardelt#2879). The model endpoint's own
+             *     `agentWrites` is a second, per-endpoint switch the UI reads from the endpoint row.
+             */
+            agent_writes: boolean;
             auth_mode: string;
             email?: string | null;
             groups: string[];

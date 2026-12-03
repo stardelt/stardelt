@@ -85,6 +85,9 @@ pub struct ModelEndpointSpec {
     /// May query results (rows) be sent to this model? Off by default.
     #[serde(default, rename = "sendRows")]
     pub send_rows: bool,
+    /// May this model act in Agent mode (propose changes the person approves)? Off by default; Ask always works.
+    #[serde(default, rename = "agentWrites")]
+    pub agent_writes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<ModelQuota>,
 }

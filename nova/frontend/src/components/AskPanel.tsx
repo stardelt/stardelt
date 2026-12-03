@@ -23,12 +23,13 @@ import { useQuery } from '@tanstack/react-query'
 import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPrevious, type AskStep, type ModelEndpoint } from '../api'
 import { carryThread, modeOfTurns, restoredTurns, turnsToThread, type Turn } from '../agentThread'
 import { AgentAnswer } from './AgentAnswer'
-import { AgentComposer, type AgentMode } from './AgentComposer'
+import { AgentComposer, agentRefusal, type AgentMode } from './AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
+import { useMe } from '../hooks'
 
 /** What one question left in the panel: a shared [`Turn`], plus the steps it is taking. */
 type PanelTurn = Turn & { steps: AskStep[] }
@@ -124,6 +125,9 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   const askedInitial = useRef(false)
 
   const { selected, choose, promise } = useAgentModel(endpoints)
+  // Who may use Agent mode at all (#2879), and why the chosen model may not act.
+  const me = useMe()
+  const agentBlocked = agentRefusal(me.data, endpoints, selected)
 
   const examples = useQuery({ queryKey: ['ask', 'examples'], queryFn: () => api.readTables() })
   const exampleTables = (examples.data?.tables ?? []).slice(0, EXAMPLES)
@@ -477,6 +481,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           onStop={stop}
           mode={mode}
           onMode={setMode}
+          agentBlocked={agentBlocked}
           inputRef={inputRef}
         >
           <div className="min-w-0">

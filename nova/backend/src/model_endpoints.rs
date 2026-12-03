@@ -36,6 +36,8 @@ pub struct ModelEndpointRow {
     pub purposes: Vec<String>,
     /// May query results be sent to this model? Off by default.
     pub send_rows: bool,
+    /// May this model act in Agent mode; off by default.
+    pub agent_writes: bool,
     pub reachable: Option<bool>,
     pub tool_calling: Option<bool>,
     pub json_output: Option<bool>,
@@ -86,6 +88,7 @@ pub(crate) fn row(object: &ModelEndpoint) -> ModelEndpointRow {
             .map(|purpose| purpose_name(*purpose).to_string())
             .collect(),
         send_rows: object.spec.send_rows,
+        agent_writes: object.spec.agent_writes,
         reachable: status.and_then(|status| status.reachable),
         tool_calling: status.and_then(|status| status.tool_calling),
         json_output: status.and_then(|status| status.json_output),
@@ -110,7 +113,7 @@ fn rows(objects: &[ModelEndpoint]) -> Vec<ModelEndpointRow> {
     operation_id = "model_endpoints_list",
     path = "/api/model-endpoints",
     tag = "public",
-    description = "Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `[\"ask\",\"agents\"]`), `sendRows` (may query results and pipeline task logs be sent to this model; off by default), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as \"no model\". Answers `Cache-Control: no-store`.",
+    description = "Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `[\"ask\",\"agents\"]`), `sendRows` (may query results and pipeline task logs be sent to this model; off by default), `agentWrites` (may this model act in Agent mode; off by default), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as \"no model\". Answers `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "One row per endpoint, name order; empty when none is connected", body = [ModelEndpointRow]),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -259,6 +262,10 @@ mod tests {
         assert_eq!(a.location, "on-premise");
         assert_eq!(a.purposes, vec!["ask".to_string(), "agents".to_string()]);
         assert!(!a.send_rows);
+        assert!(
+            !a.agent_writes,
+            "a model may not act until an administrator says so"
+        );
         assert_eq!(a.reachable, None);
         assert_eq!(a.tool_calling, None);
         assert_eq!(a.json_output, None);
@@ -272,6 +279,7 @@ mod tests {
         assert_eq!(b.name, "cloud");
         assert_eq!(b.location, "cloud");
         assert!(b.send_rows);
+        assert!(!b.agent_writes, "agentWrites defaults to false");
         assert_eq!(b.reachable, Some(true));
         assert_eq!(b.tool_calling, Some(false));
         assert_eq!(b.json_output, Some(true));
@@ -280,6 +288,22 @@ mod tests {
         assert_eq!(b.message.as_deref(), Some("ok"));
         assert_eq!(b.quota_per_group_monthly, Some(2_000_000));
         assert_eq!(b.quota_per_person_daily, None);
+    }
+
+    /// A `ModelEndpoint` that does not name `spec.agentWrites` may not act; one that sets it
+    /// may (stardelt/stardelt#2879).
+    #[test]
+    fn agent_writes_defaults_to_false() {
+        let objects = objects();
+        assert!(!row(&objects[0]).agent_writes, "the CRD default is false");
+
+        let mut acting = objects[1].clone();
+        acting.spec.agent_writes = true;
+        assert!(row(&acting).agent_writes);
+        assert_eq!(
+            serde_json::to_value(row(&acting)).expect("JSON")["agentWrites"],
+            json!(true)
+        );
     }
 
     /// The quota travels to the UI under the CRD's own field names, so a reader can match

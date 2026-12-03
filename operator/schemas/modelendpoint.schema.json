@@ -5,6 +5,11 @@
     "spec": {
       "description": "The plug to the customer's own OpenAI-compatible model endpoint (D46). stardelt ships no model.",
       "properties": {
+        "agentWrites": {
+          "default": false,
+          "description": "May this model act in Agent mode (propose changes the person approves)? Off by default; Ask always works.",
+          "type": "boolean"
+        },
         "keyRef": {
           "description": "The API key: a key of a `Connection` in the same namespace. Absent for a keyless in-cluster endpoint.",
           "nullable": true,

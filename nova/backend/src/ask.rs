@@ -1496,6 +1496,39 @@ const MCP_OFF_ASK: &str = "ask mode needs Nova's MCP endpoint, and it is off on 
 const MCP_OFF_AGENT: &str = "agent mode needs Nova's MCP endpoint, and it is off on this install; set mcpEnabled=1 in the stardelt-identity ConfigMap and roll Nova";
 /// The refusal when the requested mode needs a model that can use tools.
 const NO_TOOLS: &str = "this model cannot use tools; send mode \"sql\" or choose another model";
+/// The refusal when the caller is in none of the groups `NOVA_AGENT_WRITE_GROUPS` names (#2879).
+pub(crate) const AGENT_GROUPS_REFUSAL: &str =
+    "agent mode is limited to the groups an administrator named (agentWriteGroups)";
+/// The refusal when the answering endpoint may not act in Agent mode (#2879).
+pub(crate) const AGENT_WRITES_REFUSAL: &str =
+    "this model may not act; an administrator allows it with spec.agentWrites, or use Ask";
+
+/// The endpoints an Agent-mode question may ask (#2879): a named endpoint that may not act is
+/// refused; auto mode drops the endpoints that may not act, and refuses when none is left.
+// The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
+#[allow(clippy::result_large_err)]
+fn agent_endpoints(
+    endpoints: Vec<(String, ModelEndpoint)>,
+    named: bool,
+) -> Result<Vec<(String, ModelEndpoint)>, Response> {
+    if named {
+        let may_act = endpoints
+            .first()
+            .is_some_and(|(_, object)| object.spec.agent_writes);
+        if !may_act {
+            return Err(fail(StatusCode::FORBIDDEN, AGENT_WRITES_REFUSAL));
+        }
+        return Ok(endpoints);
+    }
+    let acting: Vec<_> = endpoints
+        .into_iter()
+        .filter(|(_, object)| object.spec.agent_writes)
+        .collect();
+    if acting.is_empty() {
+        return Err(fail(StatusCode::FORBIDDEN, AGENT_WRITES_REFUSAL));
+    }
+    Ok(acting)
+}
 
 /// D1: how one question is answered. Absent means `ask` when the model can use tools and
 /// `sql` otherwise (#2874). An explicit `ask` or `agent` is refused for two reasons, and the
@@ -1991,6 +2024,8 @@ async fn answer_question(
     let Some((first_name, first_object)) = endpoints.first() else {
         return refused(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
     };
+    // Owned, so the endpoint list can be filtered below without holding the borrow.
+    let (first_name, first_object) = (first_name.clone(), first_object.clone());
     // The same group is checked against the quota and written to the row, so spend and
     // limit agree.
     let sub = match caller.as_ref() {
@@ -2030,10 +2065,26 @@ async fn answer_question(
     let mcp_tools = state.mcp.as_ref().map(|_| crate::mcp::tools());
     let mcp_off = mcp_tools.is_none();
     let can_use_tools =
-        !mcp_off && crate::model_endpoints::row(first_object).tool_calling == Some(true);
+        !mcp_off && crate::model_endpoints::row(&first_object).tool_calling == Some(true);
     let mode = match ask_mode(request.mode.as_deref(), can_use_tools, mcp_off) {
         Ok(mode) => mode,
         Err(message) => return refused(StatusCode::BAD_REQUEST, message),
+    };
+    // #2879: Agent mode is the administrator's to give, twice over — to the caller's groups,
+    // and to the model endpoint that would answer.
+    let endpoints = if mode == AskMode::Agent {
+        if !state.may_use_agent(caller.as_ref().map(|caller| &caller.0.identity)) {
+            return refused(StatusCode::FORBIDDEN, AGENT_GROUPS_REFUSAL);
+        }
+        match agent_endpoints(
+            endpoints,
+            requested_endpoint(request.endpoint.as_deref()).is_some(),
+        ) {
+            Ok(endpoints) => endpoints,
+            Err(response) => return Err(response),
+        }
+    } else {
+        endpoints
     };
     if matches!(mode, AskMode::Ask | AskMode::Agent) {
         let tools = mcp_tools.expect("checked by can_use_tools");
@@ -2096,7 +2147,7 @@ async fn answer_question(
     if candidates.is_empty() {
         let mut body = no_table_answer(
             first_name.clone(),
-            endpoint_model(first_object),
+            endpoint_model(&first_object),
             vec![first_name.clone()],
         );
         body.conversation_id =
@@ -2130,7 +2181,7 @@ async fn answer_question(
     if candidates.is_empty() {
         let mut body = no_table_answer(
             first_name.clone(),
-            endpoint_model(first_object),
+            endpoint_model(&first_object),
             vec![first_name.clone()],
         );
         body.conversation_id =
@@ -2981,6 +3032,115 @@ mod tests {
         assert_eq!(names, vec!["alpha", "works"], "name order, every ready one");
         assert_eq!(ready[1].1.spec.model, "qwen3-4b");
         assert!(ready_ask_endpoints(&[]).is_empty());
+    }
+
+    /// One identity in the given groups, for the #2879 rules.
+    fn identity_in(groups: &[&str]) -> crate::auth::Identity {
+        crate::auth::Identity {
+            sub: "alice@example.org".into(),
+            display_name: "Alice".into(),
+            email: None,
+            name: None,
+            groups: groups.iter().map(|group| (*group).to_string()).collect(),
+            roles: Vec::new(),
+            groups_overage: false,
+            is_admin: false,
+        }
+    }
+
+    /// The `error` sentence of a refusal the helper returned.
+    async fn refusal_body(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a refusal body");
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    }
+
+    /// #2879: `NOVA_AGENT_WRITE_GROUPS` names the groups that may use Agent mode. An unset
+    /// list is everyone; `dev` mode's administrator has no groups and is never refused.
+    #[test]
+    fn agent_mode_is_refused_outside_the_named_groups() {
+        let mut state = crate::router_tests::test_state();
+        Arc::get_mut(&mut state)
+            .expect("a fresh state")
+            .agent_write_groups = vec!["data-eng".into(), "analytics".into()];
+        assert!(state.may_use_agent(None), "dev mode has no groups to check");
+        assert!(state.may_use_agent(Some(&identity_in(&["data-eng"]))));
+        assert!(state.may_use_agent(Some(&identity_in(&["demo", "analytics"]))));
+        assert!(!state.may_use_agent(Some(&identity_in(&["demo", "/team-a"]))));
+        assert!(!state.may_use_agent(Some(&identity_in(&[]))));
+        assert_eq!(
+            AGENT_GROUPS_REFUSAL,
+            "agent mode is limited to the groups an administrator named (agentWriteGroups)"
+        );
+        // An unset list lets everyone who may ask also use Agent mode.
+        let open = crate::router_tests::test_state();
+        assert!(open.may_use_agent(Some(&identity_in(&["demo"]))));
+    }
+
+    /// #2879: a named endpoint that may not act is refused with the sentence the panel shows.
+    #[tokio::test]
+    async fn agent_mode_is_refused_for_an_endpoint_without_agent_writes() {
+        let mut acting = endpoint("acting", &["ask"], json!(true), json!(true));
+        acting.spec.agent_writes = true;
+        let kept = agent_endpoints(vec![("acting".to_string(), acting)], true)
+            .expect("an endpoint that may act is kept");
+        assert_eq!(kept.len(), 1);
+
+        let refused = endpoint("refused", &["ask"], json!(true), json!(true));
+        assert!(!refused.spec.agent_writes, "off by default");
+        let response = agent_endpoints(vec![("refused".to_string(), refused)], true)
+            .expect_err("an endpoint that may not act is refused");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            refusal_body(response).await["error"],
+            json!(AGENT_WRITES_REFUSAL)
+        );
+        assert_eq!(
+            AGENT_WRITES_REFUSAL,
+            "this model may not act; an administrator allows it with spec.agentWrites, or use Ask"
+        );
+    }
+
+    /// #2879: auto mode keeps the ranking but asks only the endpoints that may act.
+    #[tokio::test]
+    async fn auto_mode_in_agent_asks_only_endpoints_with_agent_writes() {
+        let mut b = endpoint("b", &["ask"], json!(true), json!(true));
+        let mut c = endpoint("c", &["ask"], json!(true), json!(true));
+        b.spec.agent_writes = true;
+        c.spec.agent_writes = true;
+        let a = endpoint("a", &["ask"], json!(true), json!(true));
+        assert!(!a.spec.agent_writes, "off by default");
+        let ranked = vec![
+            ("a".to_string(), a),
+            ("b".to_string(), b),
+            ("c".to_string(), c),
+        ];
+        let kept = agent_endpoints(ranked, false).expect("two endpoints may act");
+        let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["b", "c"],
+            "the ranking is kept, the rest dropped"
+        );
+
+        let none = vec![
+            (
+                "a".to_string(),
+                endpoint("a", &["ask"], json!(true), json!(true)),
+            ),
+            (
+                "b".to_string(),
+                endpoint("b", &["ask"], json!(true), json!(true)),
+            ),
+        ];
+        let response =
+            agent_endpoints(none, false).expect_err("no endpoint may act, so none is asked");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            refusal_body(response).await["error"],
+            json!(AGENT_WRITES_REFUSAL)
+        );
     }
 
     /// The two D2 tests ask the same question of `rank`: what the catalog's evals say.
