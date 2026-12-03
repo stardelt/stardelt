@@ -252,11 +252,6 @@
   .card {
     @apply rounded-[14px] border border-border bg-bg-elev/60;
   }
-  /* The three button variants repeat the base instead of `@apply btn`: Tailwind 4's
-     `@apply` is for utilities, and a class defined in `@layer components` is not one. */
-  .btn-ghost {
-    @apply inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-[10px] text-sm font-medium transition border border-border bg-bg-elev/60 text-text-dim hover:text-text hover:border-accent/40;
-  }
   .input {
     @apply w-full bg-bg-soft/60 border border-border rounded-[10px] px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60 placeholder:text-text-mute;
   }

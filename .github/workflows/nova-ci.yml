@@ -103,6 +103,9 @@ jobs:
       - name: Vocabulary
         run: npm run lint:vocab
 
+      - name: No legacy UI primitives
+        run: npm run lint:legacy-ui
+
       - name: Build
         run: npm run build
 
