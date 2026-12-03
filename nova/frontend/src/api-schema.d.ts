@@ -3420,7 +3420,7 @@ export interface components {
             endpoint: string;
             error?: string | null;
             explain: string;
-            /** @description `agent` or `sql`; `null` for a row stored before the conversation had a mode. */
+            /** @description `ask`, `agent` or `sql`; `null` for a row stored before the conversation had a mode. */
             mode?: string | null;
             model?: string | null;
             sentence: string;

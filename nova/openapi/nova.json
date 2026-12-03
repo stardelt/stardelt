@@ -15912,7 +15912,7 @@
               "string",
               "null"
             ],
-            "description": "`agent` or `sql`; `null` for a row stored before the conversation had a mode."
+            "description": "`ask`, `agent` or `sql`; `null` for a row stored before the conversation had a mode."
           },
           "model": {
             "type": [

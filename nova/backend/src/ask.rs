@@ -271,7 +271,7 @@ pub(crate) struct AskStoredAnswer {
     pub sentence: String,
     pub explain: String,
     pub error: Option<String>,
-    /// `agent` or `sql`; `null` for a row stored before the conversation had a mode.
+    /// `ask`, `agent` or `sql`; `null` for a row stored before the conversation had a mode.
     pub mode: Option<String>,
     /// The agent's answer in words; `null` for a `sql` answer.
     pub text: Option<String>,
@@ -686,7 +686,7 @@ struct Answered {
     sentence: String,
     explain: String,
     error: Option<String>,
-    /// `agent` or `sql`.
+    /// `ask`, `agent` or `sql`.
     mode: &'static str,
     /// The agent's answer in words; `None` on the `sql` path.
     text: Option<String>,
