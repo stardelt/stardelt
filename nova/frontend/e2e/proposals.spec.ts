@@ -248,22 +248,28 @@ test('approve_publishes_only_a_proposal_whose_checks_passed', async ({ page }) =
       }),
     })
   })
-  // The page navigates to the approved run: it needs a run to draw.
-  await page.route('**/api/pipelines/stardelt/training/runs/*', (route) =>
-    json(route, {
-      run: {
-        runId: APPROVED_RUN,
-        state: 'queued',
-        type: 'manual',
-        logicalDate: '2026-12-02T05:00:00Z',
-        startedAt: null,
-        endedAt: null,
-        durationSeconds: null,
-        triggeredBy: 'rest_api',
-        note: null,
-      },
-      tasks: [],
-    }),
+  // The page navigates to the approved run: it needs a run to draw. The route is the exact
+  // detail path, so a navigation to any other run would go unstubbed and fail.
+  const details: string[] = []
+  await page.route(
+    `**/api/pipelines/stardelt/training/runs/${encodeURIComponent(APPROVED_RUN)}`,
+    (route) => {
+      details.push(new URL(route.request().url()).pathname)
+      return json(route, {
+        run: {
+          runId: APPROVED_RUN,
+          state: 'queued',
+          type: 'manual',
+          logicalDate: '2026-12-02T05:00:00Z',
+          startedAt: null,
+          endedAt: null,
+          durationSeconds: null,
+          triggeredBy: 'rest_api',
+          note: null,
+        },
+        tasks: [],
+      })
+    },
   )
   await page.goto('/proposals')
 
@@ -286,6 +292,11 @@ test('approve_publishes_only_a_proposal_whose_checks_passed', async ({ page }) =
   )
   expect(JSON.parse(approvals[0].body)).toEqual({})
   await expect(page.getByRole('heading', { level: 1 })).toHaveAttribute('title', APPROVED_RUN)
+  // One run detail was read, and it was the approved run: a queued run may be refetched.
+  expect(details.length).toBeGreaterThan(0)
+  expect(new Set(details)).toEqual(
+    new Set([`/api/pipelines/stardelt/training/runs/${encodeURIComponent(APPROVED_RUN)}`]),
+  )
 })
 
 /** The `<dag>__reject` run the API answers with. */
@@ -322,22 +333,28 @@ test('reject_drops_the_branch_with_a_reason', async ({ page }) => {
       }),
     })
   })
-  // The page navigates to the rejected run: it needs a run to draw.
-  await page.route('**/api/pipelines/stardelt/training/runs/*', (route) =>
-    json(route, {
-      run: {
-        runId: REJECTED_RUN,
-        state: 'queued',
-        type: 'manual',
-        logicalDate: '2026-12-02T06:00:00Z',
-        startedAt: null,
-        endedAt: null,
-        durationSeconds: null,
-        triggeredBy: 'rest_api',
-        note: null,
-      },
-      tasks: [],
-    }),
+  // The page navigates to the rejected run: it needs a run to draw. The route is the exact
+  // detail path, so a navigation to any other run would go unstubbed and fail.
+  const details: string[] = []
+  await page.route(
+    `**/api/pipelines/stardelt/training/runs/${encodeURIComponent(REJECTED_RUN)}`,
+    (route) => {
+      details.push(new URL(route.request().url()).pathname)
+      return json(route, {
+        run: {
+          runId: REJECTED_RUN,
+          state: 'queued',
+          type: 'manual',
+          logicalDate: '2026-12-02T06:00:00Z',
+          startedAt: null,
+          endedAt: null,
+          durationSeconds: null,
+          triggeredBy: 'rest_api',
+          note: null,
+        },
+        tasks: [],
+      })
+    },
   )
   await page.goto('/proposals')
 
@@ -359,6 +376,11 @@ test('reject_drops_the_branch_with_a_reason', async ({ page }) => {
   )
   expect(JSON.parse(rejections[0].body)).toEqual({ reason: 'prices are wrong' })
   await expect(page.getByRole('heading', { level: 1 })).toHaveAttribute('title', REJECTED_RUN)
+  // One run detail was read, and it was the rejected run: a queued run may be refetched.
+  expect(details.length).toBeGreaterThan(0)
+  expect(new Set(details)).toEqual(
+    new Set([`/api/pipelines/stardelt/training/runs/${encodeURIComponent(REJECTED_RUN)}`]),
+  )
 })
 
 /** The caller's own proposal of `training`: the row the Mine filter keeps. */
@@ -448,6 +470,39 @@ test('a decided proposal says so and offers no buttons', async ({ page }) => {
       ? { ...PROPOSAL_CHECKS, decision: { outcome: 'rejected', runId: DECIDED_RUN } }
       : NO_BRANCH_CHECKS,
   )
+  // The link opens the deciding run, which lives in the `<dag>__reject` DAG: the page gets the
+  // reject run's own task, and no other run detail is stubbed.
+  const details: string[] = []
+  await page.route(
+    `**/api/pipelines/stardelt/training/runs/${encodeURIComponent(DECIDED_RUN)}`,
+    (route) => {
+      details.push(new URL(route.request().url()).pathname)
+      return json(route, {
+        run: {
+          runId: DECIDED_RUN,
+          state: 'success',
+          type: 'manual',
+          logicalDate: '2026-12-01T03:00:00Z',
+          startedAt: '2026-12-01T03:00:00Z',
+          endedAt: '2026-12-01T03:04:00Z',
+          durationSeconds: 240,
+          triggeredBy: 'rest_api',
+          note: null,
+        },
+        tasks: [
+          {
+            taskId: 'wap-reject',
+            state: 'success',
+            tryNumber: 1,
+            startedAt: '2026-12-01T03:00:00Z',
+            endedAt: '2026-12-01T03:04:00Z',
+            durationSeconds: 240,
+            operator: null,
+          },
+        ],
+      })
+    },
+  )
   await page.goto('/proposals')
 
   // A decided row no longer waits for a person: the reviewer's default view hides it and the
@@ -464,4 +519,12 @@ test('a decided proposal says so and offers no buttons', async ({ page }) => {
   )
   await expect(row.getByText('in its own run')).toBeVisible()
   await expect(row.getByRole('button', { name: /approve|reject/i })).toHaveCount(0)
+
+  // The row's link opens the deciding run: its heading and its `wap-reject` task.
+  await row.getByRole('link', { name: 'Rejected', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveAttribute('title', DECIDED_RUN)
+  await expect(page.getByRole('cell', { name: 'wap-reject', exact: true })).toBeVisible()
+  expect(new Set(details)).toEqual(
+    new Set([`/api/pipelines/stardelt/training/runs/${encodeURIComponent(DECIDED_RUN)}`]),
+  )
 })
