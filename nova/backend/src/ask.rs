@@ -1288,9 +1288,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     };
     // D2 of #2414: a development stage lets the Agent write without destroying anything; a
     // production stage keeps it read-only. Ask mode is read-only in every stage (#2874).
-    let writes = writes_for(plan.mode, plan.state.stage_kind);
-    let offered =
-        crate::ask_agent::openai_tools(plan.mcp_tools, writes, plan.mode == AskMode::Agent);
+    let (offered, writes) = capabilities(plan.mode, plan.state.stage_kind, plan.mcp_tools);
     let messages = agent_messages(plan.thread, plan.previous, plan.question);
     // A fallback endpoint that cannot use tools cannot do what this question asks for.
     let endpoints: Vec<(String, ModelEndpoint)> = plan
@@ -1523,6 +1521,16 @@ fn ask_mode(
 /// Whether one mode may write in a stage (#2874): only `agent`, and never in production.
 fn writes_for(mode: AskMode, stage_kind: &str) -> bool {
     mode == AskMode::Agent && stage_kind != "prod"
+}
+
+/// The menu and the write capability one mode gets in a stage (#2874): `ask` offers the
+/// read-only tools and nothing else; `agent` adds the non-destructive write tools outside
+/// production and the proposal in every stage. The scopes `scopes_for` derives from `writes`
+/// re-check the write on every call, whatever the menu said.
+fn capabilities(mode: AskMode, stage_kind: &str, mcp_tools: &Value) -> (Value, bool) {
+    let writes = writes_for(mode, stage_kind);
+    let offered = crate::ask_agent::openai_tools(mcp_tools, writes, mode == AskMode::Agent);
+    (offered, writes)
 }
 
 /// The scopes the agent loop hands `mcp::call_tool` for a mode's write capability (#2874):
@@ -3222,6 +3230,66 @@ mod tests {
         assert_eq!(
             scopes_for(writes_for(AskMode::Agent, "prod")),
             vec![crate::mcp::READ_SCOPE.to_string()]
+        );
+    }
+
+    #[test]
+    fn the_mode_decides_the_menu_and_the_write_capability() {
+        // The two lines `agent_ask` uses to turn a mode into what the model sees (#2874).
+        let list = json!([
+            {
+                "name": "sql_read",
+                "description": "Run one read-only statement",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": true},
+            },
+            {
+                "name": "table_documentation_update",
+                "description": "Write a table's documentation",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": false},
+            },
+            {
+                "name": "pipeline_start",
+                "description": "Start a pipeline run",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": false, "destructiveHint": true},
+            },
+        ]);
+        let names = |offered: &Value| -> Vec<String> {
+            offered
+                .as_array()
+                .expect("the menu is an array")
+                .iter()
+                .filter_map(|tool| tool.pointer("/function/name")?.as_str().map(str::to_string))
+                .collect()
+        };
+        // Ask: the read tool only, in a development stage too, and the read scope.
+        let (offered, writes) = capabilities(AskMode::Ask, "dev", &list);
+        assert!(!writes, "ask never writes");
+        assert_eq!(
+            names(&offered),
+            vec!["sql_read"],
+            "no write tool, no proposal"
+        );
+        assert_eq!(scopes_for(writes), vec![crate::mcp::READ_SCOPE.to_string()]);
+        // Agent outside production: the metadata write and the proposal join.
+        let (offered, writes) = capabilities(AskMode::Agent, "dev", &list);
+        assert!(writes);
+        assert_eq!(
+            names(&offered),
+            vec![
+                "sql_read",
+                "table_documentation_update",
+                crate::agent_actions::PROPOSE_TOOL
+            ]
+        );
+        // Agent in production: no write tool, but the proposal stays (it runs nothing).
+        let (offered, writes) = capabilities(AskMode::Agent, "prod", &list);
+        assert!(!writes);
+        assert_eq!(
+            names(&offered),
+            vec!["sql_read", crate::agent_actions::PROPOSE_TOOL]
         );
     }
 

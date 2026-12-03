@@ -484,7 +484,7 @@ pub struct BearerFacts {
 }
 
 /// The agent's context around one tool call: which conversation, which model endpoint, and
-/// which mode the question was answered in (`ask`, `agent` or `sql`, #2874).
+/// which mode the question was answered in (`ask` or `agent`, #2874).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentContext {
     pub conversation_id: Option<i64>,

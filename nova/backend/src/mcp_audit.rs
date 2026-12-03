@@ -62,8 +62,8 @@ pub struct McpCall {
     /// The model endpoint that asked, when an agent made the call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
-    /// The mode the question was answered in (`ask`, `agent` or `sql`), when an agent made
-    /// the call and the mode is known.
+    /// The mode the question was answered in (`ask` or `agent`; `sql` makes no tool call),
+    /// when an agent made the call and the mode is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
@@ -101,7 +101,7 @@ pub(crate) struct CallRecord<'a> {
     pub conversation_id: Option<i64>,
     /// The model endpoint that asked, when an agent made the call.
     pub endpoint: Option<&'a str>,
-    /// The mode the question was answered in (`ask`, `agent` or `sql`), when known.
+    /// The mode the question was answered in (`ask` or `agent`), when known.
     pub mode: Option<&'a str>,
 }
 
@@ -133,7 +133,7 @@ pub(crate) async fn record(pool: &PgPool, call: CallRecord<'_>) -> Result<(), sq
     operation_id = "admin_mcp_audit",
     path = "/api/admin/mcp-audit",
     tag = "internal",
-    description = "The last calls of the hosted MCP endpoint (`/mcp`), newest first: when, the signed-in subject, the client id (`azp`), the tool, the status, the duration and a SHA-256 of the arguments — never the arguments themselves, and never a result. `limit` is 1 to 500 (50 by default); `sub` and `tool` narrow by exact match. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+    description = "The last calls of the hosted MCP endpoint (`/mcp`), newest first: when, the signed-in subject, the client id (`azp`), the tool, its class, what it touched, the status, the duration and a SHA-256 of the arguments — never the arguments themselves, and never a result. The in-Nova Agent's calls also name the conversation, the model endpoint and the mode (`ask` or `agent`). `limit` is 1 to 500 (50 by default); `sub` and `tool` narrow by exact match. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
     params(
         ("limit" = Option<i64>, Query, description = "How many calls, 1 to 500 (default 50)"),
         ("sub" = Option<String>, Query, description = "Only this subject"),
@@ -185,7 +185,7 @@ pub(crate) struct MineParams {
     operation_id = "agent_calls",
     path = "/api/agent-calls",
     tag = "public",
-    description = "The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation and the model endpoint. Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+    description = "The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation, the model endpoint and the mode (`ask` or `agent`). Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
     params(
         ("limit" = Option<i64>, Query, description = "How many calls, 1 to 500 (default 50)"),
     ),
