@@ -229,22 +229,20 @@ def _run_quality(
             os.environ["PIPELINE_CLIENT_SECRET"],
             client=identity,
         )
+    catalog_url = os.environ["PIPELINE_CATALOG_URL"]
+    checked: int | None = None
     with httpx.Client(
         verify=ca_file or True, timeout=60.0
     ) as http, _catalog_http(token) as catalog:
 
         def run_one(sql: str) -> int:
+            nonlocal checked
             if "${table}" in sql:
-                sql = wap.resolve_table(
-                    sql,
-                    audit_table,
-                    wap.branch_snapshot(
-                        catalog,
-                        os.environ["PIPELINE_CATALOG_URL"],
-                        audit_table,
-                        wap.branch_name(dag_run.run_id),
-                    ),
-                )
+                if checked is None:
+                    checked = wap.branch_snapshot(
+                        catalog, catalog_url, audit_table, wap.branch_name(dag_run.run_id)
+                    )
+                sql = wap.resolve_table(sql, audit_table, checked)
             statement = expand(
                 sql,
                 run_date=run_date,
@@ -262,9 +260,13 @@ def _run_quality(
             return outcome.rows
 
         failed = quality.evaluate([quality.Check(**raw) for raw in checks], run_one)
-    if failed:
-        # One run tells the person everything the checks found, never only the first failure.
-        raise RuntimeError(_quality_failure_sentence(failed))
+        if failed:
+            # One run tells the person everything the checks found, never only the first failure.
+            raise RuntimeError(_quality_failure_sentence(failed))
+        if checked is not None:
+            wap.record_checked(
+                catalog, catalog_url, audit_table, wap.branch_name(dag_run.run_id), checked
+            )
     log.info("quality gate passed: %d checks", len(checks))
 
 

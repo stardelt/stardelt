@@ -12,6 +12,9 @@ PROPOSAL_BRANCH_TTL_MS = 14 * 24 * 60 * 60 * 1000
 # Where a branch records the `main` snapshot it was cut from, so an approval days later can
 # still assert that `main` has not moved (stardelt/stardelt#123): `stardelt.wap.base.<branch>`.
 BASE_PROPERTY_PREFIX = "stardelt.wap.base."
+# Where a passing quality gate records the branch snapshot it read, so publish cannot ship
+# rows no check saw: `stardelt.wap.checked.<branch>` (#2868).
+CHECKED_PROPERTY_PREFIX = "stardelt.wap.checked."
 # The CRD's `writes` pattern: catalog.schema.table, three parts, no spaces or dots inside.
 TABLE = re.compile(r"^[^ .]+[.][^ .]+[.][^ .]+$")
 
@@ -100,6 +103,37 @@ def branch_base(meta: dict, table: str, branch: str) -> int:
     return int(recorded)
 
 
+def checked_property(branch: str) -> str:
+    """The table property that records the branch snapshot the quality gate read."""
+    return CHECKED_PROPERTY_PREFIX + branch
+
+
+def checked_snapshot(meta: dict, branch: str) -> int | None:
+    """The snapshot a gate recorded for `branch`, or `None` when it recorded none.
+
+    Absent means no check used `${table}` (a multi-table pipeline, or a pipeline with no
+    such check), so there is nothing to pin; `publish` then behaves as it did before.
+    """
+    recorded = (meta.get("properties") or {}).get(checked_property(branch))
+    return None if recorded is None else int(recorded)
+
+
+def record_checked(client, base_url: str, table: str, branch: str, snapshot_id: int) -> None:
+    """Record the branch snapshot the gate read. A metadata-only commit: `main` does not move."""
+    commit(
+        client,
+        base_url,
+        table,
+        [],
+        [
+            {
+                "action": "set-properties",
+                "updates": {checked_property(branch): str(int(snapshot_id))},
+            }
+        ],
+    )
+
+
 def create_branch(
     client,
     base_url: str,
@@ -181,11 +215,21 @@ def publish(
     branch: str,
     expected_main: int | None = None,
 ) -> None:
-    """Move `main` to the branch's snapshot, only while `main` is still `expected_main`."""
+    """Move `main` to the branch's snapshot, only while `main` is still `expected_main`.
+
+    The pin from `record_checked` is asserted when it exists.
+    """
     meta = metadata(client, base_url, table)
     branch_snapshot = (meta.get("refs") or {}).get(branch, {}).get("snapshot-id")
     if branch_snapshot is None:
         raise WapError(f"`{table}` has no branch `{branch}` to publish")
+    checked = checked_snapshot(meta, branch)
+    if checked is not None and checked != int(branch_snapshot):
+        raise WapError(
+            f"`{table}`: the audit branch moved after its checks passed "
+            f"(checked {checked}, branch is {branch_snapshot}); rerun, and this run "
+            "publishes nothing"
+        )
     if expected_main is None:
         expected_main = branch_base(meta, table, branch)
     commit(
@@ -234,6 +278,13 @@ def publish_all(
         snapshot = (refs.get(branch) or {}).get("snapshot-id")
         if snapshot is None:
             raise WapError(f"`{table}` has no branch `{branch}` to publish")
+        checked = checked_snapshot(meta, branch)
+        if checked is not None and checked != int(snapshot):
+            raise WapError(
+                f"`{table}`: the audit branch moved after its checks passed "
+                f"(checked {checked}, branch is {snapshot}); rerun, and this run "
+                "publishes nothing"
+            )
         planned[table] = (expected, int(snapshot))
     published: list[str] = []
     for table in tables:
@@ -260,17 +311,18 @@ def publish_all(
 
 
 def drop_branch(client, base_url: str, table: str, branch: str) -> None:
-    """Delete the branch ref; the branch's snapshots stay until the table's expiry runs."""
-    commit(
-        client,
-        base_url,
-        table,
-        [],
-        [
-            {"action": "remove-snapshot-ref", "ref-name": branch},
-            {"action": "remove-properties", "removals": [base_property(branch)]},
-        ],
-    )
+    """Delete the branch ref and the two properties a proposal records on the table."""
+    meta = metadata(client, base_url, table)
+    properties = meta.get("properties") or {}
+    removals = [
+        key
+        for key in (base_property(branch), checked_property(branch))
+        if key in properties
+    ]
+    updates = [{"action": "remove-snapshot-ref", "ref-name": branch}]
+    if removals:
+        updates.append({"action": "remove-properties", "removals": removals})
+    commit(client, base_url, table, [], updates)
 
 
 def commit(client, base_url: str, table: str, requirements: list, updates: list) -> dict:

@@ -1,9 +1,12 @@
 import re
+from pathlib import Path
 
 import httpx
 import pytest
 from stardelt_pipelines import wap
 from stardelt_pipelines.wap import WapError
+
+LOADER = Path(__file__).resolve().parents[1] / "dags" / "pipeline_loader.py"
 
 BASE = "https://catalog.test"
 TABLE = "gold.shop.t"
@@ -149,6 +152,70 @@ def test_a_branch_without_a_recorded_base_is_named():
     )
 
 
+def test_checked_snapshot_is_none_until_a_gate_records_one():
+    assert wap.checked_snapshot({"properties": {}}, "audit_ab") is None
+    assert (
+        wap.checked_snapshot({"properties": {"stardelt.wap.checked.audit_ab": "8"}}, "audit_ab")
+        == 8
+    )
+
+
+def test_record_checked_posts_the_property():
+    catalog = FakeCatalog([(200, {})])
+    wap.record_checked(catalog, BASE, TABLE, "audit_ab", 8)
+    assert [call[0] for call in catalog.calls] == ["POST"]
+    assert catalog.calls[0][2] == {
+        "requirements": [],
+        "updates": [
+            {"action": "set-properties", "updates": {"stardelt.wap.checked.audit_ab": "8"}}
+        ],
+    }
+
+
+def test_publish_refuses_a_branch_that_moved_after_its_checks():
+    catalog = FakeCatalog(
+        [
+            (
+                200,
+                {
+                    "metadata": {
+                        "refs": {BRANCH: {"snapshot-id": 9, "type": "branch"}},
+                        "properties": {f"stardelt.wap.checked.{BRANCH}": "8"},
+                    }
+                },
+            )
+        ]
+    )
+    with pytest.raises(WapError) as error:
+        wap.publish(catalog, BASE, TABLE, BRANCH)
+    assert str(error.value) == (
+        "`gold.shop.t`: the audit branch moved after its checks passed "
+        "(checked 8, branch is 9); rerun, and this run publishes nothing"
+    )
+    assert [call[0] for call in catalog.calls] == ["GET"]
+
+
+def test_publish_publishes_the_checked_snapshot():
+    catalog = FakeCatalog(
+        [
+            (
+                200,
+                {
+                    "metadata": {
+                        "refs": {BRANCH: {"snapshot-id": 8, "type": "branch"}},
+                        "properties": {f"stardelt.wap.checked.{BRANCH}": "8"},
+                    }
+                },
+            ),
+            (200, {}),
+        ]
+    )
+    wap.publish(catalog, BASE, TABLE, BRANCH, 6)
+    assert catalog.calls[1][2]["updates"] == [
+        {"action": "set-snapshot-ref", "ref-name": "main", "snapshot-id": 8, "type": "branch"}
+    ]
+
+
 def test_a_stale_assert_is_the_rerun_sentence():
     def handler(request):
         if request.method == "GET":
@@ -169,10 +236,22 @@ def test_a_refused_commit_shows_the_catalogs_sentence():
     assert "missing field 'action'" in str(error.value)
 
 
-def test_drop_branch_removes_the_ref_and_the_recorded_base():
+def test_drop_branch_removes_the_ref_and_both_properties():
     seen = {}
 
     def handler(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "metadata": {
+                        "properties": {
+                            f"stardelt.wap.base.{BRANCH}": "6",
+                            f"stardelt.wap.checked.{BRANCH}": "8",
+                        }
+                    }
+                },
+            )
         seen["path"] = request.url.path
         seen["body"] = request.content.decode()
         return httpx.Response(200, json={})
@@ -182,9 +261,30 @@ def test_drop_branch_removes_the_ref_and_the_recorded_base():
     assert seen["path"] == f"/catalog/v1/{PREFIX}/namespaces/shop/tables/t"
     assert seen["body"] == (
         '{"requirements":[],"updates":[{"action":"remove-snapshot-ref","ref-name":"%s"},'
+        '{"action":"remove-properties","removals":["stardelt.wap.base.%s","stardelt.wap.checked.%s"]}]}'
+        % (BRANCH, BRANCH, BRANCH)
+    )
+
+
+def test_drop_branch_leaves_a_pin_that_was_never_set_out():
+    bodies = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"metadata": {"properties": {f"stardelt.wap.base.{BRANCH}": "6"}}}
+            )
+        bodies.append(request.content.decode())
+        return httpx.Response(200, json={})
+
+    with client(handler) as http:
+        wap.drop_branch(http, BASE, TABLE, BRANCH)
+    assert bodies == [
+        '{"requirements":[],"updates":[{"action":"remove-snapshot-ref","ref-name":"%s"},'
         '{"action":"remove-properties","removals":["stardelt.wap.base.%s"]}]}'
         % (BRANCH, BRANCH)
-    )
+    ]
+    assert f"stardelt.wap.checked.{BRANCH}" not in bodies[0]
 
 
 class FakeCatalog:
@@ -212,8 +312,11 @@ def refs_answer(snapshot_id):
     return (200, {"metadata": {"refs": {"main": {"snapshot-id": snapshot_id}}}})
 
 
-def approval_answer(main, branch_snapshot, base):
+def approval_answer(main, branch_snapshot, base, checked=None):
     """The approval shape: both refs and the recorded base, one `metadata` GET."""
+    properties = {f"stardelt.wap.base.{BRANCH}": str(base)}
+    if checked is not None:
+        properties[f"stardelt.wap.checked.{BRANCH}"] = str(checked)
     return (
         200,
         {
@@ -222,7 +325,7 @@ def approval_answer(main, branch_snapshot, base):
                     "main": {"snapshot-id": main},
                     BRANCH: {"snapshot-id": branch_snapshot, "type": "branch"},
                 },
-                "properties": {f"stardelt.wap.base.{BRANCH}": str(base)},
+                "properties": properties,
             }
         },
     )
@@ -236,23 +339,50 @@ def test_publish_all_reads_every_table_before_it_commits():
     assert [call[0] for call in catalog.calls] == ["GET", "GET"]
 
 
+def test_publish_all_refuses_a_moved_branch_before_any_commit():
+    catalog = FakeCatalog(
+        [
+            approval_answer(10, 11, 10, checked=11),
+            approval_answer(20, 21, 20, checked=19),
+        ]
+    )
+    with pytest.raises(WapError) as error:
+        wap.publish_all(catalog, BASE, ["gold.shop.t", "gold.shop.u"], BRANCH)
+    assert str(error.value) == (
+        "`gold.shop.u`: the audit branch moved after its checks passed "
+        "(checked 19, branch is 21); rerun, and this run publishes nothing"
+    )
+    assert [call[0] for call in catalog.calls] == ["GET", "GET"]
+
+
 def test_publish_all_publishes_every_table_and_drops_each_branch():
     catalog = FakeCatalog(
         [
             approval_answer(10, 11, 10),
             approval_answer(20, 21, 20),
             (200, {}),
+            (200, {"metadata": {"properties": {f"stardelt.wap.base.{BRANCH}": "10"}}}),
             (200, {}),
             (200, {}),
+            (200, {"metadata": {"properties": {f"stardelt.wap.base.{BRANCH}": "20"}}}),
             (200, {}),
         ]
     )
     wap.publish_all(catalog, BASE, ["gold.shop.t", "gold.shop.u"], BRANCH)
-    assert [call[0] for call in catalog.calls] == ["GET", "GET", "POST", "POST", "POST", "POST"]
+    assert [call[0] for call in catalog.calls] == [
+        "GET",
+        "GET",
+        "POST",
+        "GET",
+        "POST",
+        "POST",
+        "GET",
+        "POST",
+    ]
     assert catalog.calls[2][2]["updates"] == [
         {"action": "set-snapshot-ref", "ref-name": "main", "snapshot-id": 11, "type": "branch"}
     ]
-    assert catalog.calls[3][2]["updates"][0] == {
+    assert catalog.calls[4][2]["updates"][0] == {
         "action": "remove-snapshot-ref",
         "ref-name": BRANCH,
     }
@@ -381,3 +511,9 @@ def test_a_catalog_base_url_does_not_double_the_table_route():
         assert wap.main_snapshot(http, "https://catalog.test/catalog", TABLE) == 7
     assert seen[0] == "/catalog/v1/config?warehouse=gold"
     assert seen[1] == f"/catalog/v1/{PREFIX}/namespaces/shop/tables/t?snapshots=all"
+
+
+def test_the_quality_gate_records_the_branch_snapshot_it_read():
+    source = LOADER.read_text()
+    assert "checked = wap.branch_snapshot(" in source
+    assert "wap.record_checked(" in source
