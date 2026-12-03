@@ -6379,7 +6379,19 @@ async fn approve_run(
 ) -> Result<RunView, Fail> {
     let result = approve_run_inner(resources, airflow, who, caller, namespace, name, run_id).await;
     match &result {
-        Ok(_) => audit::pipeline_event("approve", who, namespace, name, Some(run_id), "ok", None),
+        Ok(view) => audit::decision_event(
+            "approve",
+            who,
+            namespace,
+            name,
+            Some(run_id),
+            "triggered",
+            audit::Decision {
+                branch: &audit_branch(&dag_id_for(namespace, name), run_id),
+                reason: None,
+                run: &view.run_id,
+            },
+        ),
         Err(e) => audit::pipeline_event(
             "approve",
             who,
@@ -6562,7 +6574,19 @@ async fn reject_run(
     )
     .await;
     match &result {
-        Ok(_) => audit::pipeline_event("reject", who, namespace, name, Some(run_id), "ok", None),
+        Ok(view) => audit::decision_event(
+            "reject",
+            who,
+            namespace,
+            name,
+            Some(run_id),
+            "triggered",
+            audit::Decision {
+                branch: &audit_branch(&dag_id_for(namespace, name), run_id),
+                reason: Some(reason),
+                run: &view.run_id,
+            },
+        ),
         Err(e) => audit::pipeline_event(
             "reject",
             who,

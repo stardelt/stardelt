@@ -4529,6 +4529,61 @@ async fn approve_run_triggers_the_approve_dag_with_the_branch() {
     );
 }
 
+/// An approval is audited with the branch it published and the run that carries the result;
+/// the record names nothing else a reader cannot already see (#3024).
+#[tokio::test]
+async fn approving_audits_the_branch_and_the_deciding_run() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.log_page = json!({
+            "content": [{
+                "timestamp": "2026-12-01T02:03:00.000000Z",
+                "level": "info",
+                "event": "check no_null_customer: error, 0 row(s)"
+            }],
+            "continuation_token": null
+        });
+    }
+    let sub = "sub-audit-3024-approve";
+    let member = who(sub, &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+    let _ = audit::test_sink::take_for(sub);
+
+    let started = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        None,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect("the run is approved");
+
+    let records = audit::test_sink::take_for(sub);
+    assert_eq!(records.len(), 1, "one record: {records:?}");
+    let record = &records[0];
+    assert_eq!(record.action, "approve");
+    assert_eq!(record.outcome, "triggered");
+    assert_eq!(record.run.as_deref(), Some(SMOKE_RUN));
+    assert_eq!(
+        record.branch,
+        Some(audit_branch("stardelt__smoke", SMOKE_RUN))
+    );
+    assert_eq!(
+        record.decision_run.as_deref(),
+        Some(started.run_id.as_str())
+    );
+    assert_eq!(record.reason, None, "an approval carries no reason");
+}
+
 /// A viewer (`spec.viewers`) may read a proposal and may not approve it (#2808).
 #[tokio::test]
 async fn approve_run_refuses_a_viewer() {
@@ -4868,6 +4923,54 @@ async fn reject_run_triggers_the_reject_dag_with_the_branch_and_reason() {
         "Airflow was asked to trigger the reject DAG: {:?}",
         fake.calls
     );
+}
+
+/// A rejection is audited with the branch it dropped, the reviewer's reason and the run that
+/// carries the result (#3024).
+#[tokio::test]
+async fn rejecting_audits_the_reason_and_the_deciding_run() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__reject"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+    }
+    let sub = "sub-audit-3024-reject";
+    let member = who(sub, &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+    let _ = audit::test_sink::take_for(sub);
+
+    let started = reject_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        None,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+        "prices are wrong",
+    )
+    .await
+    .expect("the run is rejected");
+
+    let records = audit::test_sink::take_for(sub);
+    assert_eq!(records.len(), 1, "one record: {records:?}");
+    let record = &records[0];
+    assert_eq!(record.action, "reject");
+    assert_eq!(record.outcome, "triggered");
+    assert_eq!(record.run.as_deref(), Some(SMOKE_RUN));
+    assert_eq!(
+        record.branch,
+        Some(audit_branch("stardelt__smoke", SMOKE_RUN))
+    );
+    assert_eq!(
+        record.decision_run.as_deref(),
+        Some(started.run_id.as_str())
+    );
+    assert_eq!(record.reason.as_deref(), Some("prices are wrong"));
 }
 
 /// A viewer (`spec.viewers`) may read a proposal and may not reject it (#2815).
