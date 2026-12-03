@@ -5863,6 +5863,11 @@ export interface components {
             revision?: string | null;
             runId: string;
             startedAt?: string | null;
+            /**
+             * @description The person who started this run from Nova, read from the run's note; `None` for a run
+             *     the schedule or another tool started.
+             */
+            startedBy?: string | null;
             state: string;
             /** @description The stage (target) of that deployment. */
             target?: string | null;

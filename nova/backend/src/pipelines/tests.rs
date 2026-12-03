@@ -3990,6 +3990,47 @@ fn run_provenance_reads_the_note_suffix() {
     );
 }
 
+/// The note Nova writes names the person who started the run; every other note names none
+/// (#3004).
+#[test]
+fn started_by_reads_the_note_nova_writes() {
+    assert_eq!(started_by("Started from Nova by ada"), Some("ada"));
+    assert_eq!(
+        started_by("Started from Nova by ada [stardelt bundle=shop target=prod revision=abc]"),
+        Some("ada"),
+        "the provenance suffix is not part of the name"
+    );
+    assert_eq!(
+        started_by("Rejected from Nova by ada: prices are wrong"),
+        None
+    );
+    assert_eq!(started_by(""), None);
+    assert_eq!(
+        started_by("scheduled__2026-12-01T02:00:00+00:00"),
+        None,
+        "a scheduled run carries Airflow's own note, with no prefix"
+    );
+}
+
+/// A run view answers the person the run's note names, and none for a run without one (#3004).
+#[test]
+fn a_run_view_names_the_person_who_started_it() {
+    let started: DagRun = serde_json::from_value(json!({
+        "dag_run_id": "manual__x",
+        "state": "running",
+        "note": "Started from Nova by ada"
+    }))
+    .expect("a run with a note parses");
+    assert_eq!(run_view(&started).started_by.as_deref(), Some("ada"));
+
+    let scheduled: DagRun = serde_json::from_value(json!({
+        "dag_run_id": "scheduled__2026-12-01T02:00:00+00:00",
+        "state": "success"
+    }))
+    .expect("a run without a note parses");
+    assert_eq!(run_view(&scheduled).started_by, None);
+}
+
 /// A `publish: proposal` pipeline whose quality task declares `no_null_customer` (#2808).
 fn proposal(name: &str) -> Value {
     let mut pipeline = resource(name, Some("analytics"));

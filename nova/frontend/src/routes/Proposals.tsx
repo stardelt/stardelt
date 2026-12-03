@@ -134,7 +134,7 @@ export default function Proposals() {
   // person, so the reviewer's view hides it; the record stays under `all` and `mine` (#3003).
   const visible = proposals.filter(({ row, decision }) => {
     if (filter === 'all') return true
-    if (filter === 'mine') return row.triggeredBy === me.data?.user
+    if (filter === 'mine') return (row.startedBy ?? row.triggeredBy) === me.data?.user
     return mayEdit.get(`${row.namespace}/${row.name}`) === true && !decision
   })
   const loading =
@@ -250,11 +250,12 @@ export default function Proposals() {
                     ? 'Failed checks'
                     : 'Ready for review'
                 const startedBy =
-                  row.triggeredBy === null
+                  row.startedBy ??
+                  (row.triggeredBy === null
                     ? '—'
                     : row.triggeredBy === 'scheduler'
                       ? 'the schedule'
-                      : row.triggeredBy
+                      : row.triggeredBy)
                 const key = `${row.namespace}/${row.name}`
                 return (
                   <tr key={`${key}/${row.runId}`}>

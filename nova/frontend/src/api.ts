@@ -854,6 +854,8 @@ export type RunView = {
   durationSeconds: number | null
   triggeredBy: string | null
   note: string | null
+  /** The person who started the run from Nova, read from its note; absent for a scheduled run. */
+  startedBy?: string
   /** The deployment a run came from: its bundle, target and Git revision (#105). */
   bundle?: string
   target?: string
