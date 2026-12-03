@@ -40,8 +40,8 @@ export const AGENT_THREAD_KEY = 'stardelt.agent.thread'
  */
 export function turnToThread(turn: Turn): AskTurn {
   const answer = turn.answer as AskAnswer
-  const text = answer.mode === 'agent' ? answer.text ?? answer.sentence : answer.sentence
-  const parts = [text, answer.mode === 'agent' ? (answer.sql ? `SQL: ${answer.sql}` : '') : answer.sql ?? '']
+  const text = answer.mode !== 'sql' ? answer.text ?? answer.sentence : answer.sentence
+  const parts = [text, answer.mode !== 'sql' ? (answer.sql ? `SQL: ${answer.sql}` : '') : answer.sql ?? '']
     .filter(part => part !== '')
   return { question: turn.question, answer: parts.join('\n\n') }
 }
@@ -119,7 +119,7 @@ export function restoredAnswer(stored: AskStoredAnswer): AskAnswer {
     explain: stored.explain,
     error: stored.error ?? null,
     callId: stored.callId ?? null,
-    mode: stored.mode === 'agent' ? 'agent' : stored.mode === 'sql' ? 'sql' : undefined,
+    mode: stored.mode === 'ask' ? 'ask' : stored.mode === 'agent' ? 'agent' : stored.mode === 'sql' ? 'sql' : undefined,
     text: stored.text ?? null,
     steps: stored.steps,
     draftSql: stored.draftSql ?? null,

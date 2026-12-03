@@ -139,7 +139,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The last calls of the hosted MCP endpoint (`/mcp`), newest first: when, the signed-in subject, the client id (`azp`), the tool, the status, the duration and a SHA-256 of the arguments — never the arguments themselves, and never a result. `limit` is 1 to 500 (50 by default); `sub` and `tool` narrow by exact match. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
+        /** @description The last calls of the hosted MCP endpoint (`/mcp`), newest first: when, the signed-in subject, the client id (`azp`), the tool, its class, what it touched, the status, the duration and a SHA-256 of the arguments — never the arguments themselves, and never a result. The in-Nova Agent's calls also name the conversation, the model endpoint and the mode (`ask` or `agent`). `limit` is 1 to 500 (50 by default); `sub` and `tool` narrow by exact match. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
         get: operations["admin_mcp_audit"];
         put?: never;
         post?: never;
@@ -210,7 +210,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation and the model endpoint. Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
+        /** @description The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation, the model endpoint and the mode (`ask` or `agent`). Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
         get: operations["agent_calls"];
         put?: never;
         post?: never;
@@ -369,7 +369,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/ask` — a question in, checked SQL out.
-         * @description A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like "only org domains" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In agent mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in agent mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `agent` or `sql`; absent is `agent` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In agent mode the model works with the platform's **read-only** MCP tools as the caller, holding the `stardelt:read` scope only: at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` or `pipeline_task_log` result reaches the model whole or without its rows and log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. It may also call `propose_data_change`, in every stage: one `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS`, which runs nothing — the statement is `EXPLAIN`-checked as the caller, stored for 15 minutes and answered as `pendingAction` (`id`, `statement`, `reason`, `expiresAt`), for that person to approve or reject with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. An explicit `agent` on a model that cannot use tools is a `400`; so is an explicit `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In agent mode a `sql_read` result reaches the model with its rows, and a `pipeline_task_log` result with its text, only when an administrator set `sendRows` on that endpoint (off by default); otherwise the model gets the columns and the row count, or the log's line count. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.
+         * @description A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like "only org domains" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In `ask` and `agent` mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in either tool mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In `ask` mode the model gets the read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In `agent` mode it may also propose a data change (`propose_data_change`) and, outside production, write documentation, evals and notebooks. In both tool modes, at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` or `pipeline_task_log` result reaches the model whole or without its rows and log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. The proposal is available in `agent` mode, in every stage: one `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS`, which runs nothing — the statement is `EXPLAIN`-checked as the caller, stored for 15 minutes and answered as `pendingAction` (`id`, `statement`, `reason`, `expiresAt`), for that person to approve or reject with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. An explicit `ask` or `agent` on a model that cannot use tools is a `400`; so is an explicit `ask` or `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In `ask` and `agent` mode a `sql_read` result reaches the model with its rows, and a `pipeline_task_log` result with its text, only when an administrator set `sendRows` on that endpoint (off by default); otherwise the model gets the columns and the row count, or the log's line count. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.
          */
         post: operations["ask_answer"];
         delete?: never;
@@ -3247,7 +3247,11 @@ export interface components {
             error?: string | null;
             /** @description `passed`, `failed` or `not_run` */
             explain: string;
-            /** @description `agent` when the model used the read-only tools, `sql` for one checked statement. */
+            /**
+             * @description `ask`, `agent` or `sql`: `ask` when the model used the read-only tools, `agent` when
+             *     it may also propose a data change (`propose_data_change`) and, outside production,
+             *     write documentation, evals and notebooks, `sql` for one checked statement.
+             */
             mode: string;
             model: string;
             pendingAction?: components["schemas"]["PendingAction"] | null;
@@ -3353,8 +3357,11 @@ export interface components {
              */
             endpoint?: string | null;
             /**
-             * @description `agent` or `sql`. Absent means `agent` when the endpoint that answers can use tools
-             *     and Nova's MCP endpoint is on, and today's one-statement answer otherwise (D1).
+             * @description `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint can use tools
+             *     and Nova's MCP endpoint is on, and `sql` otherwise. In `ask` mode the model gets the
+             *     read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In
+             *     `agent` mode it may also propose a data change (`propose_data_change`) and, outside
+             *     production, write documentation, evals and notebooks.
              */
             mode?: string | null;
             previous?: components["schemas"]["AskPrevious"] | null;
@@ -3362,8 +3369,8 @@ export interface components {
             question: string;
             /**
              * @description The conversation so far since **New question**, oldest first, without the question
-             *     being asked now, at most 10 turns. In agent mode the model reads it as earlier
-             *     messages, and `previous` is then not used.
+             *     being asked now, at most 10 turns. In the tool modes (`ask` and `agent`) the model
+             *     reads it as earlier messages, and `previous` is then not used.
              */
             thread?: components["schemas"]["AskTurn"][];
         };
@@ -3413,7 +3420,7 @@ export interface components {
             endpoint: string;
             error?: string | null;
             explain: string;
-            /** @description `agent` or `sql`; `null` for a row stored before the conversation had a mode. */
+            /** @description `ask`, `agent` or `sql`; `null` for a row stored before the conversation had a mode. */
             mode?: string | null;
             model?: string | null;
             sentence: string;
@@ -4642,8 +4649,9 @@ export interface components {
          * @description One recorded call. `atMs` is epoch milliseconds, like every other time in Nova's API.
          *
          *     Since nova#2471 (D2) a row also says what kind of call it was (`class`), what it touched
-         *     (`target`), and — for the in-Nova Agent — the conversation and the model endpoint. A row
-         *     written before that change has `None` there. Arguments and results are still never stored.
+         *     (`target`), and — for the in-Nova Agent — the conversation the call belongs to, the model
+         *     endpoint that answered and the mode the question was answered in (#2874). A row written
+         *     before that change has `None` there. Arguments and results are still never stored.
          */
         McpCall: {
             argumentsSha256: string;
@@ -4661,6 +4669,11 @@ export interface components {
             durationMs: number;
             /** @description The model endpoint that asked, when an agent made the call. */
             endpoint?: string | null;
+            /**
+             * @description The mode the question was answered in (`ask` or `agent`; `sql` makes no tool call),
+             *     when an agent made the call and the mode is known.
+             */
+            mode?: string | null;
             status: string;
             sub: string;
             /** @description What the call touched, in words: `bronze.shop.customers`, `pipeline demo/shop-1-bronze`. */
@@ -7957,7 +7970,7 @@ export interface operations {
                     "application/json": components["schemas"]["AskAnswer"];
                 };
             };
-            /** @description The question is empty or longer than 2000 characters, the previous turn's question, statement or table list breaks its limit, `endpoint` names a `ModelEndpoint` that cannot answer Ask now, `mode` is neither `agent` nor `sql`, or `mode` is `agent` and Nova's MCP endpoint is off, or the model cannot use tools */
+            /** @description The question is empty or longer than 2000 characters, the previous turn's question, statement or table list breaks its limit, `endpoint` names a `ModelEndpoint` that cannot answer Ask now, `mode` is neither `ask`, `agent` nor `sql`, or `mode` is `ask` or `agent` and Nova's MCP endpoint is off, or the model cannot use tools */
             400: {
                 headers: {
                     [name: string]: unknown;

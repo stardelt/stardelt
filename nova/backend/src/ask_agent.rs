@@ -1,8 +1,9 @@
 //! Ask's agent loop — slice 1 of stardelt/stardelt#2344 (stardelt/stardelt#2365).
 //!
 //! In agent mode Ask talks to the model over several turns, offering it the platform's
-//! **read-only** MCP tools, plus the non-destructive write tools outside production. The
-//! rules of this module:
+//! **read-only** MCP tools, plus the non-destructive write tools outside production. Ask
+//! mode is a read-only agent: it offers the read-only tools only, and no proposal
+//! (`openai_tools`, #2874). The rules of this module:
 //!
 //! - **As the person.** Only a tool whose `annotations.readOnlyHint` is `true` is offered;
 //!   outside a production stage a tool that is neither read-only nor destructive (a
@@ -98,11 +99,12 @@ pub(crate) struct AgentOutcome {
 
 /// The MCP tool list as an OpenAI `tools` array: the read-only tools, plus — with `writes`
 /// — the tools that change state without destroying any (`readOnlyHint: false` and not
-/// `destructiveHint: true`). A destructive tool is never offered (D2). `propose_data_change`
-/// is always offered, in every stage: it runs nothing, and the person's approval is the gate
-/// (D1 of #2417).
-pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool) -> Value {
-    let tools: Vec<Value> = mcp_tools
+/// `destructiveHint: true`). A destructive tool is never offered (D2). With `propose`,
+/// `propose_data_change` is offered too, in every stage: it runs nothing, and the person's
+/// approval is the gate (D1 of #2417). Ask mode offers the read-only tools only, and no
+/// proposal (#2874).
+pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Value {
+    let mut tools: Vec<Value> = mcp_tools
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[])
@@ -130,15 +132,16 @@ pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool) -> Value {
             }))
         })
         .collect();
-    let mut tools = tools;
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": PROPOSE_TOOL,
-            "description": PROPOSE_DESCRIPTION,
-            "parameters": propose_parameters(),
-        },
-    }));
+    if propose {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": PROPOSE_TOOL,
+                "description": PROPOSE_DESCRIPTION,
+                "parameters": propose_parameters(),
+            },
+        }));
+    }
     Value::Array(tools)
 }
 
@@ -498,7 +501,7 @@ mod tests {
 
     #[test]
     fn openai_tools_offers_only_read_only_tools() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         let names: Vec<&str> = offered
             .as_array()
             .expect("a list")
@@ -531,15 +534,57 @@ mod tests {
     }
 
     #[test]
+    fn ask_mode_offers_reads_only() {
+        let list = json!([
+            {
+                "name": "sql_read",
+                "description": "Run one read-only statement",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": true},
+            },
+            {
+                "name": "table_documentation_update",
+                "description": "Write a table's documentation",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": false},
+            },
+            {
+                "name": "pipeline_start",
+                "description": "Start a pipeline run",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": false, "destructiveHint": true},
+            },
+        ]);
+        // Ask mode: the read tool only. No metadata write, and no proposal either.
+        let offered = openai_tools(&list, false, false);
+        assert!(allowed("sql_read", &offered));
+        assert!(
+            !allowed("table_documentation_update", &offered),
+            "{offered}"
+        );
+        assert!(!allowed("pipeline_start", &offered));
+        assert!(
+            !allowed(PROPOSE_TOOL, &offered),
+            "Ask mode offers no proposal"
+        );
+        // Agent mode outside production: the non-destructive write and the proposal join.
+        let offered = openai_tools(&list, true, true);
+        assert!(allowed("sql_read", &offered));
+        assert!(allowed("table_documentation_update", &offered));
+        assert!(!allowed("pipeline_start", &offered));
+        assert!(allowed(PROPOSE_TOOL, &offered));
+    }
+
+    #[test]
     fn writes_are_offered_only_outside_production() {
         let tools = crate::mcp::tools();
         // A development stage: the non-destructive writes are offered, the destructive one is not.
-        let offered = openai_tools(&tools, true);
+        let offered = openai_tools(&tools, true, true);
         assert!(allowed("notebook_save", &offered));
         assert!(allowed("table_documentation_update", &offered));
         assert!(!allowed("pipeline_start", &offered));
         // Production (or a client that asked for reads): neither write is offered.
-        let offered = openai_tools(&tools, false);
+        let offered = openai_tools(&tools, false, true);
         assert!(!allowed("notebook_save", &offered));
         assert!(!allowed("table_documentation_update", &offered));
         assert!(!allowed("pipeline_start", &offered));
@@ -550,7 +595,7 @@ mod tests {
 
     #[test]
     fn a_destructive_tool_is_never_offered() {
-        let offered = openai_tools(&crate::mcp::tools(), true);
+        let offered = openai_tools(&crate::mcp::tools(), true, true);
         let names: Vec<&str> = offered
             .as_array()
             .expect("a list")
@@ -563,7 +608,7 @@ mod tests {
         );
         assert!(names.contains(&"notebook_save"), "{names:?}");
         // The fixture's destructive tool is refused with `writes` on, too.
-        let offered = openai_tools(&mcp_tools(), true);
+        let offered = openai_tools(&mcp_tools(), true, true);
         assert!(!allowed("pipeline_start", &offered));
     }
 
@@ -594,7 +639,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_loop_runs_a_tool_and_answers_in_words() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         let mut answers = vec![
             tool_call("catalog_search", json!({"query": "trips"})),
             words("Two tables hold trips."),
@@ -659,7 +704,7 @@ mod tests {
     /// so the callback hears every step once, in the order the model made the calls.
     #[tokio::test]
     async fn on_step_is_called_once_per_tool_call_in_order() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         let mut answers = vec![
             tool_call("catalog_search", json!({"query": "trips"})),
             tool_call("sql_read", json!({"sql": "SELECT id, name FROM bronze.t"})),
@@ -714,7 +759,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_sql_read_step_keeps_the_column_names() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         let mut answers = vec![
             tool_call(
                 "sql_read",
@@ -760,7 +805,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_tool_is_never_run() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         let mut answers = vec![
             tool_call(
                 "pipeline_start",
@@ -818,7 +863,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_loop_stops_at_six_tool_calls_and_asks_for_an_answer() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         let seen: Arc<Mutex<Vec<(Value, bool)>>> = Arc::new(Mutex::new(Vec::new()));
         let model = {
             let seen = Arc::clone(&seen);
@@ -873,7 +918,7 @@ mod tests {
 
     #[tokio::test]
     async fn rows_do_not_reach_the_model_without_send_rows() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
         let tool = || {
             let _ = ();
@@ -977,7 +1022,7 @@ mod tests {
             "inputSchema": {"type": "object", "properties": {"pipeline": {"type": "string"}, "run_id": {"type": "string"}, "task_id": {"type": "string"}}, "required": ["pipeline", "run_id", "task_id"]},
             "annotations": {"readOnlyHint": true},
         }));
-        let offered = openai_tools(&tools, false);
+        let offered = openai_tools(&tools, false, true);
         let log = json!({
             "lines": [
                 {"timestamp": null, "level": "info", "text": "   id  name"},
@@ -1076,7 +1121,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_proposal_ends_the_turn_and_runs_nothing() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         // The model proposes in its first call and never speaks again.
         let mut answers = vec![tool_call(
             "propose_data_change",
@@ -1141,7 +1186,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_proposal_goes_back_to_the_model() {
-        let offered = openai_tools(&mcp_tools(), false);
+        let offered = openai_tools(&mcp_tools(), false, true);
         let mut answers = vec![
             tool_call(
                 "propose_data_change",

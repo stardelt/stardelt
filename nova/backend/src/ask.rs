@@ -10,8 +10,8 @@
 //! - **Metadata only.** The model receives the question and the documentation of at most
 //!   five candidate tables (description, tags, owner, domain, columns, and the table's
 //!   metric definitions: name, description, expression, time column, dimensions). Never a
-//!   row, never a result, whatever `spec.sendRows` says (this module's path; agent mode
-//!   follows `sendRows`, see `ask_agent.rs`).
+//!   row, never a result, whatever `spec.sendRows` says (this module's path; the tool modes,
+//!   `ask` and `agent`, follow `sendRows`, see `ask_agent.rs`).
 //! - **The endpoint's URL and key never leave the call.** They are read from the
 //!   `ModelEndpoint` object and the projected key file, used in the one `chat()` call, and
 //!   are in no answer, header, log line or `model_call` row.
@@ -81,6 +81,26 @@ const MAX_TURN_ANSWER_CHARS: usize = 8_000;
 /// How many endpoints one auto-mode question may ask: the ranked one, and one fallback (D3).
 const FALLBACK_ENDPOINTS: usize = 2;
 
+/// How a question is answered (stardelt/stardelt#2874): one checked statement (`sql`), the
+/// read-only agent (`ask`), or the agent that may also propose a change and write metadata
+/// outside production (`agent`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AskMode {
+    Sql,
+    Ask,
+    Agent,
+}
+
+impl AskMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            AskMode::Sql => "sql",
+            AskMode::Ask => "ask",
+            AskMode::Agent => "agent",
+        }
+    }
+}
+
 /// `POST /api/ask` body.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct AskRequest {
@@ -90,8 +110,8 @@ pub(crate) struct AskRequest {
     #[serde(default)]
     pub previous: Option<AskPrevious>,
     /// The conversation so far since **New question**, oldest first, without the question
-    /// being asked now, at most 10 turns. In agent mode the model reads it as earlier
-    /// messages, and `previous` is then not used.
+    /// being asked now, at most 10 turns. In the tool modes (`ask` and `agent`) the model
+    /// reads it as earlier messages, and `previous` is then not used.
     #[serde(default)]
     pub thread: Vec<AskTurn>,
     /// The `ModelEndpoint` that answers. Absent or `auto` uses auto mode: the ready
@@ -99,8 +119,11 @@ pub(crate) struct AskRequest {
     /// that endpoint only, and is a `400` when it cannot answer Ask now.
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// `agent` or `sql`. Absent means `agent` when the endpoint that answers can use tools
-    /// and Nova's MCP endpoint is on, and today's one-statement answer otherwise (D1).
+    /// `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint can use tools
+    /// and Nova's MCP endpoint is on, and `sql` otherwise. In `ask` mode the model gets the
+    /// read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In
+    /// `agent` mode it may also propose a data change (`propose_data_change`) and, outside
+    /// production, write documentation, evals and notebooks.
     #[serde(default)]
     pub mode: Option<String>,
     /// The conversation this question continues (`GET /api/ask/conversations`): absent
@@ -167,7 +190,9 @@ pub(crate) struct AskAnswer {
     pub explain: String,
     /// Why the `EXPLAIN` check failed, when it did.
     pub error: Option<String>,
-    /// `agent` when the model used the read-only tools, `sql` for one checked statement.
+    /// `ask`, `agent` or `sql`: `ask` when the model used the read-only tools, `agent` when
+    /// it may also propose a data change (`propose_data_change`) and, outside production,
+    /// write documentation, evals and notebooks, `sql` for one checked statement.
     pub mode: String,
     /// The agent's answer in words; `null` for a `sql` answer.
     pub text: Option<String>,
@@ -246,7 +271,7 @@ pub(crate) struct AskStoredAnswer {
     pub sentence: String,
     pub explain: String,
     pub error: Option<String>,
-    /// `agent` or `sql`; `null` for a row stored before the conversation had a mode.
+    /// `ask`, `agent` or `sql`; `null` for a row stored before the conversation had a mode.
     pub mode: Option<String>,
     /// The agent's answer in words; `null` for a `sql` answer.
     pub text: Option<String>,
@@ -661,7 +686,7 @@ struct Answered {
     sentence: String,
     explain: String,
     error: Option<String>,
-    /// `agent` or `sql`.
+    /// `ask`, `agent` or `sql`.
     mode: &'static str,
     /// The agent's answer in words; `None` on the `sql` path.
     text: Option<String>,
@@ -990,6 +1015,8 @@ struct AgentAsk<'a> {
     endpoints: &'a [(String, ModelEndpoint)],
     /// The MCP tool list (`mcp::tools()`): only its read-only entries are offered.
     mcp_tools: &'a Value,
+    /// `ask` offers the read-only tools only; `agent` may also propose and write.
+    mode: AskMode,
     sub: &'a str,
     group: Option<&'a str>,
     /// The conversation this question continues, when it names one (D2).
@@ -1009,9 +1036,11 @@ struct AgentCall<'a> {
     messages: &'a Value,
     /// The OpenAI `tools` array: the endpoints' menu.
     offered: &'a Value,
-    /// A development stage offers the non-destructive write tools and the write scope; a
-    /// production stage offers the read-only tools and the read scope only (#2414).
+    /// Only `agent` outside production: the non-destructive write tools and the write scope.
+    /// Every other combination gets the read-only tools and the read scope (#2414, #2874).
     writes: bool,
+    /// `ask` offers the read-only tools only; `agent` may also propose and write.
+    mode: AskMode,
     /// What the rows store as the call's prompt.
     prompt: &'a str,
     /// Where each tool call is reported as it returns (D2 of #2418).
@@ -1070,15 +1099,9 @@ impl AgentCall<'_> {
         let agent = crate::auth::AgentContext {
             conversation_id: None,
             endpoint,
+            mode: self.mode.as_str().to_string(),
         };
-        let scopes: Vec<String> = if self.writes {
-            vec![
-                crate::mcp::READ_SCOPE.to_string(),
-                crate::mcp::WRITE_SCOPE.to_string(),
-            ]
-        } else {
-            vec![crate::mcp::READ_SCOPE.to_string()]
-        };
+        let scopes = scopes_for(self.writes);
         let tool_call = move |name: String, arguments: Value| {
             let state = Arc::clone(&state);
             let cfg = std::sync::Arc::clone(&cfg);
@@ -1223,7 +1246,7 @@ impl AgentCall<'_> {
             sentence,
             explain: "not_run".to_string(),
             error: None,
-            mode: "agent",
+            mode: self.mode.as_str(),
             text,
             thinking,
             steps: outcome.steps,
@@ -1264,9 +1287,8 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         return refused(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT);
     };
     // D2 of #2414: a development stage lets the Agent write without destroying anything; a
-    // production stage keeps it read-only.
-    let writes = plan.state.stage_kind != "prod";
-    let offered = crate::ask_agent::openai_tools(plan.mcp_tools, writes);
+    // production stage keeps it read-only. Ask mode is read-only in every stage (#2874).
+    let (offered, writes) = capabilities(plan.mode, plan.state.stage_kind, plan.mcp_tools);
     let messages = agent_messages(plan.thread, plan.previous, plan.question);
     // A fallback endpoint that cannot use tools cannot do what this question asks for.
     let endpoints: Vec<(String, ModelEndpoint)> = plan
@@ -1286,6 +1308,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         messages: &messages,
         offered: &offered,
         writes,
+        mode: plan.mode,
         prompt: plan.question,
         on_step: plan.on_step,
     };
@@ -1467,26 +1490,60 @@ where
     Err(failure.unwrap_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT)))
 }
 
-/// D1: whether one question is answered in agent mode. Absent means `agent` when the model
-/// can use tools and `sql` otherwise. An explicit `agent` is refused for two reasons, and the
+/// The refusal when the requested mode needs Nova's MCP endpoint and it is off.
+const MCP_OFF_ASK: &str = "ask mode needs Nova's MCP endpoint, and it is off on this install; set mcpEnabled=1 in the stardelt-identity ConfigMap and roll Nova";
+const MCP_OFF_AGENT: &str = "agent mode needs Nova's MCP endpoint, and it is off on this install; set mcpEnabled=1 in the stardelt-identity ConfigMap and roll Nova";
+/// The refusal when the requested mode needs a model that can use tools.
+const NO_TOOLS: &str = "this model cannot use tools; send mode \"sql\" or choose another model";
+
+/// D1: how one question is answered. Absent means `ask` when the model can use tools and
+/// `sql` otherwise (#2874). An explicit `ask` or `agent` is refused for two reasons, and the
 /// sentence names which: Nova's MCP endpoint is off on this install (named, with the switch
 /// that turns it on), or the model's probe found no tool calling.
 fn ask_mode(
     requested: Option<&str>,
     can_use_tools: bool,
     mcp_off: bool,
-) -> Result<bool, &'static str> {
+) -> Result<AskMode, &'static str> {
     match requested {
-        Some("sql") => Ok(false),
-        Some("agent") if mcp_off => Err(
-            "agent mode needs Nova's MCP endpoint, and it is off on this install; set mcpEnabled=1 in the stardelt-identity ConfigMap and roll Nova",
-        ),
-        Some("agent") if can_use_tools => Ok(true),
-        Some("agent") => {
-            Err("this model cannot use tools; send mode \"sql\" or choose another model")
-        }
-        Some(_) => Err("mode is agent or sql"),
-        None => Ok(can_use_tools),
+        Some("sql") => Ok(AskMode::Sql),
+        Some("ask") if mcp_off => Err(MCP_OFF_ASK),
+        Some("agent") if mcp_off => Err(MCP_OFF_AGENT),
+        Some("ask") if can_use_tools => Ok(AskMode::Ask),
+        Some("agent") if can_use_tools => Ok(AskMode::Agent),
+        Some("ask") | Some("agent") => Err(NO_TOOLS),
+        Some(_) => Err("mode is ask, agent or sql"),
+        None if can_use_tools => Ok(AskMode::Ask),
+        None => Ok(AskMode::Sql),
+    }
+}
+
+/// Whether one mode may write in a stage (#2874): only `agent`, and never in production.
+fn writes_for(mode: AskMode, stage_kind: &str) -> bool {
+    mode == AskMode::Agent && stage_kind != "prod"
+}
+
+/// The menu and the write capability one mode gets in a stage (#2874): `ask` offers the
+/// read-only tools and nothing else; `agent` adds the non-destructive write tools outside
+/// production and the proposal in every stage. The scopes `scopes_for` derives from `writes`
+/// re-check the write on every call, whatever the menu said.
+fn capabilities(mode: AskMode, stage_kind: &str, mcp_tools: &Value) -> (Value, bool) {
+    let writes = writes_for(mode, stage_kind);
+    let offered = crate::ask_agent::openai_tools(mcp_tools, writes, mode == AskMode::Agent);
+    (offered, writes)
+}
+
+/// The scopes the agent loop hands `mcp::call_tool` for a mode's write capability (#2874):
+/// the read scope alone for `ask` (and every production stage), the write scope too for
+/// `agent` outside production. That is the server-side re-check, whatever the menu said.
+fn scopes_for(writes: bool) -> Vec<String> {
+    if writes {
+        vec![
+            crate::mcp::READ_SCOPE.to_string(),
+            crate::mcp::WRITE_SCOPE.to_string(),
+        ]
+    } else {
+        vec![crate::mcp::READ_SCOPE.to_string()]
     }
 }
 
@@ -1829,12 +1886,12 @@ fn draft_sql_of(text: &str) -> Option<String> {
     operation_id = "ask_answer",
     path = "/api/ask",
     tag = "public",
-    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In agent mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in agent mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `agent` or `sql`; absent is `agent` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In agent mode the model works with the platform's **read-only** MCP tools as the caller, holding the `stardelt:read` scope only: at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` or `pipeline_task_log` result reaches the model whole or without its rows and log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. It may also call `propose_data_change`, in every stage: one `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS`, which runs nothing — the statement is `EXPLAIN`-checked as the caller, stored for 15 minutes and answered as `pendingAction` (`id`, `statement`, `reason`, `expiresAt`), for that person to approve or reject with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. An explicit `agent` on a model that cannot use tools is a `400`; so is an explicit `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In agent mode a `sql_read` result reaches the model with its rows, and a `pipeline_task_log` result with its text, only when an administrator set `sendRows` on that endpoint (off by default); otherwise the model gets the columns and the row count, or the log's line count. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
+    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In `ask` and `agent` mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in either tool mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In `ask` mode the model gets the read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In `agent` mode it may also propose a data change (`propose_data_change`) and, outside production, write documentation, evals and notebooks. In both tool modes, at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` or `pipeline_task_log` result reaches the model whole or without its rows and log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. The proposal is available in `agent` mode, in every stage: one `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS`, which runs nothing — the statement is `EXPLAIN`-checked as the caller, stored for 15 minutes and answered as `pendingAction` (`id`, `statement`, `reason`, `expiresAt`), for that person to approve or reject with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. An explicit `ask` or `agent` on a model that cannot use tools is a `400`; so is an explicit `ask` or `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In `ask` and `agent` mode a `sql_read` result reaches the model with its rows, and a `pipeline_task_log` result with its text, only when an administrator set `sendRows` on that endpoint (off by default); otherwise the model gets the columns and the row count, or the log's line count. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
     params(("catalog" = Option<String>, Query, description = "The catalog to search for tables; omitted, every catalog the caller may browse")),
     request_body = AskRequest,
     responses(
         (status = 200, description = "The statement, its sentence, the tables it was written for and the `EXPLAIN` result", body = AskAnswer),
-        (status = 400, description = "The question is empty or longer than 2000 characters, the previous turn's question, statement or table list breaks its limit, `endpoint` names a `ModelEndpoint` that cannot answer Ask now, `mode` is neither `agent` nor `sql`, or `mode` is `agent` and Nova's MCP endpoint is off, or the model cannot use tools", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "The question is empty or longer than 2000 characters, the previous turn's question, statement or table list breaks its limit, `endpoint` names a `ModelEndpoint` that cannot answer Ask now, `mode` is neither `ask`, `agent` nor `sql`, or `mode` is `ask` or `agent` and Nova's MCP endpoint is off, or the model cannot use tools", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 429, description = "The person's or their group's model budget is spent", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The catalog, the cluster or the model endpoint did not answer", body = crate::openapi::ErrorResponse),
@@ -1966,17 +2023,18 @@ async fn answer_question(
         }
     }
 
-    // D1: agent mode is the default when the endpoint that answers can use tools. Without
-    // Nova's MCP endpoint there are no tools to run, so the model cannot use them here.
+    // D1: `ask` (the read-only tools) is the default when the endpoint that answers can use
+    // tools; `sql` otherwise (#2874). Without Nova's MCP endpoint there are no tools to run,
+    // so the model cannot use them here.
     let mcp_tools = state.mcp.as_ref().map(|_| crate::mcp::tools());
     let mcp_off = mcp_tools.is_none();
     let can_use_tools =
         !mcp_off && crate::model_endpoints::row(first_object).tool_calling == Some(true);
-    let agent = match ask_mode(request.mode.as_deref(), can_use_tools, mcp_off) {
-        Ok(agent) => agent,
+    let mode = match ask_mode(request.mode.as_deref(), can_use_tools, mcp_off) {
+        Ok(mode) => mode,
         Err(message) => return refused(StatusCode::BAD_REQUEST, message),
     };
-    if agent {
+    if matches!(mode, AskMode::Ask | AskMode::Agent) {
         let tools = mcp_tools.expect("checked by can_use_tools");
         return agent_ask(AgentAsk {
             state: &state,
@@ -1987,6 +2045,7 @@ async fn answer_question(
             thread: &request.thread,
             endpoints: &endpoints,
             mcp_tools: &tools,
+            mode,
             sub: &sub,
             group: group.as_deref(),
             conversation: request.conversation,
@@ -3088,18 +3147,23 @@ mod tests {
     }
 
     #[test]
-    fn agent_mode_is_the_default_only_when_the_model_can_use_tools() {
-        assert_eq!(ask_mode(None, true, false), Ok(true));
-        assert_eq!(ask_mode(None, false, false), Ok(false));
+    fn ask_mode_is_ask_only_when_the_model_can_use_tools() {
+        assert_eq!(ask_mode(None, true, false), Ok(AskMode::Ask));
+        assert_eq!(ask_mode(Some("ask"), true, false), Ok(AskMode::Ask));
+        assert_eq!(ask_mode(None, false, false), Ok(AskMode::Sql));
         assert_eq!(
             ask_mode(Some("sql"), true, false),
-            Ok(false),
+            Ok(AskMode::Sql),
             "`sql` is forced"
         );
-        assert_eq!(ask_mode(Some("agent"), true, false), Ok(true));
+        assert_eq!(ask_mode(Some("agent"), true, false), Ok(AskMode::Agent));
         assert!(
             ask_mode(Some("agent"), false, false).is_err(),
             "no tools, no agent"
+        );
+        assert!(
+            ask_mode(Some("ask"), false, false).is_err(),
+            "no tools, no ask mode either"
         );
         assert!(
             ask_mode(Some("chat"), true, false).is_err(),
@@ -3119,13 +3183,113 @@ mod tests {
             "MCP off is named even when the model's probe says tools work"
         );
         assert_eq!(
+            ask_mode(Some("ask"), true, true),
+            Err(
+                "ask mode needs Nova's MCP endpoint, and it is off on this install; set mcpEnabled=1 in the stardelt-identity ConfigMap and roll Nova"
+            ),
+            "ask mode names itself and mcpEnabled when MCP is off"
+        );
+        assert_eq!(
             ask_mode(Some("agent"), false, false),
             Err("this model cannot use tools; send mode \"sql\" or choose another model")
         );
         assert_eq!(
             ask_mode(None, false, true),
-            Ok(false),
+            Ok(AskMode::Sql),
             "absent mode still falls back to `sql`, it does not error"
+        );
+        assert_eq!(
+            ask_mode(Some("agent or sql"), true, false),
+            Err("mode is ask, agent or sql"),
+            "the refusal names every mode"
+        );
+    }
+
+    #[test]
+    fn an_ask_mode_call_cannot_write() {
+        // The scopes the loop hands `mcp::call_tool` for `AskMode::Ask` in a `dev` stage are
+        // the read scope alone: the server-side re-check, whatever the tool menu said (#2874).
+        assert!(
+            !writes_for(AskMode::Ask, "dev"),
+            "ask never writes, even in a development stage"
+        );
+        assert_eq!(
+            scopes_for(writes_for(AskMode::Ask, "dev")),
+            vec![crate::mcp::READ_SCOPE.to_string()]
+        );
+        // Agent keeps today's rule: the write scope outside production, never in it.
+        assert!(writes_for(AskMode::Agent, "dev"));
+        assert!(!writes_for(AskMode::Agent, "prod"));
+        assert_eq!(
+            scopes_for(writes_for(AskMode::Agent, "dev")),
+            vec![
+                crate::mcp::READ_SCOPE.to_string(),
+                crate::mcp::WRITE_SCOPE.to_string()
+            ]
+        );
+        assert_eq!(
+            scopes_for(writes_for(AskMode::Agent, "prod")),
+            vec![crate::mcp::READ_SCOPE.to_string()]
+        );
+    }
+
+    #[test]
+    fn the_mode_decides_the_menu_and_the_write_capability() {
+        // The two lines `agent_ask` uses to turn a mode into what the model sees (#2874).
+        let list = json!([
+            {
+                "name": "sql_read",
+                "description": "Run one read-only statement",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": true},
+            },
+            {
+                "name": "table_documentation_update",
+                "description": "Write a table's documentation",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": false},
+            },
+            {
+                "name": "pipeline_start",
+                "description": "Start a pipeline run",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": false, "destructiveHint": true},
+            },
+        ]);
+        let names = |offered: &Value| -> Vec<String> {
+            offered
+                .as_array()
+                .expect("the menu is an array")
+                .iter()
+                .filter_map(|tool| tool.pointer("/function/name")?.as_str().map(str::to_string))
+                .collect()
+        };
+        // Ask: the read tool only, in a development stage too, and the read scope.
+        let (offered, writes) = capabilities(AskMode::Ask, "dev", &list);
+        assert!(!writes, "ask never writes");
+        assert_eq!(
+            names(&offered),
+            vec!["sql_read"],
+            "no write tool, no proposal"
+        );
+        assert_eq!(scopes_for(writes), vec![crate::mcp::READ_SCOPE.to_string()]);
+        // Agent outside production: the metadata write and the proposal join.
+        let (offered, writes) = capabilities(AskMode::Agent, "dev", &list);
+        assert!(writes);
+        assert_eq!(
+            names(&offered),
+            vec![
+                "sql_read",
+                "table_documentation_update",
+                crate::agent_actions::PROPOSE_TOOL
+            ]
+        );
+        // Agent in production: no write tool, but the proposal stays (it runs nothing).
+        let (offered, writes) = capabilities(AskMode::Agent, "prod", &list);
+        assert!(!writes);
+        assert_eq!(
+            names(&offered),
+            vec!["sql_read", crate::agent_actions::PROPOSE_TOOL]
         );
     }
 

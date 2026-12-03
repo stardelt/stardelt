@@ -36,8 +36,9 @@ const MAX_LIMIT: i64 = 500;
 /// One recorded call. `atMs` is epoch milliseconds, like every other time in Nova's API.
 ///
 /// Since nova#2471 (D2) a row also says what kind of call it was (`class`), what it touched
-/// (`target`), and — for the in-Nova Agent — the conversation and the model endpoint. A row
-/// written before that change has `None` there. Arguments and results are still never stored.
+/// (`target`), and — for the in-Nova Agent — the conversation the call belongs to, the model
+/// endpoint that answered and the mode the question was answered in (#2874). A row written
+/// before that change has `None` there. Arguments and results are still never stored.
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCall {
@@ -61,11 +62,15 @@ pub struct McpCall {
     /// The model endpoint that asked, when an agent made the call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// The mode the question was answered in (`ask` or `agent`; `sql` makes no tool call),
+    /// when an agent made the call and the mode is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 /// The columns every read of `mcp_call` answers, so `list` and `mine` report one shape.
 const COLUMNS: &str = "(extract(epoch FROM at) * 1000)::bigint AS at_ms, sub, client, tool, status, \
-     duration_ms, arguments_sha256, class, target, conversation_id, endpoint";
+     duration_ms, arguments_sha256, class, target, conversation_id, endpoint, mode";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct AuditParams {
@@ -96,14 +101,16 @@ pub(crate) struct CallRecord<'a> {
     pub conversation_id: Option<i64>,
     /// The model endpoint that asked, when an agent made the call.
     pub endpoint: Option<&'a str>,
+    /// The mode the question was answered in (`ask` or `agent`), when known.
+    pub mode: Option<&'a str>,
 }
 
 /// Best effort: a failed insert must never fail the tool call.
 pub(crate) async fn record(pool: &PgPool, call: CallRecord<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO mcp_call (sub, client, tool, status, duration_ms, arguments_sha256, class, \
-            target, conversation_id, endpoint) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            target, conversation_id, endpoint, mode) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(call.sub)
     .bind(call.client)
@@ -115,6 +122,7 @@ pub(crate) async fn record(pool: &PgPool, call: CallRecord<'_>) -> Result<(), sq
     .bind(call.target)
     .bind(call.conversation_id)
     .bind(call.endpoint)
+    .bind(call.mode)
     .execute(pool)
     .await
     .map(|_| ())
@@ -125,7 +133,7 @@ pub(crate) async fn record(pool: &PgPool, call: CallRecord<'_>) -> Result<(), sq
     operation_id = "admin_mcp_audit",
     path = "/api/admin/mcp-audit",
     tag = "internal",
-    description = "The last calls of the hosted MCP endpoint (`/mcp`), newest first: when, the signed-in subject, the client id (`azp`), the tool, the status, the duration and a SHA-256 of the arguments — never the arguments themselves, and never a result. `limit` is 1 to 500 (50 by default); `sub` and `tool` narrow by exact match. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+    description = "The last calls of the hosted MCP endpoint (`/mcp`), newest first: when, the signed-in subject, the client id (`azp`), the tool, its class, what it touched, the status, the duration and a SHA-256 of the arguments — never the arguments themselves, and never a result. The in-Nova Agent's calls also name the conversation, the model endpoint and the mode (`ask` or `agent`). `limit` is 1 to 500 (50 by default); `sub` and `tool` narrow by exact match. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
     params(
         ("limit" = Option<i64>, Query, description = "How many calls, 1 to 500 (default 50)"),
         ("sub" = Option<String>, Query, description = "Only this subject"),
@@ -177,7 +185,7 @@ pub(crate) struct MineParams {
     operation_id = "agent_calls",
     path = "/api/agent-calls",
     tag = "public",
-    description = "The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation and the model endpoint. Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+    description = "The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation, the model endpoint and the mode (`ask` or `agent`). Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
     params(
         ("limit" = Option<i64>, Query, description = "How many calls, 1 to 500 (default 50)"),
     ),
@@ -282,6 +290,7 @@ mod tests {
             target: None,
             conversation_id: None,
             endpoint: None,
+            mode: None,
         }
     }
 
@@ -302,6 +311,7 @@ mod tests {
                 target: Some("bronze.shop.customers"),
                 conversation_id: None,
                 endpoint: None,
+                mode: None,
             },
         )
         .await
@@ -349,6 +359,7 @@ mod tests {
                 target: Some("bronze.shop.customers"),
                 conversation_id: Some(42),
                 endpoint: Some("shop-model"),
+                mode: Some("agent"),
             },
         )
         .await
@@ -381,6 +392,64 @@ mod tests {
         assert_eq!(body["calls"][0]["target"], "bronze.shop.customers");
         assert_eq!(body["calls"][0]["conversationId"], 42);
         assert_eq!(body["calls"][0]["endpoint"], "shop-model");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn mcp_call_records_the_mode() {
+        let pool = migrated_pool().await;
+        record(
+            &pool,
+            CallRecord {
+                mode: Some("ask"),
+                ..plain("alice", "sql_read")
+            },
+        )
+        .await
+        .unwrap();
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT mode FROM mcp_call WHERE sub = 'alice'")
+                .fetch_one(&pool)
+                .await
+                .expect("the stored row");
+        assert_eq!(stored.as_deref(), Some("ask"));
+        // The answer carries it too, and a row without one leaves the key out.
+        let response = mine(
+            State(crate::router_tests::test_state_with_db(Some(pool.clone()))),
+            Some(Extension(Principal {
+                identity: crate::auth::Identity::dev_admin("alice"),
+                via: "bearer",
+                access_token: None,
+                client_id: None,
+            })),
+            Query(MineParams { limit: None }),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a body");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(body["calls"][0]["mode"], "ask");
+        record(&pool, plain("bob", "sql_read")).await.unwrap();
+        let response = mine(
+            State(crate::router_tests::test_state_with_db(Some(pool.clone()))),
+            Some(Extension(Principal {
+                identity: crate::auth::Identity::dev_admin("bob"),
+                via: "bearer",
+                access_token: None,
+                client_id: None,
+            })),
+            Query(MineParams { limit: None }),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a body");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert!(
+            body["calls"][0].get("mode").is_none(),
+            "no mode, no key: {body}"
+        );
     }
 
     #[tokio::test]
