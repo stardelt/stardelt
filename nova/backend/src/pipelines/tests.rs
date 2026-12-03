@@ -204,7 +204,7 @@ mod fake_airflow {
         Json, Router,
         extract::{OriginalUri, Path, Query, State},
         http::{HeaderMap, StatusCode, Uri, header},
-        routing::{get, patch, post, put},
+        routing::{get, post, put},
     };
     use serde_json::{Value, json};
 
@@ -467,6 +467,30 @@ mod fake_airflow {
             .is_some_and(|runs| runs.iter().any(|run| run["dag_run_id"] == run_id))
     }
 
+    /// `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}`: the one run this DAG has.
+    async fn single_run(
+        State(state): State<Shared>,
+        OriginalUri(uri): OriginalUri,
+        Path((dag_id, run_id)): Path<(String, String)>,
+        headers: HeaderMap,
+    ) -> Result<Json<Value>, Refusal> {
+        let mut state = state.lock().unwrap();
+        remember(&mut state, "GET", &uri);
+        authorize(&headers)?;
+        if !run_belongs(&state, &dag_id, &run_id) {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "detail": "DagRun not found" })),
+            ));
+        }
+        let run = state.runs[&dag_id]
+            .iter()
+            .find(|run| run["dag_run_id"] == run_id)
+            .cloned()
+            .expect("run_belongs just found the run");
+        Ok(Json(run))
+    }
+
     async fn tasks(
         State(state): State<Shared>,
         OriginalUri(uri): OriginalUri,
@@ -718,7 +742,10 @@ mod fake_airflow {
             .route("/api/v2/dags/{dag_id}", get(one_dag).patch(patch_dag))
             .route("/api/v2/dags/{dag_id}/dagRuns", get(runs).post(trigger))
             .route("/api/v2/dags/{dag_id}/dagRuns/list", post(runs_batch))
-            .route("/api/v2/dags/{dag_id}/dagRuns/{run_id}", patch(patch_run))
+            .route(
+                "/api/v2/dags/{dag_id}/dagRuns/{run_id}",
+                get(single_run).patch(patch_run),
+            )
             .route("/api/v2/backfills/dry_run", post(dry_run_backfill))
             .route("/api/v2/backfills", post(create_backfill))
             .route("/api/v2/backfills/{id}", get(one_backfill))
@@ -2502,6 +2529,200 @@ async fn a_run_id_of_another_pipeline_does_not_resolve() {
     assert!(
         calls.iter().all(|call| call.contains("stardelt__smoke")),
         "every Airflow path used smoke's DAG id: {calls:?}"
+    );
+}
+
+/// A run older than the newest twenty opens by id: the Proposals row links it, and the list the
+/// detail route used to read no longer contains it (#3022).
+#[tokio::test]
+async fn an_older_run_is_read_by_id() {
+    let resources = memory(&[("smoke", resource("smoke", Some("analytics")))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        let mut older = run(SMOKE_RUN, "queued");
+        older["run_after"] = json!("2026-10-20T07:23:50.608876Z");
+        let mut seeded = vec![older];
+        for index in 0..20 {
+            let id = format!("scheduled__2026-11-{index:02}__03:00:00+00:00");
+            let mut newer = run(&id, "success");
+            newer["run_after"] = json!(format!("2026-11-25T03:00:{index:02}Z"));
+            seeded.push(newer);
+        }
+        fake.runs.insert("stardelt__smoke".into(), seeded);
+        fake.tasks.insert(SMOKE_RUN.into(), vec![task("insert", 1)]);
+    }
+    let namespace = crate::cluster::namespace();
+    let member = who("sub-ada", &["analytics"], false);
+
+    // The premise: the list route the detail page used to read truncates the old run away.
+    let latest = airflow.runs("stardelt__smoke", LATEST_RUNS).await.unwrap();
+    assert_eq!(latest.len(), LATEST_RUNS as usize);
+    assert!(
+        latest.iter().all(|run| run.dag_run_id != SMOKE_RUN),
+        "the oldest run is not on the newest page"
+    );
+
+    let detail = run_detail(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect("the older run opens by id");
+    assert_eq!(detail.run.run_id, SMOKE_RUN);
+    assert_eq!(detail.tasks.len(), 1, "the run's own task instances");
+
+    // The action reads the same id: the stop reaches the PATCH for it.
+    let stopped = stop_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect("the older queued run is stopped");
+    assert_eq!(stopped.run_id, SMOKE_RUN);
+    assert_eq!(stopped.state, "failed");
+    let patches: Vec<String> = fake
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("PATCH "))
+        .cloned()
+        .collect();
+    assert_eq!(
+        patches,
+        vec![
+            "PATCH /api/v2/dags/stardelt__smoke/dagRuns/manual__2026-10-20T07%3A23%3A50.608876%2B00%3A00"
+                .to_string()
+        ],
+        "one PATCH, on the run that was read"
+    );
+}
+
+/// A decision run lives in `<dag>__approve`, not the pipeline's own DAG: the detail and checks
+/// routes find it there, and a deciding run declares no checks of its own (#3022, #3003).
+#[tokio::test]
+async fn a_decided_proposal_opens_the_run_that_decided_it() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    let decided = "manual__approve__2026-12-02T05:00:00+00:00";
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.runs.insert(
+            "stardelt__smoke__approve".into(),
+            vec![decided_run(
+                decided,
+                "approve",
+                "stardelt__smoke",
+                SMOKE_RUN,
+            )],
+        );
+        fake.tasks
+            .insert(decided.into(), vec![task("wap-publish", 1)]);
+    }
+    let namespace = crate::cluster::namespace();
+    let member = who("sub-ada", &["analytics"], false);
+
+    let detail = run_detail(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        decided,
+    )
+    .await
+    .expect("the deciding run opens");
+    assert_eq!(detail.run.run_id, decided);
+    assert_eq!(detail.tasks.len(), 1);
+    assert_eq!(
+        detail.tasks[0].task_id, "wap-publish",
+        "the approve DAG's tasks, not the proposal run's"
+    );
+
+    let checks = run_checks(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        decided,
+    )
+    .await
+    .expect("the deciding run's checks answer");
+    assert!(checks.checks.is_empty(), "a deciding run declares none");
+    assert_eq!(checks.audit_branch, None);
+    assert!(checks.audited_tables.is_empty());
+    assert_eq!(checks.decision, None, "it is the decision, not decided");
+}
+
+/// Another pipeline's run id stays unknown under `smoke`: the read only asks smoke's own DAG and
+/// its `__approve`/`__reject` siblings, and the action never patches anything (#3022).
+#[tokio::test]
+async fn a_run_of_another_pipeline_is_still_unknown() {
+    let resources = memory(&[
+        ("smoke", resource("smoke", Some("analytics"))),
+        ("other", resource("other", Some("analytics"))),
+    ]);
+    let (airflow, fake) = fake_airflow::start().await;
+    let namespace = crate::cluster::namespace();
+
+    let error = run_detail(
+        Some(&resources),
+        Some(&airflow),
+        &admin(),
+        &namespace,
+        "smoke",
+        OTHER_RUN,
+    )
+    .await
+    .expect_err("other's run does not open under smoke");
+    assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    assert_eq!(error.message(), "no such run");
+
+    let error = stop_run(
+        Some(&resources),
+        Some(&airflow),
+        &admin(),
+        &namespace,
+        "smoke",
+        OTHER_RUN,
+    )
+    .await
+    .expect_err("other's run cannot be stopped through smoke");
+    assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    assert_eq!(error.message(), "no such run");
+
+    let calls = fake.lock().unwrap().calls.clone();
+    assert!(
+        !calls.iter().any(|call| call.contains("stardelt__other")),
+        "the other pipeline's DAG was never addressed: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .filter(|call| !call.starts_with("POST /auth/token"))
+            .all(|call| {
+                call.contains("stardelt__smoke")
+                    || call.contains("stardelt__smoke__approve")
+                    || call.contains("stardelt__smoke__reject")
+            }),
+        "only smoke and its decision DAGs were asked: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.starts_with("PATCH ")),
+        "nothing was patched: {calls:?}"
     );
 }
 

@@ -4211,6 +4211,9 @@ fn decision_for<'a>(
         .map(|run| ("rejected", run.dag_run_id.as_str()))
 }
 
+/// The DAGs a decision run can live in, beside the pipeline's own DAG.
+const DECISION_SUFFIXES: [&str; 2] = ["approve", "reject"];
+
 /// The runs of the pipeline's `__approve` and `__reject` DAGs. A DAG that was never loaded
 /// (a `wap` pipeline, or a deploy the scheduler has not picked up) has no decisions.
 async fn decision_runs(
@@ -4218,7 +4221,7 @@ async fn decision_runs(
     dag_id: &str,
 ) -> Result<(Vec<DagRun>, Vec<DagRun>), AirflowError> {
     let mut listed = Vec::new();
-    for suffix in ["approve", "reject"] {
+    for suffix in DECISION_SUFFIXES {
         match airflow
             .runs(&format!("{dag_id}__{suffix}"), LATEST_RUNS)
             .await
@@ -4233,6 +4236,29 @@ async fn decision_runs(
         listed.next().unwrap_or_default(),
         listed.next().unwrap_or_default(),
     ))
+}
+
+/// A run of this pipeline: its own DAG first, then the approve/reject DAGs.
+/// `(the DAG that has it, the run)`; `AirflowError::NotFound` when none does.
+async fn pipeline_run(
+    airflow: &AirflowClient,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<(String, DagRun), AirflowError> {
+    match airflow.run(dag_id, run_id).await {
+        Ok(run) => return Ok((dag_id.to_string(), run)),
+        Err(AirflowError::NotFound) => {}
+        Err(e) => return Err(e),
+    }
+    for suffix in DECISION_SUFFIXES {
+        let decision_dag = format!("{dag_id}__{suffix}");
+        match airflow.run(&decision_dag, run_id).await {
+            Ok(run) => return Ok((decision_dag, run)),
+            Err(AirflowError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(AirflowError::NotFound)
 }
 
 /// `spec.tasks[].writes` of a pipeline, deduplicated and sorted; empty for a `direct` pipeline.
@@ -5178,7 +5204,8 @@ async fn pipeline_spec(
 }
 
 /// `GET …/runs/{run_id}`: the run and its tasks. The run is looked up through this pipeline's
-/// DAG id, so a run id of another pipeline answers 404 and never reaches that DAG.
+/// DAG ids — its own, then the decision DAGs — so a run id of another pipeline answers 404 and
+/// never reaches that DAG.
 async fn run_detail(
     resources: Option<&PipelineResources>,
     airflow: Option<&AirflowClient>,
@@ -5191,20 +5218,15 @@ async fn run_detail(
     let airflow = scheduler(airflow)?;
     let (dag_id, _) = load_visible(resources, who, namespace, name).await?;
 
-    let runs = airflow
-        .runs(&dag_id, LATEST_RUNS)
+    let (run_dag, run) = pipeline_run(airflow, &dag_id, run_id)
         .await
         .map_err(run_lookup_fail)?;
-    let run = runs
-        .iter()
-        .find(|run| run.dag_run_id == run_id)
-        .ok_or_else(no_such_run)?;
     let tasks = airflow
-        .task_instances(&dag_id, &run.dag_run_id)
+        .task_instances(&run_dag, &run.dag_run_id)
         .await
         .map_err(task_lookup_fail)?;
     Ok(RunResponse {
-        run: run_view(run),
+        run: run_view(&run),
         tasks: tasks.iter().map(task_view).collect(),
     })
 }
@@ -5329,14 +5351,9 @@ async fn task_logs(
     let (dag_id, _) = load_visible(resources, who, namespace, name).await?;
 
     // Confirm the run belongs to this pipeline before any task id is passed on.
-    let runs = airflow
-        .runs(&dag_id, LATEST_RUNS)
+    let (run_dag, run) = pipeline_run(airflow, &dag_id, run_id)
         .await
         .map_err(run_lookup_fail)?;
-    let run = runs
-        .iter()
-        .find(|run| run.dag_run_id == run_id)
-        .ok_or_else(no_such_run)?;
 
     let try_number = match try_number {
         Some(0) => {
@@ -5347,7 +5364,7 @@ async fn task_logs(
         }
         Some(number) => number,
         None => airflow
-            .task_instances(&dag_id, &run.dag_run_id)
+            .task_instances(&run_dag, &run.dag_run_id)
             .await
             .map_err(task_lookup_fail)?
             .iter()
@@ -5358,7 +5375,7 @@ async fn task_logs(
     };
 
     let page = airflow
-        .logs(&dag_id, &run.dag_run_id, task_id, try_number, token)
+        .logs(&run_dag, &run.dag_run_id, task_id, try_number, token)
         .await
         .map_err(task_lookup_fail)?;
     audit::pipeline_log_event(who, namespace, name, &run.dag_run_id, task_id);
@@ -5460,14 +5477,19 @@ async fn run_checks(
     let resources = resources.ok_or_else(no_cluster)?;
     let airflow = scheduler(airflow)?;
     let (dag_id, pipeline) = load_visible(resources, who, namespace, name).await?;
-    let runs = airflow
-        .runs(&dag_id, LATEST_RUNS)
+    let (run_dag, run) = pipeline_run(airflow, &dag_id, run_id)
         .await
         .map_err(run_lookup_fail)?;
-    let run = runs
-        .iter()
-        .find(|run| run.dag_run_id == run_id)
-        .ok_or_else(no_such_run)?;
+    // A deciding run declares no quality checks of its own: they belong to the proposal's run,
+    // and the decision to the run that carries it, so the page needs nothing else.
+    if run_dag != dag_id {
+        return Ok(ChecksResponse {
+            checks: Vec::new(),
+            audit_branch: None,
+            audited_tables: Vec::new(),
+            decision: None,
+        });
+    }
     let instances = airflow
         .task_instances(&dag_id, &run.dag_run_id)
         .await
@@ -6317,19 +6339,15 @@ async fn stop_run_inner(
         .await
         .map_err(ActionError::load_refusal)?;
 
-    // Read the run through this pipeline's DAG id first: a run id of another pipeline never
+    // Read the run through this pipeline's own DAG id: a run id of another pipeline never
     // resolves, and the PATCH below only ever sees an id found here.
-    let runs = match airflow.runs(&dag_id, LATEST_RUNS).await {
-        Ok(runs) => runs,
+    let run = match airflow.run(&dag_id, run_id).await {
+        Ok(run) => run,
         Err(AirflowError::NotFound) => {
             return Err(ActionError::refused("not-found", no_such_run()));
         }
         Err(e) => return Err(ActionError::error(scheduler_fail(e))),
     };
-    let run = runs
-        .iter()
-        .find(|run| run.dag_run_id == run_id)
-        .ok_or_else(|| ActionError::refused("not-found", no_such_run()))?;
     if !matches!(run.state.as_deref(), Some("queued") | Some("running")) {
         return Err(ActionError::refused("not-active", run_not_active()));
     }
@@ -6414,16 +6432,15 @@ async fn approve_run_inner(
         ));
     }
 
-    // The run is looked up through this pipeline's own DAG id first: a run id of another
-    // pipeline answers 404 and is never approved.
-    let runs = airflow
-        .runs(&dag_id, LATEST_RUNS)
-        .await
-        .map_err(|e| ActionError::error(scheduler_fail(e)))?;
-    let run = runs
-        .iter()
-        .find(|run| run.dag_run_id == run_id)
-        .ok_or_else(|| ActionError::refused("not-found", no_such_run()))?;
+    // The run is looked up through this pipeline's own DAG id: a run id of another pipeline
+    // answers 404 and is never approved.
+    let run = match airflow.run(&dag_id, run_id).await {
+        Ok(run) => run,
+        Err(AirflowError::NotFound) => {
+            return Err(ActionError::refused("not-found", no_such_run()));
+        }
+        Err(e) => return Err(ActionError::error(scheduler_fail(e))),
+    };
     if matches!(run.state.as_deref(), Some("queued") | Some("running")) {
         return Err(ActionError::refused(
             "still-running",
@@ -6612,16 +6629,15 @@ async fn reject_run_inner(
         ));
     }
 
-    // The run is looked up through this pipeline's own DAG id first: a run id of another
-    // pipeline answers 404 and is never rejected.
-    let runs = airflow
-        .runs(&dag_id, LATEST_RUNS)
-        .await
-        .map_err(|e| ActionError::error(scheduler_fail(e)))?;
-    let run = runs
-        .iter()
-        .find(|run| run.dag_run_id == run_id)
-        .ok_or_else(|| ActionError::refused("not-found", no_such_run()))?;
+    // The run is looked up through this pipeline's own DAG id: a run id of another pipeline
+    // answers 404 and is never rejected.
+    let run = match airflow.run(&dag_id, run_id).await {
+        Ok(run) => run,
+        Err(AirflowError::NotFound) => {
+            return Err(ActionError::refused("not-found", no_such_run()));
+        }
+        Err(e) => return Err(ActionError::error(scheduler_fail(e))),
+    };
     if matches!(run.state.as_deref(), Some("queued") | Some("running")) {
         return Err(ActionError::refused(
             "still-running",
@@ -6733,20 +6749,15 @@ async fn retry_run_inner(
         .await
         .map_err(ActionError::load_refusal)?;
 
-    // Read the run through this pipeline's DAG id first: a run id of another pipeline never
+    // Read the run through this pipeline's DAG id: a run id of another pipeline never
     // resolves, and the clear below only ever sees an id found here.
-    let runs = match airflow.runs(&dag_id, LATEST_RUNS).await {
-        Ok(runs) => runs,
+    let run = match airflow.run(&dag_id, run_id).await {
+        Ok(run) => run,
         Err(AirflowError::NotFound) => {
             return Err(ActionError::refused("not-found", no_such_run()));
         }
         Err(e) => return Err(ActionError::error(scheduler_fail(e))),
     };
-    let run = runs
-        .iter()
-        .find(|run| run.dag_run_id == run_id)
-        .cloned()
-        .ok_or_else(|| ActionError::refused("not-found", no_such_run()))?;
     if run.state.as_deref() != Some("failed") {
         return Err(ActionError::refused(
             "not-failed",
@@ -6789,15 +6800,14 @@ async fn retry_run_inner(
     }
 
     // The clear re-queues the tasks; answer the run as Airflow now reports it.
-    let runs = match airflow.runs(&dag_id, LATEST_RUNS).await {
-        Ok(runs) => runs,
-        Err(e) => return Err(ActionError::error(scheduler_fail(e))),
-    };
-    match runs.iter().find(|fresh| fresh.dag_run_id == run_id) {
-        Some(fresh) => Ok(run_view(fresh)),
-        None => Err(ActionError::error(scheduler_fail(
+    match airflow.run(&dag_id, run_id).await {
+        Ok(fresh) => Ok(run_view(&fresh)),
+        // The run vanished between the clear and the refetch, which is the same answer the
+        // list-based read gave: an upstream failure, not the caller's 404.
+        Err(AirflowError::NotFound) => Err(ActionError::error(scheduler_fail(
             AirflowError::Unavailable("the run vanished from the latest runs".into()),
         ))),
+        Err(e) => Err(ActionError::error(scheduler_fail(e))),
     }
 }
 

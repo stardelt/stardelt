@@ -670,6 +670,19 @@ impl AirflowClient {
         Ok(page.dag_runs)
     }
 
+    /// One run by id. `AirflowError::NotFound` when this DAG does not have it.
+    pub async fn run(&self, dag_id: &str, run_id: &str) -> Result<DagRun, AirflowError> {
+        let url = self.url(&format!(
+            "{API}/dags/{}/dagRuns/{}",
+            encode_segment(dag_id),
+            encode_segment(run_id)
+        ));
+        let body = self
+            .send(|token| self.http.get(&url).bearer_auth(token))
+            .await?;
+        Self::parse(body)
+    }
+
     /// The newest runs of several DAGs in one call (`POST /api/v2/dags/~/dagRuns/list`,
     /// Airflow 3.x), newest `run_after` first, at most `limit` **in total**, not per DAG.
     pub async fn runs_batch(
@@ -954,9 +967,9 @@ mod fake {
 
     use axum::{
         Json, Router,
-        extract::{OriginalUri, Query, State},
+        extract::{OriginalUri, Path, Query, State},
         http::{HeaderMap, StatusCode, Uri, header},
-        routing::{get, patch, post},
+        routing::{get, post},
     };
     use serde_json::{Value, json};
 
@@ -1301,6 +1314,25 @@ mod fake {
         Ok(Json(run))
     }
 
+    /// `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}`: the seeded run, and only under its own id.
+    async fn single_run(
+        State(s): State<Shared>,
+        OriginalUri(uri): OriginalUri,
+        Path((_dag_id, run_id)): Path<(String, String)>,
+        headers: HeaderMap,
+    ) -> Result<Json<Value>, Refusal> {
+        let mut state = s.lock().unwrap();
+        remember(&mut state, "GET", &uri, None);
+        authorize(&mut state, &headers)?;
+        if state.run["dag_run_id"].as_str() == Some(run_id.as_str()) {
+            return Ok(Json(state.run.clone()));
+        }
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "detail": "DagRun not found" })),
+        ))
+    }
+
     /// The run-scoped clear (nova#816): only failed tasks are selected, so the answer carries
     /// one `failed` and one `upstream_failed` entry.
     async fn clear_run(
@@ -1330,7 +1362,10 @@ mod fake {
             .route("/api/v2/assets/events", post(asset_event))
             .route("/api/v2/dags/{dag_id}", get(one_dag).patch(pause))
             .route("/api/v2/dags/{dag_id}/dagRuns", get(runs).post(trigger))
-            .route("/api/v2/dags/{dag_id}/dagRuns/{run_id}", patch(fail_run))
+            .route(
+                "/api/v2/dags/{dag_id}/dagRuns/{run_id}",
+                get(single_run).patch(fail_run),
+            )
             .route(
                 "/api/v2/dags/{dag_id}/dagRuns/{run_id}/clear",
                 post(clear_run),
@@ -1503,6 +1538,22 @@ mod tests {
         let (line, body) = &state.calls[1];
         assert_eq!(line, "POST /api/v2/assets/events");
         assert_eq!(body, &Some(json!({ "asset_id": 7 })));
+    }
+
+    #[tokio::test]
+    async fn a_run_is_read_by_id() {
+        let (client, _cfg, _fake) = fake::start().await;
+        let dag_id = "stardelt__spike-j1";
+        let listed = client.runs(dag_id, 20).await.unwrap();
+        let seeded = listed.first().expect("one run").clone();
+
+        let run = client.run(dag_id, &seeded.dag_run_id).await.unwrap();
+        assert_eq!(run, seeded, "the run by id is the run in the list");
+
+        assert_eq!(
+            client.run(dag_id, "manual__not-this-run").await,
+            Err(AirflowError::NotFound)
+        );
     }
 
     #[tokio::test]
