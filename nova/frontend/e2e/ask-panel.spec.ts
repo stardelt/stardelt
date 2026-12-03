@@ -415,6 +415,52 @@ test('a drafted insert shows Not run and opens in the SQL editor', async ({ page
   expect(new URL(page.url()).searchParams.get('sql')).toBe(DRAFT)
 })
 
+test('the composer starts in Ask and sends mode ask', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { ask: { ...AGENT, mode: 'ask' }, sent })
+  await view(page, 'dark', 1440, 900)
+
+  // Ask is the default (#2875): it reads only, and it changes nothing.
+  const panel = page.locator('#ask-panel')
+  const modes = panel.getByRole('group', { name: 'Mode' })
+  await expect(modes.getByRole('button', { name: 'Ask', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(modes.getByRole('button', { name: 'Agent', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  await expect(panel.getByRole('textbox', { name: 'Ask the agent a question' }))
+    .toHaveAttribute('placeholder', 'Ask about your data…')
+
+  await ask(page, 'What is in bronze.public_db.rnacentral_sequences?')
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0].mode).toBe('ask')
+  await expect(panel.getByTestId('agent-answer').getByTestId('agent-mode-badge')).toHaveText('Ask')
+})
+
+test('Agent is sent after switching, and New question resets it', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { ask: AGENT, sent })
+  await view(page, 'dark', 1440, 900)
+
+  const panel = page.locator('#ask-panel')
+  const modes = panel.getByRole('group', { name: 'Mode' })
+  const field = panel.getByRole('textbox', { name: 'Ask the agent a question' })
+  // Alt+M switches without leaving the question (#2875).
+  await field.focus()
+  await page.keyboard.press('Alt+m')
+  await expect(modes.getByRole('button', { name: 'Agent', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(field).toHaveAttribute('placeholder', 'Tell the agent what to do…')
+
+  await ask(page, 'What is in bronze.public_db.rnacentral_sequences?')
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0].mode).toBe('agent')
+  await expect(panel.getByTestId('agent-answer').getByTestId('agent-mode-badge')).toHaveText('Agent')
+
+  // A new question starts in Ask, whatever the last one ran in.
+  await panel.getByRole('button', { name: 'New question' }).click()
+  await expect(modes.getByRole('button', { name: 'Ask', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await ask(page, 'How many rows did gold.shop.customer_ltv get yesterday?')
+  await expect.poll(() => sent.length).toBe(2)
+  expect(sent[1].mode).toBe('ask')
+})
+
 /** One proposed data change, as `POST /api/ask` answers it (stardelt/stardelt#2417). */
 const PROPOSED_SQL = "INSERT INTO bronze.shop.customers (id, name) VALUES (1001, 'Ada'), (1002, 'Bo')"
 const pendingAction = {
@@ -429,6 +475,19 @@ const proposal = () => ({
   steps: [],
   text: 'I prepared the change; nothing ran.',
   pendingAction: { ...pendingAction, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
+})
+
+test('an Ask answer never shows Approve', async ({ page }) => {
+  await stub(page, { ask: { ...proposal(), mode: 'ask' } })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'insert two new customers into bronze.shop.customers')
+
+  const panel = page.locator('#ask-panel')
+  const answer = panel.getByTestId('agent-answer')
+  await expect(answer).toBeVisible()
+  await expect(answer.getByTestId('agent-mode-badge')).toHaveText('Ask')
+  await expect(panel.getByTestId('ask-proposal')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Approve' })).toHaveCount(0)
 })
 
 test('a proposed data change waits for the person, and Approve runs it as them', async ({ page }) => {
@@ -617,6 +676,10 @@ test('history lists conversations and opening one restores every turn', async ({
   expect(sent).toHaveLength(0)
   // Opening a stored conversation sends no question: the model is never asked again.
   await expect(panel.locator('#ask-history')).toHaveCount(0)
+  // The conversation continues in the mode its last turn ran in (#2875).
+  await expect(
+    panel.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true }),
+  ).toHaveAttribute('aria-pressed', 'true')
 
   // The screenshots of #2466: History, then the restored conversation, at 1440 and 390 px.
   await view(page, 'dark', 1440, 900)

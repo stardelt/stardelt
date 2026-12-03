@@ -99,6 +99,7 @@ export default function AgentCalls() {
                 <th scope="col" className="th px-3 py-2.5">Person</th>
                 <th scope="col" className="th px-3 py-2.5">Client</th>
                 <th scope="col" className="th px-3 py-2.5">Tool</th>
+                <th scope="col" className="th px-3 py-2.5">Mode</th>
                 <th scope="col" className="th px-3 py-2.5">Status</th>
                 <th scope="col" className="th px-3 py-2.5 text-right">Duration</th>
                 <th scope="col" className="th px-3 py-2.5">Arguments</th>
@@ -107,7 +108,7 @@ export default function AgentCalls() {
             <tbody>
               {rows.length === 0 && (
                 <tr>
-                  <td className="px-5 py-6" colSpan={7}>
+                  <td className="px-5 py-6" colSpan={8}>
                     <p className="font-medium">No agent calls yet.</p>
                     <p className="text-text-mute mt-1 max-w-2xl">
                       Every /mcp tool call is recorded here: who, which client, which tool, the
@@ -144,6 +145,9 @@ function Row({ call }: { call: McpCall }) {
         {call.client ?? <span className="text-text-mute">—</span>}
       </td>
       <td className="td px-3 py-3 font-mono text-xs break-words">{call.tool}</td>
+      <td className="td px-3 py-3 text-text-dim whitespace-nowrap">
+        {call.mode ?? <span className="text-text-mute">—</span>}
+      </td>
       <td className={bad ? 'td px-3 py-3 text-bad whitespace-nowrap' : 'td px-3 py-3 whitespace-nowrap'}>
         {call.status}
       </td>

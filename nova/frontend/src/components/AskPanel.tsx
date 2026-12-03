@@ -21,9 +21,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPrevious, type AskStep, type ModelEndpoint } from '../api'
-import { carryThread, restoredTurns, turnsToThread, type Turn } from '../agentThread'
+import { carryThread, modeOfTurns, restoredTurns, turnsToThread, type Turn } from '../agentThread'
 import { AgentAnswer } from './AgentAnswer'
-import { AgentComposer } from './AgentComposer'
+import { AgentComposer, type AgentMode } from './AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
@@ -90,6 +90,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
 }) {
   const navigate = useNavigate()
   const [question, setQuestion] = useState('')
+  // The mode this question runs in (#2875): Ask reads only, Agent may propose a change.
+  const [mode, setMode] = useState<AgentMode>('ask')
   const [turns, setTurns] = useState<PanelTurn[]>([])
   // The answered turn the next question refines (nova#2341); `null` after "New question".
   const [followUp, setFollowUp] = useState<AskPrevious | null>(null)
@@ -164,6 +166,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
       await api.askStream(
         {
           question: q,
+          mode,
           ...(followUp ? { previous: followUp } : {}),
           ...(endpoint ? { endpoint } : {}),
           ...(thread.length ? { thread } : {}),
@@ -251,11 +254,14 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   async function openConversation(c: AskConversationSummary) {
     try {
       const detail = await api.askConversation(c.id)
-      setTurns(restoredTurns(detail).map(turn => ({ ...turn, steps: turn.answer?.steps ?? [] })))
-      // The conversation is this one now, and its first turn is where the thread starts.
+      const restored = restoredTurns(detail)
+      setTurns(restored.map(turn => ({ ...turn, steps: turn.answer?.steps ?? [] })))
+      // The conversation is this one now, its first turn is where the thread starts, and the
+      // next question is asked in the mode the conversation last ran in (#2875).
       setConversation(detail.id)
       setThreadStart(0)
       setFollowUp(null)
+      setMode(modeOfTurns(restored))
       scrolledUp.current = false
       setShowHistory(false)
     } catch {
@@ -357,7 +363,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
               : turns
             // The turns and their conversation go on in the page (#2467, D6): the same
             // answers, and the page continues the same conversation.
-            carryThread({ conversation, turns: carried })
+            carryThread({ conversation, turns: carried, mode })
             onClose()
             navigate('/agent')
           }}
@@ -469,6 +475,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           onSend={() => void send()}
           busy={busy}
           onStop={stop}
+          mode={mode}
+          onMode={setMode}
           inputRef={inputRef}
         >
           <div className="min-w-0">
@@ -488,9 +496,11 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
               onClick={() => {
                 setFollowUp(null)
                 // A new conversation: the turns so far are not the Agent's context any more,
-                // and the next question starts a conversation of its own (#2466).
+                // and the next question starts a conversation of its own (#2466) in Ask
+                // (#2875: a new question never starts in Agent mode).
                 setThreadStart(turns.length)
                 setConversation(null)
+                setMode('ask')
               }}
             >New question</Button>
           )}

@@ -407,6 +407,8 @@ test('Open full screen carries the panel turns to the page', async ({ page }) =>
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
   await expect(panel).toBeVisible()
+  // Ask for an Agent answer: the page continues the conversation in this mode (#2875).
+  await panel.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true }).click()
   await ask(page, 'where is my shop data?')
   await expect(panel.getByTestId('ask-sql')).toHaveText(SQL)
 
@@ -415,9 +417,13 @@ test('Open full screen carries the panel turns to the page', async ({ page }) =>
   // The turns the panel began are there, with their answers (D6).
   await expect(page.getByTestId('agent-turn')).toHaveCount(1)
   await expect(page.getByTestId('agent-answer').locator('strong')).toHaveText('silver.shop')
+  await expect(
+    page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true }),
+  ).toHaveAttribute('aria-pressed', 'true')
 
   await ask(page, 'and how many customers are in it?')
   await expect.poll(() => sent.length).toBe(2)
+  expect(sent[1].mode).toBe('agent')
   expect(sent[1].thread).toHaveLength(1)
   expect(sent[1].thread?.[0]).toMatchObject({ question: 'where is my shop data?' })
 })
@@ -464,6 +470,79 @@ test('New question empties the thread the model reads', async ({ page }) => {
   await ask(page, 'which tables may I read?')
   await expect.poll(() => sent.length).toBe(2)
   expect(sent[1].thread).toBeUndefined()
+})
+
+test('the composer starts in Ask and sends mode ask', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { answer: { ...ANSWER, mode: 'ask' }, sent })
+  await page.goto('/agent')
+
+  // Ask is the default (#2875): it reads only, and it changes nothing.
+  const modes = page.getByRole('group', { name: 'Mode' })
+  await expect(modes.getByRole('button', { name: 'Ask', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(modes.getByRole('button', { name: 'Agent', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByRole('textbox', { name: 'Ask the agent a question' }))
+    .toHaveAttribute('placeholder', 'Ask about your data…')
+
+  await ask(page, 'where is my shop data?')
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0].mode).toBe('ask')
+  await expect(page.getByTestId('agent-answer').getByTestId('agent-mode-badge')).toHaveText('Ask')
+})
+
+test('Agent is sent after switching, and New question resets it', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { sent })
+  await page.goto('/agent')
+
+  const modes = page.getByRole('group', { name: 'Mode' })
+  const field = page.getByRole('textbox', { name: 'Ask the agent a question' })
+  // Alt+M switches without leaving the question (#2875).
+  await field.focus()
+  await page.keyboard.press('Alt+m')
+  await expect(modes.getByRole('button', { name: 'Agent', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(field).toHaveAttribute('placeholder', 'Tell the agent what to do…')
+
+  await ask(page, 'add one customer to bronze.shop.customers')
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0].mode).toBe('agent')
+  await expect(page.getByTestId('agent-answer').getByTestId('agent-mode-badge')).toHaveText('Agent')
+
+  // A new question starts in Ask, whatever the last one ran in.
+  await page.getByRole('button', { name: 'New question' }).click()
+  await expect(modes.getByRole('button', { name: 'Ask', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await ask(page, 'where is my shop data?')
+  await expect.poll(() => sent.length).toBe(2)
+  expect(sent[1].mode).toBe('ask')
+})
+
+test('an Ask answer never shows Approve', async ({ page }) => {
+  const STATEMENT = "INSERT INTO bronze.shop.customers (id, name) VALUES (1001, 'Ada')"
+  await stub(page, {
+    answer: {
+      ...ANSWER,
+      mode: 'ask',
+      sql: null,
+      steps: [],
+      text: 'I prepared the change; nothing ran.',
+      // A proposal an Ask turn must never draw a card for (#2875): the server never offers
+      // the tool in Ask, and a stored Ask turn never brings one back.
+      pendingAction: {
+        id: '5c1f1a2e-0000-4000-8000-000000000002',
+        statement: STATEMENT,
+        reason: 'One new customer, as asked.',
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+      },
+    },
+  })
+  await page.goto('/agent')
+  await ask(page, 'add one customer to bronze.shop.customers')
+
+  const answer = page.getByTestId('agent-answer')
+  await expect(answer).toBeVisible()
+  await expect(answer.getByTestId('agent-mode-badge')).toHaveText('Ask')
+  await expect(answer.getByTestId('ask-proposal')).toHaveCount(0)
+  await expect(answer.getByRole('button', { name: 'Approve' })).toHaveCount(0)
 })
 
 test('a proposed data change is decided on the full-screen page too', async ({ page }) => {
@@ -520,6 +599,10 @@ test('on a phone History opens as a drawer', async ({ page }) => {
   await expect(drawer).toHaveCount(0)
   // The stored conversation comes back on the page, every turn with its answer.
   await expect(page.getByTestId('agent-answer')).toContainText('Orders placed in the last seven days.')
+  // Its last turn is a `sql` one, so the next question asks in Ask (#2875).
+  await expect(
+    page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Ask', exact: true }),
+  ).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('the Agent page starts and stops your managed pod', async ({ page }) => {
@@ -608,6 +691,6 @@ test('/agent asks Nova when no managed pod is running', async ({ page }) => {
 test('the empty Agent page says changes run only when approved', async ({ page }) => {
   await stub(page)
   await page.goto('/agent')
-  await expect(page.locator('body')).toContainText('it runs only when you approve it')
+  await expect(page.locator('body')).toContainText('Each one runs as you, only after you approve it')
   await expect(page.locator('body')).not.toContainText('never runs a change')
 })
