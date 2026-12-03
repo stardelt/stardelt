@@ -4148,11 +4148,13 @@ fn quality_tasks(pipeline: &Value) -> Vec<(String, Vec<(String, String)>)> {
 }
 
 /// The audit branch a `publish: wap` run writes: `audit_` + the first 16 hex of
-/// `sha256(run_id)`, the twin of `demos/dags/stardelt_pipelines/wap.py::branch_name` (#114).
-pub(crate) fn audit_branch(run_id: &str) -> String {
+/// `sha256("<dag id>/<run id>")`, the twin of `demos/dags/stardelt_pipelines/wap.py::branch_name`
+/// (#114). The DAG id is in the hash because Airflow's run ids repeat across pipelines (#2868).
+pub(crate) fn audit_branch(dag_id: &str, run_id: &str) -> String {
     format!(
         "audit_{}",
-        &crate::migrations::hex_lower(&Sha256::digest(run_id.as_bytes()))[..16]
+        &crate::migrations::hex_lower(&Sha256::digest(format!("{dag_id}/{run_id}").as_bytes()))
+            [..16]
     )
 }
 
@@ -5403,7 +5405,8 @@ async fn run_checks(
     let wap = matches!(publish, Some("wap") | Some("proposal"));
     Ok(ChecksResponse {
         checks,
-        audit_branch: wap_branch_present(publish, &instances).then(|| audit_branch(run_id)),
+        audit_branch: wap_branch_present(publish, &instances)
+            .then(|| audit_branch(&dag_id, run_id)),
         audited_tables: if wap {
             audited_tables(&pipeline)
         } else {
@@ -6388,7 +6391,7 @@ async fn approve_run_inner(
         ));
     }
 
-    let branch = audit_branch(&run.dag_run_id);
+    let branch = audit_branch(&dag_id, &run.dag_run_id);
     let approve_dag = format!("{dag_id}__approve");
     let note = format!("Approved from Nova by {}", who.display_name);
     let conf = json!({ "approve": { "branch": branch } });
@@ -6536,7 +6539,7 @@ async fn reject_run_inner(
     // No `checks-failed` gate: a failed check is a reason to reject, not to refuse the
     // rejection (the approve route refuses it; #2815 pins both behaviours).
 
-    let branch = audit_branch(&run.dag_run_id);
+    let branch = audit_branch(&dag_id, &run.dag_run_id);
     let reject_dag = format!("{dag_id}__reject");
     let note = format!("Rejected from Nova by {}: {reason}", who.display_name);
     let conf = json!({ "reject": { "branch": branch, "reason": reason } });

@@ -3421,9 +3421,10 @@ fn the_quality_tasks_of_a_pipeline_carry_their_checks() {
 
 #[test]
 fn audit_branch_matches_the_loader() {
+    // sha256("stardelt__training/manual__2026-11-22T01:00:00+00:00")[..16]
     assert_eq!(
-        audit_branch("manual__2026-11-22T01:00:00+00:00"),
-        "audit_49229452c902639d"
+        audit_branch("stardelt__training", "manual__2026-11-22T01:00:00+00:00"),
+        "audit_d2ea3b2c76889d19"
     );
 }
 
@@ -4056,7 +4057,7 @@ async fn approve_run_triggers_the_approve_dag_with_the_branch() {
     let branch = body["conf"]["approve"]["branch"]
         .as_str()
         .expect("the conf names the branch");
-    assert_eq!(branch, audit_branch(SMOKE_RUN));
+    assert_eq!(branch, audit_branch("stardelt__smoke", SMOKE_RUN));
     assert!(branch.starts_with("audit_"), "{branch}");
     assert_eq!(branch.len(), "audit_".len() + 16, "sixteen hex: {branch}");
     let logical_date = body["logical_date"].as_str().expect("a logical_date");
@@ -4398,7 +4399,7 @@ async fn reject_run_triggers_the_reject_dag_with_the_branch_and_reason() {
     let branch = body["conf"]["reject"]["branch"]
         .as_str()
         .expect("the conf names the branch");
-    assert_eq!(branch, audit_branch(SMOKE_RUN));
+    assert_eq!(branch, audit_branch("stardelt__smoke", SMOKE_RUN));
     assert!(branch.starts_with("audit_"), "{branch}");
     assert_eq!(branch.len(), "audit_".len() + 16, "sixteen hex: {branch}");
     assert_eq!(body["conf"]["reject"]["reason"], "prices are wrong");
