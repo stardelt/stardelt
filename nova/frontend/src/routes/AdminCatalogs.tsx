@@ -704,14 +704,15 @@ function EditCatalogDialog({
                   <div key={row.key} className="rounded-[10px] border border-border/70 p-3">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <span className="font-mono text-sm break-words">{row.group}</span>
-                      <button
+                      <Button
                         type="button"
-                        className="btn-ghost px-2 py-1 text-xs"
+                        variant="raised"
+                        className="px-2 py-1 text-xs"
                         aria-label={`Remove ${row.group}`}
                         onClick={() => removeGroup(row.key)}
                       >
                         Remove
-                      </button>
+                      </Button>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
                       {VERBS.map((verb) => (
@@ -752,7 +753,7 @@ function EditCatalogDialog({
                         }
                       }}
                     />
-                    <button type="button" className="btn-ghost" onClick={addGroup}>Add group</button>
+                    <Button type="button" variant="raised" onClick={addGroup}>Add group</Button>
                   </div>
                 </div>
 
@@ -781,7 +782,7 @@ function EditCatalogDialog({
             </div>
 
             <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
-              <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+              <Button type="button" variant="raised" onClick={onClose}>Cancel</Button>
               <Button
                 type="submit"
                 disabled={saving || uniqueProblems.length > 0}
@@ -972,7 +973,7 @@ function NewTeamDialog({
             </div>
 
             <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
-              <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+              <Button type="button" variant="raised" onClick={onClose}>Cancel</Button>
               <Button type="submit" disabled={creating || !canCreate}>
                 {creating ? 'Creating…' : 'Create'}
               </Button>

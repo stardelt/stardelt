@@ -5,6 +5,8 @@ import ErrorBox from '../components/ErrorBox'
 import ExecutedNotebook from '../components/ExecutedNotebook'
 import { EmptyState } from '../components/EmptyState'
 import { formatTime } from '../format'
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * The report of a notebook pipeline (#120, #79 point 6): the executed notebook of its latest
@@ -40,7 +42,7 @@ export default function Report() {
         <div className="card space-y-3 p-5">
           <ErrorBox error={detail.error} onRetry={() => void detail.refetch()} />
           <div>
-            <Link to="/pipelines" className="btn-ghost w-fit">Back to Pipelines</Link>
+            <Link to="/pipelines" className={cn(buttonVariants({ variant: 'raised', className: 'w-fit' }))}>Back to Pipelines</Link>
           </div>
         </div>
       </div>
@@ -79,7 +81,7 @@ export default function Report() {
           <EmptyState
             icon="notebook"
             title="No notebook here"
-            action={<Link to={pipelineHref} className="btn-ghost px-3 py-1.5 text-sm">Open the pipeline</Link>}
+            action={<Link to={pipelineHref} className={cn(buttonVariants({ variant: 'raised', className: 'px-3 py-1.5 text-sm' }))}>Open the pipeline</Link>}
           >
             This pipeline does not run a notebook.
           </EmptyState>
@@ -90,7 +92,7 @@ export default function Report() {
             icon="notebook"
             title="No report yet"
             action={
-              <Link to={pipelineHref} className="btn-ghost px-3 py-1.5 text-sm">
+              <Link to={pipelineHref} className={cn(buttonVariants({ variant: 'raised', className: 'px-3 py-1.5 text-sm' }))}>
                 See the pipeline's runs
               </Link>
             }
@@ -110,7 +112,7 @@ export default function Report() {
 
           <div className="flex flex-wrap items-center gap-2">
             <a
-              className="btn-ghost py-1.5"
+              className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}
               href={runNotebookUrl(namespace, name, run.runId, notebookTask.name, true)}
               download
             >
