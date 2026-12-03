@@ -365,7 +365,10 @@ test('reject_drops_the_branch_with_a_reason', async ({ page }) => {
 const TRAINING_D = 'scheduled__2026-11-30T20:00:00+00:00'
 
 const MINE_RUNS = {
-  runs: [run('training', TRAINING_A), { ...run('training', TRAINING_D), triggeredBy: 'e2e' }],
+  runs: [
+    run('training', TRAINING_A),
+    { ...run('training', TRAINING_D), startedBy: 'e2e', triggeredBy: 'rest_api' },
+  ],
   groups: ['sales'],
 }
 

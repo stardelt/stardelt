@@ -3606,6 +3606,10 @@ pub struct RunView {
     pub duration_seconds: Option<f64>,
     pub triggered_by: Option<String>,
     pub note: Option<String>,
+    /// The person who started this run from Nova, read from the run's note; `None` for a run
+    /// the schedule or another tool started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
     /// The bundle the run's pipeline was deployed from, when it came from one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<String>,
@@ -3901,6 +3905,14 @@ fn run_provenance(note: &str) -> Option<(String, String, Option<String>)> {
     Some((bundle?, target?, revision))
 }
 
+/// The person a `Started from Nova by <name>` note names, or `None` for any other note
+/// (a scheduled run, an approve/reject note, a run another tool started).
+fn started_by(note: &str) -> Option<&str> {
+    let rest = note.strip_prefix("Started from Nova by ")?;
+    let name = rest.split(" [stardelt ").next().unwrap_or(rest).trim();
+    (!name.is_empty()).then_some(name)
+}
+
 fn run_view(run: &DagRun) -> RunView {
     let provenance = run_provenance(run.note.as_deref().unwrap_or_default());
     RunView {
@@ -3913,6 +3925,7 @@ fn run_view(run: &DagRun) -> RunView {
         duration_seconds: duration_seconds(run.start_date.as_deref(), run.end_date.as_deref()),
         triggered_by: run.triggered_by.clone(),
         note: run.note.clone(),
+        started_by: run.note.as_deref().and_then(started_by).map(str::to_string),
         bundle: provenance.as_ref().map(|(bundle, _, _)| bundle.clone()),
         target: provenance.as_ref().map(|(_, target, _)| target.clone()),
         revision: provenance.and_then(|(_, _, revision)| revision),

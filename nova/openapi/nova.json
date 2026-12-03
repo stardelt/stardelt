@@ -22483,6 +22483,13 @@
               "null"
             ]
           },
+          "startedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person who started this run from Nova, read from the run's note; `None` for a run\nthe schedule or another tool started."
+          },
           "state": {
             "type": "string"
           },
