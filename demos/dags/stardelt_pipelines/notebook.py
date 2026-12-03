@@ -357,7 +357,7 @@ class NotebookPodOperator(KubernetesPodOperator):
         fallback = (context.get("logical_date") or dag_run.run_after).date().isoformat()
         run_date, overrides = run_values(dag_run.conf, fallback)
         run_id = dag_run.run_id
-        wap_branch = wap.branch_name(run_id) if self.wap else None
+        wap_branch = wap.branch_name(dag_run.dag_id, run_id) if self.wap else None
         get_key = source_key(self.owner_group, self.notebook)
         put_key = (
             output_key(self.owner_group, self.pipeline, run_id, self.task_id)

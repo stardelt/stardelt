@@ -491,8 +491,8 @@ for name in $leftovers; do
   esac
 done
 
-own_branch() { # <run-id> -> audit_<16 hex>, the same name as wap.branch_name (wap.py:18-20)
-  printf 'audit_%s' "$(printf '%s' "$1" | sha256sum | cut -c1-16)"
+own_branch() { # <run-id> -> audit_<16 hex> of sha256("$DAG/<run-id>"), as wap.branch_name (wap.py:23)
+  printf 'audit_%s' "$(printf '%s' "$DAG/$1" | sha256sum | cut -c1-16)"
 }
 refs_line() { # every ref of the last main_snapshot read: name, type, snapshot, TTL
   jq -r '(.metadata.refs // {}) | to_entries[] | "    \(.key) type=\(.value.type) snapshot=\(.value["snapshot-id"]) ttl=\(.value["max-ref-age-ms"] // "none")"' \

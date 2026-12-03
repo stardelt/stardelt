@@ -285,7 +285,7 @@ class SparkPipelinePodOperator(KubernetesPodOperator):
             k8s.V1LocalObjectReference(name=os.environ.get(PULL_SECRET_ENV) or "ghcr-creds")
         ]
         run_id = context["dag_run"].run_id
-        wap_branch = wap_module.branch_name(run_id) if self.wap else None
+        wap_branch = wap_module.branch_name(context["dag_run"].dag_id, run_id) if self.wap else None
         self.env_vars = pod_env(
             paths=paths,
             remote=connect_remote(self.owner_group),

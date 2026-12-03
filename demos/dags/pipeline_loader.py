@@ -240,7 +240,10 @@ def _run_quality(
             if "${table}" in sql:
                 if checked is None:
                     checked = wap.branch_snapshot(
-                        catalog, catalog_url, audit_table, wap.branch_name(dag_run.run_id)
+                        catalog,
+                        catalog_url,
+                        audit_table,
+                        wap.branch_name(dag_run.dag_id, dag_run.run_id),
                     )
                 sql = wap.resolve_table(sql, audit_table, checked)
             statement = expand(
@@ -265,7 +268,11 @@ def _run_quality(
             raise RuntimeError(_quality_failure_sentence(failed))
         if checked is not None:
             wap.record_checked(
-                catalog, catalog_url, audit_table, wap.branch_name(dag_run.run_id), checked
+                catalog,
+                catalog_url,
+                audit_table,
+                wap.branch_name(dag_run.dag_id, dag_run.run_id),
+                checked,
             )
     log.info("quality gate passed: %d checks", len(checks))
 
@@ -287,7 +294,7 @@ WAP_REJECT_TASK = "wap-reject"
 def _wap_prepare(tables: list[str], ttl_ms: int, **context) -> dict:
     """Create this run's audit branch on every written table, before any writer runs."""
     dag_run = context["dag_run"]
-    branch = wap.branch_name(dag_run.run_id)
+    branch = wap.branch_name(dag_run.dag_id, dag_run.run_id)
     with trino.identity_client() as identity:
         token = trino.client_credentials_token(
             os.environ["PIPELINE_TOKEN_URL"],
@@ -309,7 +316,7 @@ def _wap_publish(tables: list[str], **context) -> None:
     approve = approve_branch(dag_run.conf)
     # An approve run has no `wap-prepare` in its DAG: it publishes the branch its conf names.
     prepared = {} if approve else (context["ti"].xcom_pull(task_ids=WAP_PREPARE_TASK) or {})
-    branch = approve or prepared.get("branch") or wap.branch_name(dag_run.run_id)
+    branch = approve or prepared.get("branch") or wap.branch_name(dag_run.dag_id, dag_run.run_id)
     main = prepared.get("main") or {}
     with trino.identity_client() as identity:
         token = trino.client_credentials_token(

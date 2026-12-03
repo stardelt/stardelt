@@ -25,10 +25,16 @@ def client(handler):
 
 
 def test_a_branch_name_is_deterministic_and_legal():
-    first = wap.branch_name("manual__2026-11-21T05:00:00+00:00")
+    first = wap.branch_name("stardelt__shop", "manual__2026-11-21T05:00:00+00:00")
     assert re.match(r"^audit_[0-9a-f]{16}$", first)
-    assert first == wap.branch_name("manual__2026-11-21T05:00:00+00:00")
-    assert first != wap.branch_name("scheduled__2026-11-21T05:00:00+00:00")
+    assert first == wap.branch_name("stardelt__shop", "manual__2026-11-21T05:00:00+00:00")
+    assert first != wap.branch_name("stardelt__shop", "scheduled__2026-11-21T05:00:00+00:00")
+
+
+def test_two_pipelines_with_the_same_run_id_get_different_branches():
+    # Airflow's run ids are unique per DAG: `scheduled__…` repeats across pipelines.
+    run = "scheduled__2026-12-03T02:00:00+00:00"
+    assert wap.branch_name("stardelt__a", run) != wap.branch_name("stardelt__b", run)
 
 
 def test_the_table_placeholder_becomes_the_trino_form():

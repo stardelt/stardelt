@@ -23,9 +23,14 @@ class WapError(RuntimeError):
     """The catalog refused a WAP commit; the message is the sentence the run shows."""
 
 
-def branch_name(run_id: str) -> str:
-    """`audit_<16 hex of sha256(run_id)>`: deterministic, and legal whatever the run id carries."""
-    return BRANCH_PREFIX + hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:16]
+def branch_name(dag_id: str, run_id: str) -> str:
+    """`audit_<16 hex of sha256("<dag id>/<run id>")>`: legal whatever the ids carry.
+
+    The DAG id is part of the hash because Airflow's run ids are unique per DAG only:
+    two pipelines scheduled at the same minute share `scheduled__<time>`, and two that
+    write the same table must not share an audit branch (#2868).
+    """
+    return BRANCH_PREFIX + hashlib.sha256(f"{dag_id}/{run_id}".encode("utf-8")).hexdigest()[:16]
 
 
 def resolve_table(sql: str, table: str, snapshot_id: int) -> str:
