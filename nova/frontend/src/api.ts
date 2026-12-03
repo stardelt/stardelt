@@ -426,10 +426,11 @@ export type AskAnswer = {
   /** The `model_call` row the answer's last call wrote; the vote's target. */
   callId?: number | null
   /**
-   * `agent` when the model used the platform's read-only tools, `sql` for one checked
-   * statement. Absent only for a conversation rebuilt from History, which keeps no mode.
+   * `ask` when the model used the read-only tools, `agent` when it may also propose and
+   * write, `sql` for one checked statement. Absent only for a conversation rebuilt from
+   * History, which keeps no mode.
    */
-  mode?: 'agent' | 'sql'
+  mode?: 'ask' | 'agent' | 'sql'
   /** The agent's answer in words; `null` or absent for a `sql` answer. */
   text?: string | null
   /**
@@ -497,7 +498,8 @@ export type AskPrevious = {
 /**
  * One earlier turn of the conversation (`POST /api/ask` body `thread`, stardelt/stardelt#2434):
  * the question and the answer in words the person saw. The panel sends the last 10 turns
- * since **New question**; in agent mode the model reads them as earlier messages.
+ * since **New question**; in the tool modes (`ask` and `agent`) the model reads them as
+ * earlier messages.
  */
 export type AskTurn = {
   question: string
@@ -516,8 +518,8 @@ export type AskStreamBody = {
   thread?: AskTurn[]
   /** The `ModelEndpoint` that answers; omitted, Nova ranks the ready ones. */
   endpoint?: string
-  /** `agent` or `sql`; omitted, Nova decides as `/api/ask` does. */
-  mode?: 'agent' | 'sql'
+  /** `ask`, `agent` or `sql`; omitted, Nova decides as `/api/ask` does. */
+  mode?: 'ask' | 'agent' | 'sql'
   /** The conversation this question continues (stardelt/stardelt#2466); omitted, a new one. */
   conversation?: number
 }
@@ -1943,14 +1945,14 @@ export const api = {
    * `previous` is the answered turn this question refines (nova#2341): Nova then keeps that
    * turn's tables and sends its statement to the model. `endpoint` names the `ModelEndpoint`;
    * omitted, auto mode ranks the ready ones (#2342). `thread` is the conversation so far
-   * (#2434): in agent mode the model reads it as earlier messages, and `previous` is then
-   * not used.
+   * (#2434): in the tool modes (`ask` and `agent`) the model reads it as earlier messages,
+   * and `previous` is then not used.
    */
   /**
-   * `mode` is left out by default: Nova answers in agent mode when the endpoint can use
+   * `mode` is left out by default: Nova answers in `ask` mode when the endpoint can use
    * tools and in `sql` mode otherwise, and the answer says which (stardelt/stardelt#2365).
    */
-  ask:          (question: string, catalog?: string, previous?: AskPrevious, endpoint?: string, mode?: 'agent' | 'sql', thread?: AskTurn[], conversation?: number) => {
+  ask:          (question: string, catalog?: string, previous?: AskPrevious, endpoint?: string, mode?: 'ask' | 'agent' | 'sql', thread?: AskTurn[], conversation?: number) => {
     const qs = catalog ? `?catalog=${encodeURIComponent(catalog)}` : ''
     return jpost<AskAnswer>(`/api/ask${qs}`, {
       question,

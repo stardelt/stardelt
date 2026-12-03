@@ -1705,6 +1705,9 @@ pub(crate) async fn call_tool(
             endpoint: agent
                 .map(|a| a.endpoint.as_str())
                 .filter(|endpoint| !endpoint.is_empty()),
+            mode: agent
+                .map(|a| a.mode.as_str())
+                .filter(|mode| !mode.is_empty()),
         };
         if let Err(e) = crate::mcp_audit::record(pool, record).await {
             tracing::warn!(error = %e, "could not store the mcp call");
@@ -2275,6 +2278,7 @@ mod tests {
         let agent = AgentContext {
             conversation_id: Some(42),
             endpoint: "shop-model".into(),
+            mode: "agent".into(),
         };
         assert_eq!(
             client_tags("sql_read", Some("nova-agent"), Some(&agent)),
@@ -2284,6 +2288,7 @@ mod tests {
         let no_conversation = AgentContext {
             conversation_id: None,
             endpoint: "shop-model".into(),
+            mode: "agent".into(),
         };
         assert_eq!(
             client_tags("sql_read", None, Some(&no_conversation)),
@@ -2292,6 +2297,7 @@ mod tests {
         let no_endpoint = AgentContext {
             conversation_id: Some(7),
             endpoint: String::new(),
+            mode: "agent".into(),
         };
         assert_eq!(
             client_tags("sql_read", None, Some(&no_endpoint)),
@@ -2304,6 +2310,7 @@ mod tests {
         let agent = AgentContext {
             conversation_id: Some(1),
             endpoint: "shop model,v2".into(),
+            mode: "agent".into(),
         };
         assert_eq!(
             client_tags("sql_read", Some("a,b c=d"), Some(&agent)),
@@ -3527,6 +3534,7 @@ mod tests {
         let agent = AgentContext {
             conversation_id: Some(42),
             endpoint: "shop-model".into(),
+            mode: "agent".into(),
         };
 
         // Forwarding on: refused, and the engine is never asked.

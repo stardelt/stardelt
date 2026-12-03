@@ -483,11 +483,13 @@ pub struct BearerFacts {
     pub agent: Option<AgentContext>,
 }
 
-/// The agent's context around one tool call: which conversation, and which model endpoint.
+/// The agent's context around one tool call: which conversation, which model endpoint, and
+/// which mode the question was answered in (`ask`, `agent` or `sql`, #2874).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentContext {
     pub conversation_id: Option<i64>,
     pub endpoint: String,
+    pub mode: String,
 }
 
 fn claim_str(claims: &Value, key: &str) -> Option<String> {
