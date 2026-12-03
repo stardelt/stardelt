@@ -40,7 +40,7 @@ The platform's notebook image installs a **pinned** release of this library; a p
 notebook can install the same pin:
 
 ```bash
-pip install "stardelt @ https://github.com/stardelt/stardelt/releases/download/v0.0.4/stardelt-0.0.4-py3-none-any.whl"
+pip install "stardelt @ https://github.com/stardelt/stardelt/releases/download/v0.0.5/stardelt-0.0.5-py3-none-any.whl"
 ```
 
 ## Container image

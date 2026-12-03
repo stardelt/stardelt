@@ -97,10 +97,10 @@ class RepositoryChangelogTest(unittest.TestCase):
         text = (root / "CHANGELOG.md").read_text()
         self.assertNotIn("## v0.0.3", text, "there is no v0.0.3 release; do not invent one")
 
-    def test_the_0_0_6_notes_name_the_driver_pod_limitation(self) -> None:
+    def test_the_0_0_5_notes_name_the_driver_pod_limitation(self) -> None:
         root = Path(__file__).resolve().parents[3]
         text = (root / "CHANGELOG.md").read_text()
-        section = release_notes.section(text, "0.0.6")
+        section = release_notes.section(text, "0.0.5")
         self.assertIn("### Known limitations", section)
         self.assertIn("can delete any pod in the platform namespace", section)
         self.assertIn("#1112", section)
