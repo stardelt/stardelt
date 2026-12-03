@@ -2,18 +2,16 @@
 
 One section per release, newest first; the `## v<version>` section is what `gh release create` publishes.
 
-## v0.0.6
-
-### Known limitations
-
-- A Spark driver can delete any pod in the platform namespace. Every group's `SparkCluster` driver, and the batch and stream drivers of pipelines and streams, share one Role there with `pods: create, delete`, so a member who may run Spark code can stop platform services such as Nova, Keycloak or Trino by deleting their pods. It cannot read Secrets, exec into pods, or create a pod that runs as anything but the `spark-executor` ServiceAccount with the stardelt Spark image, and it cannot read another group's tables. The public demo cannot reach it (#2896). Spark drivers move to a namespace of their own in 0.0.7 (#1112).
-
 ## v0.0.5
 
 ### Breaking
 
 - `StreamApp.status.lastCheckpointAt` is gone: nothing wrote it, so no object and no page loses a value it had. The Streams page no longer shows a `Checkpoint` column and `GET /api/streams` no longer returns `last_checkpoint_at` (stardelt/stardelt#1979).
 - `PlatformInstance.spec.pillars.batch` and `PlatformInstance.spec.pillars.ml` are gone: the two fields were accepted and installed nothing. Airflow is the `pipelines` pillar, and the ML pillar has no implementation yet (stardelt/stardelt#1844).
+
+### Known limitations
+
+- A Spark driver can delete any pod in the platform namespace. Every group's `SparkCluster` driver, and the batch and stream drivers of pipelines and streams, share one Role there with `pods: create, delete`, so a member who may run Spark code can stop platform services such as Nova, Keycloak or Trino by deleting their pods. It cannot read Secrets, exec into pods, or create a pod that runs as anything but the `spark-executor` ServiceAccount with the stardelt Spark image, and it cannot read another group's tables. The public demo cannot reach it (#2896). Spark drivers move to a namespace of their own in 0.0.7 (#1112).
 
 ## v0.0.4
 
