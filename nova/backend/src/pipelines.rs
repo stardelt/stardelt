@@ -3719,6 +3719,20 @@ pub struct ChecksResponse {
     /// The tables the run wrote (`spec.tasks[].writes`), sorted; empty for a `direct` pipeline.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audited_tables: Vec<String>,
+    /// How the proposal was decided, when an `__approve` or `__reject` run names its branch.
+    /// `None` while it still waits for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<DecisionView>,
+}
+
+/// The run that decided a proposal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionView {
+    /// `approved` or `rejected`.
+    pub outcome: String,
+    /// The `<dag>__approve` or `<dag>__reject` run that carries the decision.
+    pub run_id: String,
 }
 
 /// One check of one `quality` task. `rows` and `passed` are `None` until the task's log
@@ -4156,6 +4170,56 @@ pub(crate) fn audit_branch(dag_id: &str, run_id: &str) -> String {
         &crate::migrations::hex_lower(&Sha256::digest(format!("{dag_id}/{run_id}").as_bytes()))
             [..16]
     )
+}
+
+/// The branch an `__approve`/`__reject` run names in its conf, when it names one.
+fn decided_branch<'a>(run: &'a DagRun, key: &str) -> Option<&'a str> {
+    run.conf.as_ref()?.get(key)?.get("branch")?.as_str()
+}
+
+/// The decision a proposal already carries, as `(outcome, deciding run id)`: the
+/// `<dag>__approve` or `<dag>__reject` run whose conf names its branch, approve first.
+/// Both cannot happen — the routes refuse the second decision — so the order only makes a
+/// cluster that was changed by hand deterministic.
+fn decision_for<'a>(
+    branch: &str,
+    approve: &'a [DagRun],
+    reject: &'a [DagRun],
+) -> Option<(&'static str, &'a str)> {
+    if let Some(run) = approve
+        .iter()
+        .find(|run| decided_branch(run, "approve") == Some(branch))
+    {
+        return Some(("approved", &run.dag_run_id));
+    }
+    reject
+        .iter()
+        .find(|run| decided_branch(run, "reject") == Some(branch))
+        .map(|run| ("rejected", run.dag_run_id.as_str()))
+}
+
+/// The runs of the pipeline's `__approve` and `__reject` DAGs. A DAG that was never loaded
+/// (a `wap` pipeline, or a deploy the scheduler has not picked up) has no decisions.
+async fn decision_runs(
+    airflow: &AirflowClient,
+    dag_id: &str,
+) -> Result<(Vec<DagRun>, Vec<DagRun>), AirflowError> {
+    let mut listed = Vec::new();
+    for suffix in ["approve", "reject"] {
+        match airflow
+            .runs(&format!("{dag_id}__{suffix}"), LATEST_RUNS)
+            .await
+        {
+            Ok(runs) => listed.push(runs),
+            Err(AirflowError::NotFound) => listed.push(Vec::new()),
+            Err(e) => return Err(e),
+        }
+    }
+    let mut listed = listed.into_iter();
+    Ok((
+        listed.next().unwrap_or_default(),
+        listed.next().unwrap_or_default(),
+    ))
 }
 
 /// `spec.tasks[].writes` of a pipeline, deduplicated and sorted; empty for a `direct` pipeline.
@@ -5403,15 +5467,30 @@ async fn run_checks(
         .and_then(|s| s.get("publish"))
         .and_then(Value::as_str);
     let wap = matches!(publish, Some("wap") | Some("proposal"));
+    let audit_branch =
+        wap_branch_present(publish, &instances).then(|| audit_branch(&dag_id, run_id));
+    // The proposal's own run never changes: the decision lives in the run that carries it.
+    let decision = match (publish, audit_branch.as_deref()) {
+        (Some("proposal"), Some(branch)) => {
+            let (approve, reject) = decision_runs(airflow, &dag_id)
+                .await
+                .map_err(run_lookup_fail)?;
+            decision_for(branch, &approve, &reject).map(|(outcome, run_id)| DecisionView {
+                outcome: outcome.to_string(),
+                run_id: run_id.to_string(),
+            })
+        }
+        _ => None,
+    };
     Ok(ChecksResponse {
         checks,
-        audit_branch: wap_branch_present(publish, &instances)
-            .then(|| audit_branch(&dag_id, run_id)),
+        audit_branch,
         audited_tables: if wap {
             audited_tables(&pipeline)
         } else {
             Vec::new()
         },
+        decision,
     })
 }
 
@@ -6392,6 +6471,24 @@ async fn approve_run_inner(
     }
 
     let branch = audit_branch(&dag_id, &run.dag_run_id);
+    let (approved, rejected) = decision_runs(airflow, &dag_id)
+        .await
+        .map_err(|e| ActionError::error(scheduler_fail(e)))?;
+    if let Some((outcome, run)) = decision_for(&branch, &approved, &rejected) {
+        let sentence = if outcome == "approved" {
+            format!(
+                "this change was approved in run {run}: its branch is published, so it cannot be decided again"
+            )
+        } else {
+            format!(
+                "this change was rejected in run {run}: its branch was dropped, so it cannot be approved"
+            )
+        };
+        return Err(ActionError::refused(
+            "already-decided",
+            Fail::new(StatusCode::CONFLICT, sentence),
+        ));
+    }
     let approve_dag = format!("{dag_id}__approve");
     let note = format!("Approved from Nova by {}", who.display_name);
     let conf = json!({ "approve": { "branch": branch } });
@@ -6540,6 +6637,24 @@ async fn reject_run_inner(
     // rejection (the approve route refuses it; #2815 pins both behaviours).
 
     let branch = audit_branch(&dag_id, &run.dag_run_id);
+    let (approved, rejected) = decision_runs(airflow, &dag_id)
+        .await
+        .map_err(|e| ActionError::error(scheduler_fail(e)))?;
+    if let Some((outcome, run)) = decision_for(&branch, &approved, &rejected) {
+        let sentence = if outcome == "approved" {
+            format!(
+                "this change was approved in run {run}: its branch is published, so it cannot be rejected"
+            )
+        } else {
+            format!(
+                "this change was rejected in run {run}: its branch was dropped, so it cannot be decided again"
+            )
+        };
+        return Err(ActionError::refused(
+            "already-decided",
+            Fail::new(StatusCode::CONFLICT, sentence),
+        ));
+    }
     let reject_dag = format!("{dag_id}__reject");
     let note = format!("Rejected from Nova by {}: {reason}", who.display_name);
     let conf = json!({ "reject": { "branch": branch, "reason": reason } });

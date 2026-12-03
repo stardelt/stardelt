@@ -1899,7 +1899,12 @@ export const api = {
     jget<{ queries: RunQueryView[] }>(`/api/pipelines/${seg(namespace)}/${seg(name)}/runs/${seg(runId)}/queries`),
   /** The checks the run's `quality` tasks declare (#829); `rows` is null until the task's log has the line. */
   pipelineRunChecks: (namespace: string, name: string, runId: string) =>
-    jget<{ checks: RunCheckView[]; auditBranch?: string; auditedTables?: string[] }>(
+    jget<{
+      checks: RunCheckView[]
+      auditBranch?: string
+      auditedTables?: string[]
+      decision?: { outcome: 'approved' | 'rejected'; runId: string }
+    }>(
       `/api/pipelines/${seg(namespace)}/${seg(name)}/runs/${seg(runId)}/checks`,
     ),
   stopPipelineRun: (ns: string, name: string, runId: string) =>

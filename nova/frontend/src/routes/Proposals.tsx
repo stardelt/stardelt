@@ -124,16 +124,18 @@ export default function Proposals() {
         checks: data.checks,
         auditBranch: data.auditBranch,
         auditedTables: data.auditedTables ?? [],
+        decision: data.decision,
       },
     ]
   })
   // The filter narrows the one list. `all` is every row: `GET /api/runs` already scopes the
   // list to the caller's pipelines. `review` is the reviewer's default — the rows the caller
-  // may decide — and `mine` is the rows they started.
-  const visible = proposals.filter(({ row }) => {
+  // may decide — and `mine` is the rows they started. A decided row no longer waits for a
+  // person, so the reviewer's view hides it; the record stays under `all` and `mine` (#3003).
+  const visible = proposals.filter(({ row, decision }) => {
     if (filter === 'all') return true
     if (filter === 'mine') return row.triggeredBy === me.data?.user
-    return mayEdit.get(`${row.namespace}/${row.name}`) === true
+    return mayEdit.get(`${row.namespace}/${row.name}`) === true && !decision
   })
   const loading =
     me.isLoading ||
@@ -148,7 +150,7 @@ export default function Proposals() {
         <h1 className="text-2xl font-bold tracking-tight">Proposals</h1>
         <p className="text-text-dim text-sm mt-1">
           Approve publishes the branch as the owner group; reject drops it and keeps the reason
-          in the run's audit.
+          in the run's audit. A decided change keeps its row for the record.
         </p>
       </header>
 
@@ -231,7 +233,7 @@ export default function Proposals() {
               </tr>
             </thead>
             <tbody>
-              {visible.map(({ row, checks: runChecks, auditBranch, auditedTables }) => {
+              {visible.map(({ row, checks: runChecks, auditBranch, auditedTables, decision }) => {
                 const passed = runChecks.filter((check) => check.passed === true).length
                 const failed = runChecks.filter((check) => check.passed !== true)
                 const failedChecks = runChecks.filter(
@@ -239,8 +241,14 @@ export default function Proposals() {
                 )
                 // The status the design's screen names, out of evidence already loaded: a `wap`
                 // run in this list stopped on a failing check; a `proposal` run stopped after
-                // passing its checks.
-                const status = failedChecks.length > 0 ? 'Failed checks' : 'Ready for review'
+                // passing its checks. A decided proposal says how it ended instead (#3003).
+                const status = decision
+                  ? decision.outcome === 'approved'
+                    ? 'Approved'
+                    : 'Rejected'
+                  : failedChecks.length > 0
+                    ? 'Failed checks'
+                    : 'Ready for review'
                 const startedBy =
                   row.triggeredBy === null
                     ? '—'
@@ -267,7 +275,7 @@ export default function Proposals() {
                     <td className="td px-3 whitespace-nowrap">{startedBy}</td>
                     <td
                       className={`td px-3 whitespace-nowrap ${
-                        failedChecks.length > 0 ? 'text-bad' : 'text-text-dim'
+                        status === 'Failed checks' ? 'text-bad' : 'text-text-dim'
                       }`}
                     >
                       {status}
@@ -285,7 +293,17 @@ export default function Proposals() {
                       <code className="font-mono text-xs">{auditBranch}</code>
                     </td>
                     <td className="td px-3">
-                      {rejecting === `${key}/${row.runId}` ? (
+                      {decision ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link
+                            to={runHref({ ...row, runId: decision.runId })}
+                            className="underline"
+                          >
+                            {decision.outcome === 'approved' ? 'Approved' : 'Rejected'}
+                          </Link>
+                          <span className="text-xs text-text-mute">in its own run</span>
+                        </div>
+                      ) : rejecting === `${key}/${row.runId}` ? (
                         <div className="min-w-56 space-y-1.5">
                           <textarea
                             aria-label="Why are you rejecting this change?"
