@@ -20,6 +20,8 @@ const CALLS = {
       sub: 'alice',
       client: 'claude-code',
       tool: 'platform_status',
+      // The in-Nova Agent made this call in Agent mode (#2875).
+      mode: 'agent',
       status: 'ok',
       durationMs: 42,
       argumentsSha256: 'a'.repeat(64),
@@ -28,9 +30,19 @@ const CALLS = {
       atMs: 1_699_999_000_000,
       sub: 'bob',
       tool: 'sql_read',
+      mode: 'ask',
       status: 'error',
       durationMs: 1200,
       argumentsSha256: 'b'.repeat(64),
+    },
+    {
+      atMs: 1_699_998_000_000,
+      sub: 'carol',
+      client: 'stardelt-cli',
+      tool: 'catalog_list',
+      status: 'ok',
+      durationMs: 8,
+      argumentsSha256: 'c'.repeat(64),
     },
   ],
 }
@@ -48,8 +60,14 @@ test('the calls are listed, and a call without a client shows a dash', async ({ 
   await expect(page.getByRole('cell', { name: 'sql_read', exact: true })).toBeVisible()
   await expect(page.getByRole('cell', { name: 'alice', exact: true })).toBeVisible()
   await expect(page.getByRole('cell', { name: 'claude-code', exact: true })).toBeVisible()
+  // The Mode column (#2875) says which mode the in-Nova Agent's call ran in …
+  await expect(page.getByRole('columnheader', { name: 'Mode' })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'alice' }).getByRole('cell', { name: 'agent', exact: true })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'bob' }).getByRole('cell', { name: 'ask', exact: true })).toBeVisible()
   // bob's token carried no `azp`, so the client is absent and the cell says so.
-  await expect(page.getByRole('cell', { name: '—', exact: true })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'bob' }).getByRole('cell', { name: '—', exact: true })).toHaveCount(1)
+  // … and a call made by another client has no mode: its cell says so too.
+  await expect(page.getByRole('row').filter({ hasText: 'carol' }).getByRole('cell', { name: '—', exact: true })).toHaveCount(1)
 })
 
 test('the filters ask the API for one person and one tool', async ({ page }) => {

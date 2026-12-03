@@ -253,7 +253,7 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
         <p className="text-xs text-bad">✕ Not runnable: {answer.error}. The model tried twice.</p>
       )}
 
-      {answer?.pendingAction && (
+      {answer?.pendingAction && answer.mode === 'agent' && (
         <PendingCard action={answer.pendingAction} initial={answer.actionOutcome} />
       )}
 
@@ -415,9 +415,18 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
               >👎</Button>
             </>
           )}
-          <span className="ml-auto text-text-mute">
-            answered by {answer.model || answer.endpoint}
-            {(answer.tried?.length ?? 0) > 1 && ` after ${answer.tried[0]} failed`}
+          <span className="ml-auto flex items-center gap-2 text-text-mute">
+            {/* The mode the answer ran in (#2875): Ask reads only, Agent may propose a change. */}
+            {(answer.mode === 'ask' || answer.mode === 'agent') && (
+              <span
+                className="badge border-border bg-bg-soft text-text-dim"
+                data-testid="agent-mode-badge"
+              >{answer.mode === 'ask' ? 'Ask' : 'Agent'}</span>
+            )}
+            <span>
+              answered by {answer.model || answer.endpoint}
+              {(answer.tried?.length ?? 0) > 1 && ` after ${answer.tried[0]} failed`}
+            </span>
           </span>
         </div>
       )}

@@ -20,9 +20,9 @@ import {
   type AskConversationSummary,
   type AskStep,
 } from '../api'
-import { carriedThread, restoredTurns, turnsToThread, type CarriedThread, type Turn } from '../agentThread'
+import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread, type Turn } from '../agentThread'
 import { AgentAnswer } from '../components/AgentAnswer'
-import { AgentComposer } from '../components/AgentComposer'
+import { AgentComposer, type AgentMode } from '../components/AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
 import { AgentPodCard } from '../components/AgentPodCard'
@@ -32,7 +32,7 @@ import { Button } from '@/components/ui/button'
 type PageTurn = Turn & { steps: AskStep[] }
 
 const EMPTY =
-  'Ask the agent about the tables you can see. It works with the platform’s tools as you and shows each step while it works. It never changes data on its own: it proposes the change, and it runs only when you approve it.'
+  'Ask reads the tables you can see and answers, and it changes nothing. Switch to Agent to let it propose changes. Each one runs as you, only after you approve it.'
 
 export default function Agent() {
   // The Shell keeps this list for the Agent button; the page reads the same cache entry.
@@ -70,6 +70,8 @@ export default function Agent() {
     () => start.turns.map(turn => ({ ...turn, steps: turn.answer?.steps ?? [] })),
   )
   const [conversation, setConversation] = useState<number | null>(start.conversation)
+  // The mode the next question runs in (#2875): the panel's, for a carried thread; else Ask.
+  const [mode, setMode] = useState<AgentMode>(start.mode)
   const [question, setQuestion] = useState('')
   const [busy, setBusy] = useState(false)
   // The drawer History becomes on a phone (D3).
@@ -157,6 +159,7 @@ export default function Agent() {
         await api.askStream(
           {
             question: q,
+            mode,
             ...(selected === 'auto' ? {} : { endpoint: selected }),
             ...(thread.length ? { thread } : {}),
             ...(conversation !== null ? { conversation } : {}),
@@ -200,12 +203,13 @@ export default function Agent() {
     abort.current?.abort()
   }
 
-  /** Begin again: no turns, and no conversation the next question continues. */
+  /** Begin again: no turns, no conversation to continue, and Ask for the next question. */
   function newConversation() {
     abort.current?.abort()
     inFlight.current = false
     setTurns([])
     setConversation(null)
+    setMode('ask')
     setQuestion('')
     setBusy(false)
     setDrawer(false)
@@ -218,8 +222,11 @@ export default function Agent() {
       abort.current?.abort()
       inFlight.current = false
       setBusy(false)
-      setTurns(restoredTurns(detail).map(turn => ({ ...turn, steps: turn.answer?.steps ?? [] })))
+      const restored = restoredTurns(detail)
+      setTurns(restored.map(turn => ({ ...turn, steps: turn.answer?.steps ?? [] })))
       setConversation(detail.id)
+      // The conversation continues in the mode its last turn ran in (#2875).
+      setMode(modeOfTurns(restored))
       setQuestion('')
       setDrawer(false)
     } catch {
@@ -331,6 +338,8 @@ export default function Agent() {
               onSend={() => void send()}
               busy={busy}
               onStop={stop}
+              mode={mode}
+              onMode={setMode}
             >
               <div className="min-w-0">
                 <AgentModelPicker

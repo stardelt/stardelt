@@ -4,16 +4,31 @@
  * for a new line.
  *
  * While a question runs the send button becomes **Stop**, which ends the stream (D4); the
- * model picker and **New question** sit beside the field as `children`.
+ * mode switch, the model picker and **New question** sit beside the field as `children`.
+ *
+ * **Ask | Agent** is the mode the next question runs in (stardelt/stardelt#2875, D1 of
+ * stardelt/stardelt#2872): Ask reads only, Agent may propose a change the person approves.
+ * The person chooses it here, with a click or **Alt+M** from the field; **Shift+Tab** in the
+ * field does not move focus, so the control is reachable without leaving the question.
  */
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 /** One line of the field, and the most it shows before it scrolls. */
 const LINE = 24
 const LINES = 8
 
-export function AgentComposer({ value, onChange, onSend, busy, onStop, children, inputRef }: {
+/** The mode a question runs in, as the switch offers it and its tooltip promises. */
+export const MODES = [
+  { mode: 'ask', label: 'Ask', help: 'Reads only. It can explain and suggest, and it changes nothing.' },
+  { mode: 'agent', label: 'Agent', help: 'May change things you may change. Each change waits for your approval.' },
+] as const
+
+/** The mode the switch is on, and how to choose another (D1 of #2872). */
+export type AgentMode = (typeof MODES)[number]['mode']
+
+export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, children, inputRef }: {
   value: string
   onChange: (value: string) => void
   /** Send the question now. */
@@ -21,6 +36,10 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, children,
   /** A question is running: the send button is **Stop**. */
   busy: boolean
   onStop: () => void
+  /** The mode this question runs in: Ask by default, Agent when the person says so. */
+  mode: AgentMode
+  /** The person chose a mode, by click or **Alt+M**. */
+  onMode: (mode: AgentMode) => void
   /** The model picker and **New question**, beside the field. */
   children?: ReactNode
   /** The field itself, for a caller that focuses it (the panel's ArrowUp recall). */
@@ -51,7 +70,7 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, children,
           rows={1}
           className="input flex-1 resize-none py-1.5 leading-6"
           style={{ maxHeight: LINE * LINES }}
-          placeholder="Ask the agent about your data…"
+          placeholder={mode === 'ask' ? 'Ask about your data…' : 'Tell the agent what to do…'}
           aria-label="Ask the agent a question"
           value={value}
           onChange={e => onChange(e.target.value)}
@@ -60,6 +79,18 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, children,
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               onSend()
+              return
+            }
+            // Shift+Tab stays in the field (#2875): the mode is chosen from here with Alt+M.
+            if (e.key === 'Tab' && e.shiftKey) {
+              e.preventDefault()
+              return
+            }
+            // Alt+M toggles the mode without leaving the question. `code` catches a layout
+            // where Option+M writes another character (`µ` on a Mac).
+            if (e.altKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm')) {
+              e.preventDefault()
+              onMode(mode === 'ask' ? 'agent' : 'ask')
             }
           }}
         />
@@ -69,9 +100,34 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, children,
           <Button type="submit" className="px-2.5 py-2" aria-label="Send the question">↵</Button>
         )}
       </div>
-      {children != null && (
-        <div className="flex flex-wrap items-center gap-2 px-1">{children}</div>
-      )}
+      <div className="flex flex-wrap items-center gap-2 px-1">
+        <div
+          className="flex items-center gap-1"
+          role="group"
+          aria-label="Mode"
+          aria-keyshortcuts="Alt+M"
+          title="Alt+M switches between Ask and Agent"
+          data-testid="agent-mode"
+        >
+          {MODES.map(option => (
+            <Tooltip key={option.mode}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant={mode === option.mode ? 'default' : 'raised'}
+                    className="px-2 py-0.5 text-xs"
+                    aria-pressed={mode === option.mode}
+                    onClick={() => onMode(option.mode)}
+                  />
+                }
+              >{option.label}</TooltipTrigger>
+              <TooltipContent>{option.help}</TooltipContent>
+            </Tooltip>
+          ))}
+        </div>
+        {children}
+      </div>
     </form>
   )
 }

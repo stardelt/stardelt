@@ -10,6 +10,7 @@
  * rather than starting a second one.
  */
 import type { AskAnswer, AskActionResult, AskConversationDetail, AskStoredAnswer, AskTurn } from './api'
+import type { AgentMode } from './components/AgentComposer'
 
 /** What one question left: its answer, or why it has none. */
 export type Turn = {
@@ -26,6 +27,16 @@ export type CarriedThread = {
   /** The stored conversation the turns come from, or `null` for one this browser began. */
   conversation: number | null
   turns: Turn[]
+  /** The mode the panel was in, so the page continues the conversation in it (#2875). */
+  mode: AgentMode
+}
+
+/**
+ * The mode a stored conversation continues in (#2875): its last turn's `agent`, and `ask`
+ * for every other turn — an Ask turn, a `sql` one, or a row stored before modes existed.
+ */
+export function modeOfTurns(turns: Turn[]): AgentMode {
+  return turns.length > 0 && turns[turns.length - 1].answer?.mode === 'agent' ? 'agent' : 'ask'
 }
 
 /** How many turns of the conversation one question carries (the API's limit). */
@@ -60,12 +71,13 @@ export function turnsToThread(turns: Turn[]): AskTurn[] {
   return thread.slice(-MAX_THREAD_TURNS)
 }
 
-/** Keep the panel's turns and their conversation for the page (#2467, D6). */
+/** Keep the panel's turns, their conversation and the mode for the page (#2467, D6). */
 export function carryThread(value: CarriedThread): void {
   try {
     sessionStorage.setItem(AGENT_THREAD_KEY, JSON.stringify({
       conversation: value.conversation,
       turns: value.turns.slice(-MAX_THREAD_TURNS),
+      mode: value.mode,
     }))
   } catch {
     // No storage: the page opens on an empty conversation instead of failing to open.
@@ -74,22 +86,24 @@ export function carryThread(value: CarriedThread): void {
 
 /** The turns and conversation the panel handed over; nothing stored is an empty conversation. */
 export function carriedThread(): CarriedThread {
-  const empty: CarriedThread = { conversation: null, turns: [] }
+  const empty: CarriedThread = { conversation: null, turns: [], mode: 'ask' }
   try {
     const raw = sessionStorage.getItem(AGENT_THREAD_KEY)
     if (raw == null) return empty
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null) return empty
-    const value = parsed as { conversation?: unknown; turns?: unknown }
+    const value = parsed as { conversation?: unknown; turns?: unknown; mode?: unknown }
     const conversation = typeof value.conversation === 'number' ? value.conversation : null
     if (!Array.isArray(value.turns)) return empty
+    // The page continues in the panel's mode; without one it starts in Ask (#2875).
+    const mode: AgentMode = value.mode === 'agent' ? 'agent' : 'ask'
     const turns = value.turns
       .filter((turn): turn is Turn =>
         typeof turn === 'object' && turn !== null &&
         typeof (turn as Turn).question === 'string' &&
         ((turn as Turn).answer === undefined || typeof (turn as Turn).answer === 'object'))
       .slice(-MAX_THREAD_TURNS)
-    return { conversation, turns }
+    return { conversation, turns, mode }
   } catch {
     return empty
   }
