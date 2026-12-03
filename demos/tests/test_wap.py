@@ -212,6 +212,52 @@ def refs_answer(snapshot_id):
     return (200, {"metadata": {"refs": {"main": {"snapshot-id": snapshot_id}}}})
 
 
+def approval_answer(main, branch_snapshot, base):
+    """The approval shape: both refs and the recorded base, one `metadata` GET."""
+    return (
+        200,
+        {
+            "metadata": {
+                "refs": {
+                    "main": {"snapshot-id": main},
+                    BRANCH: {"snapshot-id": branch_snapshot, "type": "branch"},
+                },
+                "properties": {f"stardelt.wap.base.{BRANCH}": str(base)},
+            }
+        },
+    )
+
+
+def test_publish_all_reads_every_table_before_it_commits():
+    catalog = FakeCatalog([approval_answer(10, 11, 10), approval_answer(25, 26, 20)])
+    with pytest.raises(WapError) as error:
+        wap.publish_all(catalog, BASE, ["gold.shop.t", "gold.shop.u"], BRANCH)
+    assert str(error.value).startswith("`gold.shop.u`: main moved ")
+    assert [call[0] for call in catalog.calls] == ["GET", "GET"]
+
+
+def test_publish_all_publishes_every_table_and_drops_each_branch():
+    catalog = FakeCatalog(
+        [
+            approval_answer(10, 11, 10),
+            approval_answer(20, 21, 20),
+            (200, {}),
+            (200, {}),
+            (200, {}),
+            (200, {}),
+        ]
+    )
+    wap.publish_all(catalog, BASE, ["gold.shop.t", "gold.shop.u"], BRANCH)
+    assert [call[0] for call in catalog.calls] == ["GET", "GET", "POST", "POST", "POST", "POST"]
+    assert catalog.calls[2][2]["updates"] == [
+        {"action": "set-snapshot-ref", "ref-name": "main", "snapshot-id": 11, "type": "branch"}
+    ]
+    assert catalog.calls[3][2]["updates"][0] == {
+        "action": "remove-snapshot-ref",
+        "ref-name": BRANCH,
+    }
+
+
 def test_prepare_creates_each_branch_from_main():
     catalog = FakeCatalog(
         [

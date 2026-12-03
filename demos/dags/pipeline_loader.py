@@ -317,17 +317,15 @@ def _wap_publish(tables: list[str], **context) -> None:
             client=identity,
         )
     with _catalog_http(token) as catalog:
-        for table in tables:
-            # No XCom means an approval: `wap.publish` then asserts the branch's recorded
-            # base (#2791) and refuses when `main` moved since the proposal was cut.
-            wap.publish(
-                catalog,
-                os.environ["PIPELINE_CATALOG_URL"],
-                table,
-                branch,
-                int(main[table]) if table in main else None,
-            )
-            wap.drop_branch(catalog, os.environ["PIPELINE_CATALOG_URL"], table, branch)
+        # No XCom means an approval: `publish_all` then asserts each branch's recorded
+        # base (#2791) and refuses when `main` moved since the proposal was cut.
+        wap.publish_all(
+            catalog,
+            os.environ["PIPELINE_CATALOG_URL"],
+            tables,
+            branch,
+            {table: int(snapshot) for table, snapshot in main.items()} or None,
+        )
     log.info("wap: published %s, dropped branch %s", ", ".join(tables), branch)
 
 
