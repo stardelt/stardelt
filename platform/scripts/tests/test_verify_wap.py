@@ -64,6 +64,11 @@ class VerifyWapUnscheduled(unittest.TestCase):
         self.assertIn('audit_ttl="$(jq -r --arg b "$audit3"', self.text)
         self.assertIn('[ "$audit_ttl" = "604800000" ]', self.text)
 
+    def test_the_run_branch_is_the_pipeline_and_the_run(self):
+        # Two pipelines scheduled at the same minute share a run id; the DAG id keeps their
+        # audit branches apart (#2868 c).
+        self.assertIn('"$DAG/$1"', self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

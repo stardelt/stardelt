@@ -229,22 +229,23 @@ def _run_quality(
             os.environ["PIPELINE_CLIENT_SECRET"],
             client=identity,
         )
+    catalog_url = os.environ["PIPELINE_CATALOG_URL"]
+    checked: int | None = None
     with httpx.Client(
         verify=ca_file or True, timeout=60.0
     ) as http, _catalog_http(token) as catalog:
 
         def run_one(sql: str) -> int:
+            nonlocal checked
             if "${table}" in sql:
-                sql = wap.resolve_table(
-                    sql,
-                    audit_table,
-                    wap.branch_snapshot(
+                if checked is None:
+                    checked = wap.branch_snapshot(
                         catalog,
-                        os.environ["PIPELINE_CATALOG_URL"],
+                        catalog_url,
                         audit_table,
-                        wap.branch_name(dag_run.run_id),
-                    ),
-                )
+                        wap.branch_name(dag_run.dag_id, dag_run.run_id),
+                    )
+                sql = wap.resolve_table(sql, audit_table, checked)
             statement = expand(
                 sql,
                 run_date=run_date,
@@ -262,9 +263,17 @@ def _run_quality(
             return outcome.rows
 
         failed = quality.evaluate([quality.Check(**raw) for raw in checks], run_one)
-    if failed:
-        # One run tells the person everything the checks found, never only the first failure.
-        raise RuntimeError(_quality_failure_sentence(failed))
+        if failed:
+            # One run tells the person everything the checks found, never only the first failure.
+            raise RuntimeError(_quality_failure_sentence(failed))
+        if checked is not None:
+            wap.record_checked(
+                catalog,
+                catalog_url,
+                audit_table,
+                wap.branch_name(dag_run.dag_id, dag_run.run_id),
+                checked,
+            )
     log.info("quality gate passed: %d checks", len(checks))
 
 
@@ -285,7 +294,7 @@ WAP_REJECT_TASK = "wap-reject"
 def _wap_prepare(tables: list[str], ttl_ms: int, **context) -> dict:
     """Create this run's audit branch on every written table, before any writer runs."""
     dag_run = context["dag_run"]
-    branch = wap.branch_name(dag_run.run_id)
+    branch = wap.branch_name(dag_run.dag_id, dag_run.run_id)
     with trino.identity_client() as identity:
         token = trino.client_credentials_token(
             os.environ["PIPELINE_TOKEN_URL"],
@@ -307,7 +316,7 @@ def _wap_publish(tables: list[str], **context) -> None:
     approve = approve_branch(dag_run.conf)
     # An approve run has no `wap-prepare` in its DAG: it publishes the branch its conf names.
     prepared = {} if approve else (context["ti"].xcom_pull(task_ids=WAP_PREPARE_TASK) or {})
-    branch = approve or prepared.get("branch") or wap.branch_name(dag_run.run_id)
+    branch = approve or prepared.get("branch") or wap.branch_name(dag_run.dag_id, dag_run.run_id)
     main = prepared.get("main") or {}
     with trino.identity_client() as identity:
         token = trino.client_credentials_token(
@@ -317,17 +326,15 @@ def _wap_publish(tables: list[str], **context) -> None:
             client=identity,
         )
     with _catalog_http(token) as catalog:
-        for table in tables:
-            # No XCom means an approval: `wap.publish` then asserts the branch's recorded
-            # base (#2791) and refuses when `main` moved since the proposal was cut.
-            wap.publish(
-                catalog,
-                os.environ["PIPELINE_CATALOG_URL"],
-                table,
-                branch,
-                int(main[table]) if table in main else None,
-            )
-            wap.drop_branch(catalog, os.environ["PIPELINE_CATALOG_URL"], table, branch)
+        # No XCom means an approval: `publish_all` then asserts each branch's recorded
+        # base (#2791) and refuses when `main` moved since the proposal was cut.
+        wap.publish_all(
+            catalog,
+            os.environ["PIPELINE_CATALOG_URL"],
+            tables,
+            branch,
+            {table: int(snapshot) for table, snapshot in main.items()} or None,
+        )
     log.info("wap: published %s, dropped branch %s", ", ".join(tables), branch)
 
 

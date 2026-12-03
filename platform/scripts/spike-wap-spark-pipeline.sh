@@ -54,8 +54,8 @@
 # token, key or secret value is printed; every pod line that leaves is redacted first.
 #
 # The branch name is the fixed `audit_spike`: the loader computes `audit_<16 hex of
-# sha256(run id)>` (`demos/dags/stardelt_pipelines/wap.py::branch_name`) and this spike has no
-# run id.
+# sha256("<dag id>/<run id>")>` (`demos/dags/stardelt_pipelines/wap.py::branch_name`) and this
+# spike has no run id.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
