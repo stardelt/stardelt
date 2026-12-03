@@ -1013,7 +1013,8 @@ struct AgentAsk<'a> {
     thread: &'a [AskTurn],
     /// The endpoints the question may ask, in order: the named one, or the auto ranking.
     endpoints: &'a [(String, ModelEndpoint)],
-    /// The MCP tool list (`mcp::tools()`): only its read-only entries are offered.
+    /// The MCP tool list (`mcp::tools()`): its `read` entries are offered, and its `metadata`
+    /// ones outside production (#2876).
     mcp_tools: &'a Value,
     /// `ask` offers the read-only tools only; `agent` may also propose and write.
     mode: AskMode,
@@ -3241,19 +3242,22 @@ mod tests {
                 "name": "sql_read",
                 "description": "Run one read-only statement",
                 "inputSchema": {"type": "object"},
-                "annotations": {"readOnlyHint": true},
+                "annotations": {"readOnlyHint": true, "destructiveHint": false},
+                "_meta": {"stardelt.io/class": "read"},
             },
             {
                 "name": "table_documentation_update",
                 "description": "Write a table's documentation",
                 "inputSchema": {"type": "object"},
-                "annotations": {"readOnlyHint": false},
+                "annotations": {"readOnlyHint": false, "destructiveHint": false},
+                "_meta": {"stardelt.io/class": "metadata"},
             },
             {
                 "name": "pipeline_start",
                 "description": "Start a pipeline run",
                 "inputSchema": {"type": "object"},
                 "annotations": {"readOnlyHint": false, "destructiveHint": true},
+                "_meta": {"stardelt.io/class": "data"},
             },
         ]);
         let names = |offered: &Value| -> Vec<String> {

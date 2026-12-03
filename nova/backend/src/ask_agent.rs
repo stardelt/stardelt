@@ -1,17 +1,19 @@
 //! Ask's agent loop — slice 1 of stardelt/stardelt#2344 (stardelt/stardelt#2365).
 //!
 //! In agent mode Ask talks to the model over several turns, offering it the platform's
-//! **read-only** MCP tools, plus the non-destructive write tools outside production. Ask
-//! mode is a read-only agent: it offers the read-only tools only, and no proposal
-//! (`openai_tools`, #2874). The rules of this module:
+//! **read** MCP tools, plus the metadata write tools outside production. Ask mode is a
+//! read-only agent: it offers the read tools only, and no proposal (`openai_tools`, #2874).
+//! The rules of this module:
 //!
-//! - **As the person.** Only a tool whose `annotations.readOnlyHint` is `true` is offered;
-//!   outside a production stage a tool that is neither read-only nor destructive (a
-//!   documentation, eval or notebook write) is offered too, never a destructive one
-//!   (`pipeline_start`). A call naming anything else is answered to the model with
-//!   [`NOT_AVAILABLE`] and is never run. The caller runs the tools with that person's own
-//!   `Principal` and the read scope, plus the write scope when it offered the writes; the loop
-//!   here only decides *which* call is allowed, never as whom it runs.
+//! - **By class, as the person.** Only a tool whose `_meta["stardelt.io/class"]` is `read` is
+//!   offered; outside a production stage a `metadata` tool (a documentation, eval or notebook
+//!   write) is offered too. A `data`, `destructive` or `execute` tool — and a tool with no
+//!   class at all — is never offered directly: `pipeline_start` is `data`, and in Agent mode
+//!   the data and destructive tools are reached only as the steps of a plan (#2876). A call
+//!   naming anything else is answered to the model with [`NOT_AVAILABLE`] and is never run. The
+//!   caller runs the tools with that person's own `Principal` and the read scope, plus the
+//!   write scope when it offered the writes; the loop here only decides *which* call is
+//!   allowed, never as whom it runs.
 //! - **A write is visible.** A write call's step list line reads `wrote: <tool> <target>`, so
 //!   the person sees what changed and where.
 //! - **Bounded.** At most [`MAX_MODEL_CALLS`] model calls and [`MAX_TOOL_CALLS`] tool calls
@@ -97,11 +99,12 @@ pub(crate) struct AgentOutcome {
     pub pending: Option<PendingAction>,
 }
 
-/// The MCP tool list as an OpenAI `tools` array: the read-only tools, plus — with `writes`
-/// — the tools that change state without destroying any (`readOnlyHint: false` and not
-/// `destructiveHint: true`). A destructive tool is never offered (D2). With `propose`,
-/// `propose_data_change` is offered too, in every stage: it runs nothing, and the person's
-/// approval is the gate (D1 of #2417). Ask mode offers the read-only tools only, and no
+/// The MCP tool list as an OpenAI `tools` array: the tools whose class (`_meta`) is `read`,
+/// plus — with `writes` — the `metadata` ones (documentation, evals and notebooks). `data`,
+/// `destructive` and `execute` tools are never offered directly, and a tool with no class is
+/// refused: in Agent mode those are reached only as the steps of a plan (#2876). With
+/// `propose`, `propose_data_change` is offered too, in every stage: it runs nothing, and the
+/// person's approval is the gate (D1 of #2417). Ask mode offers the read tools only, and no
 /// proposal (#2874).
 pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Value {
     let mut tools: Vec<Value> = mcp_tools
@@ -110,12 +113,14 @@ pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Va
         .unwrap_or(&[])
         .iter()
         .filter(|tool| {
-            if tool.pointer("/annotations/readOnlyHint") == Some(&Value::Bool(true)) {
-                return true;
+            match tool
+                .pointer("/_meta/stardelt.io~1class")
+                .and_then(Value::as_str)
+            {
+                Some("read") => true,
+                Some("metadata") => writes,
+                _ => false,
             }
-            writes
-                && tool.pointer("/annotations/readOnlyHint") == Some(&Value::Bool(false))
-                && tool.pointer("/annotations/destructiveHint") != Some(&Value::Bool(true))
         })
         .filter_map(|tool| {
             let name = tool.get("name")?.as_str()?;
@@ -406,32 +411,37 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    /// The MCP tools the endpoint offers: two read-only ones and the one write tool.
+    /// The MCP tools the endpoint offers: three read tools and the one data tool, each with
+    /// the class `mcp::tools()` publishes (#2876).
     fn mcp_tools() -> Value {
         json!([
             {
                 "name": "catalog_search",
                 "description": "Find tables by name",
                 "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
-                "annotations": {"readOnlyHint": true},
+                "annotations": {"readOnlyHint": true, "destructiveHint": false},
+                "_meta": {"stardelt.io/class": "read"},
             },
             {
                 "name": "sql_read",
                 "description": "Run one read-only statement",
                 "inputSchema": {"type": "object", "properties": {"sql": {"type": "string"}}, "required": ["sql"]},
-                "annotations": {"readOnlyHint": true},
+                "annotations": {"readOnlyHint": true, "destructiveHint": false},
+                "_meta": {"stardelt.io/class": "read"},
             },
             {
                 "name": "table_documentation",
                 "description": "What a table means",
                 "inputSchema": {"type": "object", "properties": {"namespace": {"type": "string"}, "table": {"type": "string"}}, "required": ["namespace", "table"]},
-                "annotations": {"readOnlyHint": true},
+                "annotations": {"readOnlyHint": true, "destructiveHint": false},
+                "_meta": {"stardelt.io/class": "read"},
             },
             {
                 "name": "pipeline_start",
                 "description": "Start one run",
                 "inputSchema": {"type": "object", "properties": {"pipeline": {"type": "string"}, "reason": {"type": "string"}}, "required": ["pipeline", "reason"]},
                 "annotations": {"readOnlyHint": false, "destructiveHint": true},
+                "_meta": {"stardelt.io/class": "data"},
             },
         ])
     }
@@ -541,18 +551,21 @@ mod tests {
                 "description": "Run one read-only statement",
                 "inputSchema": {"type": "object"},
                 "annotations": {"readOnlyHint": true},
+                "_meta": {"stardelt.io/class": "read"},
             },
             {
                 "name": "table_documentation_update",
                 "description": "Write a table's documentation",
                 "inputSchema": {"type": "object"},
-                "annotations": {"readOnlyHint": false},
+                "annotations": {"readOnlyHint": false, "destructiveHint": false},
+                "_meta": {"stardelt.io/class": "metadata"},
             },
             {
                 "name": "pipeline_start",
                 "description": "Start a pipeline run",
                 "inputSchema": {"type": "object"},
                 "annotations": {"readOnlyHint": false, "destructiveHint": true},
+                "_meta": {"stardelt.io/class": "data"},
             },
         ]);
         // Ask mode: the read tool only. No metadata write, and no proposal either.
@@ -594,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn a_destructive_tool_is_never_offered() {
+    fn a_data_tool_is_never_offered_directly() {
         let offered = openai_tools(&crate::mcp::tools(), true, true);
         let names: Vec<&str> = offered
             .as_array()
@@ -604,12 +617,38 @@ mod tests {
             .collect();
         assert!(
             !names.contains(&"pipeline_start"),
-            "a destructive tool reached the model: {names:?}"
+            "a data tool reached the model: {names:?}"
         );
         assert!(names.contains(&"notebook_save"), "{names:?}");
-        // The fixture's destructive tool is refused with `writes` on, too.
+        // The fixture's data tool is refused with `writes` on, too.
         let offered = openai_tools(&mcp_tools(), true, true);
         assert!(!allowed("pipeline_start", &offered));
+
+        // A tool of each kind a policy can refuse — `data`, `execute`, `destructive` — and one
+        // that declares no class at all: only `read` and (with `writes`) `metadata` get through.
+        let list = json!([
+            {"name": "a_read", "_meta": {"stardelt.io/class": "read"}},
+            {"name": "a_metadata", "_meta": {"stardelt.io/class": "metadata"}},
+            {"name": "a_data", "_meta": {"stardelt.io/class": "data"}},
+            {"name": "an_execute", "_meta": {"stardelt.io/class": "execute"}},
+            {"name": "a_destructive", "_meta": {"stardelt.io/class": "destructive"}},
+            {"name": "a_classless"},
+        ]);
+        for writes in [false, true] {
+            let offered = openai_tools(&list, writes, false);
+            assert!(allowed("a_read", &offered), "writes={writes}: {offered}");
+            assert_eq!(
+                allowed("a_metadata", &offered),
+                writes,
+                "writes={writes}: {offered}"
+            );
+            for name in ["a_data", "an_execute", "a_destructive", "a_classless"] {
+                assert!(
+                    !allowed(name, &offered),
+                    "{name} reached writes={writes}: {offered}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1020,7 +1059,8 @@ mod tests {
             "name": "pipeline_task_log",
             "description": "One page of a task's log",
             "inputSchema": {"type": "object", "properties": {"pipeline": {"type": "string"}, "run_id": {"type": "string"}, "task_id": {"type": "string"}}, "required": ["pipeline", "run_id", "task_id"]},
-            "annotations": {"readOnlyHint": true},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false},
+            "_meta": {"stardelt.io/class": "read"},
         }));
         let offered = openai_tools(&tools, false, true);
         let log = json!({

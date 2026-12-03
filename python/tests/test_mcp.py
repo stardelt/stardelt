@@ -2,6 +2,8 @@
 
 import io
 import json
+import pathlib
+import re
 
 import pytest
 
@@ -327,6 +329,24 @@ def test_annotations_follow_the_class():
         "destructiveHint": True,
         "openWorldHint": False,
     }
+
+
+def test_annotations_match_novas_table():
+    """#2876: Nova derives its tool hints from one class table; this is that table.
+
+    A hint Nova sends and a hint this server sends for the same class must not disagree, or a
+    tool's class means two things depending on which server an agent reached.
+    """
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    source = (repo / "nova/backend/src/mcp.rs").read_text(encoding="utf-8")
+    arms = re.findall(
+        r'^ {8}"(read|metadata|data|destructive|execute)" => \((true|false), (true|false)\),',
+        source,
+        re.M,
+    )
+    assert len(arms) == 5, "mcp.rs::annotations_for no longer has five class arms"
+    nova = {name: (read == "true", destructive == "true") for name, read, destructive in arms}
+    assert nova == mcp.ANNOTATIONS
 
 
 def test_an_unexposed_operation_cannot_be_allowed():
