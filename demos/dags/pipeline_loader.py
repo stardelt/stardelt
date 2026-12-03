@@ -58,6 +58,7 @@ from stardelt_pipelines.approve import (
     APPROVE_SUFFIX,
     REJECT_SUFFIX,
     approve_branch,
+    decision_dag_suffixes,
     reject_conf,
 )  # noqa: E402
 from stardelt_pipelines.dbt import DbtPodOperator  # noqa: E402
@@ -659,11 +660,9 @@ for resource in pipelines:
     try:
         pipeline_plan = plan(resource, namespace, principals, connections)
         globals()[pipeline_plan.dag_id] = _build_dag(pipeline_plan, _provenance(resource))
-        if pipeline_plan.publish == "proposal":
-            globals()[f"{pipeline_plan.dag_id}{APPROVE_SUFFIX}"] = _build_approve_dag(
-                pipeline_plan, _provenance(resource)
-            )
-            globals()[f"{pipeline_plan.dag_id}{REJECT_SUFFIX}"] = _build_reject_dag(
+        for suffix in decision_dag_suffixes(pipeline_plan.publish):
+            builder = _build_approve_dag if suffix == APPROVE_SUFFIX else _build_reject_dag
+            globals()[f"{pipeline_plan.dag_id}{suffix}"] = builder(
                 pipeline_plan, _provenance(resource)
             )
     except PlanError as problem:

@@ -191,6 +191,31 @@ def enable_branch_writes(client, base_url: str, table: str) -> None:
     )
 
 
+def orphaned_properties(properties: dict, refs: dict) -> list[str]:
+    """The `stardelt.wap.*` branch properties whose branch no longer exists."""
+    orphans = []
+    for key in properties:
+        for prefix in (BASE_PROPERTY_PREFIX, CHECKED_PROPERTY_PREFIX):
+            if key.startswith(prefix) and key[len(prefix):] not in refs:
+                orphans.append(key)
+    return sorted(orphans)
+
+
+def sweep_properties(client, base_url: str, table: str) -> list[str]:
+    """Remove recorded branch properties whose branch TTL expired; a metadata-only commit."""
+    meta = metadata(client, base_url, table)
+    orphans = orphaned_properties(meta.get("properties") or {}, meta.get("refs") or {})
+    if orphans:
+        commit(
+            client,
+            base_url,
+            table,
+            [],
+            [{"action": "remove-properties", "removals": orphans}],
+        )
+    return orphans
+
+
 def prepare(
     client,
     base_url: str,
@@ -205,6 +230,7 @@ def prepare(
     """
     main: dict[str, int] = {}
     for table in tables:
+        sweep_properties(client, base_url, table)
         main[table] = main_snapshot(client, base_url, table)
         enable_branch_writes(client, base_url, table)
         create_branch(

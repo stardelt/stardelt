@@ -1,5 +1,5 @@
 B1 file-size budget (1500 production lines): 10 backend files over
-  pipelines.rs 9753
+  pipelines.rs 9761
   ask.rs 2939
   auth.rs 2830
   catalog_docs.rs 2702

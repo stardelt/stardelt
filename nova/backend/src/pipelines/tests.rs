@@ -4626,9 +4626,10 @@ async fn approve_run_refuses_a_viewer() {
     );
 }
 
-/// A run that already published (or whose prepare failed) has no branch to approve (#2808).
+/// A `wap` run publishes its own branch at the end of its run, so there is nothing to approve
+/// even when the branch is still there (#3025).
 #[tokio::test]
-async fn approve_run_refuses_a_run_without_a_branch() {
+async fn approve_run_refuses_a_wap_pipeline() {
     let mut pipeline = proposal("smoke");
     pipeline["spec"]["publish"] = json!("wap");
     let resources = memory(&[("smoke", pipeline)]);
@@ -4640,12 +4641,51 @@ async fn approve_run_refuses_a_run_without_a_branch() {
             .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
         fake.tasks.insert(
             SMOKE_RUN.into(),
-            vec![
-                task("wap-prepare", 1),
-                task("wap-publish", 1),
-                task("quality", 1),
-            ],
+            vec![task("wap-prepare", 1), task("quality", 1)],
         );
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = approve_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        None,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("a wap pipeline publishes its own branch");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        refused.message().contains("publishes its own audit branch"),
+        "{}",
+        refused.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A run that already published (or whose prepare failed) has no branch to approve (#2808).
+#[tokio::test]
+async fn approve_run_refuses_a_run_without_a_branch() {
+    let pipeline = proposal("smoke");
+    let resources = memory(&[("smoke", pipeline)]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__approve"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks
+            .insert(SMOKE_RUN.into(), vec![task("quality", 1)]);
     }
     let member = who("sub-ada", &["analytics"], false);
     let namespace = crate::cluster::namespace();
@@ -5016,9 +5056,10 @@ async fn reject_run_refuses_a_viewer() {
     );
 }
 
-/// A run that already published (or whose prepare failed) has no branch to reject (#2815).
+/// A `wap` run publishes its own branch at the end of its run, so there is nothing to reject
+/// even when the branch is still there (#3025).
 #[tokio::test]
-async fn reject_run_refuses_a_run_without_a_branch() {
+async fn reject_run_refuses_a_wap_pipeline() {
     let mut pipeline = proposal("smoke");
     pipeline["spec"]["publish"] = json!("wap");
     let resources = memory(&[("smoke", pipeline)]);
@@ -5030,12 +5071,52 @@ async fn reject_run_refuses_a_run_without_a_branch() {
             .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
         fake.tasks.insert(
             SMOKE_RUN.into(),
-            vec![
-                task("wap-prepare", 1),
-                task("wap-publish", 1),
-                task("quality", 1),
-            ],
+            vec![task("wap-prepare", 1), task("quality", 1)],
         );
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = reject_run(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        None,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+        "prices are wrong",
+    )
+    .await
+    .expect_err("a wap pipeline publishes its own branch");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        refused.message().contains("publishes its own audit branch"),
+        "{}",
+        refused.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A run that already published (or whose prepare failed) has no branch to reject (#2815).
+#[tokio::test]
+async fn reject_run_refuses_a_run_without_a_branch() {
+    let pipeline = proposal("smoke");
+    let resources = memory(&[("smoke", pipeline)]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.dags.push(dag("stardelt__smoke__reject"));
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks
+            .insert(SMOKE_RUN.into(), vec![task("quality", 1)]);
     }
     let member = who("sub-ada", &["analytics"], false);
     let namespace = crate::cluster::namespace();
