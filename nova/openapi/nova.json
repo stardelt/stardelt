@@ -16817,6 +16817,17 @@
             "items": {
               "$ref": "#/components/schemas/CheckView"
             }
+          },
+          "decision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionView",
+                "description": "How the proposal was decided, when an `__approve` or `__reject` run names its branch.\n`None` while it still waits for a person."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -17840,6 +17851,24 @@
           }
         },
         "additionalProperties": false
+      },
+      "DecisionView": {
+        "type": "object",
+        "description": "The run that decided a proposal.",
+        "required": [
+          "outcome",
+          "runId"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "`approved` or `rejected`."
+          },
+          "runId": {
+            "type": "string",
+            "description": "The `<dag>__approve` or `<dag>__reject` run that carries the decision."
+          }
+        }
       },
       "DeletedNotebook": {
         "type": "object",

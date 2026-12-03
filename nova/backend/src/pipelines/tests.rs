@@ -4010,6 +4010,198 @@ fn proposal_tasks() -> Vec<Value> {
     vec![task("wap-prepare", 1), task("quality", 1)]
 }
 
+/// The conf Nova sends with an `__approve`/`__reject` trigger comes back on the run, and a run
+/// started without one parses too (#3003).
+#[test]
+fn a_run_carries_the_conf_it_was_triggered_with() {
+    let run: DagRun = serde_json::from_value(json!({
+        "dag_run_id": "manual__x",
+        "state": "success",
+        "conf": { "approve": { "branch": "audit_ab" } }
+    }))
+    .expect("a run with a conf parses");
+    assert_eq!(decided_branch(&run, "approve"), Some("audit_ab"));
+    assert_eq!(decided_branch(&run, "reject"), None);
+
+    let run: DagRun = serde_json::from_value(json!({
+        "dag_run_id": "manual__y",
+        "state": "success"
+    }))
+    .expect("a run without a conf parses");
+    assert_eq!(run.conf, None);
+    assert_eq!(decided_branch(&run, "approve"), None);
+}
+
+/// A decided proposal's own run never changes: the `__reject` run that names its branch is the
+/// decision, and the checks answer names that run (#3003).
+#[tokio::test]
+async fn a_decided_proposal_names_the_run_that_decided_it() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    let decided = "manual__2026-12-01T03:00:00+00:00";
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        let mut rejection = run(decided, "success");
+        rejection["conf"] = json!({
+            "reject": {
+                "branch": audit_branch("stardelt__smoke", SMOKE_RUN),
+                "reason": "prices are wrong"
+            }
+        });
+        fake.runs
+            .insert("stardelt__smoke__reject".into(), vec![rejection]);
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let checks = run_checks(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect("the checks answer");
+
+    assert_eq!(
+        checks.decision,
+        Some(DecisionView {
+            outcome: "rejected".into(),
+            run_id: decided.into(),
+        })
+    );
+}
+
+/// The `<dag>__approve`/`__reject` run of a proposal that names its branch, as the fake seeds it.
+fn decided_run(run_id: &str, key: &str, dag_id: &str, branch_of: &str) -> Value {
+    let mut conf = serde_json::Map::new();
+    conf.insert(
+        key.to_string(),
+        json!({
+            "branch": audit_branch(dag_id, branch_of),
+            "reason": "prices are wrong"
+        }),
+    );
+    let mut decided = run(run_id, "success");
+    decided["conf"] = Value::Object(conf);
+    decided
+}
+
+/// A proposal that was already rejected cannot be approved again: the branch is gone and the
+/// second `__approve` would publish nothing (#3003).
+#[tokio::test]
+async fn approving_an_already_rejected_proposal_is_refused() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    let decided = "manual__2026-12-01T03:00:00+00:00";
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.runs.insert(
+            "stardelt__smoke__reject".into(),
+            vec![decided_run(decided, "reject", "stardelt__smoke", SMOKE_RUN)],
+        );
+        fake.log_page = json!({
+            "content": [{
+                "timestamp": "2026-12-01T02:03:00.000000Z",
+                "level": "info",
+                "event": "check no_null_customer: error, 0 row(s)"
+            }],
+            "continuation_token": null
+        });
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = approve_run_inner(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        None,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect_err("a rejected proposal may not be approved");
+
+    assert_eq!(refused.fail.status(), StatusCode::CONFLICT);
+    assert_eq!(refused.outcome, "refused:already-decided");
+    assert!(
+        refused.fail.message().contains(decided),
+        "the refusal names the deciding run: {}",
+        refused.fail.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
+/// A proposal that was already approved cannot be rejected: its branch was published, so a
+/// second `__reject` would drop nothing (#3003).
+#[tokio::test]
+async fn rejecting_an_already_approved_proposal_is_refused() {
+    let resources = memory(&[("smoke", proposal("smoke"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    let decided = "manual__2026-12-01T04:00:00+00:00";
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "success")]);
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.runs.insert(
+            "stardelt__smoke__approve".into(),
+            vec![decided_run(
+                decided,
+                "approve",
+                "stardelt__smoke",
+                SMOKE_RUN,
+            )],
+        );
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let refused = reject_run_inner(
+        Some(&resources),
+        Some(&airflow),
+        &member,
+        None,
+        &namespace,
+        "smoke",
+        SMOKE_RUN,
+        "prices are wrong",
+    )
+    .await
+    .expect_err("an approved proposal may not be rejected");
+
+    assert_eq!(refused.fail.status(), StatusCode::CONFLICT);
+    assert_eq!(refused.outcome, "refused:already-decided");
+    assert!(
+        refused.fail.message().contains("cannot be rejected"),
+        "the refusal says why: {}",
+        refused.fail.message()
+    );
+
+    let fake = fake.lock().unwrap();
+    assert!(
+        fake.trigger_bodies.is_empty(),
+        "nothing was triggered: {:?}",
+        fake.trigger_bodies
+    );
+}
+
 /// Approving a proposal starts its `<dag>__approve` sibling; Nova computes the branch and never
 /// takes it from the caller (#2808). The run succeeded and every `error` check reported a pass.
 #[tokio::test]

@@ -483,6 +483,7 @@ mod tests {
             note: note.map(str::to_string),
             triggered_by: None,
             triggering_user_name: None,
+            conf: None,
         }
     }
 

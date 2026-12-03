@@ -231,6 +231,9 @@ pub struct DagRun {
     /// Always `nova-api` — Airflow's audit trail does not name the end user.
     #[serde(default)]
     pub triggering_user_name: Option<String>,
+    /// The conf the trigger sent; `None` for a run started without one.
+    #[serde(default)]
+    pub conf: Option<Value>,
 }
 
 /// One task instance of a run. `map_index` is `-1` for an unmapped task; `duration` is seconds.

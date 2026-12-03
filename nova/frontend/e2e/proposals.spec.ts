@@ -435,3 +435,30 @@ test('the default filter is Needs my review', async ({ page }) => {
     'false',
   )
 })
+
+/** The run that decided a proposal; the row links to it (#3003). */
+const DECIDED_RUN = 'manual__2026-12-01T03:00:00+00:00'
+
+test('a decided proposal says so and offers no buttons', async ({ page }) => {
+  await stub(page, (runId) =>
+    runId === TRAINING_A
+      ? { ...PROPOSAL_CHECKS, decision: { outcome: 'rejected', runId: DECIDED_RUN } }
+      : NO_BRANCH_CHECKS,
+  )
+  await page.goto('/proposals')
+
+  // A decided row no longer waits for a person: the reviewer's default view hides it and the
+  // record stays under All.
+  await expect(page.getByText('No change is waiting for you')).toBeVisible()
+  await page.getByRole('button', { name: 'All I can see' }).click()
+
+  const table = page.getByRole('table', { name: 'The changes waiting for a person.' })
+  const row = table.getByRole('row', { name: /audit_abc123/ })
+  await expect(row.getByRole('cell', { name: 'Rejected', exact: true })).toHaveCount(1)
+  await expect(row.getByRole('link', { name: 'Rejected', exact: true })).toHaveAttribute(
+    'href',
+    `/pipelines/stardelt/training/runs/${encodeURIComponent(DECIDED_RUN)}`,
+  )
+  await expect(row.getByText('in its own run')).toBeVisible()
+  await expect(row.getByRole('button', { name: /approve|reject/i })).toHaveCount(0)
+})

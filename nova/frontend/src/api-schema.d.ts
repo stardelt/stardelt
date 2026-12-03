@@ -3808,6 +3808,7 @@ export interface components {
             /** @description The tables the run wrote (`spec.tasks[].writes`), sorted; empty for a `direct` pipeline. */
             auditedTables?: string[];
             checks: components["schemas"]["CheckView"][];
+            decision?: components["schemas"]["DecisionView"] | null;
         };
         /** @description `GET /api/statements/{id}/chunks/{n}`. */
         ChunkView: {
@@ -4157,6 +4158,13 @@ export interface components {
             vars?: {
                 [key: string]: string;
             } | null;
+        };
+        /** @description The run that decided a proposal. */
+        DecisionView: {
+            /** @description `approved` or `rejected`. */
+            outcome: string;
+            /** @description The `<dag>__approve` or `<dag>__reject` run that carries the decision. */
+            runId: string;
         };
         DeletedNotebook: {
             /** @description How many object versions were removed. */
