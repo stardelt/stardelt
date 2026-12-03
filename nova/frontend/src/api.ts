@@ -381,6 +381,8 @@ export type ModelEndpoint = {
   location: string
   purposes: string[]
   sendRows: boolean
+  /** `spec.agentWrites`: may this model act in Agent mode? Off by default (#2879). */
+  agentWrites: boolean
   reachable?: boolean | null
   toolCalling?: boolean | null
   jsonOutput?: boolean | null

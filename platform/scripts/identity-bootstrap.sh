@@ -207,6 +207,13 @@ agent_image="${AGENT_IMAGE:-}"
 if [ -z "$agent_image" ]; then
   agent_image="$(kubectl -n "$NAMESPACE" get configmap stardelt-identity -o jsonpath='{.data.agentImage}' 2>/dev/null || true)"
 fi
+# The groups that may use Agent mode (stardelt/stardelt#2879): empty on a fresh install (every
+# group). A re-run keeps whatever the live ConfigMap says unless AGENT_WRITE_GROUPS is given,
+# so `make install-identity` cannot widen an administrator's restriction.
+agent_write_groups="${AGENT_WRITE_GROUPS:-}"
+if [ -z "$agent_write_groups" ]; then
+  agent_write_groups="$(kubectl -n "$NAMESPACE" get configmap stardelt-identity -o jsonpath='{.data.agentWriteGroups}' 2>/dev/null || true)"
+fi
 apply_configmap stardelt-identity \
   --from-literal=issuerUrl="https://id.${BASE_DOMAIN}/realms/stardelt" \
   --from-literal=tokenEndpoint="https://id.${BASE_DOMAIN}/realms/stardelt/protocol/openid-connect/token" \
@@ -221,5 +228,6 @@ apply_configmap stardelt-identity \
   --from-literal=mcpAllowedGroups="${mcp_allowed_groups}" \
   --from-literal=mcpWritesPerHour="${mcp_writes_per_hour}" \
   --from-literal=agentImage="${agent_image}" \
+  --from-literal=agentWriteGroups="${agent_write_groups}" \
   --from-literal=trinoUrl="https://trino.${NAMESPACE}.svc.cluster.local:8443"
 echo "› ConfigMap stardelt-identity (issuer https://id.${BASE_DOMAIN}/realms/stardelt)"

@@ -55,13 +55,13 @@ const stream = (route: Route, steps: unknown[], answer: unknown) =>
 
 const ME = {
   user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse',
-  is_admin: false, groups: ['analytics'],
+  is_admin: false, groups: ['analytics'], agent_writes: true,
 }
 
 /** A ready endpoint: purpose ask, reachable, answers in JSON. */
 const ENDPOINT = {
   name: 'lab', model: 'llama-3.3-70b', location: 'on-premise', purposes: ['ask'],
-  sendRows: false, reachable: true, toolCalling: true, jsonOutput: true,
+  sendRows: false, agentWrites: true, reachable: true, toolCalling: true, jsonOutput: true,
   contextTokens: 32768, checkedAt: '2026-11-15T09:00:00Z', message: null,
 }
 
@@ -514,6 +514,25 @@ test('Agent is sent after switching, and New question resets it', async ({ page 
   await ask(page, 'where is my shop data?')
   await expect.poll(() => sent.length).toBe(2)
   expect(sent[1].mode).toBe('ask')
+})
+
+test('Agent is disabled outside the agent groups, and the switch says why', async ({ page }) => {
+  // The same group rule as the panel (#2879), on the page's own composer.
+  await stub(page, { me: { ...ME, agent_writes: false } })
+  await page.goto('/agent')
+
+  const agent = page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true })
+  await expect(agent).toBeDisabled()
+  await agent.hover()
+  await expect(page.locator('[data-slot=tooltip-content]'))
+    .toHaveText('agent mode is limited to the groups an administrator named (agentWriteGroups)')
+
+  // Neither a click nor Alt+M chooses it: the question stays in Ask.
+  await agent.click({ force: true })
+  await expect(agent).toHaveAttribute('aria-pressed', 'false')
+  await page.getByRole('textbox', { name: 'Ask the agent a question' }).focus()
+  await page.keyboard.press('Alt+m')
+  await expect(agent).toHaveAttribute('aria-pressed', 'false')
 })
 
 test('an Ask answer never shows Approve', async ({ page }) => {

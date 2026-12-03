@@ -62,13 +62,13 @@ test.describe('every page, every variant', () => {
             json(r, [
               {
                 name: 'frontier', model: 'frontier-1', location: 'cloud', purposes: ['ask'],
-                sendRows: false, reachable: true, toolCalling: true, jsonOutput: true,
+                sendRows: false, agentWrites: true, reachable: true, toolCalling: true, jsonOutput: true,
                 contextTokens: 32768, checkedAt: '2026-11-15T08:00:00Z', message: 'ok',
                 perGroupMonthlyTokens: 2_000_000, perPersonDailyTokens: null,
               },
               {
                 name: 'local', model: 'qwen3-4b', location: 'on-premise', purposes: ['ask'],
-                sendRows: false, reachable: null, toolCalling: null, jsonOutput: null,
+                sendRows: false, agentWrites: true, reachable: null, toolCalling: null, jsonOutput: null,
                 contextTokens: null, checkedAt: null, message: null,
                 perGroupMonthlyTokens: null, perPersonDailyTokens: null,
               },

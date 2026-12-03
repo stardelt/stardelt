@@ -313,6 +313,13 @@ spec:
             - name: NOVA_MCP_ALLOWED_GROUPS
               valueFrom:
                 configMapKeyRef: { name: stardelt-identity, key: mcpAllowedGroups, optional: true }
+            # The groups whose members may use Agent mode (stardelt/stardelt#2879). The same
+            # ConfigMap rule as the MCP allowlists, so a re-apply cannot widen an
+            # administrator's restriction. Empty = every group; the second switch is the
+            # endpoint's own `spec.agentWrites`.
+            - name: NOVA_AGENT_WRITE_GROUPS
+              valueFrom:
+                configMapKeyRef: { name: stardelt-identity, key: agentWriteGroups, optional: true }
             # The per-person write budget (stardelt-nova#984): 20 by default, 1-600. The
             # same ConfigMap rule as the switch, so a re-apply cannot reset an
             # administrator's value.

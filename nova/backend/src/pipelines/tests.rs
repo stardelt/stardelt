@@ -1085,6 +1085,7 @@ fn test_state_at(
         showback: None,
         mcp: None,
         auth: None,
+        agent_write_groups: Vec::new(),
         jobs: Mutex::new(Vec::new()),
         kube,
         agent_image: None,

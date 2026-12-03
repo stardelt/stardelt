@@ -752,6 +752,7 @@ mod tests {
             showback: None,
             mcp: None,
             auth: None,
+            agent_write_groups: Vec::new(),
             jobs: std::sync::Mutex::new(Vec::new()),
             kube: None,
             agent_image: None,

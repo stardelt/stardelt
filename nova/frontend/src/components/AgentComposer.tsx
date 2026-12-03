@@ -12,12 +12,43 @@
  * field does not move focus, so the control is reachable without leaving the question.
  */
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import type { Me, ModelEndpoint } from '../api'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 /** One line of the field, and the most it shows before it scrolls. */
 const LINE = 24
 const LINES = 8
+
+/**
+ * Why Agent mode may not run (stardelt/stardelt#2879), in the words the backend refuses
+ * with: the group rule first, then the endpoint's own switch.
+ */
+export const AGENT_GROUPS_REFUSAL =
+  'agent mode is limited to the groups an administrator named (agentWriteGroups)'
+export const AGENT_WRITES_REFUSAL =
+  'this model may not act; an administrator allows it with spec.agentWrites, or use Ask'
+
+/**
+ * The sentence the Agent switch carries when Agent mode may not run: the caller is in none
+ * of the groups `/api/me` reports, or the chosen endpoint may not act. `undefined` when it
+ * may run. The test is `=== true`, like the backend's `spec.agent_writes`: a row that does
+ * not say so — an older server, a fixture — may not act. On Auto, only a list where no
+ * endpoint may act blocks it: the backend ranks the rest and refuses only when none is left.
+ */
+export function agentRefusal(
+  me: Me | undefined,
+  endpoints: ModelEndpoint[],
+  selected: string,
+): string | undefined {
+  if (me?.agent_writes === false) return AGENT_GROUPS_REFUSAL
+  if (selected === 'auto') {
+    const some = endpoints.some(e => e.agentWrites === true)
+    return endpoints.length > 0 && !some ? AGENT_WRITES_REFUSAL : undefined
+  }
+  const endpoint = endpoints.find(e => e.name === selected)
+  return endpoint?.agentWrites !== true ? AGENT_WRITES_REFUSAL : undefined
+}
 
 /** The mode a question runs in, as the switch offers it and its tooltip promises. */
 export const MODES = [
@@ -28,7 +59,7 @@ export const MODES = [
 /** The mode the switch is on, and how to choose another (D1 of #2872). */
 export type AgentMode = (typeof MODES)[number]['mode']
 
-export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, children, inputRef }: {
+export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, agentBlocked, children, inputRef }: {
   value: string
   onChange: (value: string) => void
   /** Send the question now. */
@@ -40,6 +71,11 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
   mode: AgentMode
   /** The person chose a mode, by click or **Alt+M**. */
   onMode: (mode: AgentMode) => void
+  /**
+   * Why Agent may not run right now (#2879), or `undefined` when it may: the switch shows
+   * the sentence on hover and refuses to choose Agent.
+   */
+  agentBlocked?: string
   /** The model picker and **New question**, beside the field. */
   children?: ReactNode
   /** The field itself, for a caller that focuses it (the panel's ArrowUp recall). */
@@ -47,6 +83,12 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
 }) {
   const own = useRef<HTMLTextAreaElement>(null)
   const field = inputRef ?? own
+
+  // A restriction that appears while Agent is chosen — the person picked an endpoint that
+  // may not act — puts the next question back in Ask.
+  useEffect(() => {
+    if (agentBlocked && mode === 'agent') onMode('ask')
+  }, [agentBlocked, mode, onMode])
 
   // Grow with the text, from one line to eight; past that the field scrolls.
   useEffect(() => {
@@ -87,9 +129,11 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
               return
             }
             // Alt+M toggles the mode without leaving the question. `code` catches a layout
-            // where Option+M writes another character (`µ` on a Mac).
+            // where Option+M writes another character (`µ` on a Mac). A blocked Agent keeps
+            // the question in Ask.
             if (e.altKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm')) {
               e.preventDefault()
+              if (mode === 'ask' && agentBlocked) return
               onMode(mode === 'ask' ? 'agent' : 'ask')
             }
           }}
@@ -109,22 +153,31 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
           title="Alt+M switches between Ask and Agent"
           data-testid="agent-mode"
         >
-          {MODES.map(option => (
-            <Tooltip key={option.mode}>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant={mode === option.mode ? 'default' : 'raised'}
-                    className="px-2 py-0.5 text-xs"
-                    aria-pressed={mode === option.mode}
-                    onClick={() => onMode(option.mode)}
-                  />
-                }
-              >{option.label}</TooltipTrigger>
-              <TooltipContent>{option.help}</TooltipContent>
-            </Tooltip>
-          ))}
+          {MODES.map(option => {
+            const blocked = option.mode === 'agent' ? agentBlocked : undefined
+            return (
+              <Tooltip key={option.mode}>
+                <TooltipTrigger
+                  render={
+                    // `aria-disabled`, not `disabled`: a natively disabled button fires no
+                    // hover or focus, so the sentence explaining the restriction could not
+                    // be read. The click and Alt+M below are the refusal.
+                    <Button
+                      type="button"
+                      variant={mode === option.mode ? 'default' : 'raised'}
+                      className={blocked
+                        ? 'cursor-not-allowed px-2 py-0.5 text-xs opacity-50'
+                        : 'px-2 py-0.5 text-xs'}
+                      aria-pressed={mode === option.mode}
+                      aria-disabled={blocked ? true : undefined}
+                      onClick={() => { if (!blocked) onMode(option.mode) }}
+                    />
+                  }
+                >{option.label}</TooltipTrigger>
+                <TooltipContent>{blocked ?? option.help}</TooltipContent>
+              </Tooltip>
+            )
+          })}
         </div>
         {children}
       </div>

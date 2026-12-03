@@ -16,7 +16,7 @@ const ME = { user: 'e2e', auth_mode: 'static-dev', demo: false, warehouse: 'ware
 /** A ready ask endpoint: without one the shell never offers the Agent button or Ctrl+J. */
 const ENDPOINT = {
   name: 'lab', model: 'llama-3.3-70b', location: 'on-premise', purposes: ['ask'],
-  sendRows: false, reachable: true, toolCalling: false, jsonOutput: true,
+  sendRows: false, agentWrites: true, reachable: true, toolCalling: false, jsonOutput: true,
   contextTokens: 32768, checkedAt: '2026-11-15T09:00:00Z', message: null,
 }
 

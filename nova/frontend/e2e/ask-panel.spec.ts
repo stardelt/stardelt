@@ -19,13 +19,13 @@ const sse = (route: Route, body: unknown) =>
 
 const ME = {
   user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse',
-  is_admin: false, groups: ['analytics'],
+  is_admin: false, groups: ['analytics'], agent_writes: true,
 }
 
 /** A ready endpoint: purpose ask, reachable, answers in JSON. */
 const ENDPOINT = {
   name: 'lab', model: 'llama-3.3-70b', location: 'on-premise', purposes: ['ask'],
-  sendRows: false, reachable: true, toolCalling: false, jsonOutput: true,
+  sendRows: false, agentWrites: true, reachable: true, toolCalling: false, jsonOutput: true,
   contextTokens: 32768, checkedAt: '2026-11-15T09:00:00Z', message: null,
 }
 
@@ -152,6 +152,8 @@ type Options = {
   query?: (route: Route) => void
   /** Whether the shell is expected to show the Agent button (it is, unless no endpoint is ready). */
   ready?: boolean
+  /** What `/api/me` answers; a member who may use Agent mode by default. */
+  me?: unknown
 }
 
 const METRICS = {
@@ -164,7 +166,7 @@ const METRICS = {
 async function stub(page: Page, options: Options = {}) {
   await page.route('**/api/**', (route) => {
     const { pathname } = new URL(route.request().url())
-    if (pathname === '/api/me') return json(route, ME)
+    if (pathname === '/api/me') return json(route, options.me ?? ME)
     if (pathname === '/api/settings') return json(route, {})
     if (pathname === '/api/apps/links') return json(route, [])
     if (pathname === '/api/catalog/metrics') return json(route, METRICS)
@@ -459,6 +461,51 @@ test('Agent is sent after switching, and New question resets it', async ({ page 
   await ask(page, 'How many rows did gold.shop.customer_ltv get yesterday?')
   await expect.poll(() => sent.length).toBe(2)
   expect(sent[1].mode).toBe('ask')
+})
+
+test('Agent is disabled outside the agent groups, and the switch says why', async ({ page }) => {
+  // The group rule (#2879): `/api/me` says this person is in none of the named groups.
+  await stub(page, { me: { ...ME, agent_writes: false } })
+  await view(page, 'dark', 1440, 900)
+
+  const panel = page.locator('#ask-panel')
+  const agent = panel.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true })
+  await expect(agent).toBeDisabled()
+  await agent.hover()
+  await expect(page.locator('[data-slot=tooltip-content]'))
+    .toHaveText('agent mode is limited to the groups an administrator named (agentWriteGroups)')
+
+  // Neither a click nor Alt+M chooses it: the question stays in Ask.
+  await agent.click({ force: true })
+  await expect(agent).toHaveAttribute('aria-pressed', 'false')
+  const field = panel.getByRole('textbox', { name: 'Ask the agent a question' })
+  await field.focus()
+  await page.keyboard.press('Alt+m')
+  await expect(agent).toHaveAttribute('aria-pressed', 'false')
+  await expect(field).toHaveAttribute('placeholder', 'Ask about your data…')
+})
+
+test('Agent is disabled when no endpoint may act, and the switch says why', async ({ page }) => {
+  // The endpoint rule (#2879): Auto has no ready endpoint left once the ones without
+  // `agentWrites` are skipped, so the switch refuses before the ask does.
+  await stub(page, { endpoints: [{ ...ENDPOINT, agentWrites: false }] })
+  await view(page, 'dark', 1440, 900)
+
+  const panel = page.locator('#ask-panel')
+  const agent = panel
+    .getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true })
+  await expect(agent).toBeDisabled()
+  await agent.hover()
+  await expect(page.locator('[data-slot=tooltip-content]'))
+    .toHaveText('this model may not act; an administrator allows it with spec.agentWrites, or use Ask')
+
+  // Neither a click nor Alt+M chooses it: the question stays in Ask.
+  await agent.click({ force: true })
+  await expect(agent).toHaveAttribute('aria-pressed', 'false')
+  const field = panel.getByRole('textbox', { name: 'Ask the agent a question' })
+  await field.focus()
+  await page.keyboard.press('Alt+m')
+  await expect(agent).toHaveAttribute('aria-pressed', 'false')
 })
 
 /** One proposed data change, as `POST /api/ask` answers it (stardelt/stardelt#2417). */

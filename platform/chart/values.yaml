@@ -689,6 +689,13 @@ nova:
   # `stardelt-identity` ConfigMap, key `agentImage`.
   agentImage: ""
 
+  # The groups (`groups` claim) whose members may use Agent mode (stardelt/stardelt#2879);
+  # empty = every group. Nova refuses an Agent-mode question from a caller in none of them.
+  # The per-endpoint switch is `ModelEndpoint.spec.agentWrites`, off by default. The
+  # plain-manifest install keeps this list in the `stardelt-identity` ConfigMap, key
+  # `agentWriteGroups`.
+  agentWriteGroups: []
+
   # Per-component override of the global `images.pullSecrets` (platform
   # settings at the top of this file). Unset = use the global default.
   # imagePullSecrets:

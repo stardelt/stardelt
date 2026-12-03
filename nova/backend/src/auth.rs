@@ -4374,6 +4374,7 @@ mod tests {
             keys,
             [
                 "admin_console_url",
+                "agent_writes",
                 "auth_mode",
                 "peers",
                 "shared_account",
@@ -4386,6 +4387,10 @@ mod tests {
         );
         assert_eq!(value["auth_mode"], "static-dev");
         assert_eq!(value["shared_account"], false);
+        assert_eq!(
+            value["agent_writes"], true,
+            "dev mode's administrator has no groups, so Agent mode is not restricted"
+        );
     }
 
     /// The answer holds claims, never credentials: a session whose access token is

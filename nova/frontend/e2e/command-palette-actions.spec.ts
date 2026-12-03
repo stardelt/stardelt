@@ -21,7 +21,7 @@ const CATALOGS = { catalogs: [{ name: 'lakehouse' }] }
 /** A ready endpoint: purpose ask, reachable, answers in JSON (the shell's own rule). */
 const ENDPOINT = {
   name: 'lab', model: 'llama-3.3-70b', location: 'on-premise', purposes: ['ask'],
-  sendRows: false, reachable: true, toolCalling: false, jsonOutput: true,
+  sendRows: false, agentWrites: true, reachable: true, toolCalling: false, jsonOutput: true,
   contextTokens: 32768, checkedAt: '2026-11-15T09:00:00Z', message: null,
 }
 

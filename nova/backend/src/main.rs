@@ -287,6 +287,10 @@ pub struct AppState {
     /// The sign-in state (`auth.rs`), for the MCP endpoint's own bearer check. `None` in
     /// `dev` mode; MCP refuses to start without it (see `mcp::McpConfig::from_env`).
     pub auth: Option<Arc<auth::AuthState>>,
+    /// The groups (`groups` claim) that may use Agent mode, from `NOVA_AGENT_WRITE_GROUPS`
+    /// (comma separated, trimmed). Empty means everyone who may ask may also use Agent mode
+    /// (stardelt/stardelt#2879).
+    pub agent_write_groups: Vec<String>,
     pub jobs: Mutex<Vec<jobs::Job>>,
     /// Cluster client for the read-only workload view. `None` when Nova runs outside a
     /// cluster or lacks RBAC — the UI then simply omits images.
@@ -358,6 +362,24 @@ pub struct AppState {
     pub people_touched: people::TouchLimiter,
 }
 
+impl AppState {
+    /// Whether this caller may use Agent mode (stardelt/stardelt#2879):
+    /// `NOVA_AGENT_WRITE_GROUPS` is unset, or one of the caller's groups is in it. `None` is
+    /// `dev` mode's administrator, who has no groups and is never refused.
+    pub fn may_use_agent(&self, identity: Option<&auth::Identity>) -> bool {
+        if self.agent_write_groups.is_empty() {
+            return true;
+        }
+        match identity {
+            None => true,
+            Some(identity) => identity
+                .groups
+                .iter()
+                .any(|group| self.agent_write_groups.contains(group)),
+        }
+    }
+}
+
 #[derive(Serialize, utoipa::ToSchema)]
 struct Me {
     user: String,
@@ -371,6 +393,9 @@ struct Me {
     stage_kind: &'static str,
     /// The peer stages `NOVA_PEER_STAGES` configures, so the Deployments page can offer them.
     peers: Vec<stages::Peer>,
+    /// May this caller use Agent mode? Always `true` in `dev` mode, whose administrator has
+    /// no groups (stardelt/stardelt#2879).
+    agent_writes: bool,
 }
 
 /// `/api/me` in `oidc` mode: claims, never tokens. Nova still talks to Trino and
@@ -407,6 +432,10 @@ struct OidcMe<'a> {
     stage_kind: &'static str,
     /// The peer stages `NOVA_PEER_STAGES` configures, so the Deployments page can offer them.
     peers: Vec<stages::Peer>,
+    /// May this caller use Agent mode? `NOVA_AGENT_WRITE_GROUPS` is unset, or one of the
+    /// caller's groups is in it (stardelt/stardelt#2879). The model endpoint's own
+    /// `agentWrites` is a second, per-endpoint switch the UI reads from the endpoint row.
+    agent_writes: bool,
 }
 
 #[utoipa::path(
@@ -436,6 +465,7 @@ pub(crate) async fn me(
             stage_name: s.stage_name.clone(),
             stage_kind: s.stage_kind,
             peers: s.stages.clone(),
+            agent_writes: true,
         })
         .into_response(),
         Some(Extension(p)) => {
@@ -464,6 +494,7 @@ pub(crate) async fn me(
                 stage_name: s.stage_name.as_deref(),
                 stage_kind: s.stage_kind,
                 peers: s.stages.clone(),
+                agent_writes: s.may_use_agent(Some(id)),
             })
             .into_response()
         }
@@ -683,6 +714,21 @@ fn env_flag(name: &str) -> bool {
         std::env::var(name).as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes")
     )
+}
+
+/// A comma-separated list of group names from the environment, trimmed and without the
+/// empty entries. Unset or empty is an empty list: no restriction.
+fn env_groups(name: &str) -> Vec<String> {
+    std::env::var(name)
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|group| !group.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Add the platform's internal CA to a client builder when the platform hands one over
@@ -1447,6 +1493,7 @@ async fn main() -> anyhow::Result<()> {
         showback,
         mcp,
         auth: auth.clone(),
+        agent_write_groups: env_groups("NOVA_AGENT_WRITE_GROUPS"),
         jobs: Mutex::new(Vec::new()),
         kube,
         agent_image: std::env::var("NOVA_AGENT_IMAGE")
@@ -1773,6 +1820,7 @@ mod router_tests {
             showback: None,
             mcp: None,
             auth: None,
+            agent_write_groups: Vec::new(),
             jobs: Mutex::new(Vec::new()),
             kube,
             agent_image: None,

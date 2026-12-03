@@ -22,11 +22,12 @@ import {
 } from '../api'
 import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread, type Turn } from '../agentThread'
 import { AgentAnswer } from '../components/AgentAnswer'
-import { AgentComposer, type AgentMode } from '../components/AgentComposer'
+import { AgentComposer, agentRefusal, type AgentMode } from '../components/AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
 import { AgentPodCard } from '../components/AgentPodCard'
 import { Button } from '@/components/ui/button'
+import { useMe } from '../hooks'
 
 /** One turn of the page: the shared turn, plus the steps the answer is taking. */
 type PageTurn = Turn & { steps: AskStep[] }
@@ -43,6 +44,9 @@ export default function Agent() {
   })
   const endpoints = askEndpointsOf(endpointsQuery.data)
   const { selected, choose, promise } = useAgentModel(endpoints)
+  // Who may use Agent mode at all (#2879), and why the chosen model may not act.
+  const me = useMe()
+  const agentBlocked = agentRefusal(me.data, endpoints, selected)
 
   // The person's managed pod (#2384 slice 4b-ii-b): while it is Running it answers, so a long
   // task runs in the cluster rather than in this tab. The card above the composer owns the same
@@ -340,6 +344,7 @@ export default function Agent() {
               onStop={stop}
               mode={mode}
               onMode={setMode}
+              agentBlocked={agentBlocked}
             >
               <div className="min-w-0">
                 <AgentModelPicker
