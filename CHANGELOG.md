@@ -4,6 +4,14 @@ One section per release, newest first; the `## v<version>` section is what `gh r
 
 ## v0.0.5
 
+**Alpha.** What this release was checked with, on 2026-12-03:
+
+- The lab runs it, and the release gate (`make -C platform verify-release`) passes.
+- The nightly browser journey of the public demo passes, and `public-demo-check` is 33 of 33.
+- A fresh cloud server installs it from these release files and comes up Ready: 28 of 28 components, and Nova, Trino, Keycloak, Airflow and Superset answer behind a trusted certificate.
+
+Not yet checked: the fresh server's end-to-end journey (a query, a refused second group, a pipeline run), and an in-place upgrade from v0.0.4. The fresh-node check of the Lakekeeper health endpoint did not answer, so the run stopped before those steps. **Coming from v0.0.4, install fresh instead of upgrading in place.**
+
 ### Breaking
 
 - `StreamApp.status.lastCheckpointAt` is gone: nothing wrote it, so no object and no page loses a value it had. The Streams page no longer shows a `Checkpoint` column and `GET /api/streams` no longer returns `last_checkpoint_at` (stardelt/stardelt#1979).
