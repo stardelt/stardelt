@@ -199,6 +199,16 @@ pub struct PipelineWrite<'a> {
     pub notebook: Option<NotebookTarget<'a>>,
 }
 
+/// What an approve or reject decided beside the action: the branch, the reviewer's reason
+/// (already validated at at most 1000 characters by the route) and the run the decision
+/// triggered. The deciding run carries the publish result; Nova does not poll it.
+#[derive(Debug, Clone, Copy)]
+pub struct Decision<'a> {
+    pub branch: &'a str,
+    pub reason: Option<&'a str>,
+    pub run: &'a str,
+}
+
 /// The notebook facts of a write: which group and file, and which immutable version. No
 /// parameter name and no value: the audit can say a notebook ran without saying how.
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +231,43 @@ pub fn pipeline_event(
     outcome: &str,
     write: Option<PipelineWrite<'_>>,
 ) {
+    emit(action, who, namespace, pipeline, run, outcome, write, None);
+}
+
+/// An approve or reject: [`pipeline_event`]'s line plus the branch, the reject reason and
+/// the run the decision triggered. `outcome` is `triggered`: the result lives on that run.
+pub fn decision_event(
+    action: &str,
+    who: &crate::auth::Identity,
+    namespace: &str,
+    pipeline: &str,
+    run: Option<&str>,
+    outcome: &str,
+    decision: Decision<'_>,
+) {
+    emit(
+        action,
+        who,
+        namespace,
+        pipeline,
+        run,
+        outcome,
+        None,
+        Some(decision),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit(
+    action: &str,
+    who: &crate::auth::Identity,
+    namespace: &str,
+    pipeline: &str,
+    run: Option<&str>,
+    outcome: &str,
+    write: Option<PipelineWrite<'_>>,
+    decision: Option<Decision<'_>>,
+) {
     let statement_chars = write.map(|write| write.statement_chars);
     let schedule = write.and_then(|write| write.schedule);
     let kind = write.map(|write| write.kind).unwrap_or("sql");
@@ -238,6 +285,9 @@ pub fn pipeline_event(
         version = notebook.map(|notebook| notebook.version).unwrap_or(""),
         statement_chars = statement_chars.unwrap_or(0),
         schedule = schedule.unwrap_or(""),
+        branch = decision.map(|decision| decision.branch).unwrap_or(""),
+        reason = decision.and_then(|decision| decision.reason).unwrap_or(""),
+        decision_run = decision.map(|decision| decision.run).unwrap_or(""),
         actor = %who.display_name,
         sub = %who.sub,
         "pipeline action"
@@ -257,6 +307,9 @@ pub fn pipeline_event(
         version: notebook.map(|notebook| notebook.version.to_string()),
         statement_chars,
         schedule: schedule.map(str::to_string),
+        branch: decision.map(|decision| decision.branch.to_string()),
+        reason: decision.and_then(|decision| decision.reason.map(str::to_string)),
+        decision_run: decision.map(|decision| decision.run.to_string()),
     });
 }
 
@@ -289,6 +342,12 @@ pub(crate) mod test_sink {
         pub version: Option<String>,
         pub statement_chars: Option<usize>,
         pub schedule: Option<String>,
+        /// The branch an approve or reject decided; `None` for every other action.
+        pub branch: Option<String>,
+        /// The reviewer's reason; `Some` only for a rejection.
+        pub reason: Option<String>,
+        /// The `<dag>__approve`/`__reject` run the decision triggered.
+        pub decision_run: Option<String>,
     }
 
     static RECORDS: OnceLock<Mutex<Vec<Record>>> = OnceLock::new();
