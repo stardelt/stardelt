@@ -6433,13 +6433,17 @@ async fn approve_run_inner(
         .map_err(ActionError::load_refusal)?;
     let publish = pipeline.pointer("/spec/publish").and_then(Value::as_str);
 
-    // Only a branching pipeline leaves a branch to decide about.
-    if !matches!(publish, Some("wap") | Some("proposal")) {
+    // A `wap` run publishes its own branch at the end of the run; only a proposal waits.
+    if publish != Some("proposal") {
         return Err(ActionError::refused(
             "not-branching",
             Fail::new(
                 StatusCode::CONFLICT,
-                "a direct run publishes itself: it leaves no branch to approve",
+                if publish == Some("wap") {
+                    "this pipeline publishes its own audit branch: a wap run has nothing to approve — only a proposal waits for a decision"
+                } else {
+                    "a direct run publishes itself: it leaves no branch to approve"
+                },
             ),
         ));
     }
@@ -6630,13 +6634,17 @@ async fn reject_run_inner(
         .map_err(ActionError::load_refusal)?;
     let publish = pipeline.pointer("/spec/publish").and_then(Value::as_str);
 
-    // Only a branching pipeline leaves a branch to decide about.
-    if !matches!(publish, Some("wap") | Some("proposal")) {
+    // A `wap` run publishes its own branch at the end of the run; only a proposal waits.
+    if publish != Some("proposal") {
         return Err(ActionError::refused(
             "not-branching",
             Fail::new(
                 StatusCode::CONFLICT,
-                "a direct run publishes itself: it leaves no branch to reject",
+                if publish == Some("wap") {
+                    "this pipeline publishes its own audit branch: a wap run has nothing to reject — only a proposal waits for a decision"
+                } else {
+                    "a direct run publishes itself: it leaves no branch to reject"
+                },
             ),
         ));
     }

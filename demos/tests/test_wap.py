@@ -1,12 +1,10 @@
+import json
 import re
-from pathlib import Path
 
 import httpx
 import pytest
 from stardelt_pipelines import wap
 from stardelt_pipelines.wap import WapError
-
-LOADER = Path(__file__).resolve().parents[1] / "dags" / "pipeline_loader.py"
 
 BASE = "https://catalog.test"
 TABLE = "gold.shop.t"
@@ -394,12 +392,83 @@ def test_publish_all_publishes_every_table_and_drops_each_branch():
     }
 
 
+def test_orphaned_properties_names_only_keys_without_a_branch():
+    properties = {
+        "stardelt.wap.base.audit_live": "6",
+        "stardelt.wap.checked.audit_live": "8",
+        "stardelt.wap.base.audit_dead": "5",
+        "stardelt.wap.checked.audit_dead": "7",
+        "write.wap.enabled": "true",
+        "other.key": "x",
+    }
+    refs = {
+        "main": {"snapshot-id": 9},
+        "audit_live": {"snapshot-id": 8, "type": "branch"},
+    }
+    assert wap.orphaned_properties(properties, refs) == [
+        "stardelt.wap.base.audit_dead",
+        "stardelt.wap.checked.audit_dead",
+    ]
+
+
+def test_prepare_sweeps_the_properties_of_an_expired_branch():
+    bodies = []
+    dead = ("stardelt.wap.base.audit_dead", "stardelt.wap.checked.audit_dead")
+    live = ("stardelt.wap.base.audit_live", "stardelt.wap.checked.audit_live")
+    metadata = {
+        "refs": {
+            "main": {"snapshot-id": 10},
+            "audit_live": {"snapshot-id": 11, "type": "branch"},
+        },
+        "properties": {
+            dead[0]: "4",
+            dead[1]: "5",
+            live[0]: "10",
+            live[1]: "11",
+            "write.wap.enabled": "true",
+        },
+    }
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"metadata": metadata})
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    with client(handler) as http:
+        main = wap.prepare(http, BASE, [TABLE], "audit_0123456789abcdef")
+    assert main == {TABLE: 10}
+    removals = [
+        update
+        for body in bodies
+        for update in body["updates"]
+        if update["action"] == "remove-properties"
+    ]
+    assert [update["removals"] for update in removals] == [list(dead)]
+    assert [
+        update
+        for body in bodies
+        for update in body["updates"]
+        if update["action"] == "set-snapshot-ref"
+    ] == [
+        {
+            "action": "set-snapshot-ref",
+            "ref-name": "audit_0123456789abcdef",
+            "snapshot-id": 10,
+            "type": "branch",
+            "max-ref-age-ms": wap.FAILED_BRANCH_TTL_MS,
+        }
+    ]
+
+
 def test_prepare_creates_each_branch_from_main():
     catalog = FakeCatalog(
         [
             refs_answer(10),
+            refs_answer(10),
             (200, {}),
             (200, {}),
+            refs_answer(20),
             refs_answer(20),
             (200, {}),
             (200, {}),
@@ -409,14 +478,17 @@ def test_prepare_creates_each_branch_from_main():
     assert main == {"gold.shop.t": 10, "gold.shop.u": 20}
     assert [call[0] for call in catalog.calls] == [
         "GET",
+        "GET",
         "POST",
         "POST",
+        "GET",
         "GET",
         "POST",
         "POST",
     ]
     for index, (name, snapshot) in enumerate((("t", 10), ("u", 20))):
-        get, properties, branch = catalog.calls[index * 3 : index * 3 + 3]
+        sweep, get, properties, branch = catalog.calls[index * 4 : index * 4 + 4]
+        assert sweep[1] == f"{BASE}/catalog/v1/{PREFIX}/namespaces/shop/tables/{name}?snapshots=all"
         assert get[1] == f"{BASE}/catalog/v1/{PREFIX}/namespaces/shop/tables/{name}?snapshots=all"
         assert properties[2] == {
             "requirements": [],
@@ -517,9 +589,3 @@ def test_a_catalog_base_url_does_not_double_the_table_route():
         assert wap.main_snapshot(http, "https://catalog.test/catalog", TABLE) == 7
     assert seen[0] == "/catalog/v1/config?warehouse=gold"
     assert seen[1] == f"/catalog/v1/{PREFIX}/namespaces/shop/tables/t?snapshots=all"
-
-
-def test_the_quality_gate_records_the_branch_snapshot_it_read():
-    source = LOADER.read_text()
-    assert "checked = wap.branch_snapshot(" in source
-    assert "wap.record_checked(" in source

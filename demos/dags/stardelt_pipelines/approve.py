@@ -5,8 +5,25 @@ An approval is a DAG run of `<dag_id>__approve` whose conf names the branch:
 never taken from a run id, because the approval runs in its own DAG run days later.
 """
 
+import re
+
 APPROVE_SUFFIX = "__approve"
 REJECT_SUFFIX = "__reject"
+BRANCH = re.compile(r"^audit_[0-9a-f]{16}$")
+
+
+def checked_branch(branch: str) -> str:
+    """Refuse a branch `wap.branch_name` did not compute: it names a table property and a ref."""
+    if not BRANCH.fullmatch(branch):
+        raise ValueError(
+            'a decision names a branch of the form "audit_" and 16 lowercase hex digits'
+        )
+    return branch
+
+
+def decision_dag_suffixes(publish: str) -> tuple[str, ...]:
+    """The decision DAGs a pipeline registers: approve and reject for a proposal, none otherwise."""
+    return (APPROVE_SUFFIX, REJECT_SUFFIX) if publish == "proposal" else ()
 
 
 def reject_conf(conf: dict | None) -> tuple[str, str] | None:
@@ -24,7 +41,7 @@ def reject_conf(conf: dict | None) -> tuple[str, str] | None:
         raise ValueError('a reject run names its branch: {"reject": {"branch": "<branch>", ...}}')
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("a reject run carries a reason")
-    return branch, reason.strip()
+    return checked_branch(branch), reason.strip()
 
 
 def approve_branch(conf: dict | None) -> str | None:
@@ -39,4 +56,4 @@ def approve_branch(conf: dict | None) -> str | None:
     branch = approve.get("branch")
     if not isinstance(branch, str) or not branch:
         raise ValueError('an approve run names its branch: {"approve": {"branch": "<branch>"}}')
-    return branch
+    return checked_branch(branch)
