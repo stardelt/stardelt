@@ -25,13 +25,14 @@ REPO = Path(__file__).resolve().parents[1]
 ROOT = REPO.parent
 
 # The app -> build-input pathspec table (mirrors the workflows' `paths:` and
-# platform/scripts/changed-images.sh).
+# platform/scripts/changed-images.sh). A change to platform-image.yml rebuilds all three platform
+# images (changed-images.sh), so it is an input of each: the 817d8b6 rebuild for signing is one.
 INPUTS = {
     "nova": ["nova", ".github/workflows/nova-image.yml"],
     "stardelt-operator": ["operator", ".github/workflows/operator-image.yml"],
-    "spark": ["platform/images/spark"],
-    "superset": ["platform/images/superset"],
-    "jupyter": ["platform/images/jupyter", "python", "demos"],
+    "spark": ["platform/images/spark", ".github/workflows/platform-image.yml"],
+    "superset": ["platform/images/superset", ".github/workflows/platform-image.yml"],
+    "jupyter": ["platform/images/jupyter", "python", "demos", ".github/workflows/platform-image.yml"],
     "airflow": ["demos", "python", ".github/workflows/demos-ci.yml"],
 }
 

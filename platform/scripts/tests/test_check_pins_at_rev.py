@@ -86,8 +86,11 @@ class GateTest(unittest.TestCase):
         )
         self.assertEqual(
             check_pins_at_rev.INPUTS["jupyter"],
-            ["platform/images/jupyter", "python", "demos"],
+            ["platform/images/jupyter", "python", "demos", ".github/workflows/platform-image.yml"],
         )
+        # changed-images.sh rebuilds all three platform images when the workflow changes.
+        for app in ("superset", "spark"):
+            self.assertIn(".github/workflows/platform-image.yml", check_pins_at_rev.INPUTS[app])
 
 
 if __name__ == "__main__":
