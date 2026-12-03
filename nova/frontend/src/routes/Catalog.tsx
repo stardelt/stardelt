@@ -17,6 +17,7 @@ import TableHealth from '../components/TableHealth'
 import { formatBytes, formatCount, formatTime, relativeTime, sqlTableRef, rowsLabel, sqlIdent } from '../format'
 import { isAdmin } from '../roles'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 type Sel = { ns: string; tbl: string; kind?: 'table' | 'view' }
@@ -138,7 +139,7 @@ export default function Catalog() {
             <div>
               <div className="text-text-dim">Select a table to inspect it.</div>
               <div className="text-text-mute text-sm mt-1">Or load a file to create one.</div>
-              <Link to="/data" className="btn-ghost mt-4">Load data</Link>
+              <Link to="/data" className={cn(buttonVariants({ variant: 'raised', className: 'mt-4' }))}>Load data</Link>
             </div>
           </div>
         )}
@@ -263,7 +264,7 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
             {isView ? 'Query view' : 'Query table'}
           </Link>
           {lineageHref && (
-            <Link to={lineageHref} className="btn-ghost" title="Show this table's lineage">Show lineage</Link>
+            <Link to={lineageHref} className={cn(buttonVariants({ variant: 'raised' }))} title="Show this table's lineage">Show lineage</Link>
           )}
           <CopyAction
             label="Use in a notebook"
@@ -273,7 +274,7 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
             label="Copy for the CLI"
             text={`stardelt sql "SELECT * FROM ${sqlTableRef(ns, tbl, catalog)} LIMIT 100"`}
           />
-          <Link to="/data" className="btn-ghost">Load data</Link>
+          <Link to="/data" className={cn(buttonVariants({ variant: 'raised' }))}>Load data</Link>
         </div>
         {currentCatalog?.maintenance?.lastRun && (
           <p className="text-xs text-text-mute mt-1">
@@ -359,7 +360,7 @@ function CopyAction({ label, text }: { label: string; text: string }) {
 
   return (
     <>
-      <button type="button" className="btn-ghost" onClick={() => void copy()}>{label}</button>
+      <Button type="button" variant="raised" onClick={() => void copy()}>{label}</Button>
       {error && <span role="alert" className="text-bad text-xs self-center">{error}</span>}
     </>
   )
@@ -576,32 +577,34 @@ function ColumnsTab({ ns, tbl, catalog, fields, docs, onSaved }: {
                         >
                           {saving === f.name ? 'Saving…' : 'Save'}
                         </Button>
-                        <button
+                        <Button
                           type="button"
-                          className="btn-ghost py-1 px-2 text-xs"
+                          variant="raised"
+                          className="py-1 px-2 text-xs"
                           aria-label={`Cancel description of ${f.name}`}
                           onClick={close}
                         >
                           Cancel
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   ) : (
                     <div className="flex min-w-0 items-start gap-2">
                       <span className="min-w-0 flex-1 break-words">{descriptions.get(f.name) ?? '—'}</span>
                       {canEdit && (
-                        <button
+                        <Button
                           type="button"
+                          variant="raised"
                           ref={(el) => {
                             if (el) editButtons.current.set(f.name, el)
                             else editButtons.current.delete(f.name)
                           }}
                           aria-label={`Edit description of ${f.name}`}
-                          className="btn-ghost shrink-0 py-0.5 px-2 text-xs"
+                          className="shrink-0 py-0.5 px-2 text-xs"
                           onClick={() => open(f.name)}
                         >
                           <span aria-hidden="true">✎</span> Edit
-                        </button>
+                        </Button>
                       )}
                     </div>
                   )}
@@ -847,21 +850,25 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
                   <td className="td px-4 font-mono text-text-dim break-all">{summaryText(row)}</td>
                   <td className="td px-4 whitespace-nowrap text-right">
                     {id !== null && (
-                      <button
+                      <Button
+                        type="button"
+                        variant="raised"
                         onClick={() => setPreviewId(id)}
                         aria-pressed={previewId === id}
-                        className="btn-ghost py-1 px-2 text-xs"
+                        className="py-1 px-2 text-xs"
                       >
                         Preview
-                      </button>
+                      </Button>
                     )}
                     {(canRollback || admin) && id !== null && (
-                      <button
+                      <Button
+                        type="button"
+                        variant="raised"
                         onClick={() => { setRollbackTarget(id); setConfirmText(''); setRollbackOk(null); rollback.reset() }}
-                        className="btn-ghost py-1 px-2 text-xs text-bad ml-2"
+                        className="py-1 px-2 text-xs text-bad ml-2"
                       >
                         Roll back…
-                      </button>
+                      </Button>
                     )}
                   </td>
                 </tr>
@@ -904,9 +911,9 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
             >
               {rollback.isPending ? 'Rolling back…' : 'Roll back to this version'}
             </Button>
-            <button onClick={() => { setRollbackTarget(null); setConfirmText(''); rollback.reset() }} className="btn-ghost">
+            <Button type="button" variant="raised" onClick={() => { setRollbackTarget(null); setConfirmText(''); rollback.reset() }}>
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -921,7 +928,7 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
         <div className="space-y-2">
           <div className="text-xs text-text-mute font-mono">
             Time travel: <span className="text-text-dim">SELECT * FROM {sqlTableRef(ns, tbl, catalog)} FOR VERSION AS OF {previewId} LIMIT 100</span>
-            <button onClick={() => setPreviewId(null)} className="btn-ghost py-0.5 px-2 text-xs ml-3">Close</button>
+            <Button type="button" variant="raised" onClick={() => setPreviewId(null)} className="py-0.5 px-2 text-xs ml-3">Close</Button>
           </div>
           <Preview q={preview} />
         </div>
@@ -1028,7 +1035,7 @@ function LineageTab({ ns, tbl, catalog }: { ns: string; tbl: string; catalog: st
         catalog={catalog}
       />
 
-      <Link to={`/lineage?${fullGraph.toString()}`} className="btn-ghost">Open graph</Link>
+      <Link to={`/lineage?${fullGraph.toString()}`} className={cn(buttonVariants({ variant: 'raised' }))}>Open graph</Link>
     </div>
   )
 }

@@ -6,6 +6,7 @@ import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
 import { useMe } from '../hooks'
 import { RunStateBadge, formatWhen } from './Pipelines'
+import { Button } from '@/components/ui/button'
 
 /**
  * Proposals: the changes waiting for a person (stardelt/stardelt#123). A checked publishing run
@@ -179,17 +180,18 @@ export default function Proposals() {
         <div className="flex flex-wrap items-center gap-3">
           <div role="group" aria-label="Which changes" className="flex flex-wrap gap-1.5">
             {FILTERS.map(({ value, label }) => (
-              <button
+              <Button
                 key={value}
                 type="button"
+                variant="raised"
                 aria-pressed={filter === value}
-                className={`btn-ghost px-2.5 py-1 text-xs ${
+                className={`px-2.5 py-1 text-xs ${
                   filter === value ? 'border-accent/60 bg-accent/15 text-text' : ''
                 }`}
                 onClick={() => setFilter(value)}
               >
                 {label}
-              </button>
+              </Button>
             ))}
           </div>
           <p className="text-sm text-text-mute">
@@ -293,55 +295,60 @@ export default function Proposals() {
                             onChange={(event) => setRejectReason(event.target.value)}
                           />
                           <div className="flex flex-wrap gap-1.5">
-                            <button
+                            <Button
                               type="button"
-                              className="btn-ghost px-2.5 py-1 text-xs"
+                              variant="raised"
+                              className="px-2.5 py-1 text-xs"
                               disabled={rejectReason.trim() === '' || reject.isPending}
                               onClick={() =>
                                 reject.mutate({ row, reason: rejectReason.trim() })
                               }
                             >
                               Reject and drop the branch
-                            </button>
-                            <button
+                            </Button>
+                            <Button
                               type="button"
-                              className="btn-ghost px-2.5 py-1 text-xs"
+                              variant="raised"
+                              className="px-2.5 py-1 text-xs"
                               onClick={() => {
                                 setRejecting(null)
                                 setRejectReason('')
                               }}
                             >
                               Cancel
-                            </button>
+                            </Button>
                           </div>
                         </div>
                       ) : (
                         <div className="flex flex-wrap items-center gap-1.5">
                           {mayEdit.get(key) !== true ? (
-                            <button type="button" className="btn-ghost px-2.5 py-1 text-xs" disabled>
+                            <Button type="button" variant="raised" className="px-2.5 py-1 text-xs" disabled>
                               Only the owner group can approve.
-                            </button>
+                            </Button>
                           ) : failedChecks.length > 0 ? (
-                            <button
+                            <Button
                               type="button"
-                              className="btn-ghost px-2.5 py-1 text-xs"
+                              variant="raised"
+                              className="px-2.5 py-1 text-xs"
                               disabled
                               title={failedChecks.map((check) => check.name).join(', ')}
                             >
                               The checks failed: {failedChecks.map((check) => check.name).join(', ')}.
-                            </button>
+                            </Button>
                           ) : (
-                            <button
+                            <Button
                               type="button"
-                              className="btn-ghost px-2.5 py-1 text-xs"
+                              variant="raised"
+                              className="px-2.5 py-1 text-xs"
                               onClick={() => approve.mutate(row)}
                             >
                               Approve and publish
-                            </button>
+                            </Button>
                           )}
-                          <button
+                          <Button
                             type="button"
-                            className="btn-ghost px-2.5 py-1 text-xs"
+                            variant="raised"
+                            className="px-2.5 py-1 text-xs"
                             disabled={mayEdit.get(key) !== true}
                             onClick={() => {
                               setRejecting(`${key}/${row.runId}`)
@@ -349,7 +356,7 @@ export default function Proposals() {
                             }}
                           >
                             Reject
-                          </button>
+                          </Button>
                         </div>
                       )}
                     </td>

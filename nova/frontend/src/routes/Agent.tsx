@@ -262,13 +262,14 @@ export default function Agent() {
       >
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
           <span className="text-sm font-medium">Agent</span>
-          <button
+          <Button
             type="button"
-            className="btn-ghost ml-auto px-2 py-1 text-xs md:hidden"
+            variant="raised"
+            className="ml-auto px-2 py-1 text-xs md:hidden"
             aria-expanded={drawer}
             aria-controls="agent-history-drawer"
             onClick={() => setDrawer(value => !value)}
-          >History</button>
+          >History</Button>
         </div>
 
         <div
@@ -301,11 +302,12 @@ export default function Agent() {
                   {turn.stopped && (
                     <div className="flex items-center gap-3">
                       <p className="text-xs text-text-mute" data-testid="agent-stopped">Stopped</p>
-                      <button
+                      <Button
                         type="button"
-                        className="btn-ghost px-2 py-1 text-xs"
+                        variant="raised"
+                        className="px-2 py-1 text-xs"
                         onClick={() => void send(turn.question)}
-                      >Ask again</button>
+                      >Ask again</Button>
                     </div>
                   )}
                   {(turn.answer || running) && (
@@ -341,9 +343,9 @@ export default function Agent() {
               </div>
               <AgentPodCard modelEndpoint={selected} />
               {(turns.length > 0 || conversation !== null) && (
-                <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={newConversation}>
+                <Button type="button" variant="raised" className="px-2 py-1 text-xs" onClick={newConversation}>
                   New question
-                </button>
+                </Button>
               )}
             </AgentComposer>
           </div>
@@ -359,7 +361,7 @@ export default function Agent() {
           >
             <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
               <span className="mr-auto text-sm font-medium">Conversations</span>
-              <button type="button" className="btn-ghost px-2.5 py-2" aria-label="Close history" onClick={() => setDrawer(false)}>✕</button>
+              <Button type="button" variant="raised" className="px-2.5 py-2" aria-label="Close history" onClick={() => setDrawer(false)}>✕</Button>
             </div>
             <div className="shrink-0 px-3 py-2">
               <Button type="button" className="w-full px-2 py-1 text-xs" onClick={newConversation}>

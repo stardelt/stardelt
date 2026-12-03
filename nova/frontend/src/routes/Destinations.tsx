@@ -162,13 +162,13 @@ function DestinationRow({ row, onDelete }: { row: Destination; onDelete: () => v
       <td className="td px-3">
         <div className="flex flex-wrap items-center justify-end gap-2">
           {row.kind === 'webhook' && (
-            <button type="button" className="btn-ghost px-2 py-1 text-xs" disabled={testing} onClick={() => void test()}>
+            <Button type="button" variant="raised" className="px-2 py-1 text-xs" disabled={testing} onClick={() => void test()}>
               {testing ? 'Testing…' : 'Test'}
-            </button>
+            </Button>
           )}
-          <button type="button" className="btn-ghost px-2 py-1 text-xs text-bad" onClick={onDelete}>
+          <Button type="button" variant="raised" className="px-2 py-1 text-xs text-bad" onClick={onDelete}>
             Delete “{row.name}”
-          </button>
+          </Button>
         </div>
         {result && (
           <p role="status" className={`mt-1 text-right text-xs break-words ${result.ok ? 'text-ok' : 'text-bad'}`}>
@@ -281,7 +281,7 @@ function NewDestinationForm({ groups, onClose, onCreated }: {
       {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
       <div className="flex items-center gap-2">
         <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Create destination'}</Button>
-        <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+        <Button type="button" variant="raised" onClick={onClose}>Cancel</Button>
       </div>
     </form>
   )
@@ -332,7 +332,7 @@ function DeleteDestinationDialog({ destination, onClose, onDeleted }: {
             {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
           </div>
           <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
-            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+            <Button ref={cancel} type="button" variant="raised" onClick={onClose}>Cancel</Button>
             <Button type="button" disabled={deleting} onClick={() => void remove()}>
               {deleting ? 'Deleting…' : 'Delete'}
             </Button>
