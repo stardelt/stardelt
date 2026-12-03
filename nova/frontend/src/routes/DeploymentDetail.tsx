@@ -7,7 +7,8 @@ import ErrorBox from '../components/ErrorBox'
 import { SkeletonTable } from '../components/Skeleton'
 import { shortRevision } from '../format'
 import { formatWhen } from './Pipelines'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * One recorded bundle deploy (stardelt#102, slice 4): what it put on the stage, which pipelines
@@ -112,7 +113,7 @@ export default function DeploymentDetail() {
         <div className="card space-y-3 p-5">
           <ErrorBox error={detail.error} onRetry={() => void detail.refetch()} />
           <div>
-            <Link to="/deployments" className="btn-ghost w-fit">
+            <Link to="/deployments" className={cn(buttonVariants({ variant: 'raised', className: 'w-fit' }))}>
               ← Deployments
             </Link>
           </div>
@@ -362,9 +363,9 @@ export default function DeploymentDetail() {
               <Button type="button" disabled={rollback.isPending} onClick={() => rollback.mutate()}>
                 Confirm roll back
               </Button>
-              <button type="button" className="btn-ghost" onClick={() => setConfirming(false)}>
+              <Button type="button" variant="raised" onClick={() => setConfirming(false)}>
                 Cancel
-              </button>
+              </Button>
             </div>
           </div>
         )}

@@ -8,6 +8,7 @@ import {
 } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { formatDurationMs, formatTime, relativeTime } from '../format'
+import { Button } from '@/components/ui/button'
 
 // The administrator's view of the models (design stardelt-nova#890 item 5): the endpoints
 // an administrator connected and what the probe found (`GET /api/model-endpoints`, #985),
@@ -337,14 +338,15 @@ function EndpointRow({
         )}
       </td>
       <td className="td px-3 py-3 text-right">
-        <button
+        <Button
           type="button"
-          className="btn-ghost px-2.5 py-1 text-xs"
+          variant="raised"
+          className="px-2.5 py-1 text-xs"
           disabled={disabled}
           onClick={onProbe}
         >
           {busy ? 'Probing…' : 'Probe now'}
-        </button>
+        </Button>
       </td>
     </tr>
   )

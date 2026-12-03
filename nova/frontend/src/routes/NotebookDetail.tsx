@@ -9,7 +9,8 @@ import { formatBytes, formatTime, shortRevision, shortVersion } from '../format'
 import { diffNotebooks } from '../notebookDiff'
 import { renderNotebook } from '../notebookHtml'
 import { RunStateBadge, formatWhen, runDuration } from './Pipelines'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /** Where a version came from (#819): `commit abc1234 · <repository>`, or that it was published
  * by hand. Only an `https://` repository becomes a link — the value is a publisher's claim, so
@@ -135,7 +136,7 @@ export default function NotebookDetail() {
           >
             Schedule latest
           </Button>
-          <Link to="/notebooks" className="btn-ghost py-1.5">Back to notebooks</Link>
+          <Link to="/notebooks" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}>Back to notebooks</Link>
         </div>
       </header>
 
@@ -206,9 +207,10 @@ export default function NotebookDetail() {
                     <td className="td px-3"><VersionSource source={version.source} /></td>
                     <td className="td px-3"><span className="font-mono text-xs">{version.sha256.slice(0, 12)}</span></td>
                     <td className="td px-3 text-right">
-                      <button
+                      <Button
                         type="button"
-                        className="btn-ghost py-1 text-xs whitespace-nowrap"
+                        variant="raised"
+                        className="py-1 text-xs whitespace-nowrap"
                         onClick={() => {
                           // Scheduling a version also shows it, so the page and the dialog agree.
                           setPicked(version.objectVersion)
@@ -217,7 +219,7 @@ export default function NotebookDetail() {
                         }}
                       >
                         Schedule this version
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 )
@@ -395,7 +397,7 @@ export default function NotebookDetail() {
               The last runs of every schedule that runs this notebook, newest first.
             </p>
           </div>
-          <Link to="/runs?kind=notebook" className="btn-ghost py-1 text-xs">All runs</Link>
+          <Link to="/runs?kind=notebook" className={cn(buttonVariants({ variant: 'raised', className: 'py-1 text-xs' }))}>All runs</Link>
         </div>
         {runs.isLoading && <p className="mt-2 text-sm text-text-mute">Loading runs…</p>}
         {runs.isError && (

@@ -5,6 +5,8 @@ import { Link } from 'react-router-dom'
 import { api, type UpdateCheck } from '../api'
 import { ClusterNotice } from '../components/ClusterNotice'
 import { isAdmin } from '../roles'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * Platform settings, for administrators.
@@ -100,7 +102,7 @@ export default function Settings() {
             <Row label="Distinct images" value={String(images.length)} />
           </dl>
           <div className="flex gap-2 mt-4">
-            <Link to="/platform" className="btn-ghost py-1.5 px-3 text-xs">Platform →</Link>
+            <Link to="/platform" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5 px-3 text-xs' }))}>Platform →</Link>
           </div>
         </div>
       </section>
@@ -131,9 +133,9 @@ export default function Settings() {
             : 'Nothing is fetched until you ask; Nova never calls the release feed on its own.'}
         </p>
         <div className="flex gap-2 mt-4 items-center">
-          <button className="btn-ghost py-1.5 px-3 text-xs" onClick={checkForUpdates} disabled={checking}>
+          <Button type="button" variant="raised" className="py-1.5 px-3 text-xs" onClick={checkForUpdates} disabled={checking}>
             {checking ? 'Checking…' : 'Check for updates'}
-          </button>
+          </Button>
           {checkError && <span className="text-xs text-red-500">{checkError}</span>}
         </div>
       </section>

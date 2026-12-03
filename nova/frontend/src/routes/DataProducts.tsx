@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { api, type DataProduct, type ListedHealth } from '../api'
 import CatalogSelect from '../components/CatalogSelect'
 import ErrorBox from '../components/ErrorBox'
+import { Button } from '@/components/ui/button'
 
 /** The badge per state: published is the goal, deprecated is a warning. */
 const BADGE: Record<string, string> = {
@@ -150,9 +151,10 @@ export default function DataProducts() {
                         </div>
                       )}
                       {p.lifecycle === 'draft' && (
-                        <button
+                        <Button
                           type="button"
-                          className="btn-ghost mt-1 py-1 px-2.5 text-xs"
+                          variant="raised"
+                          className="mt-1 py-1 px-2.5 text-xs"
                           disabled={!p.owner || !p.description || !p.domain || publishing === `${p.namespace}.${p.table}`}
                           title={!p.owner || !p.description || !p.domain
                             ? 'A published product needs an owner, a description and a domain. Set them on the table page.'
@@ -160,7 +162,7 @@ export default function DataProducts() {
                           onClick={() => void publish(p)}
                         >
                           Publish
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

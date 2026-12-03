@@ -5,7 +5,8 @@ import { api, ApiError, errorMessage, type StreamView } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
 import { formatWhen } from './Pipelines'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 import {
   Dialog,
   DialogContent,
@@ -107,7 +108,7 @@ function DeleteStreamDialog({ stream, onClose, onDeleted }: {
             {error && <p role="alert" className="text-sm text-bad break-words">{error}</p>}
           </div>
           <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
-            <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+            <Button ref={cancel} type="button" variant="raised" onClick={onClose}>Cancel</Button>
             <Button type="button" disabled={deleting} onClick={() => void remove()}>
               {deleting ? 'Deleting…' : 'Delete'}
             </Button>
@@ -215,7 +216,7 @@ export default function StreamDetail() {
         <EmptyState icon="clock" title="Stream not found">
           This stream does not exist, or it belongs to a group you are not in.
         </EmptyState>
-        <Link to="/streams" className="btn-ghost w-fit">Back to streams</Link>
+        <Link to="/streams" className={cn(buttonVariants({ variant: 'raised', className: 'w-fit' }))}>Back to streams</Link>
       </div>
     )
   }
@@ -248,23 +249,25 @@ export default function StreamDetail() {
               {stream.attempts}× {restartedRecently(stream.last_submitted_at) ? 'restarted' : 'submissions'}
             </span>
           )}
-          <button
+          <Button
             type="button"
             aria-label={`${stream.stopped ? 'Resume' : 'Stop'} ${stream.name}`}
             disabled={mutation.isPending}
             onClick={() => mutation.mutate({ s: stream, stopped: !stream.stopped })}
-            className="btn-ghost py-1.5 text-sm"
+            variant="raised"
+            className="py-1.5 text-sm"
           >
             {stream.stopped ? 'Resume' : 'Stop'}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             aria-label={`Delete ${stream.name}`}
-            className="btn-ghost py-1.5 text-sm text-bad"
+            variant="raised"
+            className="py-1.5 text-sm text-bad"
             onClick={() => setDeleting(true)}
           >
             Delete
-          </button>
+          </Button>
         </div>
       </header>
 

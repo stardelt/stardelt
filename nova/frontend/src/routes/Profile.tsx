@@ -7,6 +7,7 @@ import NotebookConnections, { useNotebookConnectionsAvailable } from '../compone
 import { useYourWarehouse, warehouseHint, warehouseText } from '../components/WarehouseNote'
 import { formatTime } from '../format'
 import { isAdmin } from '../roles'
+import { Button } from '@/components/ui/button'
 
 /**
  * Who Nova thinks the person is, and what that gives them (stardelt-nova#214,
@@ -57,14 +58,15 @@ function UserId({ sub }: { sub: string }) {
   return (
     <span className="flex flex-wrap items-center gap-2">
       <span className="font-mono text-xs break-all select-all">{sub}</span>
-      <button
+      <Button
         type="button"
-        className="btn-ghost px-2 py-1 text-xs"
+        variant="raised"
+        className="px-2 py-1 text-xs"
         aria-label="Copy your user id"
         onClick={() => void copy()}
       >
         Copy
-      </button>
+      </Button>
       {error && <span role="alert" className="text-bad text-xs">{error}</span>}
     </span>
   )

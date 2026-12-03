@@ -5,7 +5,8 @@ import { api, runNotebookUrl } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import ExecutedNotebook from '../components/ExecutedNotebook'
 import { PipelineStateBadge, formatWhen, runDuration } from './Pipelines'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * One run's executed notebook (#683): the copy the run wrote, every cell's output and the
@@ -66,7 +67,7 @@ export default function RunNotebook() {
   return (
     <div className="max-w-6xl space-y-5">
       <header className="space-y-2">
-        <Link to={`/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`} className="btn-ghost w-fit px-2 py-1 text-xs">
+        <Link to={`/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`} className={cn(buttonVariants({ variant: 'raised', className: 'w-fit px-2 py-1 text-xs' }))}>
           ◂ {name}
         </Link>
         <div className="flex flex-wrap items-center gap-3">
@@ -118,7 +119,7 @@ export default function RunNotebook() {
           Run again
         </Button>
         <a
-          className="btn-ghost py-1.5"
+          className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}
           href={runNotebookUrl(namespace, name, runId, taskId, true)}
           download
         >

@@ -14,6 +14,8 @@ import {
   runTypeWord,
   triggerWord,
 } from './Pipelines'
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * One run of a pipeline (stardelt-nova#1111): when it started, its timeline on the run's own
@@ -100,7 +102,7 @@ export default function RunDetail() {
             onRetry={notFound ? undefined : () => void detail.refetch()}
           />
           <div>
-            <Link to={`/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`} className="btn-ghost w-fit">
+            <Link to={`/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`} className={cn(buttonVariants({ variant: 'raised', className: 'w-fit' }))}>
               Back to the pipeline
             </Link>
           </div>
