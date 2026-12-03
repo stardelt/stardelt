@@ -5,6 +5,7 @@ import { api, errorMessage, type LineageGraphView } from '../api'
 import { formatCount } from '../format'
 import LineageGraph from '../components/LineageGraph'
 import { JobPill, LineageLists } from '../components/LineageLists'
+import { Button } from '@/components/ui/button'
 
 /**
  * Table lineage (stardelt-nova#704, lineage L6). A table, this table, the tables that feed it
@@ -187,14 +188,15 @@ export default function Lineage() {
             Show tables made by hand ({formatCount(handMadeCount)})
           </label>
 
-          <button
+          <Button
             type="button"
-            className="btn-ghost ml-auto"
+            variant="raised"
+            className="ml-auto"
             onClick={() => setFitKey(k => k + 1)}
             disabled={!hasSelection}
           >
             Fit
-          </button>
+          </Button>
         </div>
 
         {writer && (

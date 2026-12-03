@@ -5,7 +5,8 @@ import { api, allTables, errorMessage, type UploadResult, type TransferResult, t
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { rowsLabel } from '../format'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 const SAMPLE_CSV = `vendor_id,pickup_at,dropoff_at,passenger_count,trip_distance,fare_amount,tip_amount,total_amount,payment_type,pickup_borough
 1,2026-10-02 08:00,2026-10-02 08:20,2,3.1,13.0,3.0,18.2,card,Manhattan
@@ -127,7 +128,7 @@ function LoadForm() {
               {f.toUpperCase()}
             </button>
           ))}
-          <label className="ml-auto btn-ghost cursor-pointer">
+          <label className={cn(buttonVariants({ variant: 'raised', className: 'ml-auto cursor-pointer' }))}>
             <Icon name="upload" className="w-4 h-4" />
             Choose file
             <input

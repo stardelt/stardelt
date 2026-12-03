@@ -1,4 +1,6 @@
 import { Link, useLocation } from 'react-router-dom'
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 /**
  * Catch-all for an unknown URL (`App.tsx`'s `path="*"`). Without it nothing matched
@@ -16,7 +18,7 @@ export default function NotFound() {
       <p className="text-text-dim text-sm mt-2">
         Nova has no route for <span className="font-mono break-all">{pathname}</span>.
       </p>
-      <Link to="/" className="btn-ghost mt-4">
+      <Link to="/" className={cn(buttonVariants({ variant: 'raised', className: 'mt-4' }))}>
         Back to Overview
       </Link>
     </div>

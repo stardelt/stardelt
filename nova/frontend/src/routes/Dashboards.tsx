@@ -5,6 +5,8 @@ import { api, errorMessage } from '../api'
 import { isAdmin } from '../roles'
 import { EmbedBadge, EmbedNotice } from '../components/EmbedNotice'
 import { safeHttpUrl, statusLabel } from '../format'
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 // Superset runs as its own app. Prefer the deployed app URL (from /api/apps,
 // which derives it from NOVA_BASE_DOMAIN); fall back to a port-forward.
@@ -62,7 +64,7 @@ export default function Dashboards() {
             <span className={['w-1.5 h-1.5 rounded-full', deployed ? 'bg-success' : 'bg-text-mute'].join(' ')} />
             {statusLabel(superset?.status ?? 'unknown')}
           </span>
-          {src && <a href={src} target="_blank" rel="noreferrer" className="btn-ghost py-1.5">Open in new tab ↗</a>}
+          {src && <a href={src} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}>Open in new tab ↗</a>}
         </div>
       </header>
 
@@ -107,7 +109,7 @@ export default function Dashboards() {
             <div className="text-text-mute text-sm mt-1">
               It needs a bigger node; enable it with the <span className="font-mono">full</span> profile.
             </div>
-            {deployed && base && <a href={base} className="btn-ghost mt-4">Open in Superset ↗</a>}
+            {deployed && base && <a href={base} className={cn(buttonVariants({ variant: 'raised', className: 'mt-4' }))}>Open in Superset ↗</a>}
           </div>
         </div>
       )}

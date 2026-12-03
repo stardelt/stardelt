@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { api } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { formatCount, formatDurationMs } from '../format'
+import { Button } from '@/components/ui/button'
 
 /**
  * Accelerations (#38 slice 2): the statements this person (or their teams) runs again and
@@ -87,13 +88,14 @@ export default function Accelerations() {
                   <td className="py-2 pr-3 text-right whitespace-nowrap">{formatDurationMs(row.totalMs)}</td>
                   <td className="py-2 pr-3 text-right whitespace-nowrap">{formatDurationMs(row.averageMs)}</td>
                   <td className="py-2 text-right">
-                    <button
+                    <Button
                       type="button"
-                      className="btn-ghost px-2 py-1 text-xs"
+                      variant="raised"
+                      className="px-2 py-1 text-xs"
                       onClick={() => void copy(row)}
                     >
                       Copy SQL
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               ))}

@@ -5,6 +5,8 @@ import { ClusterNotice } from '../components/ClusterNotice'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { isBrowsable, safeHttpUrl, shortImage, statusLabel } from '../format'
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from 'cn'
 
 export default function Platform() {
   const apps = useQuery({ queryKey: ['apps'], queryFn: api.apps, refetchInterval: 10_000 })
@@ -216,8 +218,8 @@ function AppCard({ app }: { app: PlatformApp }) {
           <span className={['w-1.5 h-1.5 rounded-full', up ? 'bg-success' : failing ? 'bg-warn' : 'bg-text-mute'].join(' ')} />
           {statusLabel(app.status)}
         </span>
-        <Link to={`/apps/${app.id}`} className="btn-ghost ml-auto py-1.5 px-3 text-xs">
-          App details <Icon name="arrow" className="w-3.5 h-3.5" />
+        <Link to={`/apps/${app.id}`} className={cn(buttonVariants({ variant: 'raised', className: 'ml-auto py-1.5 px-3 text-xs' }))}>
+          App details <Icon name="arrow" className="size-3.5" />
         </Link>
         {/* Only link what is actually serving. The ingress exists for every app with a
             UI in the playground, so an uninstalled Superset answers with an ingress 503
@@ -229,7 +231,7 @@ function AppCard({ app }: { app: PlatformApp }) {
             href={externalUrl}
             target="_blank"
             rel="noreferrer"
-            className="btn-ghost py-1.5 px-3 text-xs"
+            className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5 px-3 text-xs' }))}
             title={`Open ${externalUrl}`}
           >
             Open app ↗
