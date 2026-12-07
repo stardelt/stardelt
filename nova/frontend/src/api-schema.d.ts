@@ -1960,6 +1960,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pipeline-files/{group}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/pipeline-files/{group}/{name}`: store a dbt project archive as one immutable
+         *     object version a pipeline pins by version and sha256 (`#1894` A).
+         * @description Publish a dbt project archive (`<project>.tar.gz`, at most 20 MiB) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` is a dbt project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) plus `.tar.gz`. `sha256` is the SHA-256 of the stored bytes; a pipeline pins the archive by `objectVersion` and this `sha256`. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source`; Nova stores it and does not verify it against a Git server. An archive is never readable outside its group.
+         */
+        post: operations["pipeline_files_publish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pipelines": {
         parameters: {
             query?: never;
@@ -4149,6 +4170,10 @@ export interface components {
             batches?: string[] | null;
             /** @description A directory name under `/opt/dbt/projects` in the tool image. */
             project: string;
+            /** @description Lower-case hex SHA-256 of that archive's bytes. */
+            projectSha256?: string | null;
+            /** @description The object version of `<project>.tar.gz` in the group's archive namespace. */
+            projectVersion?: string | null;
             select?: string | null;
             /**
              * Format: int32
@@ -5526,6 +5551,21 @@ export interface components {
             /** Format: int64 */
             size: number;
             source?: components["schemas"]["NotebookSource"] | null;
+            /**
+             * @description `true` when the newest version already holds these exact bytes: nothing was stored and
+             *     `objectVersion` is that version.
+             */
+            unchanged: boolean;
+        };
+        PublishedPipelineFile: {
+            group: string;
+            name: string;
+            /** @description The immutable S3 version id a pipeline pins. */
+            objectVersion: string;
+            /** @description Lower-case hex SHA-256 of the stored bytes. */
+            sha256: string;
+            /** Format: int64 */
+            size: number;
             /**
              * @description `true` when the newest version already holds these exact bytes: nothing was stored and
              *     `objectVersion` is that version.
@@ -14382,6 +14422,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    pipeline_files_publish: {
+        parameters: {
+            query?: {
+                /**
+                 * @description `true`: validate the notebook and say whether the newest version already holds these
+                 *     bytes, without storing a version, using a publish slot or writing an audit line.
+                 */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description One of the caller's groups */
+                group: string;
+                /** @description The dbt project archive name: `<project>.tar.gz` */
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description The gzipped tar of one dbt project, at most 20 MiB */
+        requestBody: {
+            content: {
+                "application/gzip": number[];
+            };
+        };
+        responses: {
+            /** @description The stored version; `unchanged: true` when the newest version already held these bytes; an empty `objectVersion` only on a dry run that would store a new version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishedPipelineFile"];
+                };
+            };
+            /** @description Bad group or archive name, or a bad X-Stardelt-Source header */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not a member of the group */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Larger than 20 MiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description More than 60 publishes in an hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The notebook store did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Notebook storage is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };

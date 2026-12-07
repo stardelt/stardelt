@@ -7544,6 +7544,8 @@ async fn a_dbt_task_list_is_checked_and_stored() {
             batches: Some(vec!["tag:load".into(), "tag:marts".into()]),
             threads: None,
             vars: None,
+            project_version: None,
+            project_sha256: None,
         },
         &[],
     )]);
@@ -7565,6 +7567,81 @@ async fn a_dbt_task_list_is_checked_and_stored() {
             }
         })
     );
+}
+
+#[tokio::test]
+async fn a_dbt_task_pins_its_archive() {
+    let resources = analytics_ready();
+    let s3 = FakeS3::start().await;
+    let archive = b"a gzipped tar of the shop project".to_vec();
+    s3.put_raw("analytics/shop.tar.gz", &archive, "ada");
+    let sha256 = s3.object("analytics/shop.tar.gz").sha256;
+    let store = notebook_store(&s3.base);
+    let ada = who("sub-ada", &["analytics"], false);
+    let limiter = create_limiter();
+
+    let pinned = |sha: &str| DbtRequest {
+        project: "shop".into(),
+        select: Some("tag:load".into()),
+        batches: None,
+        threads: None,
+        vars: None,
+        project_version: Some("v1".into()),
+        project_sha256: Some(sha.to_string()),
+    };
+    let create = |name: &str, dbt: DbtRequest| {
+        let resources = &resources;
+        let store = &store;
+        let limiter = &limiter;
+        let ada = &ada;
+        let name = name.to_string();
+        async move {
+            let mut body = create_body(&name, "analytics", "");
+            body.tasks = Some(vec![dbt_task("build", dbt, &[])]);
+            create_pipeline(Some(resources), None, Some(store), limiter, ada, body).await
+        }
+    };
+
+    // The pinned bytes are the newest `analytics/shop.tar.gz`: the config keeps both pins.
+    create("shop-pinned", pinned(&sha256))
+        .await
+        .expect("a pinned archive");
+    let stored = stored_pipeline(&resources, "shop-pinned")
+        .await
+        .expect("written");
+    assert_eq!(stored["spec"]["tasks"][0]["config"]["projectVersion"], "v1");
+    assert_eq!(
+        stored["spec"]["tasks"][0]["config"]["projectSha256"],
+        sha256
+    );
+
+    // A pin of bytes that are not the newest archive is refused: the bundle changed.
+    let error = create("shop-stale", pinned(&"0".repeat(64)))
+        .await
+        .expect_err("a changed archive");
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error.message(),
+        format!("task `build`: {DBT_ARCHIVE_CHANGED}")
+    );
+
+    // A pin of an archive that was never published is refused.
+    let unpublished = DbtRequest {
+        project: "other".into(),
+        ..pinned(&sha256)
+    };
+    let error = create("shop-missing", unpublished)
+        .await
+        .expect_err("no such archive");
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error.message(),
+        format!("task `build`: {}", no_such_dbt_archive_message("analytics"))
+    );
+
+    // Nothing was written by either refusal.
+    assert!(stored_pipeline(&resources, "shop-stale").await.is_none());
+    assert!(stored_pipeline(&resources, "shop-missing").await.is_none());
 }
 
 #[tokio::test]
@@ -7590,6 +7667,8 @@ async fn a_dbt_task_refuses_the_loader_s_sentences() {
         batches: batches.map(|batches| batches.iter().map(|s| (*s).to_string()).collect()),
         threads: None,
         vars: None,
+        project_version: None,
+        project_sha256: None,
     };
 
     // A project is one directory name under /opt/dbt/projects.
@@ -7639,6 +7718,27 @@ async fn a_dbt_task_refuses_the_loader_s_sentences() {
         error.to_string().contains("expected a string"),
         "got {error}"
     );
+    // `projectVersion` and `projectSha256` go together, and the sha256 is 64 lower-case hex.
+    let mut one_pin = dbt("shop", Some("tag:load"), None);
+    one_pin.project_version = Some("v1".into());
+    assert_eq!(
+        refused(one_pin).await,
+        format!("task `build`: {DBT_PROJECT_PINS}")
+    );
+    let mut short_sha = dbt("shop", Some("tag:load"), None);
+    short_sha.project_version = Some("v1".into());
+    short_sha.project_sha256 = Some("a".repeat(63));
+    assert_eq!(
+        refused(short_sha).await,
+        format!("task `build`: {DBT_PROJECT_PINS}")
+    );
+    let mut upper_sha = dbt("shop", Some("tag:load"), None);
+    upper_sha.project_version = Some("v1".into());
+    upper_sha.project_sha256 = Some(format!("{}A", "a".repeat(63)));
+    assert_eq!(
+        refused(upper_sha).await,
+        format!("task `build`: {DBT_PROJECT_PINS}")
+    );
     // Nothing was written by any of the refusals.
     assert!(stored_pipeline(&resources, "shop-marts").await.is_none());
 }
@@ -7659,6 +7759,8 @@ async fn a_dbt_task_cannot_also_carry_a_statement() {
             batches: None,
             threads: None,
             vars: None,
+            project_version: None,
+            project_sha256: None,
         }),
         quality: None,
         spark_pipeline: None,

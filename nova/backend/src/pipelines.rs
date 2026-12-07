@@ -1081,6 +1081,13 @@ const DBT_NEEDS_SELECT: &str = "a dbt task needs exactly one of config.select (o
                                 and config.batches (a JSON array of 1 to 8 selectors, run in order)";
 const DBT_BAD_THREADS: &str = "dbt threads must be a digit string from 1 to 16 (default `4`)";
 const DBT_BAD_VARS: &str = "dbt vars must be a JSON object string of string values";
+const DBT_PROJECT_PINS: &str = "dbt projectVersion and projectSha256 go together: the \
+    archive's object version and its lower-case hex sha256 (64 characters)";
+const DBT_ARCHIVE_CHANGED: &str = "the dbt project archive is not the pinned bytes (its \
+    sha256 changed; deploy the bundle again)";
+fn no_such_dbt_archive_message(group: &str) -> String {
+    format!("that dbt project archive does not exist in group {group}")
+}
 /// At most this many selectors in one `batches` chain (the loader's `MAX_DBT_BATCHES`).
 const MAX_DBT_BATCHES: usize = 8;
 /// At most this many dbt threads (the loader's `MAX_DBT_THREADS`).
@@ -1104,7 +1111,7 @@ const QUALITY_CHECK_AUDIT_TABLE: &str =
 
 /// A project is one directory name under the tool image's `/opt/dbt/projects`: the loader's
 /// `^[a-z][a-z0-9-]{0,38}$`.
-fn valid_dbt_project(project: &str) -> bool {
+pub(crate) fn valid_dbt_project(project: &str) -> bool {
     let bytes = project.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 39
@@ -1155,7 +1162,26 @@ fn dbt_config(request: &DbtRequest) -> Result<BTreeMap<String, String>, String> 
         }
         config.insert("vars".to_string(), vars);
     }
+    match (&request.project_version, &request.project_sha256) {
+        (None, None) => {}
+        (Some(version), Some(sha256)) => {
+            if !notebooks::object_version_ok(version) || !valid_sha256(sha256) {
+                return Err(DBT_PROJECT_PINS.into());
+            }
+            config.insert("projectVersion".to_string(), version.clone());
+            config.insert("projectSha256".to_string(), sha256.clone());
+        }
+        _ => return Err(DBT_PROJECT_PINS.into()),
+    }
     Ok(config)
+}
+
+/// `^[0-9a-f]{64}$`: the lower-case hex SHA-256 of a pinned dbt project archive.
+fn valid_sha256(sha256: &str) -> bool {
+    sha256.len() == 64
+        && sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The `quality` task's `severity` values the loader accepts (`plan.py`'s `SEVERITIES`).
@@ -1490,9 +1516,26 @@ async fn checked_statement(
         spark_pipeline,
         python,
     ) {
-        (true, None, Some(dbt), None, None, None) => dbt_config(dbt)
-            .map(Statement::Dbt)
-            .map_err(|message| refused("dbt", message)),
+        (true, None, Some(dbt), None, None, None) => {
+            let config = dbt_config(dbt).map_err(|message| refused("dbt", message))?;
+            if let (Some(_version), Some(sha256)) = (&dbt.project_version, &dbt.project_sha256) {
+                match notebooks::head_pipeline_file(
+                    notebooks,
+                    group,
+                    &format!("{}.tar.gz", dbt.project),
+                )
+                .await
+                {
+                    Ok(Some((found, _))) if found == *sha256 => {}
+                    Ok(Some(_)) => return Err(refused("version", DBT_ARCHIVE_CHANGED.into())),
+                    Ok(None) => {
+                        return Err(refused("version", no_such_dbt_archive_message(group)));
+                    }
+                    Err(fail) => return Err(ActionError::refused("store", fail)),
+                }
+            }
+            Ok(Statement::Dbt(config))
+        }
         (true, None, None, Some(quality), None, None) => quality_config(quality, publish)
             .map(Statement::Quality)
             .map_err(|message| refused("quality", message)),
@@ -3034,6 +3077,12 @@ pub struct DbtRequest {
     pub threads: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vars: Option<BTreeMap<String, String>>,
+    /// The object version of `<project>.tar.gz` in the group's archive namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_version: Option<String>,
+    /// Lower-case hex SHA-256 of that archive's bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_sha256: Option<String>,
 }
 
 /// One SQL assertion of a `quality` task (`#114`): a name the task log shows, the statement that
@@ -5058,6 +5107,14 @@ fn task_requests_of(spec: &Value) -> Option<Vec<PipelineTaskRequest>> {
                         }
                         None => None,
                     },
+                    project_version: config
+                        .get("projectVersion")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    project_sha256: config
+                        .get("projectSha256")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 });
             }
             "quality" => {
