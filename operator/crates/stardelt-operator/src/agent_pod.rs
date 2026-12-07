@@ -400,7 +400,7 @@ fn peer(labels: &[(&str, &str)]) -> NetworkPolicyPeer {
     }
 }
 
-/// Egress from the agent pod: DNS and Nova, nothing else. Ingress: Nova calls the pod's door
+/// Egress from the agent pod: DNS and the pod carrying Nova's reserved label, nothing else. Ingress: that pod calls the door
 /// (`AGENT_PORT`) and no other peer may reach it. The pod reaches data through Nova, so there is
 /// no query engine, no object store and no internet rule.
 pub fn network_policy(pod: &AgentPod, namespace: &str) -> NetworkPolicy {
@@ -416,7 +416,7 @@ pub fn network_policy(pod: &AgentPod, namespace: &str) -> NetworkPolicy {
             }),
             policy_types: Some(vec!["Ingress".to_string(), "Egress".to_string()]),
             ingress: Some(vec![NetworkPolicyIngressRule {
-                // Nova calls the door; no other peer in the cluster may reach it.
+                // A pod that carries Nova's reserved label calls the door; no other peer in the cluster may reach it.
                 from: Some(vec![NetworkPolicyPeer {
                     namespace_selector: Some(LabelSelector {
                         match_labels: Some(BTreeMap::from([(
@@ -425,7 +425,7 @@ pub fn network_policy(pod: &AgentPod, namespace: &str) -> NetworkPolicy {
                         )])),
                         match_expressions: None,
                     }),
-                    ..peer(&[("app.kubernetes.io/name", "nova")])
+                    ..peer(&[(crate::nova::POD_LABEL, "true")])
                 }]),
                 ports: Some(vec![port(AGENT_PORT)]),
             }]),
@@ -445,7 +445,7 @@ pub fn network_policy(pod: &AgentPod, namespace: &str) -> NetworkPolicy {
                     }]),
                     ports: Some(vec![port(53), port_udp(53)]),
                 },
-                // Nova, in this namespace: the pod's only peer.
+                // A pod that carries Nova's reserved label, in this namespace: the pod's only peer.
                 NetworkPolicyEgressRule {
                     to: Some(vec![NetworkPolicyPeer {
                         namespace_selector: Some(LabelSelector {
@@ -455,7 +455,7 @@ pub fn network_policy(pod: &AgentPod, namespace: &str) -> NetworkPolicy {
                             )])),
                             match_expressions: None,
                         }),
-                        ..peer(&[("app.kubernetes.io/name", "nova")])
+                        ..peer(&[(crate::nova::POD_LABEL, "true")])
                     }]),
                     ports: Some(vec![port(NOVA_SERVICE_PORT)]),
                 },
@@ -1335,9 +1335,16 @@ mod tests {
             peer.pod_selector
                 .as_ref()
                 .and_then(|selector| selector.match_labels.as_ref())
-                .and_then(|labels| labels.get("app.kubernetes.io/name"))
+                .and_then(|labels| labels.get(crate::nova::POD_LABEL))
                 .map(String::as_str),
-            Some("nova")
+            Some("true")
+        );
+        assert!(
+            peer.pod_selector
+                .as_ref()
+                .and_then(|selector| selector.match_labels.as_ref())
+                .map(|labels| !labels.contains_key("app.kubernetes.io/name"))
+                .expect("pod selector match_labels")
         );
         assert_eq!(
             ingress[0]
@@ -1375,9 +1382,16 @@ mod tests {
             nova.pod_selector
                 .as_ref()
                 .and_then(|selector| selector.match_labels.as_ref())
-                .and_then(|labels| labels.get("app.kubernetes.io/name"))
+                .and_then(|labels| labels.get(crate::nova::POD_LABEL))
                 .map(String::as_str),
-            Some("nova")
+            Some("true")
+        );
+        assert!(
+            nova.pod_selector
+                .as_ref()
+                .and_then(|selector| selector.match_labels.as_ref())
+                .map(|labels| !labels.contains_key("app.kubernetes.io/name"))
+                .expect("pod selector match_labels")
         );
         assert_eq!(
             rules[1].ports.as_ref().unwrap(),
