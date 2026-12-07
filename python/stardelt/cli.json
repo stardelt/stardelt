@@ -1173,6 +1173,18 @@
             }
           ],
           "commands": []
+        },
+        {
+          "name": "validate",
+          "help": "check a dashboard file (datasets, charts, layout) offline: no host, no sign-in",
+          "arguments": [
+            {
+              "name": "FILE",
+              "help": "the dashboard YAML file, for example shop-dashboard.yaml"
+            }
+          ],
+          "options": [],
+          "commands": []
         }
       ]
     },
