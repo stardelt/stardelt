@@ -4009,6 +4009,8 @@ export interface components {
             member: boolean;
             name: string;
             ownerGroup?: string | null;
+            /** @description Whether the operator renders this connection as a read-only catalog (`src_<name>`). */
+            readableAsCatalog: boolean;
             scope: components["schemas"]["Scope"];
             /** @description The names of the secret fields. */
             secretKeys: string[];
@@ -4861,6 +4863,11 @@ export interface components {
             };
             name: string;
             ownerGroup?: string | null;
+            /**
+             * @description Render this connection as a read-only catalog in the query engines (`src_<name>`).
+             *     Only a group `postgresql` connection with `config.database` may set it (stardelt#1895).
+             */
+            readableAsCatalog?: boolean;
             refreshInterval?: string | null;
             /**
              * @description `secrets.mode: external`: the path of the value in the enterprise store. A request with

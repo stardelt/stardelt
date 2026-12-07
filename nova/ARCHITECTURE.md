@@ -49,7 +49,7 @@ flowchart LR
     be_sql_query_log["<b>SQL & query log</b><br/><small>query_log_api 1716 ⚠<br/>data 856<br/>statements 744<br/>query_log_collector 643<br/>trino 562<br/>query_log_event 549<br/>warehouses 474<br/>saved_queries 384<br/>query_log_store 191<br/>query_hints 176<br/>query_log 111<br/>jobs 109</small>"]
     be_pipelines_delivery["<b>Pipelines & delivery</b><br/><small>pipelines 9818 ⚠<br/>superset 1734 ⚠<br/>deployments 1180<br/>streams 1047<br/>airflow 958<br/>migrations 862<br/>destinations 647<br/>superset_archive 519<br/>pipeline_notice 462<br/>stages 296<br/>previews 150<br/>bundle_owner 50</small>"]
     be_notebooks_compute["<b>Notebooks & compute</b><br/><small>notebooks 2568 ⚠<br/>compute 1326<br/>workspace 380</small>"]
-    be_connections["<b>Connections</b><br/><small>connection_routes 1940 ⚠<br/>secret_store 699<br/>connections 639</small>"]
+    be_connections["<b>Connections</b><br/><small>connection_routes 1943 ⚠<br/>secret_store 699<br/>connections 673</small>"]
     be_lineage["<b>Lineage</b><br/><small>lineage_api 1175<br/>lineage_store 179<br/>lineage_event 170</small>"]
     be_ai_ask_mcp_models["<b>AI (Ask, MCP, models)</b><br/><small>ask 2991 ⚠<br/>mcp 2255 ⚠<br/>agent_pods 823<br/>model_probe 599<br/>agent_actions 460<br/>ask_agent 408<br/>model_proxy 390<br/>model_calls 282<br/>mcp_audit 274<br/>model_endpoints 214<br/>model_usage 214<br/>model_chat 190<br/>agent_routes 152</small>"]
     be_platform_view["<b>Platform view</b><br/><small>apps 946<br/>cluster 234</small>"]

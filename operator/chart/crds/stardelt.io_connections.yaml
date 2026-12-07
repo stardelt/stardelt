@@ -35,6 +35,14 @@ spec:
                 nullable: true
                 pattern: ^[A-Za-z0-9][A-Za-z0-9._-]*$
                 type: string
+              readableAsCatalog:
+                default: false
+                description: |-
+                  Whether the operator renders this connection as a read-only catalog named
+                  `src_<name>` in every query engine of the platform, readable by the connection's
+                  `ownerGroup`. Only a group `postgresql` connection with `config.database` may set it.
+                  Create-only: Nova has no route that changes it, so changing it means delete and recreate.
+                type: boolean
               refreshInterval:
                 default: 15m
                 description: How often the synced Secret is refreshed from the store, for example `15m`. Between one minute and 24 hours.
@@ -144,6 +152,8 @@ spec:
               rule: self.type != 'kafka' || (has(self.config) && 'bootstrapServers' in self.config)
             - message: an mlflow connection needs the setting trackingUrl
               rule: self.type != 'mlflow' || (has(self.config) && 'trackingUrl' in self.config)
+            - message: readableAsCatalog needs a group postgresql connection with config.database
+              rule: '!self.readableAsCatalog || (self.scope == ''group'' && self.type == ''postgresql'' && has(self.config) && ''database'' in self.config)'
           status:
             nullable: true
             properties:

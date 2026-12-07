@@ -122,6 +122,10 @@ pub struct ConnectionSecret {
     {
         "rule": "self.type != 'mlflow' || (has(self.config) && 'trackingUrl' in self.config)",
         "message": "an mlflow connection needs the setting trackingUrl"
+    },
+    {
+        "rule": "!self.readableAsCatalog || (self.scope == 'group' && self.type == 'postgresql' && has(self.config) && 'database' in self.config)",
+        "message": "readableAsCatalog needs a group postgresql connection with config.database"
     }
 ]))]
 pub struct ConnectionSpec {
@@ -160,6 +164,12 @@ pub struct ConnectionSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(extend("maxProperties" = 32))]
     pub config: BTreeMap<String, String>,
+    /// Whether the operator renders this connection as a read-only catalog named
+    /// `src_<name>` in every query engine of the platform, readable by the connection's
+    /// `ownerGroup`. Only a group `postgresql` connection with `config.database` may set it.
+    /// Create-only: Nova has no route that changes it, so changing it means delete and recreate.
+    #[serde(default, rename = "readableAsCatalog")]
+    pub readable_as_catalog: bool,
     /// The secret fields, when this connection has any. Absent for a connection that needs no
     /// credentials (the platform's own Kafka bus, an anonymous `generic` endpoint). The per-type
     /// validation below still requires it for every type that authenticates.
