@@ -6,13 +6,17 @@ principal is ready or a notebook version exists); it catches what a pull request
 """
 
 import difflib
+import gzip
 import hashlib
+import io
 import json
 import re
 import subprocess
 import sys
+import tarfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 import yaml
 
@@ -36,6 +40,11 @@ NOTEBOOK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.ipynb$")
 PYTHON_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.py$")
 DBT_KEYS = ("project", "select", "batches", "threads", "vars")
 DBT_PROJECT = re.compile(r"^[a-z][a-z0-9-]{0,38}$")
+# A ``project: <name>/`` is a top-level directory of the bundle, packed and published by the deploy (#1894 B).
+DBT_PROJECT_DIR = re.compile(r"^([a-z][a-z0-9-]{0,38})/$")
+MAX_DBT_ARCHIVE_BYTES = 20 * 1024 * 1024
+MAX_DBT_PROJECT_FILES = 1000
+MAX_DBT_PROJECT_BYTES = 200 * 1024 * 1024
 QUALITY_KEYS = ("name", "sql", "severity")
 QUALITY_SEVERITIES = ("error", "warn")
 CHECK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
@@ -420,15 +429,64 @@ def _python_problems(where, python, files):
     return problems
 
 
-def _dbt_problems(where, dbt):
+def _dbt_tree(directory, project):
+    """One bundle project's regular files as ``[(relative path, path)]``, sorted, with the publish's refusals.
+
+    The limits are the archive's (#1894 B): a symlink reaches outside the bundle, so it is refused; so are
+    more than ``MAX_DBT_PROJECT_FILES`` files and more than ``MAX_DBT_PROJECT_BYTES`` of file bytes.
+    """
+    root = Path(directory)
+    base = root / project
+    if _linked(root, base):
+        raise apply.ApplyError(f"a symbolic link is not allowed: {project}")
+    entries, total = [], 0
+    for path in sorted(base.rglob("*")):
+        relative = path.relative_to(base).as_posix()
+        if _linked(root, path):
+            raise apply.ApplyError(f"a symbolic link is not allowed: {relative}")
+        if not path.is_file():
+            continue
+        total += path.stat().st_size
+        entries.append((relative, path))
+    entries.sort(key=lambda entry: entry[0])
+    if len(entries) > MAX_DBT_PROJECT_FILES:
+        raise apply.ApplyError(f"a dbt project is at most {MAX_DBT_PROJECT_FILES} files")
+    if total > MAX_DBT_PROJECT_BYTES:
+        raise apply.ApplyError(f"a dbt project is at most {MAX_DBT_PROJECT_BYTES // (1024 * 1024)} MiB")
+    return entries
+
+
+def _dbt_project_problems(where, root, project):
+    """What a bundle project ``<name>/`` must hold, offline: its file, the vendored packages, the publish's limits."""
+    name = project.rstrip("/")
+    base = Path(root) / name
+    if not base.is_dir() or not (base / "dbt_project.yml").is_file():
+        return [(where, f"the dbt project {name}/ has no dbt_project.yml (a project: `<name>/` names a top-level directory of this bundle)")]
+    problems = []
+    try:
+        _dbt_tree(root, name)
+    except apply.ApplyError as err:
+        problems.append((where, str(err)))
+    if any((base / declared).is_file() for declared in ("packages.yml", "dependencies.yml")):
+        # The deploy has no network, so `dbt deps` cannot fetch them.
+        vendored = base / "dbt_packages"
+        if not vendored.is_dir() or not any(path.is_file() for path in vendored.rglob("*")):
+            problems.append((where, f"the project declares packages: vendor them in {name}/dbt_packages/ (the deploy has no network)"))
+    return problems
+
+
+def _dbt_problems(where, dbt, root):
     """What a ``dbt`` task must say, offline — the loader's own rules and sentences."""
     if dbt is None:
         return []
     if not isinstance(dbt, dict):
         return [(where, "dbt must be a mapping: project, and one of select and batches")]
     problems = [(where, f"dbt tasks accept only project, select, batches, threads and vars (found `{key}`)") for key in dbt if key not in DBT_KEYS]
-    if not isinstance(dbt.get("project"), str) or not DBT_PROJECT.match(dbt["project"]):
-        problems.append((where, "a dbt task needs project (a directory under /opt/dbt/projects in the tool image)"))
+    project = dbt.get("project")
+    if not isinstance(project, str) or not (DBT_PROJECT.match(project) or DBT_PROJECT_DIR.match(project)):
+        problems.append((where, "a dbt task needs project: a project under /opt/dbt/projects, or `<name>/` for a top-level directory of this bundle"))
+    elif DBT_PROJECT_DIR.match(project):
+        problems.extend(_dbt_project_problems(where, root, project))
     if ("select" in dbt) == ("batches" in dbt):
         problems.append((where, "a dbt task needs exactly one of select (one dbt selector) and batches (a list of 1 to 8 selectors, run in order)"))
     if "select" in dbt and (not isinstance(dbt["select"], str) or not dbt["select"].strip()):
@@ -698,7 +756,7 @@ def _task_problems(where, tasks, files, root):
         given = [k for k in ("sql", "sqlFile", "notebook", "python", "dbt", "quality", "spark-pipeline") if k in task]
         if len(given) != 1:
             problems.append((at, "give exactly one of sql, sqlFile, notebook, dbt, quality, python or spark-pipeline"))
-        problems.extend(_dbt_problems(at, task.get("dbt")))
+        problems.extend(_dbt_problems(at, task.get("dbt"), root))
         problems.extend(_quality_problems(at, task.get("quality")))
         problems.extend(_spark_pipeline_problems(at, task, root))
         if "sqlFile" in task and task["sqlFile"] not in files:
@@ -1944,6 +2002,108 @@ def _pinned_python(spec, index, python, answer):
     return {**spec, "tasks": tasks}
 
 
+class _CappedBytesIO(io.BytesIO):
+    """Holds the compressed archive, refusing the byte that would pass the cap: nothing buffers past 20 MiB."""
+
+    def __init__(self, limit, message):
+        super().__init__()
+        self._limit = limit
+        self._message = message
+
+    def write(self, data):
+        written = super().write(data)
+        if self.tell() > self._limit:
+            raise apply.ApplyError(self._message)
+        return written
+
+
+def _dbt_archive(directory, project):
+    """One bundle project as ``(archive bytes, sha256)``: a reproducible ``<name>.tar.gz`` (#1894 B).
+
+    Every member is added in sorted relative order with a zeroed mtime, uid, gid and owner names, and gzip
+    writes no timestamp, so the same tree gives the same bytes on every machine and every run: that is what
+    makes Nova's ``unchanged`` answer and the deployment record's sha256 meaningful.
+    """
+    base = Path(directory) / project
+    if not (base / "dbt_project.yml").is_file():
+        raise apply.ApplyError(f"the dbt project {project}/ has no dbt_project.yml")
+    entries = _dbt_tree(directory, project)
+    buffer = _CappedBytesIO(MAX_DBT_ARCHIVE_BYTES, "a dbt project archive must be 20 MiB or smaller")
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            for relative, path in entries:
+                info = tarfile.TarInfo(relative)
+                info.size = path.stat().st_size
+                info.mtime = 0
+                info.uid = 0
+                info.gid = 0
+                info.uname = ""
+                info.gname = ""
+                info.mode = 0o644
+                with path.open("rb") as handle:
+                    archive.addfile(info, handle)
+    data = buffer.getvalue()
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def _dbt_slots(spec):
+    """Every ``dbt: {project: '<name>/'}`` task of ``spec``, as ``(task index, dbt)``."""
+    slots = []
+    for index, task in enumerate(spec.get("tasks") or []):
+        dbt = task.get("dbt") if isinstance(task, dict) else None
+        if isinstance(dbt, dict) and isinstance(dbt.get("project"), str) and DBT_PROJECT_DIR.match(dbt["project"]):
+            slots.append((index, dbt))
+    return slots
+
+
+def _publish_dbt(nova, directory, spec, dbt, dry_run):
+    """The answer of ``pipeline_files_publish`` for one bundle project: its archive, to the pipeline-files route.
+
+    The group is ``spec['ownerGroup']``; a refusal is an ``apply.ApplyError`` that names the pipeline and the archive.
+    """
+    name = dbt["project"].rstrip("/")
+    archive, _ = _dbt_archive(directory, name)
+    group = spec["ownerGroup"]
+    try:
+        return nova.upload(
+            f"/api/pipeline-files/{quote(group, safe='')}/{quote(name + '.tar.gz', safe='')}",
+            archive,
+            "application/gzip",
+            query={"dryRun": True} if dry_run else None,
+        )
+    except api.StardeltApiError as err:
+        raise apply.ApplyError(f"{spec['name']}: {group}/{name}.tar.gz: {err}") from err
+
+
+def _pinned_dbt(spec, index, dbt, answer):
+    """``spec`` with ``tasks[index].dbt`` pinned to the archive's version and sha256."""
+    pinned = {
+        **dbt,
+        "project": dbt["project"].rstrip("/"),
+        "projectVersion": answer["objectVersion"],
+        "projectSha256": answer["sha256"],
+    }
+    tasks = list(spec["tasks"])
+    tasks[index] = {**tasks[index], "dbt": pinned}
+    return {**spec, "tasks": tasks}
+
+
+def _source_label(spec, source_kind, slot, source):
+    """The plan row's file for one published source: the archive for a dbt project, else the file's name."""
+    if source_kind == "dbt":
+        return f"{spec['ownerGroup']}/{source['project'].rstrip('/')}.tar.gz"
+    return f"{spec['ownerGroup']}/{PurePosixPath(source['file']).name}"
+
+
+def _pinned_any(spec, source_kind, slot, source, answer):
+    """``spec`` with the source at ``slot`` pinned to ``answer``: a notebook, a ``.py`` file or a dbt project."""
+    if source_kind == "notebook":
+        return _pinned(spec, slot, source, answer)
+    if source_kind == "python":
+        return _pinned_python(spec, slot, source, answer)
+    return _pinned_dbt(spec, slot, source, answer)
+
+
 def _blocked(target, names):
     """The refusals of a ``drift: block`` target for the pipelines in ``names``."""
     return [
@@ -1952,16 +2112,53 @@ def _blocked(target, names):
     ]
 
 
+def _dbt_archive_digests(root, manifest):
+    """One ``{path, sha256}`` per dbt project a pipeline of the bundle declares with ``<name>/``, sorted by path.
+
+    It reads the same included files ``validate`` does, so ``dbt.yaml`` and a ``tasks:`` list both count. A
+    project named through a ``${var…}`` does not match the pattern and is not collected (the substitution is
+    target-specific); its bytes are still named by the pipeline's pinned ``projectSha256`` in the deployment
+    record's resources.
+    """
+    root = Path(root)
+    projects = set()
+    for relative in _files(root, manifest.get("include") or [], "include", []):
+        try:
+            document = yaml.safe_load((root / relative).read_text(encoding="utf-8"))
+        except yaml.YAMLError:
+            continue
+        tasks = document.get("tasks") if isinstance(document, dict) else None
+        for task in tasks if isinstance(tasks, list) else []:
+            dbt = task.get("dbt") if isinstance(task, dict) else None
+            project = dbt.get("project") if isinstance(dbt, dict) else None
+            if isinstance(project, str) and DBT_PROJECT_DIR.match(project):
+                projects.add(project.rstrip("/"))
+    entries = []
+    for project in sorted(projects):
+        if not (root / project / "dbt_project.yml").is_file():
+            continue
+        try:
+            sha = _dbt_archive(root, project)[1]
+        except apply.ApplyError:
+            # The plan already refuses this project and prints that problem; a table of files cannot carry it.
+            continue
+        entries.append({"path": f"{project}.tar.gz", "sha256": sha})
+    return sorted(entries, key=lambda entry: entry["path"])
+
+
 def _digests(directory):
-    """The bundle's own content as ``[{path, sha256}]``: every file under ``include:`` and ``files:``,
-    relative to the bundle directory, sorted by path. A deployment record keeps them so it says which
-    content produced the documents it stored (#102, #104)."""
+    """The bundle's own content as ``[{path, sha256}]``: every file under ``include:`` and ``files:``, plus one
+    ``<name>.tar.gz`` per dbt project a pipeline declares, relative to the bundle directory, sorted by path.
+    A deployment record keeps them so it says which content produced the documents it stored (#102, #104,
+    #1894 B)."""
     root = Path(directory)
     manifest = yaml.safe_load((root / "bundle.yaml").read_text(encoding="utf-8"))
     paths = sorted(set(_files(root, manifest.get("include") or [], "include", []))
                    | set(_files(root, manifest.get("files") or [], "files", [])))
-    return [{"path": relative, "sha256": hashlib.sha256((root / relative).read_bytes()).hexdigest()}
-            for relative in paths]
+    entries = [{"path": relative, "sha256": hashlib.sha256((root / relative).read_bytes()).hexdigest()}
+               for relative in paths]
+    entries += _dbt_archive_digests(root, manifest)
+    return sorted(entries, key=lambda entry: entry["path"])
 
 
 def plan_files(nova, directory, target):
@@ -2153,13 +2350,16 @@ def deploy(nova, directory, target, dry_run=False, prune=False, accept_drift=Fal
     for position, spec in enumerate(specs):
         slots = _notebook_slots(spec)
         python_slots = _python_slots(spec)
-        if slots or python_slots:
+        dbt_slots = _dbt_slots(spec)
+        if slots or python_slots or dbt_slots:
             answers = []
             try:
                 for slot, notebook in slots:
                     answers.append(("notebook", slot, notebook, _publish(nova, directory, spec, notebook, dry_run=True)))
                 for index, python in python_slots:
                     answers.append(("python", index, python, _publish_python(nova, directory, spec, python, dry_run=True)))
+                for index, dbt in dbt_slots:
+                    answers.append(("dbt", index, dbt, _publish_dbt(nova, directory, spec, dbt, dry_run=True)))
             except apply.ApplyError as err:
                 refused.append((target, str(err)))
                 continue
@@ -2169,11 +2369,10 @@ def deploy(nova, directory, target, dry_run=False, prune=False, accept_drift=Fal
                 for source_kind, slot, source, answer in answers:
                     if answer["unchanged"]:
                         continue
-                    results.append({"action": "would-publish", "name": spec["name"], source_kind: f"{spec['ownerGroup']}/{PurePosixPath(source['file']).name}", "kind": "Pipeline"})
+                    results.append({"action": "would-publish", "name": spec["name"], source_kind: _source_label(spec, source_kind, slot, source), "kind": "Pipeline"})
                 continue
             for source_kind, slot, source, answer in answers:
-                specs[position] = spec = (_pinned(spec, slot, source, answer) if source_kind == "notebook"
-                                          else _pinned_python(spec, slot, source, answer))
+                specs[position] = spec = _pinned_any(spec, source_kind, slot, source, answer)
         try:
             results.append({**apply.apply(nova, spec, dry_run=True), "kind": "Pipeline"})
         except apply.ApplyError as err:
@@ -2237,6 +2436,11 @@ def deploy(nova, directory, target, dry_run=False, prune=False, accept_drift=Fal
                 answer = _publish_python(nova, directory, spec, python, dry_run=False)
                 spec = _pinned_python(spec, index, python, answer)
                 done.append({"action": "published", "name": spec["name"], "python": f"{spec['ownerGroup']}/{PurePosixPath(python['file']).name}", "objectVersion": answer["objectVersion"], "kind": "Pipeline"})
+            for index, dbt in _dbt_slots(spec):
+                answer = _publish_dbt(nova, directory, spec, dbt, dry_run=False)
+                spec = _pinned_dbt(spec, index, dbt, answer)
+                name = dbt["project"].rstrip("/")
+                done.append({"action": "published", "name": spec["name"], "dbt": f"{spec['ownerGroup']}/{name}.tar.gz", "objectVersion": answer["objectVersion"], "sha256": answer["sha256"], "kind": "Pipeline"})
         except apply.ApplyError as err:
             try:
                 touched = _touched(nova, specs, done, [])
