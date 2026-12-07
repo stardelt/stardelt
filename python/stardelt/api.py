@@ -214,10 +214,14 @@ class Client:
         """GET a raw (non-JSON) answer, for example an archive; returns the body bytes."""
         return self._request("GET", path).content
 
-    def upload(self, path, data, content_type="application/zip"):
-        """POST raw bytes (not JSON), for example an archive; returns the decoded JSON answer."""
+    def upload(self, path, data, content_type="application/zip", query=None):
+        """POST raw bytes (not JSON), for example an archive, with an optional query string; returns the decoded JSON answer."""
         return self._request(
-            "POST", path, data=data, headers={"Content-Type": content_type}
+            "POST",
+            path,
+            data=data,
+            headers={"Content-Type": content_type},
+            **({"params": {name: _query_value(value) for name, value in query.items()}} if query is not None else {}),
         ).json()
 
     def statement(self, sql, max_seconds=None):

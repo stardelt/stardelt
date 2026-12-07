@@ -838,7 +838,7 @@ def test_a_wap_pipeline_refuses_a_sql_task_that_writes_beside_a_notebook_writer(
 def test_dbt_task_rules_are_reported(tmp_path):
     needs_select = "a dbt task needs exactly one of select (one dbt selector) and batches (a list of 1 to 8 selectors, run in order)"
     rows = [
-        (["{name: x, dbt: {project: Dbt, select: tag:marts}}"], "a dbt task needs project (a directory under /opt/dbt/projects in the tool image)"),
+        (["{name: x, dbt: {project: Dbt, select: tag:marts}}"], "a dbt task needs project: a project under /opt/dbt/projects, or `<name>/` for a top-level directory of this bundle"),
         (["{name: x, dbt: {project: shop, select: tag:marts, batches: [tag:marts]}}"], needs_select),
         (["{name: x, dbt: {project: shop}}"], needs_select),
         (["{name: x, dbt: {project: shop, select: tag:marts, vars: {when: 3}}}"], "dbt vars must be a mapping of string values"),
