@@ -11,6 +11,11 @@
 use std::collections::BTreeMap;
 
 use k8s_openapi::api::{
+    admissionregistration::v1::{
+        MatchCondition, MatchResources, NamedRuleWithOperations, ValidatingAdmissionPolicy,
+        ValidatingAdmissionPolicyBinding, ValidatingAdmissionPolicyBindingSpec,
+        ValidatingAdmissionPolicySpec, Validation,
+    },
     apps::v1::{Deployment, DeploymentSpec},
     core::v1::{
         Capabilities, ConfigMapKeySelector, Container, ContainerPort, EnvVar, EnvVarSource,
@@ -346,6 +351,132 @@ pub fn token_reviewer_binding(namespace: &str) -> ClusterRoleBinding {
             namespace: Some(namespace.into()),
             ..Subject::default()
         }]),
+    }
+}
+
+/// Name of the ValidatingAdmissionPolicy that reserves `stardelt.io/nova-pod` on pods.
+pub const POD_LABEL_PODS_GUARD: &str = "nova-pod-label-pods";
+/// Name of the ValidatingAdmissionPolicy that reserves `stardelt.io/nova-pod` on ReplicaSets.
+pub const POD_LABEL_REPLICASETS_GUARD: &str = "nova-pod-label-replicasets";
+
+pub fn pod_label_policy() -> ValidatingAdmissionPolicy {
+    ValidatingAdmissionPolicy {
+        metadata: cluster_meta(POD_LABEL_PODS_GUARD),
+        spec: Some(ValidatingAdmissionPolicySpec {
+            failure_policy: Some("Fail".into()),
+            match_constraints: Some(MatchResources {
+                resource_rules: Some(vec![NamedRuleWithOperations {
+                    api_groups: Some(vec![String::new()]),
+                    api_versions: Some(vec!["v1".into()]),
+                    operations: Some(vec!["CREATE".into(), "UPDATE".into()]),
+                    resources: Some(vec!["pods".into()]),
+                    ..NamedRuleWithOperations::default()
+                }]),
+                ..MatchResources::default()
+            }),
+            match_conditions: Some(vec![MatchCondition {
+                name: "gains-the-nova-pod-label".into(),
+                expression: "has(object.metadata.labels) && 'stardelt.io/nova-pod' in object.metadata.labels && (request.operation == 'CREATE' || !has(oldObject.metadata.labels) || !('stardelt.io/nova-pod' in oldObject.metadata.labels))".into(),
+            }]),
+            validations: Some(vec![
+                Validation {
+                    expression: "request.userInfo.username in ['system:serviceaccount:kube-system:replicaset-controller', 'system:kube-controller-manager']".into(),
+                    message: Some("only the ReplicaSet controller may create a pod labelled stardelt.io/nova-pod".into()),
+                    ..Validation::default()
+                },
+                Validation {
+                    expression: "object.spec.serviceAccountName == 'nova'".into(),
+                    message: Some("a pod labelled stardelt.io/nova-pod must run as ServiceAccount nova".into()),
+                    ..Validation::default()
+                },
+                Validation {
+                    expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(r, r.kind == 'ReplicaSet' && has(r.controller) && r.controller && r.name.matches('^nova-[a-z0-9]+$'))".into(),
+                    message: Some("a pod labelled stardelt.io/nova-pod must belong to a ReplicaSet of Deployment nova".into()),
+                    ..Validation::default()
+                },
+            ]),
+            ..ValidatingAdmissionPolicySpec::default()
+        }),
+        status: None,
+    }
+}
+
+pub fn pod_label_binding(namespace: &str) -> ValidatingAdmissionPolicyBinding {
+    ValidatingAdmissionPolicyBinding {
+        metadata: cluster_meta(&format!("{POD_LABEL_PODS_GUARD}-{namespace}")),
+        spec: ValidatingAdmissionPolicyBindingSpec {
+            policy_name: POD_LABEL_PODS_GUARD.into(),
+            validation_actions: vec!["Deny".into()],
+            match_resources: Some(MatchResources {
+                namespace_selector: Some(LabelSelector {
+                    match_labels: Some(BTreeMap::from([(
+                        "kubernetes.io/metadata.name".to_string(),
+                        namespace.to_string(),
+                    )])),
+                    match_expressions: None,
+                }),
+                ..MatchResources::default()
+            }),
+            ..ValidatingAdmissionPolicyBindingSpec::default()
+        },
+    }
+}
+
+pub fn replica_set_label_policy() -> ValidatingAdmissionPolicy {
+    ValidatingAdmissionPolicy {
+        metadata: cluster_meta(POD_LABEL_REPLICASETS_GUARD),
+        spec: Some(ValidatingAdmissionPolicySpec {
+            failure_policy: Some("Fail".into()),
+            match_constraints: Some(MatchResources {
+                resource_rules: Some(vec![NamedRuleWithOperations {
+                    api_groups: Some(vec!["apps".into()]),
+                    api_versions: Some(vec!["v1".into()]),
+                    operations: Some(vec!["CREATE".into(), "UPDATE".into()]),
+                    resources: Some(vec!["replicasets".into()]),
+                    ..NamedRuleWithOperations::default()
+                }]),
+                ..MatchResources::default()
+            }),
+            match_conditions: Some(vec![MatchCondition {
+                name: "templates-the-nova-pod-label".into(),
+                expression: "has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) && 'stardelt.io/nova-pod' in object.spec.template.metadata.labels".into(),
+            }]),
+            validations: Some(vec![
+                Validation {
+                    expression: "request.userInfo.username in ['system:serviceaccount:kube-system:deployment-controller', 'system:serviceaccount:kube-system:generic-garbage-collector', 'system:kube-controller-manager']".into(),
+                    message: Some("only the Deployment controller may write a ReplicaSet whose pods are labelled stardelt.io/nova-pod".into()),
+                    ..Validation::default()
+                },
+                Validation {
+                    expression: "request.operation != 'CREATE' || (has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(r, r.kind == 'Deployment' && has(r.controller) && r.controller && r.name == 'nova'))".into(),
+                    message: Some("a ReplicaSet whose pods are labelled stardelt.io/nova-pod must belong to Deployment nova".into()),
+                    ..Validation::default()
+                },
+            ]),
+            ..ValidatingAdmissionPolicySpec::default()
+        }),
+        status: None,
+    }
+}
+
+pub fn replica_set_label_binding(namespace: &str) -> ValidatingAdmissionPolicyBinding {
+    ValidatingAdmissionPolicyBinding {
+        metadata: cluster_meta(&format!("{POD_LABEL_REPLICASETS_GUARD}-{namespace}")),
+        spec: ValidatingAdmissionPolicyBindingSpec {
+            policy_name: POD_LABEL_REPLICASETS_GUARD.into(),
+            validation_actions: vec!["Deny".into()],
+            match_resources: Some(MatchResources {
+                namespace_selector: Some(LabelSelector {
+                    match_labels: Some(BTreeMap::from([(
+                        "kubernetes.io/metadata.name".to_string(),
+                        namespace.to_string(),
+                    )])),
+                    match_expressions: None,
+                }),
+                ..MatchResources::default()
+            }),
+            ..ValidatingAdmissionPolicyBindingSpec::default()
+        },
     }
 }
 
@@ -722,6 +853,7 @@ fn model_keys_volume(models: &[ModelKey]) -> Volume {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
     use std::collections::BTreeSet;
 
     /// Every (apiGroup, resource, verb) that Nova may use. 52 entries: the list that
@@ -1495,5 +1627,82 @@ mod tests {
             Some(false),
             "a missing password keeps the pod from starting instead of running without it"
         );
+    }
+
+    #[test]
+    fn the_pod_label_policies_match_the_manifest() {
+        let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../..", "/platform/manifests/nova-deployment.yaml"));
+        let mut policies = std::collections::BTreeMap::new();
+        let mut bindings = std::collections::BTreeMap::new();
+        for document in serde_yaml::Deserializer::from_str(text) {
+            let value: serde_json::Value =
+                serde_json::Value::deserialize(document).expect("a YAML document");
+            let kind = value.get("kind").and_then(serde_json::Value::as_str);
+            let name = value
+                .get("metadata")
+                .and_then(|m| m.get("name"))
+                .and_then(serde_json::Value::as_str);
+            match (kind, name) {
+                (Some("ValidatingAdmissionPolicy"), Some(n))
+                    if n == "nova-pod-label-pods" || n == "nova-pod-label-replicasets" =>
+                {
+                    let spec = value.get("spec").cloned().expect("spec");
+                    policies.insert(n.to_string(), spec);
+                }
+                (Some("ValidatingAdmissionPolicyBinding"), Some(n))
+                    if n == "nova-pod-label-pods" || n == "nova-pod-label-replicasets" =>
+                {
+                    let spec = value.get("spec").cloned().expect("spec");
+                    bindings.insert(n.to_string(), spec);
+                }
+                _ => {}
+            }
+        }
+        let pods_spec = serde_json::to_value(pod_label_policy().spec).expect("spec");
+        let replicasets_spec =
+            serde_json::to_value(replica_set_label_policy().spec).expect("spec");
+        assert_eq!(policies.get("nova-pod-label-pods").unwrap(), &pods_spec);
+        assert_eq!(
+            policies.get("nova-pod-label-replicasets").unwrap(),
+            &replicasets_spec
+        );
+        let pods_binding_spec =
+            serde_json::to_value(pod_label_binding("stardelt").spec).expect("spec");
+        let replicasets_binding_spec =
+            serde_json::to_value(replica_set_label_binding("stardelt").spec).expect("spec");
+        assert_eq!(bindings.get("nova-pod-label-pods").unwrap(), &pods_binding_spec);
+        assert_eq!(
+            bindings.get("nova-pod-label-replicasets").unwrap(),
+            &replicasets_binding_spec
+        );
+    }
+
+    #[test]
+    fn the_pod_label_bindings_are_per_namespace() {
+        let b = pod_label_binding("data");
+        assert_eq!(b.metadata.name.as_deref(), Some("nova-pod-label-pods-data"));
+        assert_eq!(b.spec.policy_name, "nova-pod-label-pods");
+        let sel = b
+            .spec
+            .match_resources
+            .as_ref()
+            .and_then(|m| m.namespace_selector.as_ref())
+            .and_then(|s| s.match_labels.as_ref())
+            .and_then(|m| m.get("kubernetes.io/metadata.name"))
+            .cloned();
+        assert_eq!(sel, Some("data".to_string()));
+
+        let b = replica_set_label_binding("data");
+        assert_eq!(b.metadata.name.as_deref(), Some("nova-pod-label-replicasets-data"));
+        assert_eq!(b.spec.policy_name, "nova-pod-label-replicasets");
+        let sel = b
+            .spec
+            .match_resources
+            .as_ref()
+            .and_then(|m| m.namespace_selector.as_ref())
+            .and_then(|s| s.match_labels.as_ref())
+            .and_then(|m| m.get("kubernetes.io/metadata.name"))
+            .cloned();
+        assert_eq!(sel, Some("data".to_string()));
     }
 }

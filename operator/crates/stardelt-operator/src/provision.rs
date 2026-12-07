@@ -2485,6 +2485,18 @@ pub async fn ensure_nova(
     if let Err(e) = apply_cluster(client, &nova::token_reviewer_binding(namespace), dry_run).await {
         return Some(status(NAME, false, e.to_string()));
     }
+    if let Err(e) = apply_cluster(client, &nova::pod_label_policy(), dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if let Err(e) = apply_cluster(client, &nova::pod_label_binding(namespace), dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if let Err(e) = apply_cluster(client, &nova::replica_set_label_policy(), dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if let Err(e) = apply_cluster(client, &nova::replica_set_label_binding(namespace), dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
+    }
     if let Err(e) =
         apply_owned::<Service>(client, namespace, owner, &nova::service(namespace), dry_run).await
     {
@@ -4854,6 +4866,14 @@ mod tests {
                     .to_string(),
                 "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/nova-agent-token-reviewer-stardelt"
                     .to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/nova-pod-label-pods"
+                    .to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/nova-pod-label-pods-stardelt"
+                    .to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/nova-pod-label-replicasets"
+                    .to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/nova-pod-label-replicasets-stardelt"
+                    .to_string(),
                 "/api/v1/namespaces/stardelt/services/nova".to_string(),
                 "/apis/apps/v1/namespaces/stardelt/deployments/nova".to_string(),
             ]
@@ -5955,7 +5975,7 @@ mod tests {
             .await
             .expect("a status");
         assert!(status.ready, "{status:?}");
-        assert_eq!(applied_paths(&requests).len(), 15);
+        assert_eq!(applied_paths(&requests).len(), 19);
     }
 
     #[tokio::test]
