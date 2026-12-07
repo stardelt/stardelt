@@ -1797,6 +1797,8 @@ async fn delete_platform(
         crate::spark::stream_config_map_guard_binding(&namespace),
         crate::spark::batch_pod_guard_binding(&namespace),
         crate::spark::batch_config_map_guard_binding(&namespace),
+        crate::nova::pod_label_binding(&namespace),
+        crate::nova::replica_set_label_binding(&namespace),
     ] {
         if let Some(binding) = binding.metadata.name {
             delete_ignoring_not_found(
@@ -4779,6 +4781,8 @@ mod tests {
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/nova-pod-label-pods-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/nova-pod-label-replicasets-stardelt".to_string(),
             ]
         );
         let requests = requests.lock().expect("requests poisoned");
