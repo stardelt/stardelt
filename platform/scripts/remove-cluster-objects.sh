@@ -7,7 +7,8 @@
 #   NAMESPACE=stardelt DRY_RUN=1 bash scripts/remove-cluster-objects.sh
 #
 # The names are the operator's (operator/crates/stardelt-operator/src/spark.rs and nova.rs) and
-# the manifests' (manifests/spark-*.yaml, manifests/nova-deployment.yaml). The bindings exist in
+# the manifests' (manifests/spark-*.yaml, manifests/nova-deployment.yaml, including its Nova pod-label
+# policies). The bindings exist in
 # two shapes: the manifests write `<guard>`, the operator writes `<guard>-<namespace>`; both are
 # removed. A guard policy is cluster-scoped and shared: it is kept while a PlatformInstance in
 # another namespace still uses it (stardelt/stardelt#2685). Deletion is idempotent: an object
@@ -31,6 +32,8 @@ POLICIES=(
   spark-batch-configmaps
   spark-cluster-executor-pods
   spark-cluster-configmaps
+  nova-pod-label-pods
+  nova-pod-label-replicasets
 )
 
 remove() {

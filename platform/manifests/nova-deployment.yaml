@@ -131,6 +131,85 @@ subjects:
     name: nova
     namespace: stardelt
 ---
+# Only Nova's own pods may carry `stardelt.io/nova-pod` (stardelt/stardelt#3057): the agent
+# pod's NetworkPolicy lets that label reach the door. A pod gains it only from a ReplicaSet of
+# Deployment `nova`, created by the ReplicaSet controller and running as ServiceAccount `nova`;
+# a ReplicaSet templates it only when the Deployment controller made it for Deployment `nova`.
+# Anyone else who creates such a pod or ReplicaSet is refused. Twin: the operator's `nova.rs`
+# (#3057 slice 2).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: nova-pod-label-pods
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: gains-the-nova-pod-label
+      expression: "has(object.metadata.labels) && 'stardelt.io/nova-pod' in object.metadata.labels && (request.operation == 'CREATE' || !has(oldObject.metadata.labels) || !('stardelt.io/nova-pod' in oldObject.metadata.labels))"
+  validations:
+    - expression: "request.userInfo.username in ['system:serviceaccount:kube-system:replicaset-controller', 'system:kube-controller-manager']"
+      message: "only the ReplicaSet controller may create a pod labelled stardelt.io/nova-pod"
+    - expression: "object.spec.serviceAccountName == 'nova'"
+      message: "a pod labelled stardelt.io/nova-pod must run as ServiceAccount nova"
+    - expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(r, r.kind == 'ReplicaSet' && has(r.controller) && r.controller && r.name.matches('^nova-[a-z0-9]+$'))"
+      message: "a pod labelled stardelt.io/nova-pod must belong to a ReplicaSet of Deployment nova"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: nova-pod-label-pods
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  policyName: nova-pod-label-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: stardelt
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: nova-pod-label-replicasets
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["replicasets"]
+  matchConditions:
+    - name: templates-the-nova-pod-label
+      expression: "has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) && 'stardelt.io/nova-pod' in object.spec.template.metadata.labels"
+  validations:
+    - expression: "request.userInfo.username in ['system:serviceaccount:kube-system:deployment-controller', 'system:serviceaccount:kube-system:generic-garbage-collector', 'system:kube-controller-manager']"
+      message: "only the Deployment controller may write a ReplicaSet whose pods are labelled stardelt.io/nova-pod"
+    - expression: "request.operation != 'CREATE' || (has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(r, r.kind == 'Deployment' && has(r.controller) && r.controller && r.name == 'nova'))"
+      message: "a ReplicaSet whose pods are labelled stardelt.io/nova-pod must belong to Deployment nova"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: nova-pod-label-replicasets
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  policyName: nova-pod-label-replicasets
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: stardelt
+
+---
 # Nova lists `Pipeline` resources to show what is scheduled (J1, platform#254),
 # and Schedule creates, replaces (`PUT`, hence update not patch) and deletes them
 # (platform#270). It also reads `ServicePrincipal` resources to show which groups
