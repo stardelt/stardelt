@@ -2494,7 +2494,9 @@ pub async fn ensure_nova(
     if let Err(e) = apply_cluster(client, &nova::replica_set_label_policy(), dry_run).await {
         return Some(status(NAME, false, e.to_string()));
     }
-    if let Err(e) = apply_cluster(client, &nova::replica_set_label_binding(namespace), dry_run).await {
+    if let Err(e) =
+        apply_cluster(client, &nova::replica_set_label_binding(namespace), dry_run).await
+    {
         return Some(status(NAME, false, e.to_string()));
     }
     if let Err(e) =

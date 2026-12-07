@@ -1631,7 +1631,11 @@ mod tests {
 
     #[test]
     fn the_pod_label_policies_match_the_manifest() {
-        let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../..", "/platform/manifests/nova-deployment.yaml"));
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../..",
+            "/platform/manifests/nova-deployment.yaml"
+        ));
         let mut policies = std::collections::BTreeMap::new();
         let mut bindings = std::collections::BTreeMap::new();
         for document in serde_yaml::Deserializer::from_str(text) {
@@ -1659,8 +1663,7 @@ mod tests {
             }
         }
         let pods_spec = serde_json::to_value(pod_label_policy().spec).expect("spec");
-        let replicasets_spec =
-            serde_json::to_value(replica_set_label_policy().spec).expect("spec");
+        let replicasets_spec = serde_json::to_value(replica_set_label_policy().spec).expect("spec");
         assert_eq!(policies.get("nova-pod-label-pods").unwrap(), &pods_spec);
         assert_eq!(
             policies.get("nova-pod-label-replicasets").unwrap(),
@@ -1670,7 +1673,10 @@ mod tests {
             serde_json::to_value(pod_label_binding("stardelt").spec).expect("spec");
         let replicasets_binding_spec =
             serde_json::to_value(replica_set_label_binding("stardelt").spec).expect("spec");
-        assert_eq!(bindings.get("nova-pod-label-pods").unwrap(), &pods_binding_spec);
+        assert_eq!(
+            bindings.get("nova-pod-label-pods").unwrap(),
+            &pods_binding_spec
+        );
         assert_eq!(
             bindings.get("nova-pod-label-replicasets").unwrap(),
             &replicasets_binding_spec
@@ -1693,7 +1699,10 @@ mod tests {
         assert_eq!(sel, Some("data".to_string()));
 
         let b = replica_set_label_binding("data");
-        assert_eq!(b.metadata.name.as_deref(), Some("nova-pod-label-replicasets-data"));
+        assert_eq!(
+            b.metadata.name.as_deref(),
+            Some("nova-pod-label-replicasets-data")
+        );
         assert_eq!(b.spec.policy_name, "nova-pod-label-replicasets");
         let sel = b
             .spec
