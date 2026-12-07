@@ -209,6 +209,11 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
         Api::<Lakehouse>::all(client.clone()),
         watcher::Config::default(),
     )
+    .watches(
+        Api::<Connection>::all(client.clone()),
+        watcher::Config::default(),
+        |connection: Connection| lakehouse_of_connection(&connection),
+    )
     .run(
         |obj, ctx| crate::metrics::timed("lakehouse", reconcile_lakehouse(obj, ctx)),
         error_policy,
@@ -412,6 +417,14 @@ fn principal_of_secret(secret: &Secret) -> Option<ObjectRef<ServicePrincipal>> {
     Some(ObjectRef::new(principal).within(secret.namespace().as_deref()?))
 }
 
+/// The Lakehouse a Connection belongs to (#1895 slice B): the install's Lakehouse is named
+/// `main` and lives in the platform namespace, which is also where its Connections live.
+fn lakehouse_of_connection(connection: &Connection) -> Option<ObjectRef<Lakehouse>> {
+    connection
+        .namespace()
+        .map(|namespace| ObjectRef::new("main").within(&namespace))
+}
+
 /// Apply every CRD this operator serves, server-side, before the controllers watch them
 /// (operator#606). `chart/crds/` stays for a fresh `helm install`, where the kinds must exist
 /// before this pod can run; both paths are idempotent server-side applies.
@@ -610,6 +623,145 @@ fn not_found_or(error: kube::Error, reference: String) -> String {
     }
 }
 
+/// One `Connection` the operator renders as a read-only Trino catalog (#1895 slice B).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceCatalog {
+    /// The connection's name: `crm-db` becomes the catalog `src_crm_db`.
+    name: String,
+    /// The group that may read it: the connection's `ownerGroup`.
+    group: String,
+    host: String,
+    port: String,
+    database: String,
+}
+
+/// Every `Connection` in `namespace` marked `readableAsCatalog`, sorted by name so the
+/// release fingerprint is stable. Slice 1 of #1895: the CRD rule on the field already holds
+/// scope `group`, type `postgresql` and `config.database`; a hand-written resource that
+/// skipped the rule is logged and skipped rather than rendered into an unusable URL.
+async fn source_catalogs(
+    client: &kube::Client,
+    namespace: &str,
+) -> Result<Vec<SourceCatalog>, String> {
+    let connections = kube::Api::<Connection>::namespaced(client.clone(), namespace)
+        .list(&kube::api::ListParams::default())
+        .await
+        .map_err(|e| format!("connections in {namespace}: {e}"))?;
+    let mut catalogs = Vec::new();
+    for connection in connections.items {
+        if !connection.spec.readable_as_catalog {
+            continue;
+        }
+        let name = connection.metadata.name.clone().unwrap_or_default();
+        let Some(group) = connection.spec.owner_group.clone() else {
+            tracing::warn!(connection = %name, "readableAsCatalog without ownerGroup; skipped");
+            continue;
+        };
+        let setting = |key: &str| {
+            connection
+                .spec
+                .config
+                .get(key)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        let (Some(host), Some(database)) = (setting("host"), setting("database")) else {
+            tracing::warn!(connection = %name, "readableAsCatalog without host or database; skipped");
+            continue;
+        };
+        catalogs.push(SourceCatalog {
+            name,
+            group,
+            host,
+            port: setting("port").unwrap_or_else(|| "5432".to_string()),
+            database,
+        });
+    }
+    catalogs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(catalogs)
+}
+
+/// Add the source catalogs to Trino's effective values: the catalog properties, the two
+/// environment variables per connection and the file-access rules that close the catalog to
+/// everyone but its group. An error here fails the reconcile on purpose: the rules document's
+/// catch-all `{"allow": "all"}` must never be the first rule that mentions a source catalog.
+fn add_source_catalogs(
+    values: &mut serde_json::Value,
+    catalogs: &[SourceCatalog],
+) -> Result<(), String> {
+    if catalogs.is_empty() {
+        return Ok(());
+    }
+    // Two sequential borrows, not two live ones: catalogs first, then env.
+    let catalog_map = values
+        .get_mut("catalogs")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| "the Trino values have no catalogs map".to_string())?;
+    let mut rule_entries = Vec::new();
+    for catalog in catalogs {
+        let name = format!("src_{}", catalog.name.replace('-', "_"));
+        let prefix = crate::crd::connection_env_prefix(&catalog.name);
+        catalog_map.insert(
+            name.clone(),
+            serde_json::json!(format!(
+                "connector.name=postgresql\nconnection-url=jdbc:postgresql://{}:{}/{}\nconnection-user=${{ENV:{prefix}USER}}\nconnection-password=${{ENV:{prefix}PASSWORD}}",
+                catalog.host, catalog.port, catalog.database
+            )),
+        );
+        rule_entries.push(serde_json::json!({
+            "catalog": name, "group": catalog.group, "allow": "read-only"
+        }));
+        rule_entries.push(serde_json::json!({"catalog": name, "allow": "none"}));
+    }
+    let env = values
+        .get_mut("env")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| {
+            "the Trino values have no env list; a source catalog needs its credentials".to_string()
+        })?;
+    for catalog in catalogs {
+        let prefix = crate::crd::connection_env_prefix(&catalog.name);
+        for key in ["USER", "PASSWORD"] {
+            env.push(serde_json::json!({
+                "name": format!("{prefix}{key}"),
+                "valueFrom": {
+                    "secretKeyRef": {
+                        "name": crate::crd::connection_secret_name(&catalog.name),
+                        "key": key.to_ascii_lowercase(),
+                        "optional": true
+                    }
+                }
+            }));
+        }
+    }
+
+    let rules_text = values["accessControl"]["rules"]["rules.json"]
+        .as_str()
+        .ok_or_else(|| "the Trino identity overlay has no file access-control rules".to_string())?;
+    let mut rules: serde_json::Value = serde_json::from_str(rules_text)
+        .map_err(|e| format!("the Trino file access-control rules are not JSON: {e}"))?;
+    let entries = rules
+        .get_mut("catalogs")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| "the Trino file access-control rules have no catalogs list".to_string())?;
+    let catch_all = entries
+        .iter()
+        .rposition(|rule| rule == &serde_json::json!({"allow": "all"}))
+        .ok_or_else(|| {
+            "the Trino file access-control rules have no catch-all entry; refusing to render \
+             a source catalog it would open"
+                .to_string()
+        })?;
+    for (offset, entry) in rule_entries.into_iter().enumerate() {
+        entries.insert(catch_all + offset, entry);
+    }
+    values["accessControl"]["rules"]["rules.json"] = serde_json::json!(
+        serde_json::to_string(&rules)
+            .map_err(|e| format!("the Trino file access-control rules do not serialize: {e}"))?
+    );
+    Ok(())
+}
+
 /// The effective values for one component: golden defaults, then the external
 /// document, then the CR's inline `values` (see [`crate::values`] for the full
 /// order; `set` is handed to Helm as `--set` and wins on Helm's side).
@@ -665,6 +817,16 @@ async fn resolve_component_values(
     {
         values["coordinator"]["annotations"]["stardelt.io/trino-warehouses"] =
             serde_json::json!(stamp);
+    }
+    // #1895 slice B: a readable connection is a read-only source catalog. Only with the identity
+    // overlay: without it Trino mounts no file access control and the catch-all would not exist
+    // to close the catalog to non-members.
+    if component == "trino" && overrides.identity {
+        let namespace = overrides
+            .scope_namespace
+            .ok_or_else(|| "trino values need a namespace to read its connections".to_string())?;
+        let catalogs = source_catalogs(&ctx.client, namespace).await?;
+        add_source_catalogs(&mut values, &catalogs)?;
     }
     // The effective values are otherwise invisible until something is applied, which makes
     // "why did it plan that?" unanswerable from the cluster. Debug rather than info: this is
@@ -2850,13 +3012,40 @@ mod tests {
         )
     }
 
+    /// One Connection JSON value for the source-catalog tests (#1895 slice B).
+    fn readable_connection(name: &str, group: &str) -> serde_json::Value {
+        serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Connection",
+            "metadata": { "name": name, "namespace": "stardelt" },
+            "spec": {
+                "scope": "group",
+                "ownerGroup": group,
+                "type": "postgresql",
+                "config": { "host": "crm.example.com", "database": "analytics" },
+                "secret": { "keys": ["user", "password"] },
+                "readableAsCatalog": true
+            }
+        })
+    }
+
     /// A kube client whose DeploymentList items come from `primary` or
     /// `fallback`, chosen by the label selector of the request; the
     /// StatefulSetList is always empty. Every request URL is recorded.
     fn mock_client(primary: &str, fallback: &str) -> (Client, Arc<Mutex<Vec<String>>>) {
+        mock_client_with(primary, fallback, "[]")
+    }
+
+    /// `mock_client` plus the Connection list the Trino values read (#1895 slice B).
+    fn mock_client_with(
+        primary: &str,
+        fallback: &str,
+        connections: &str,
+    ) -> (Client, Arc<Mutex<Vec<String>>>) {
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
         let recorder = requests.clone();
         let (primary, fallback) = (primary.to_string(), fallback.to_string());
+        let connections = connections.to_string();
         let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
             let path = request.uri().path().to_string();
             let query = request.uri().query().unwrap_or_default().to_string();
@@ -2864,18 +3053,24 @@ mod tests {
                 .lock()
                 .expect("requests poisoned")
                 .push(format!("{path}?{query}"));
-            let (kind, items) = if path.ends_with("deployments") {
+            let (api, kind, items) = if path.ends_with("/connections") {
+                (
+                    "stardelt.io/v1alpha1",
+                    "ConnectionList",
+                    connections.clone(),
+                )
+            } else if path.ends_with("deployments") {
                 let items = if query.contains("release%3D") {
                     fallback.clone()
                 } else {
                     primary.clone()
                 };
-                ("DeploymentList", items)
+                ("apps/v1", "DeploymentList", items)
             } else {
-                ("StatefulSetList", "[]".to_string())
+                ("apps/v1", "StatefulSetList", "[]".to_string())
             };
             let document = format!(
-                r#"{{"apiVersion":"apps/v1","kind":"{kind}","metadata":{{"resourceVersion":"1"}},"items":{items}}}"#
+                r#"{{"apiVersion":"{api}","kind":"{kind}","metadata":{{"resourceVersion":"1"}},"items":{items}}}"#
             );
             std::future::ready(Ok::<_, std::convert::Infallible>(
                 http::Response::builder()
@@ -5603,5 +5798,194 @@ metadata:
         }))
         .expect("deserialize Secret");
         assert_eq!(principal_of_secret(&unlabelled), None);
+    }
+
+    #[tokio::test]
+    async fn a_readable_connection_becomes_a_read_only_source_catalog() {
+        let conn = readable_connection("crm-db", "analytics");
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalog = trino["catalogs"]["src_crm_db"].as_str().expect("catalog");
+        assert!(catalog.contains("connector.name=postgresql"));
+        assert!(
+            catalog.contains("connection-url=jdbc:postgresql://crm.example.com:5432/analytics")
+        );
+        assert!(catalog.contains("connection-user=${ENV:CONN_CRM_DB_USER}"));
+        assert!(catalog.contains("connection-password=${ENV:CONN_CRM_DB_PASSWORD}"));
+        let env = trino["env"].as_array().expect("env");
+        let user_entry = env
+            .iter()
+            .find(|e| e["name"] == "CONN_CRM_DB_USER")
+            .expect("user env");
+        let pass_entry = env
+            .iter()
+            .find(|e| e["name"] == "CONN_CRM_DB_PASSWORD")
+            .expect("pass env");
+        for (entry, key) in [(user_entry, "user"), (pass_entry, "password")] {
+            assert_eq!(entry["valueFrom"]["secretKeyRef"]["name"], "conn-crm-db");
+            assert_eq!(entry["valueFrom"]["secretKeyRef"]["key"], key);
+            assert_eq!(entry["valueFrom"]["secretKeyRef"]["optional"], true);
+        }
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+        let catalogs_rules = rules["catalogs"].as_array().expect("catalogs rules");
+        let idx_ro = catalogs_rules
+            .iter()
+            .position(|r| r == &serde_json::json!({"catalog": "src_crm_db", "group": "analytics", "allow": "read-only"}))
+            .expect("read-only rule");
+        let idx_none = catalogs_rules
+            .iter()
+            .position(|r| r == &serde_json::json!({"catalog": "src_crm_db", "allow": "none"}))
+            .expect("none rule");
+        let idx_all = catalogs_rules
+            .iter()
+            .rposition(|r| r == &serde_json::json!({"allow": "all"}))
+            .expect("catch-all");
+        assert!(idx_ro < idx_none);
+        assert!(idx_none < idx_all);
+        assert_eq!(
+            catalogs_rules[0],
+            serde_json::json!({"group": "stardelt-admins", "allow": "all"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_is_not_readable_leaves_trino_alone() {
+        let mut conn = readable_connection("crm-db", "analytics");
+        conn["spec"]["readableAsCatalog"] = serde_json::json!(false);
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalogs = trino["catalogs"].as_object().expect("catalogs");
+        assert!(!catalogs.contains_key("src_crm_db"));
+        assert!(catalogs.contains_key("warehouse"));
+        let env = trino["env"].as_array().expect("env");
+        assert!(!env.iter().any(|e| e["name"] == "CONN_CRM_DB_USER"));
+        // rules string equals the identity file's (no readable connection)
+        let (client2, _) = mock_client_with("[]", "[]", "[]");
+        let ctx2 = Context::new(client2, helm_stub());
+        let trino2 = resolve_component_values(&ctx2, &overrides, "trino")
+            .await
+            .expect("values");
+        assert_eq!(
+            trino["accessControl"]["rules"]["rules.json"],
+            trino2["accessControl"]["rules"]["rules.json"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lakehouse_without_identity_renders_no_source_catalogs() {
+        let conn = readable_connection("crm-db", "analytics");
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = false;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalogs = trino["catalogs"].as_object().expect("catalogs");
+        assert!(!catalogs.keys().any(|k| k.starts_with("src_")));
+        let env = trino["env"].as_array().expect("env");
+        assert!(!env.iter().any(|e| {
+            e["name"]
+                .as_str()
+                .map(|n| n.starts_with("CONN_"))
+                .unwrap_or(false)
+        }));
+    }
+
+    #[test]
+    fn source_catalogs_refuse_a_rules_document_they_cannot_edit() {
+        let catalogs = vec![SourceCatalog {
+            name: "crm-db".to_string(),
+            group: "analytics".to_string(),
+            host: "h".to_string(),
+            port: "5432".to_string(),
+            database: "d".to_string(),
+        }];
+
+        // not JSON
+        let mut values = serde_json::json!({
+            "catalogs": {},
+            "env": [],
+            "accessControl": { "rules": { "rules.json": "not json" } }
+        });
+        let err = add_source_catalogs(&mut values, &catalogs).unwrap_err();
+        assert!(err.contains("are not JSON"), "err: {err}");
+
+        // no catch-all
+        let rules = serde_json::json!({"catalogs": []});
+        let mut values2 = serde_json::json!({
+            "catalogs": {},
+            "env": [],
+            "accessControl": { "rules": { "rules.json": serde_json::to_string(&rules).unwrap() } }
+        });
+        let err2 = add_source_catalogs(&mut values2, &catalogs).unwrap_err();
+        assert!(err2.contains("catch-all"), "err: {err2}");
+
+        // valid document returns Ok and catch-all stays last
+        let rules = serde_json::json!({"catalogs": [{"allow": "all"}]});
+        let mut values3 = serde_json::json!({
+            "catalogs": {},
+            "env": [],
+            "accessControl": { "rules": { "rules.json": serde_json::to_string(&rules).unwrap() } }
+        });
+        add_source_catalogs(&mut values3, &catalogs).expect("ok");
+        let rules_text = values3["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .unwrap();
+        let rules: serde_json::Value = serde_json::from_str(rules_text).unwrap();
+        let arr = rules["catalogs"].as_array().unwrap();
+        assert_eq!(arr.last().unwrap(), &serde_json::json!({"allow": "all"}));
+    }
+
+    #[test]
+    fn a_connection_wakes_its_namespaces_lakehouse() {
+        let conn: Connection = serde_json::from_value(serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Connection",
+            "metadata": { "name": "crm-db", "namespace": "stardelt" },
+            "spec": {
+                "scope": "group",
+                "ownerGroup": "analytics",
+                "type": "postgresql",
+                "config": { "host": "crm.example.com", "database": "analytics" }
+            }
+        }))
+        .expect("deserialize");
+        assert_eq!(
+            lakehouse_of_connection(&conn),
+            Some(ObjectRef::new("main").within("stardelt"))
+        );
+        let conn2: Connection = serde_json::from_value(serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Connection",
+            "metadata": { "name": "crm-db" },
+            "spec": {
+                "scope": "group",
+                "ownerGroup": "analytics",
+                "type": "postgresql",
+                "config": { "host": "crm.example.com", "database": "analytics" }
+            }
+        }))
+        .expect("deserialize");
+        assert_eq!(lakehouse_of_connection(&conn2), None);
     }
 }
