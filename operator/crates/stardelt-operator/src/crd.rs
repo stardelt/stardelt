@@ -979,7 +979,9 @@ pub struct NotebooksSpec {
 
 impl Default for NotebooksSpec {
     fn default() -> Self {
-        Self { public_egress: true }
+        Self {
+            public_egress: true,
+        }
     }
 }
 
@@ -2911,7 +2913,10 @@ mod tests {
             "spec": {}
         }))
         .expect("deserialize Lakehouse");
-        assert!(open.spec.notebooks.public_egress, "absent means today's behaviour: open");
+        assert!(
+            open.spec.notebooks.public_egress,
+            "absent means today's behaviour: open"
+        );
         let closed: Lakehouse = serde_json::from_value(serde_json::json!({
             "apiVersion": "stardelt.io/v1alpha1",
             "kind": "Lakehouse",
