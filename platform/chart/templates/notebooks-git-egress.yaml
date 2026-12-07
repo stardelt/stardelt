@@ -4,8 +4,7 @@
 # NetworkPolicy: Kubernetes unions the rules of every policy selecting a pod,
 # so this grants exactly TCP 443 to the listed CIDRs and nothing else. DNS
 # stays covered by the chart's policy (`dnsPortsPrivateIPs`). Public git hosts
-# need no entry here — the chart default already allows egress to non-private
-# IPs. Rendered only when the list is non-empty; with no private git server
+# need no entry here while `publicEgress` is true. Rendered only when the list is non-empty; with no private git server
 # the user pods keep reaching nothing private.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

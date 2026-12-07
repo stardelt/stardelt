@@ -1,4 +1,4 @@
-{{- if .Values.jupyterhub.enabled }}
+{{- if and .Values.jupyterhub.enabled .Values.notebooks.publicEgress }}
 # Public internet for members' notebook pods only (platform#1101). A public-demo
 # visitor's pod carries stardelt.io/group.visitors=true and is not selected, so it
 # reaches no public address. NetworkPolicies only add rights: this grants members
