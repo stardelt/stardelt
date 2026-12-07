@@ -414,6 +414,37 @@ pub fn notebook_publish_event(
     });
 }
 
+/// One published dbt project archive (`#1894` A): group, name, immutable version and size —
+/// and nothing that could carry content. Never the bytes or their sha256.
+pub fn pipeline_file_publish_event(
+    who: &crate::auth::Identity,
+    group: &str,
+    name: &str,
+    version: &str,
+    size: u64,
+) {
+    tracing::info!(
+        target: "audit",
+        action = "publish-pipeline-file",
+        group = %group,
+        name = %name,
+        version = %version,
+        size,
+        actor = %who.display_name,
+        sub = %who.sub,
+        "pipeline file published"
+    );
+    #[cfg(test)]
+    pipeline_file_test_sink::push(pipeline_file_test_sink::Record {
+        group: group.to_string(),
+        name: name.to_string(),
+        version: version.to_string(),
+        size,
+        actor: who.display_name.clone(),
+        sub: who.sub.clone(),
+    });
+}
+
 /// One audit line per notebook delete (stardelt-nova#298): who removed which notebook and how
 /// many versions went. Never content.
 pub fn notebook_delete_event(
@@ -467,6 +498,52 @@ pub(crate) mod notebook_test_sink {
     /// Drain one actor's records, leaving everybody else's for their own test.
     pub fn take_for(sub: &str) -> Vec<Record> {
         let mut records = records().lock().expect("notebook audit sink poisoned");
+        let mut mine = Vec::new();
+        let mut theirs = Vec::new();
+        for record in records.drain(..) {
+            if record.sub == sub {
+                mine.push(record);
+            } else {
+                theirs.push(record);
+            }
+        }
+        *records = theirs;
+        mine
+    }
+}
+
+/// Test-only capture of [`pipeline_file_publish_event`]'s records, with the same reasoning as
+/// [`notebook_test_sink`]. A record has no field that could hold archive content.
+#[cfg(test)]
+pub(crate) mod pipeline_file_test_sink {
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Record {
+        pub group: String,
+        pub name: String,
+        pub version: String,
+        pub size: u64,
+        pub actor: String,
+        pub sub: String,
+    }
+
+    static RECORDS: OnceLock<Mutex<Vec<Record>>> = OnceLock::new();
+
+    fn records() -> &'static Mutex<Vec<Record>> {
+        RECORDS.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    pub fn push(record: Record) {
+        records()
+            .lock()
+            .expect("pipeline file audit sink poisoned")
+            .push(record);
+    }
+
+    /// Drain one actor's records, leaving everybody else's for their own test.
+    pub fn take_for(sub: &str) -> Vec<Record> {
+        let mut records = records().lock().expect("pipeline file audit sink poisoned");
         let mut mine = Vec::new();
         let mut theirs = Vec::new();
         for record in records.drain(..) {

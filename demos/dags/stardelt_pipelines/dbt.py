@@ -11,10 +11,12 @@ The pod holds no storage credential: dbt reads the query engine and nothing else
 Python), and the engine's CA Secret is mounted read-only at `/etc/stardelt/trino-ca`.
 
 The sample project ships in the image at `/opt/dbt/projects/<name>`; a task names one with
-`config.project`. Customer projects from Git or a pinned archive are not part of this slice.
+`config.project`. A bundle project instead pins the bytes of its archive in the group
+(`config.projectVersion` and `config.projectSha256`, stardelt/stardelt#1894 A); this slice
+carries the pin, and fetching and unpacking the archive comes in #1894 C.
 
-The pure parts (`project_dir`, `dbt_arguments`, `pod_env`) import no Airflow, so the tests that
-cover them run without the loader image.
+The pure parts (`project_dir`, `dbt_arguments`, `pod_env`, `pinned_project_error`) import no
+Airflow, so the tests that cover them run without the loader image.
 """
 from __future__ import annotations
 
@@ -78,6 +80,20 @@ def dbt_arguments(
     return arguments
 
 
+def pinned_project_error(project: str, project_version: str | None) -> str | None:
+    """Why a pinned project cannot run yet, or `None` for an image project (no pin).
+
+    Until #1894 C fetches and unpacks the pinned archive into the pod, a pinned project fails
+    with one sentence in the task log instead of silently running whatever the image holds.
+    """
+    if project_version is None:
+        return None
+    return (
+        f"dbt project `{project}` is pinned to archive version {project_version}, but this pod "
+        "does not fetch bundle archives yet (stardelt/stardelt#1894 C)"
+    )
+
+
 def pod_env(*, principal_secret: str) -> list[k8s.V1EnvVar]:
     """The environment of the dbt pod: the wrapper's contract, and no literal credential.
 
@@ -135,6 +151,8 @@ class DbtPodOperator(KubernetesPodOperator):
         select: str,
         threads: str,
         vars_text: str | None,
+        project_version: str | None,
+        project_sha256: str | None,
         principal_secret: str,
         namespace: str,
         **kwargs,
@@ -145,6 +163,8 @@ class DbtPodOperator(KubernetesPodOperator):
         self.select = select
         self.threads = threads
         self.vars_text = vars_text
+        self.project_version = project_version
+        self.project_sha256 = project_sha256
         self.principal_secret = principal_secret
         super().__init__(
             namespace=namespace,
@@ -199,6 +219,9 @@ class DbtPodOperator(KubernetesPodOperator):
 
     def execute(self, context):
         """Give the pod its image, its CA Secret and the principal's environment, then run it."""
+        # A pinned project's archive is not fetched yet (#1894 C): fail before building a pod.
+        if (error := pinned_project_error(self.project, self.project_version)) is not None:
+            raise RuntimeError(error)
         self.image = (os.environ.get(IMAGE_ENV) or "").strip() or DEFAULT_IMAGE
         ca_secret = _ca_secret()
         self.volumes = [

@@ -1107,6 +1107,22 @@
         "exposed": false
       }
     },
+    "pipeline_files_publish": {
+      "method": "POST",
+      "path": "/api/pipeline-files/{group}/{name}",
+      "path_params": [
+        "group",
+        "name"
+      ],
+      "query_params": [
+        "dryRun"
+      ],
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
+    },
     "pipelines_backfill_cancel": {
       "method": "DELETE",
       "path": "/api/pipelines/{namespace}/{name}/backfills/{id}",

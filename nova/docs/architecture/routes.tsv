@@ -152,6 +152,7 @@ POST	/api/migrations/approve	migrations	migrations	signed-in
 POST	/api/migrations/plan	migrations	migrations	signed-in
 POST	/api/model-endpoints/{name}/probe	model_endpoints	main	admin
 POST	/api/models/{endpoint}/v1/chat/completions	model_proxy	main	signed-in
+POST	/api/pipeline-files/{group}/{name}	notebooks	notebooks	signed-in
 POST	/api/pipelines	pipelines	pipelines	signed-in
 POST	/api/pipelines/check	pipelines	pipelines	signed-in
 POST	/api/pipelines/preview-schedule	pipelines	pipelines	signed-in

@@ -60,7 +60,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use futures::stream::{self, StreamExt};
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -78,6 +78,8 @@ use crate::error::Fail;
 /// The largest notebook body Nova accepts, before stripping. A notebook is source
 /// code, not data: 5 MiB is generous for cells and still bounds one request.
 const MAX_NOTEBOOK_BYTES: usize = 5 * 1024 * 1024;
+/// The largest dbt project archive a pipeline pins: the settled contract of #1894 is 20 MiB.
+pub(crate) const MAX_ARCHIVE_BYTES: usize = 20 * 1024 * 1024;
 /// A `python` task's file is plain text, not a notebook: 1 MiB is far more than a task script.
 const MAX_PYTHON_BYTES: usize = 1024 * 1024;
 /// The largest executed run copy Nova answers: a run's copy carries outputs, so it is
@@ -824,6 +826,25 @@ pub(crate) async fn head_version(
     }
 }
 
+/// The newest `<project>.tar.gz` of a group: its sha256 and size, or `None` when it was never
+/// published. The dbt pin check asks for both (`#1894` A); the object version is not needed.
+pub(crate) async fn head_pipeline_file(
+    store: Option<&NotebookStore>,
+    group: &str,
+    name: &str,
+) -> Result<Option<(String, u64)>, Fail> {
+    let store = store.ok_or_else(no_storage)?;
+    // No such key can exist: a name the archive rule refuses was never written by a publish.
+    if !valid_group(group) || !valid_archive_name(name) {
+        return Ok(None);
+    }
+    match store.head(&object_key(group, name), None).await {
+        Ok(head) => Ok(Some((head.sha256, head.size))),
+        Err(StoreError::Refused(404)) => Ok(None),
+        Err(error) => Err(store_fail(error)),
+    }
+}
+
 /// `^\S{1,128}$`: the object-version shape the CRD accepts (`config.objectVersion`).
 pub(crate) fn object_version_ok(version: &str) -> bool {
     let count = version.chars().count();
@@ -919,6 +940,21 @@ pub struct PublishedNotebook {
     pub parameters: Vec<NotebookParameter>,
     /// Where the version came from; null when the publisher sent no X-Stardelt-Source header.
     pub source: Option<NotebookSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedPipelineFile {
+    pub name: String,
+    pub group: String,
+    /// The immutable S3 version id a pipeline pins.
+    pub object_version: String,
+    /// Lower-case hex SHA-256 of the stored bytes.
+    pub sha256: String,
+    pub size: u64,
+    /// `true` when the newest version already holds these exact bytes: nothing was stored and
+    /// `objectVersion` is that version.
+    pub unchanged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -1040,6 +1076,13 @@ fn is_python(name: &str) -> bool {
     name.ends_with(".py")
 }
 
+/// A dbt project archive (`<project>.tar.gz`, #1894 A): the project rule of `plan.py`, plus the
+/// suffix, so an archive can never share a key with a notebook or a `.py` file.
+pub(crate) fn valid_archive_name(name: &str) -> bool {
+    name.strip_suffix(".tar.gz")
+        .is_some_and(crate::pipelines::valid_dbt_project)
+}
+
 /// A group name is used as an object key prefix. Groups come from the IdP and are
 /// checked against the caller's groups first; this keeps a group that contains a slash
 /// (some IdPs report full paths) from escaping the prefix.
@@ -1100,6 +1143,47 @@ fn metadata_text(value: &str) -> String {
 /// metadata stays under S3's 2 KiB beside `uploaded-by` and `sha256` (stardelt-nova#819).
 const MAX_SOURCE_HEADER_BYTES: usize = 1024;
 
+/// The `X-Stardelt-Source` header parsed and checked: `None` when the caller sent none.
+/// Read before any body extractor consumes the request.
+fn source_header(request: &Request) -> Result<Option<NotebookSource>, Fail> {
+    match request.headers().get("x-stardelt-source") {
+        Some(value) => {
+            if value.as_bytes().len() > MAX_SOURCE_HEADER_BYTES {
+                return Err(Fail::new(
+                    StatusCode::BAD_REQUEST,
+                    "the X-Stardelt-Source header is longer than 1024 bytes",
+                ));
+            }
+            match value
+                .to_str()
+                .ok()
+                .and_then(|text| serde_json::from_str::<NotebookSource>(text).ok())
+            {
+                Some(source) => {
+                    if !valid_source_commit(&source.commit) {
+                        return Err(Fail::new(
+                            StatusCode::BAD_REQUEST,
+                            "the source commit must be 7 to 64 lowercase hex digits",
+                        ));
+                    }
+                    if !valid_source_text(&source.repository) || !valid_source_text(&source.path) {
+                        return Err(Fail::new(
+                            StatusCode::BAD_REQUEST,
+                            "the source repository and path must each be 1 to 512 characters",
+                        ));
+                    }
+                    Ok(Some(source))
+                }
+                None => Err(Fail::new(
+                    StatusCode::BAD_REQUEST,
+                    "the X-Stardelt-Source header must be the JSON {repository, commit, path, clean}",
+                )),
+            }
+        }
+        None => Ok(None),
+    }
+}
+
 /// The `X-Stardelt-Viewers` header: a JSON array of group names, at most 8 of them, and at
 /// most 512 bytes of user metadata beside `uploaded-by`, `sha256` and `source`.
 const MAX_VIEWERS_HEADER_BYTES: usize = 512;
@@ -1157,6 +1241,13 @@ fn bad_name() -> Fail {
     Fail::new(
         StatusCode::BAD_REQUEST,
         "a notebook name must start with a letter or digit, end in .ipynb, and contain only letters, digits, dots, underscores, spaces and dashes",
+    )
+}
+
+fn bad_archive_name() -> Fail {
+    Fail::new(
+        StatusCode::BAD_REQUEST,
+        "a dbt project archive name is a project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) ending in .tar.gz",
     )
 }
 
@@ -1365,6 +1456,10 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/notebooks", get(list))
         .route("/notebooks/{group}/{name}", put(publish).delete(remove))
+        .route(
+            "/pipeline-files/{group}/{name}",
+            post(publish_pipeline_file),
+        )
         .route("/notebooks/{group}/{name}/versions", get(versions))
         .route("/notebooks/{group}/{name}/parameters", get(parameters))
         .route("/notebooks/{group}/{name}/content", get(content))
@@ -1431,47 +1526,9 @@ pub(crate) async fn publish(
     }
 
     // The header is read before `read_body` consumes the request (stardelt-nova#819 slice 1).
-    let source = match request.headers().get("x-stardelt-source") {
-        Some(value) => {
-            if value.as_bytes().len() > MAX_SOURCE_HEADER_BYTES {
-                return Fail::new(
-                    StatusCode::BAD_REQUEST,
-                    "the X-Stardelt-Source header is longer than 1024 bytes",
-                )
-                .into_response();
-            }
-            match value
-                .to_str()
-                .ok()
-                .and_then(|text| serde_json::from_str::<NotebookSource>(text).ok())
-            {
-                Some(source) => {
-                    if !valid_source_commit(&source.commit) {
-                        return Fail::new(
-                            StatusCode::BAD_REQUEST,
-                            "the source commit must be 7 to 64 lowercase hex digits",
-                        )
-                        .into_response();
-                    }
-                    if !valid_source_text(&source.repository) || !valid_source_text(&source.path) {
-                        return Fail::new(
-                            StatusCode::BAD_REQUEST,
-                            "the source repository and path must each be 1 to 512 characters",
-                        )
-                        .into_response();
-                    }
-                    Some(source)
-                }
-                None => {
-                    return Fail::new(
-                        StatusCode::BAD_REQUEST,
-                        "the X-Stardelt-Source header must be the JSON {repository, commit, path, clean}",
-                    )
-                    .into_response();
-                }
-            }
-        }
-        None => None,
+    let source = match source_header(&request) {
+        Ok(source) => source,
+        Err(fail) => return fail.into_response(),
     };
 
     let viewers = match request.headers().get("x-stardelt-viewers") {
@@ -1649,6 +1706,134 @@ pub(crate) async fn publish(
         unchanged: false,
         parameters,
         source,
+    })
+    .into_response()
+}
+
+/// `POST /api/pipeline-files/{group}/{name}`: store a dbt project archive as one immutable
+/// object version a pipeline pins by version and sha256 (`#1894` A).
+#[utoipa::path(
+    post,
+    operation_id = "pipeline_files_publish",
+    path = "/api/pipeline-files/{group}/{name}",
+    tag = "public",
+    description = "Publish a dbt project archive (`<project>.tar.gz`, at most 20 MiB) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` is a dbt project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) plus `.tar.gz`. `sha256` is the SHA-256 of the stored bytes; a pipeline pins the archive by `objectVersion` and this `sha256`. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source`; Nova stores it and does not verify it against a Git server. An archive is never readable outside its group.",
+    params(
+        ("group" = String, Path, description = "One of the caller's groups"),
+        ("name" = String, Path, description = "The dbt project archive name: `<project>.tar.gz`"),
+        PublishQuery,
+    ),
+    request_body(content = Vec<u8>, content_type = "application/gzip", description = "The gzipped tar of one dbt project, at most 20 MiB"),
+    responses(
+        (status = 200, description = "The stored version; `unchanged: true` when the newest version already held these bytes; an empty `objectVersion` only on a dry run that would store a new version", body = PublishedPipelineFile),
+        (status = 400, description = "Bad group or archive name, or a bad X-Stardelt-Source header", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "Not a member of the group", body = crate::openapi::ErrorResponse),
+        (status = 413, description = "Larger than 20 MiB", body = crate::openapi::ErrorResponse),
+        (status = 429, description = "More than 60 publishes in an hour", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The notebook store did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Notebook storage is not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn publish_pipeline_file(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path((group, name)): Path<(String, String)>,
+    Query(query): Query<PublishQuery>,
+    request: Request,
+) -> Response {
+    let Some(store) = state.notebooks.as_ref() else {
+        return no_storage().into_response();
+    };
+    let Some(Extension(principal)) = principal else {
+        return sign_in_again().into_response();
+    };
+    if !principal.identity.groups.iter().any(|g| g == &group) {
+        return forbidden_group(&group).into_response();
+    }
+    if !valid_group(&group) {
+        return Fail::new(
+            StatusCode::BAD_REQUEST,
+            "the group name cannot be used as a notebook prefix",
+        )
+        .into_response();
+    }
+    if !valid_archive_name(&name) {
+        return bad_archive_name().into_response();
+    }
+
+    // The header is read before `read_archive_body` consumes the request.
+    let source = match source_header(&request) {
+        Ok(source) => source,
+        Err(fail) => return fail.into_response(),
+    };
+
+    let body = match read_archive_body(request).await {
+        Ok(body) => body,
+        Err(fail) => return fail.into_response(),
+    };
+    let sha256 = sha256_hex(&body);
+    let size = body.len() as u64;
+    let key = object_key(&group, &name);
+
+    // The same bytes as the newest version: store nothing and use no slot.
+    if let Ok(newest) = store.head(&key, None).await
+        && newest.sha256 == sha256
+    {
+        return Json(PublishedPipelineFile {
+            name,
+            group,
+            object_version: newest.object_version,
+            sha256,
+            size,
+            unchanged: true,
+        })
+        .into_response();
+    }
+
+    // A dry run stops here: nothing is stored and no slot or audit line is used.
+    if query.dry_run == Some(true) {
+        return Json(PublishedPipelineFile {
+            name,
+            group,
+            object_version: String::new(),
+            sha256,
+            size,
+            unchanged: false,
+        })
+        .into_response();
+    }
+
+    // A valid publish consumes a slot; every refusal above did not.
+    if !store.take_publish_slot(&principal.identity.sub) {
+        return too_many_publishes().into_response();
+    }
+
+    let version = match store
+        .put(
+            &key,
+            body,
+            &principal.identity.display_name,
+            &sha256,
+            source.as_ref(),
+            &[],
+            "application/gzip",
+        )
+        .await
+    {
+        Ok(version) => version,
+        Err(error) => return store_fail(error).into_response(),
+    };
+
+    crate::audit::pipeline_file_publish_event(&principal.identity, &group, &name, &version, size);
+
+    Json(PublishedPipelineFile {
+        name,
+        group,
+        object_version: version,
+        sha256,
+        size,
+        unchanged: false,
     })
     .into_response()
 }
@@ -2024,6 +2209,18 @@ async fn read_body(request: Request) -> Result<Vec<u8>, Fail> {
     }
 }
 
+/// Read at most [`MAX_ARCHIVE_BYTES`] bytes; one byte more is enough to know the body is too
+/// large.
+async fn read_archive_body(request: Request) -> Result<Vec<u8>, Fail> {
+    match axum::body::to_bytes(request.into_body(), MAX_ARCHIVE_BYTES + 1).await {
+        Ok(body) if body.len() <= MAX_ARCHIVE_BYTES => Ok(body.to_vec()),
+        _ => Err(Fail::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "a dbt project archive must be 20 MiB or smaller",
+        )),
+    }
+}
+
 /// The fake S3 gateway the notebook tests use (stardelt-nova#225), shared with the
 /// schedule tests in `pipelines.rs` (#237): PUT, HEAD, GET of one version, ListObjectsV2
 /// and ListObjectVersions, all in memory.
@@ -2074,7 +2271,7 @@ pub(crate) mod fake {
             let app = Router::new()
                 .fallback(any(fake_s3))
                 // Bigger than the publish limit, so the 413 comes from Nova, not the fake.
-                .layer(DefaultBodyLimit::max(MAX_NOTEBOOK_BYTES + 4096))
+                .layer(DefaultBodyLimit::max(MAX_ARCHIVE_BYTES + 4096))
                 .with_state(state.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -3621,6 +3818,186 @@ mod tests {
             "the .py limit, not the notebook's 5 MiB sentence"
         );
         assert!(s3.is_empty(), "a refused publish stores nothing");
+    }
+
+    /// #1894 A: a dbt project archive is one immutable object version a pipeline pins by
+    /// version and sha256, and one audit line records the publish without its content.
+    #[tokio::test]
+    async fn publish_pipeline_file_stores_one_version() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(state, Some(principal("pipe-alice", &["analytics"], false)));
+        let archive = b"\x1f\x8b\x08\x00 a gzipped tar of the shop project".to_vec();
+        let sha256 = sha256_hex(&archive);
+
+        let (status, _, bytes) = send_raw(
+            &app,
+            "POST",
+            "/pipeline-files/analytics/shop.tar.gz",
+            &archive,
+            "application/gzip",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let answer: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+        assert_eq!(answer["name"], "shop.tar.gz");
+        assert_eq!(answer["group"], "analytics");
+        assert_eq!(answer["unchanged"], false);
+        assert_eq!(answer["sha256"], sha256);
+        assert_eq!(answer["size"], archive.len());
+        let version = answer["objectVersion"]
+            .as_str()
+            .expect("a version")
+            .to_string();
+        assert!(
+            !version.is_empty(),
+            "a publish answers the version it stored"
+        );
+
+        let object = s3.object("analytics/shop.tar.gz");
+        assert_eq!(object.body, archive);
+        assert_eq!(object.content_type, "application/gzip");
+        assert_eq!(object.sha256, sha256);
+
+        // The pipeline's pin check heads exactly these bytes: (sha256, size), and never
+        // the version, which the pin already carries.
+        let store = notebook_store(&s3.base);
+        let head = head_pipeline_file(Some(&store), "analytics", "shop.tar.gz")
+            .await
+            .expect("head")
+            .expect("a published archive");
+        assert_eq!(head, (sha256, archive.len() as u64));
+
+        // One audit line for the person who published it, and no field that could hold
+        // the archive's bytes.
+        let records = crate::audit::pipeline_file_test_sink::take_for("pipe-alice");
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].group, "analytics");
+        assert_eq!(records[0].name, "shop.tar.gz");
+        assert_eq!(records[0].version, version);
+        assert_eq!(records[0].size, archive.len() as u64);
+        assert_eq!(records[0].actor, "pipe-alice-name");
+    }
+
+    #[tokio::test]
+    async fn publish_pipeline_file_of_the_same_bytes_is_unchanged() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(state, Some(principal("pipe-bob", &["analytics"], false)));
+        let archive = b"one archive".to_vec();
+
+        let (_, _, bytes) = send_raw(
+            &app,
+            "POST",
+            "/pipeline-files/analytics/shop.tar.gz",
+            &archive,
+            "application/gzip",
+        )
+        .await;
+        let first: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+        // Drain the first publish's audit line, so the second publish's drain is meaningful.
+        assert_eq!(
+            crate::audit::pipeline_file_test_sink::take_for("pipe-bob").len(),
+            1
+        );
+
+        let (status, _, bytes) = send_raw(
+            &app,
+            "POST",
+            "/pipeline-files/analytics/shop.tar.gz",
+            &archive,
+            "application/gzip",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let second: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+        assert_eq!(second["unchanged"], true);
+        assert_eq!(second["objectVersion"], first["objectVersion"]);
+
+        // The same bytes stored nothing new, used no slot and wrote no audit line.
+        assert_eq!(s3.objects().len(), 1);
+        assert!(
+            crate::audit::pipeline_file_test_sink::take_for("pipe-bob").is_empty(),
+            "an unchanged publish writes no audit line"
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_pipeline_file_dry_run_writes_nothing() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(state, Some(principal("pipe-carol", &["analytics"], false)));
+        let archive = b"a dry run archive".to_vec();
+
+        let (status, _, bytes) = send_raw(
+            &app,
+            "POST",
+            "/pipeline-files/analytics/shop.tar.gz?dryRun=true",
+            &archive,
+            "application/gzip",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let answer: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+        assert_eq!(answer["unchanged"], false);
+        assert_eq!(answer["objectVersion"], "");
+        assert_eq!(answer["sha256"], sha256_hex(&archive));
+        assert!(s3.is_empty(), "a dry run stores nothing");
+        assert!(
+            crate::audit::pipeline_file_test_sink::take_for("pipe-carol").is_empty(),
+            "a dry run writes no audit line"
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_pipeline_file_refuses_a_name_that_is_not_an_archive() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(state, Some(principal("alice", &["analytics"], false)));
+        let archive = b"x".to_vec();
+
+        for name in ["build.zip", "Build.tar.gz", "..%2Fx.tar.gz"] {
+            let uri = format!("/pipeline-files/analytics/{name}");
+            let (status, _, bytes) =
+                send_raw(&app, "POST", &uri, &archive, "application/gzip").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+            let answer: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+            assert_eq!(
+                answer["error"],
+                "a dbt project archive name is a project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) ending in .tar.gz"
+            );
+        }
+        assert!(s3.is_empty(), "a refused name stores nothing");
+
+        // A caller outside the group is refused before the name is even looked at.
+        let (status, _, bytes) = send_raw(
+            &app,
+            "POST",
+            "/pipeline-files/other/shop.tar.gz",
+            &archive,
+            "application/gzip",
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let answer: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+        assert_eq!(answer["error"], "you are not a member of the group other");
+        assert!(s3.is_empty(), "a refused group stores nothing");
+    }
+
+    #[tokio::test]
+    async fn read_archive_body_refuses_more_than_20_mib() {
+        let too_large = vec![0u8; MAX_ARCHIVE_BYTES + 1];
+        let request = HttpRequest::builder()
+            .method("POST")
+            .uri("/pipeline-files/analytics/shop.tar.gz")
+            .body(Body::from(too_large))
+            .expect("request");
+        let error = read_archive_body(request).await.expect_err("too large");
+        assert_eq!(error.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            error.message(),
+            "a dbt project archive must be 20 MiB or smaller"
+        );
     }
 
     #[tokio::test]

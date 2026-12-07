@@ -9680,6 +9680,143 @@
         "security": []
       }
     },
+    "/api/pipeline-files/{group}/{name}": {
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`POST /api/pipeline-files/{group}/{name}`: store a dbt project archive as one immutable\nobject version a pipeline pins by version and sha256 (`#1894` A).",
+        "description": "Publish a dbt project archive (`<project>.tar.gz`, at most 20 MiB) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` is a dbt project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) plus `.tar.gz`. `sha256` is the SHA-256 of the stored bytes; a pipeline pins the archive by `objectVersion` and this `sha256`. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source`; Nova stores it and does not verify it against a Git server. An archive is never readable outside its group.",
+        "operationId": "pipeline_files_publish",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "path",
+            "description": "One of the caller's groups",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The dbt project archive name: `<project>.tar.gz`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "`true`: validate the notebook and say whether the newest version already holds these\nbytes, without storing a version, using a publish slot or writing an audit line.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The gzipped tar of one dbt project, at most 20 MiB",
+          "content": {
+            "application/gzip": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored version; `unchanged: true` when the newest version already held these bytes; an empty `objectVersion` only on a dry run that would store a new version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishedPipelineFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad group or archive name, or a bad X-Stardelt-Source header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member of the group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Larger than 20 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 publishes in an hour",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The notebook store did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Notebook storage is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pipelines": {
       "get": {
         "tags": [
@@ -17822,6 +17959,20 @@
             "type": "string",
             "description": "A directory name under `/opt/dbt/projects` in the tool image."
           },
+          "projectSha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lower-case hex SHA-256 of that archive's bytes."
+          },
+          "projectVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The object version of `<project>.tar.gz` in the group's archive namespace."
+          },
           "select": {
             "type": [
               "string",
@@ -21428,6 +21579,42 @@
                 "type": "null"
               }
             ]
+          },
+          "unchanged": {
+            "type": "boolean",
+            "description": "`true` when the newest version already holds these exact bytes: nothing was stored and\n`objectVersion` is that version."
+          }
+        }
+      },
+      "PublishedPipelineFile": {
+        "type": "object",
+        "required": [
+          "name",
+          "group",
+          "objectVersion",
+          "sha256",
+          "size",
+          "unchanged"
+        ],
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "objectVersion": {
+            "type": "string",
+            "description": "The immutable S3 version id a pipeline pins."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Lower-case hex SHA-256 of the stored bytes."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           },
           "unchanged": {
             "type": "boolean",

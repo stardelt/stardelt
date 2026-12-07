@@ -8,10 +8,11 @@ from stardelt_pipelines.dbt import (
     PROJECTS_DIR,
     TRINO_CA_FILE,
     dbt_arguments,
+    pinned_project_error,
     pod_env,
     project_dir,
 )
-from stardelt_pipelines.plan import PlanError, plan
+from stardelt_pipelines.plan import DBT_PROJECT_PINS, PlanError, plan
 
 
 def resource(**spec):
@@ -114,6 +115,47 @@ def test_project_names_and_threads_are_bounded():
     # The bounds themselves are accepted.
     assert planned(dbt(select="tag:load", threads="16")).tasks[0].dbt_threads == "16"
     assert planned(dbt(select="tag:load", threads="1")).tasks[0].dbt_threads == "1"
+
+
+def test_a_pinned_project_is_carried_and_refused_until_the_archive_is_fetched():
+    sha = "a" * 64
+    task = planned(
+        dbt(select="tag:load", projectVersion="abc123", projectSha256=sha)
+    ).tasks[0]
+    assert (task.dbt_project_version, task.dbt_project_sha256) == ("abc123", sha)
+
+    # Every batch of a chain carries the same pin.
+    batches = planned(
+        dbt(
+            batches='["tag:load","tag:staging","tag:marts"]',
+            projectVersion="abc123",
+            projectSha256=sha,
+        )
+    ).tasks
+    assert [t.name for t in batches] == ["build-1", "build-2", "build-3"]
+    assert {(t.dbt_project_version, t.dbt_project_sha256) for t in batches} == {
+        ("abc123", sha)
+    }
+
+    # One pin without the other is refused, and so is a sha256 that is not 64 lower-case hex.
+    for config in (
+        {"projectVersion": "abc123"},
+        {"projectSha256": sha},
+        {"projectVersion": "abc123", "projectSha256": "a" * 63},
+        {"projectVersion": "abc123", "projectSha256": "A" * 64},
+        {"projectVersion": 123, "projectSha256": sha},
+        {"projectVersion": "a b", "projectSha256": sha},
+    ):
+        with pytest.raises(PlanError) as error:
+            planned(dbt(select="tag:load", **config))
+        assert str(error.value) == DBT_PROJECT_PINS, config
+
+    # The pod refuses a pinned project with one sentence until #1894 C fetches the archive.
+    assert pinned_project_error("shop", "v1") == (
+        "dbt project `shop` is pinned to archive version v1, but this pod does not fetch "
+        "bundle archives yet (stardelt/stardelt#1894 C)"
+    )
+    assert pinned_project_error("shop", None) is None
 
 
 def test_the_arguments_name_the_project_and_the_selector():

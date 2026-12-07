@@ -82,9 +82,18 @@ PYTHON_BAD_PARAMS = (
 # The `dbt` task's config: a project of the tool image, one selector or a chain of batches, the
 # threads and the dbt `--vars`. The plan mints one task per batch, so `build` with two batches is
 # `build-1` and `build-2` in the DAG.
-DBT_CONFIG_KEYS = ("project", "select", "batches", "threads", "vars")
+DBT_CONFIG_KEYS = (
+    "project",
+    "select",
+    "batches",
+    "threads",
+    "vars",
+    "projectVersion",
+    "projectSha256",
+)
 DBT_ONLY_KEYS = (
-    "dbt tasks accept only project, select, batches, threads and vars (found `{key}`)"
+    "dbt tasks accept only project, select, batches, threads, vars, projectVersion and "
+    "projectSha256 (found `{key}`)"
 )
 DBT_NEEDS_PROJECT = (
     "a dbt task needs config.project (a directory under /opt/dbt/projects in the tool image)"
@@ -95,6 +104,10 @@ DBT_NEEDS_SELECT = (
 )
 DBT_BAD_THREADS = "dbt threads must be a digit string from 1 to 16 (default `4`)"
 DBT_BAD_VARS = "dbt vars must be a JSON object string of string values"
+DBT_PROJECT_PINS = (
+    "dbt projectVersion and projectSha256 go together: the archive's object version and its "
+    "lower-case hex sha256 (64 characters)"
+)
 DBT_NEEDS_PRINCIPAL = (
     "a dbt task runs as the group principal of its pipeline: set ownerGroup and runAs"
 )
@@ -134,6 +147,8 @@ SPARK_PIPELINE_NEEDS_BLOCK = (
 )
 # A project is one directory name under the tool image's /opt/dbt/projects.
 _DBT_PROJECT = re.compile(r"^[a-z][a-z0-9-]{0,38}$")
+# A pinned dbt project archive's sha256: 64 lower-case hex digits (`#1894` A).
+_PINNED_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # A `quality` task's checks: SQL assertions that pass when they return no rows. The bounds are
 # the operator's `QualityCheck` schema; this module repeats them because the API server cannot see
 # a duplicate name or a placeholder the runtime has no branch for.
@@ -245,6 +260,10 @@ class TaskPlan:
     dbt_select: tuple[str, ...] = ()
     dbt_threads: str = "4"
     dbt_vars: str | None = None
+    # `dbt` tasks only: the pinned archive of the project (object version and sha256). Both are
+    # set for a bundle project and neither for an image project (`#1894` A).
+    dbt_project_version: str | None = None
+    dbt_project_sha256: str | None = None
     # `spark-pipeline` tasks only: the graph's (relative path, text) pairs, the refresh mode
     # (`None` or `full`) and the datasets to rebuild. Defaults keep every other kind unchanged.
     graph: tuple[tuple[str, str], ...] = ()
@@ -377,10 +396,19 @@ def plan(
         dbt_select: tuple[str, ...] = ()
         dbt_threads = "4"
         dbt_vars = None
+        dbt_project_version = None
+        dbt_project_sha256 = None
         if kind == "dbt":
             if not (spec.get("ownerGroup") and spec.get("runAs")):
                 raise PlanError(DBT_NEEDS_PRINCIPAL)
-            dbt_project, dbt_select, dbt_threads, dbt_vars = _dbt_config(raw.get("config"))
+            (
+                dbt_project,
+                dbt_select,
+                dbt_threads,
+                dbt_vars,
+                dbt_project_version,
+                dbt_project_sha256,
+            ) = _dbt_config(raw.get("config"))
         graph: tuple[tuple[str, str], ...] = ()
         refresh = None
         full_refresh: tuple[str, ...] = ()
@@ -445,6 +473,8 @@ def plan(
                         dbt_select=(dbt_select[index],),
                         dbt_threads=dbt_threads,
                         dbt_vars=dbt_vars,
+                        dbt_project_version=dbt_project_version,
+                        dbt_project_sha256=dbt_project_sha256,
                         graph=(),
                         refresh=None,
                         full_refresh=(),
@@ -473,6 +503,8 @@ def plan(
                 dbt_select=dbt_select,
                 dbt_threads=dbt_threads,
                 dbt_vars=dbt_vars,
+                dbt_project_version=dbt_project_version,
+                dbt_project_sha256=dbt_project_sha256,
                 graph=graph,
                 refresh=refresh,
                 full_refresh=full_refresh,
@@ -595,12 +627,16 @@ def _python_params(raw: str | None) -> tuple[tuple[str, str], ...]:
     return tuple(value.items())
 
 
-def _dbt_config(config: dict | None) -> tuple[str, tuple[str, ...], str, str | None]:
-    """The project, selectors, threads and `--vars` of a `dbt` task, or a `PlanError`.
+def _dbt_config(
+    config: dict | None,
+) -> tuple[str, tuple[str, ...], str, str | None, str | None, str | None]:
+    """The project, selectors, threads, `--vars` and pinned archive of a `dbt` task.
 
     One selector (`select`) or a chain of batches (`batches`, 1 to 8 selectors in a JSON array),
     never both and never neither. The project is one directory name under the tool image's
-    `/opt/dbt/projects`, so it can never name a directory outside it.
+    `/opt/dbt/projects`, so it can never name a directory outside it. `projectVersion` and
+    `projectSha256` pin the bytes of the project's archive in the group (`#1894` A); an image
+    project sets neither.
     """
     if not isinstance(config, dict):
         raise PlanError(DBT_NEEDS_PROJECT)
@@ -631,7 +667,20 @@ def _dbt_config(config: dict | None) -> tuple[str, tuple[str, ...], str, str | N
     vars_text = config.get("vars")
     if vars_text is not None:
         _dbt_vars(vars_text)
-    return project, selectors, threads, vars_text
+    project_version = config.get("projectVersion")
+    project_sha256 = config.get("projectSha256")
+    if (project_version is None) != (project_sha256 is None):
+        raise PlanError(DBT_PROJECT_PINS)
+    if project_version is not None:
+        if (
+            not isinstance(project_version, str)
+            or not 1 <= len(project_version) <= 128
+            or any(char.isspace() for char in project_version)
+        ):
+            raise PlanError(DBT_PROJECT_PINS)
+        if not isinstance(project_sha256, str) or not _PINNED_SHA256.match(project_sha256):
+            raise PlanError(DBT_PROJECT_PINS)
+    return project, selectors, threads, vars_text, project_version, project_sha256
 
 
 def _spark_glob_include_problem(include):
