@@ -74,6 +74,10 @@ TRINO_IDENTITY_OVERLAY ?=
 #   make chart-template CHART_EXTRA="-f chart/values-slim.yaml"
 CHART_EXTRA ?=
 
+# 1 (default): members' notebook pods reach the public internet (manifests/notebook-public-egress.yaml).
+# 0: `make install-notebooks` deletes that policy instead, so a notebook reaches only the platform.
+NOTEBOOK_PUBLIC_EGRESS ?= 1
+
 # Base domain for the platform IdP (install-identity): Keycloak at id.<BASE_DOMAIN>,
 # client redirect URIs on the app subdomains. Same default as `dev-dns`.
 BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
@@ -872,7 +876,11 @@ install-notebooks: deps _context _helm-repos ## Install JupyterHub (notebooks)
 	  --version $(JUPYTERHUB_VERSION) \
 	  $(HELM_FLAGS) \
 	  -f helm-values/jupyterhub.yaml
-	@kubectl apply -f manifests/notebook-public-egress.yaml
+	@if [ "$(NOTEBOOK_PUBLIC_EGRESS)" = "0" ]; then \
+	  kubectl delete -f manifests/notebook-public-egress.yaml --ignore-not-found; \
+	else \
+	  kubectl apply -f manifests/notebook-public-egress.yaml; \
+	fi
 	@kubectl -n $(NAMESPACE) rollout status deploy/hub --timeout=5m
 	@echo "JupyterHub installed. Public service: proxy-public:80."
 

@@ -967,6 +967,24 @@ pub struct SparkCompute {
     pub enabled: bool,
 }
 
+/// `Lakehouse.spec.notebooks`: what a member's notebook pod may reach outside the platform.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq, Eq)]
+pub struct NotebooksSpec {
+    /// Members' notebook pods reach the public internet (the NetworkPolicy
+    /// `notebook-public-egress`). `false` removes that policy, so a notebook reaches only the
+    /// platform's own services. Public-demo visitors never reach the internet.
+    #[serde(default = "default_true", rename = "publicEgress")]
+    pub public_egress: bool,
+}
+
+impl Default for NotebooksSpec {
+    fn default() -> Self {
+        Self {
+            public_egress: true,
+        }
+    }
+}
+
 /// The operator's switches for one resource (design: operator#64).
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, Default)]
 pub struct ClusterOperation {
@@ -1014,6 +1032,9 @@ pub struct LakehouseSpec {
     /// Compute endpoints installed with the Lakehouse (default: none).
     #[serde(default)]
     pub compute: ComputeSpec,
+    /// What a member's notebook pod may reach (default: the public internet).
+    #[serde(default)]
+    pub notebooks: NotebooksSpec,
     /// Per-component Helm value overrides for the planned components
     /// (`seaweedfs`, `lakekeeper` / `polaris`, `trino`).
     #[serde(flatten)]
@@ -2881,6 +2902,29 @@ mod tests {
             serde_json::json!("Delete"),
             "the YAML value is PascalCase, like PV reclaim policies"
         );
+    }
+
+    #[test]
+    fn lakehouse_notebooks_public_egress_defaults_to_true_and_parses_false() {
+        let open: Lakehouse = serde_json::from_value(serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Lakehouse",
+            "metadata": { "name": "main", "namespace": "stardelt" },
+            "spec": {}
+        }))
+        .expect("deserialize Lakehouse");
+        assert!(
+            open.spec.notebooks.public_egress,
+            "absent means today's behaviour: open"
+        );
+        let closed: Lakehouse = serde_json::from_value(serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Lakehouse",
+            "metadata": { "name": "main", "namespace": "stardelt" },
+            "spec": { "notebooks": { "publicEgress": false } }
+        }))
+        .expect("deserialize Lakehouse");
+        assert!(!closed.spec.notebooks.public_egress);
     }
 
     #[test]

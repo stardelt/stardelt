@@ -270,6 +270,7 @@ mod tests {
             cluster_operation: Default::default(),
             deletion_policy: Default::default(),
             compute: Default::default(),
+            notebooks: Default::default(),
         }
     }
 

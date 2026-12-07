@@ -17,7 +17,7 @@ use k8s_openapi::{
 };
 use kube::{
     Api, ResourceExt,
-    api::{ListParams, Patch, PatchParams},
+    api::{DeleteParams, ListParams, Patch, PatchParams},
     core::{ApiResource, DynamicObject, ObjectMeta, TypeMeta},
 };
 use serde_json::json;
@@ -1109,6 +1109,26 @@ pub async fn ensure_notebook_public_egress(
     namespace: &str,
 ) -> Option<ComponentStatus> {
     const NAME: &str = "notebook-public-egress";
+    if !lh.spec.notebooks.public_egress {
+        if lh.spec.dry_run {
+            return Some(status(
+                NAME,
+                false,
+                "planned (dry-run): delete NetworkPolicy notebook-public-egress (spec.notebooks.publicEgress is false)",
+            ));
+        }
+        let policies = Api::<NetworkPolicy>::namespaced(ctx.client.clone(), namespace);
+        match policies.delete(NAME, &DeleteParams::default()).await {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Some(status(NAME, false, e.to_string())),
+        }
+        return Some(status(
+            NAME,
+            true,
+            "off: notebook-public-egress removed (spec.notebooks.publicEgress is false)",
+        ));
+    }
     if let Err(e) = apply::<NetworkPolicy>(
         &ctx.client,
         namespace,

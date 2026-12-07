@@ -1281,15 +1281,20 @@ notebooks:
   # GitHub Enterprise) that a single-user pod may reach, over HTTPS only.
   # Rendered as one TCP/443 egress rule per entry on the single-user pods
   # (chart/templates/notebooks-git-egress.yaml), additive to the chart's own
-  # NetworkPolicy. Public hosts (github.com, …) need no entry: the chart default
-  # `egressAllowRules.nonPrivateIPs: true` already lets user pods reach public
-  # IPs. A NetworkPolicy `ipBlock` takes CIDRs only, never hostnames — resolve
+  # NetworkPolicy. Public hosts (github.com, …) need no entry while
+  # `publicEgress` is true. A NetworkPolicy `ipBlock` takes CIDRs only, never hostnames — resolve
   # the server once and list its ranges, e.g. `gitHosts: ["192.0.2.0/24"]`.
   # Empty by default: user pods reach nothing private. Never list `0.0.0.0/0`
   # here — that re-opens everything the default closed. The standalone install
   # (`make install-notebooks`, helm-values/jupyterhub.yaml) carries the same
   # rule as a documented `singleuser.networkPolicy.egress` entry.
   gitHosts: []
+
+  # Members' notebook pods reach the public internet (the NetworkPolicy
+  # notebook-public-egress; public-demo visitors never do). false removes the
+  # policy: a notebook then reaches only the platform's own services, the
+  # `gitHosts` above and any NetworkPolicy you add yourself.
+  publicEgress: true
 
 jupyterhub:
   # Embedding in Nova. Nova's Notebooks page frames the hub, and the hub sends a

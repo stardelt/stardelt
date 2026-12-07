@@ -85,6 +85,20 @@
           "description": "Plan only (no cluster changes) until explicitly disabled.  Safe default.",
           "type": "boolean"
         },
+        "notebooks": {
+          "default": {
+            "publicEgress": true
+          },
+          "description": "What a member's notebook pod may reach (default: the public internet).",
+          "properties": {
+            "publicEgress": {
+              "default": true,
+              "description": "Members' notebook pods reach the public internet (the NetworkPolicy\n`notebook-public-egress`). `false` removes that policy, so a notebook reaches only the\nplatform's own services. Public-demo visitors never reach the internet.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "profile": {
           "default": "starter",
           "description": "Deployment size / capability profile.",
