@@ -2218,15 +2218,13 @@ mod tests {
 
         assert_eq!(err.status(), StatusCode::BAD_REQUEST);
         assert!(
-            err.message()
-                .contains("readableAsCatalog needs a group postgresql connection with config.database"),
+            err.message().contains(
+                "readableAsCatalog needs a group postgresql connection with config.database"
+            ),
             "{}",
             err.message()
         );
-        assert!(
-            items.lock().unwrap().is_empty(),
-            "no resource is written"
-        );
+        assert!(items.lock().unwrap().is_empty(), "no resource is written");
         assert!(
             stored(&fake, "connections/group/analytics/crm-db").is_none(),
             "no store entry is written"
@@ -2255,7 +2253,10 @@ mod tests {
             serde_json::to_value(readable).unwrap()["readableAsCatalog"],
             json!(true)
         );
-        let plain = views.iter().find(|v| v.name == "plain-db").expect("plain-db");
+        let plain = views
+            .iter()
+            .find(|v| v.name == "plain-db")
+            .expect("plain-db");
         assert!(!plain.readable_as_catalog);
         assert_eq!(
             serde_json::to_value(plain).unwrap()["readableAsCatalog"],
