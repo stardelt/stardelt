@@ -78,6 +78,10 @@ pub struct NewConnection {
     pub usable_by: Vec<String>,
     #[serde(default)]
     pub config: BTreeMap<String, String>,
+    /// Render this connection as a read-only catalog in the query engines (`src_<name>`).
+    /// Only a group `postgresql` connection with `config.database` may set it (stardelt#1895).
+    #[serde(default, rename = "readableAsCatalog")]
+    pub readable_as_catalog: bool,
     /// `secrets.mode: external`: the path of the value in the enterprise store. A request with
     /// this carries no values; Nova creates the `Connection` and the operator syncs it.
     #[serde(default, rename = "remoteRef")]
@@ -246,7 +250,25 @@ pub fn validate_new(req: &NewConnection) -> Result<(), String> {
         &req.kind,
         &req.config,
         req.secret.keys().map(String::as_str).collect(),
-    )
+    )?;
+    validate_readable_as_catalog(req)
+}
+
+/// `readableAsCatalog` is read-only and needs a database to read: a group postgresql
+/// connection whose `config.database` names it (stardelt#1895).
+fn validate_readable_as_catalog(req: &NewConnection) -> Result<(), String> {
+    let has_database = req
+        .config
+        .get("database")
+        .is_some_and(|database| !database.trim().is_empty());
+    if req.readable_as_catalog
+        && !(req.scope == Scope::Group && req.kind == "postgresql" && has_database)
+    {
+        return Err(
+            "readableAsCatalog needs a group postgresql connection with config.database".into(),
+        );
+    }
+    Ok(())
 }
 
 /// Check a connection by reference (`secrets.mode: external`): a path and field names, and no
@@ -315,7 +337,7 @@ pub fn validate_reference(req: &NewConnection) -> Result<(), String> {
     {
         return Err("refreshInterval must be between 1m and 24h, for example 15m".into());
     }
-    Ok(())
+    validate_readable_as_catalog(req)
 }
 
 /// What each type needs; the operator's admission rules, written once more.
@@ -412,6 +434,9 @@ pub fn store_payload(req: &NewConnection) -> (BTreeMap<String, String>, BTreeMap
     let fields = req.secret.clone();
     let mut meta = BTreeMap::new();
     meta.insert("type".to_string(), req.kind.clone());
+    if req.readable_as_catalog {
+        meta.insert("readableAsCatalog".to_string(), "true".to_string());
+    }
     // The store refuses an empty custom-metadata value (OpenBao: 0 < len(value) <= 512), so a
     // connection whose type needs no field carries no `keys`; `view_from_store` reads the
     // missing key as an empty `secretKeys`.
@@ -498,6 +523,9 @@ pub fn connection_resource(req: &NewConnection, namespace: &str) -> Option<Value
     if !req.config.is_empty() {
         spec["config"] = json!(req.config);
     }
+    if req.readable_as_catalog {
+        spec["readableAsCatalog"] = json!(true);
+    }
     if let Some(r) = &req.refresh_interval {
         spec["refreshInterval"] = json!(r);
     }
@@ -536,6 +564,9 @@ pub struct ConnectionView {
     #[serde(rename = "usableBy", skip_serializing_if = "Vec::is_empty")]
     pub usable_by: Vec<String>,
     pub config: BTreeMap<String, String>,
+    /// Whether the operator renders this connection as a read-only catalog (`src_<name>`).
+    #[serde(rename = "readableAsCatalog")]
+    pub readable_as_catalog: bool,
     /// The names of the secret fields.
     #[serde(rename = "secretKeys")]
     pub secret_keys: Vec<String>,
@@ -599,6 +630,9 @@ pub fn view_from_store(
         owner_group: owner_group.map(str::to_string),
         usable_by,
         config,
+        readable_as_catalog: custom
+            .get("readableAsCatalog")
+            .is_some_and(|value| value == "true"),
         secret_keys,
         last_rotated: meta.updated_time.clone(),
         version: meta.version,
@@ -905,6 +939,144 @@ mod tests {
         assert_eq!(
             merge_rotation(Scope::Managed, None, &keys, &all).unwrap(),
             all
+        );
+    }
+
+    #[test]
+    fn readable_as_catalog_needs_a_group_postgresql_connection_with_a_database() {
+        let source = json!({
+            "type": "postgresql",
+            "config": { "host": "db.example.com", "database": "analytics" },
+            "readableAsCatalog": true,
+        });
+        let merged = |extra: Value| {
+            let mut v = source.clone();
+            for (k, val) in extra.as_object().unwrap() {
+                v[k] = val.clone();
+            }
+            v
+        };
+        assert!(validate_new(&with(merged(json!({})))).is_ok());
+
+        let sentence = "readableAsCatalog needs a group postgresql connection with config.database";
+        let bad = |extra: Value| validate_new(&with(merged(extra))).unwrap_err();
+
+        assert!(
+            bad(json!({ "scope": "personal", "ownerGroup": null })).contains(sentence),
+            "a personal connection has no catalog"
+        );
+        assert!(
+            bad(json!({ "scope": "managed", "ownerGroup": null, "usableBy": ["analytics"] }))
+                .contains(sentence),
+            "a managed connection has no ownerGroup to open a catalog to"
+        );
+        assert!(
+            bad(json!({ "type": "mysql" })).contains(sentence),
+            "only postgresql has a settled driver and licence"
+        );
+        assert!(
+            bad(json!({ "config": { "host": "db.example.com" } })).contains(sentence),
+            "the flag needs a database to read"
+        );
+
+        // The flag off needs no database: an ordinary postgresql connection still validates.
+        assert!(
+            validate_new(&with(json!({
+                "type": "postgresql",
+                "config": { "host": "db.example.com" },
+                "readableAsCatalog": false,
+            })))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_connection_resource_carries_readable_as_catalog_only_when_set() {
+        let cr = connection_resource(
+            &with(json!({
+                "type": "postgresql",
+                "config": { "host": "db.example.com", "database": "analytics" },
+                "readableAsCatalog": true,
+            })),
+            "stardelt",
+        )
+        .unwrap();
+        assert_eq!(cr["spec"]["readableAsCatalog"], json!(true));
+
+        let cr = connection_resource(
+            &with(json!({
+                "type": "postgresql",
+                "config": { "host": "db.example.com", "database": "analytics" },
+                "readableAsCatalog": false,
+            })),
+            "stardelt",
+        )
+        .unwrap();
+        assert!(
+            cr["spec"].get("readableAsCatalog").is_none(),
+            "the flag is written only when set: {}",
+            cr["spec"]
+        );
+    }
+
+    #[test]
+    fn the_store_metadata_and_the_view_carry_the_flag() {
+        let accepted = with(json!({
+            "type": "postgresql",
+            "config": { "host": "db.example.com", "database": "analytics" },
+            "readableAsCatalog": true,
+        }));
+        let (_, custom) = store_payload(&accepted);
+        assert_eq!(
+            custom.get("readableAsCatalog").map(String::as_str),
+            Some("true")
+        );
+        let meta = SecretMeta {
+            version: 1,
+            created_time: None,
+            updated_time: None,
+            custom_metadata: custom,
+        };
+        let view = view_from_store(
+            "crm-db",
+            Scope::Group,
+            Some("analytics"),
+            vec![],
+            &meta,
+            None,
+            true,
+        );
+        assert!(view.readable_as_catalog);
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["readableAsCatalog"],
+            json!(true)
+        );
+
+        let plain = with(json!({
+            "type": "postgresql",
+            "config": { "host": "db.example.com", "database": "analytics" },
+        }));
+        let (_, custom) = store_payload(&plain);
+        assert!(!custom.contains_key("readableAsCatalog"));
+        let meta = SecretMeta {
+            version: 1,
+            created_time: None,
+            updated_time: None,
+            custom_metadata: custom,
+        };
+        let view = view_from_store(
+            "crm-db",
+            Scope::Group,
+            Some("analytics"),
+            vec![],
+            &meta,
+            None,
+            true,
+        );
+        assert!(!view.readable_as_catalog);
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["readableAsCatalog"],
+            json!(false)
         );
     }
 

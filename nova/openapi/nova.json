@@ -17488,6 +17488,7 @@
           "scope",
           "type",
           "config",
+          "readableAsCatalog",
           "secretKeys",
           "version",
           "member"
@@ -17531,6 +17532,10 @@
               "string",
               "null"
             ]
+          },
+          "readableAsCatalog": {
+            "type": "boolean",
+            "description": "Whether the operator renders this connection as a read-only catalog (`src_<name>`)."
           },
           "scope": {
             "$ref": "#/components/schemas/Scope"
@@ -19801,6 +19806,10 @@
               "string",
               "null"
             ]
+          },
+          "readableAsCatalog": {
+            "type": "boolean",
+            "description": "Render this connection as a read-only catalog in the query engines (`src_<name>`).\nOnly a group `postgresql` connection with `config.database` may set it (stardelt#1895)."
           },
           "refreshInterval": {
             "type": [

@@ -466,6 +466,9 @@ fn meta_from_resource(resource: &Connection) -> SecretMeta {
     for (k, v) in &resource.spec.config {
         custom.insert(format!("config.{k}"), v.clone());
     }
+    if resource.spec.readable_as_catalog {
+        custom.insert("readableAsCatalog".to_string(), "true".to_string());
+    }
     SecretMeta {
         version: 0,
         created_time: None,
@@ -2152,6 +2155,111 @@ mod tests {
         assert_eq!(
             resource.spec.secret.as_ref().expect("a secret").keys,
             ["password", "user"]
+        );
+    }
+
+    #[tokio::test]
+    async fn create_a_readable_source_catalog_records_the_flag() {
+        let (store, fake) = fake::start().await;
+        let (resources, items) = memory();
+        let alice = who("sub-alice", &["analytics"], false);
+        let req = body(json!({
+            "type": "postgresql",
+            "config": { "host": "crm.example.com", "database": "analytics" },
+            "readableAsCatalog": true,
+            "secret": { "user": "etl", "password": CANARY },
+        }));
+
+        let (status, view) =
+            create_connection(&store, Some(&resources), &alice, &Secret::new("good"), req)
+                .await
+                .expect("created");
+
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(view.readable_as_catalog);
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["readableAsCatalog"],
+            json!(true)
+        );
+        let items = items.lock().unwrap();
+        let resource = items.get("crm-db").expect("the resource exists");
+        assert!(resource.spec.readable_as_catalog);
+        let text = serde_json::to_string(resource).unwrap();
+        assert!(
+            !text.contains(CANARY) && !text.contains("etl"),
+            "no value in the resource: {text}"
+        );
+        drop(items);
+        let path = "connections/group/analytics/crm-db";
+        let fields = stored(&fake, path).expect("the value is in the store");
+        assert_eq!(fields["password"], CANARY, "the secret value is kept");
+        assert!(
+            !fields.contains_key("readableAsCatalog"),
+            "the flag is metadata, not a secret field: {fields:?}"
+        );
+        let custom = &fake.lock().unwrap().custom[path];
+        assert_eq!(custom["readableAsCatalog"], "true");
+    }
+
+    #[tokio::test]
+    async fn create_a_readable_source_catalog_without_a_database_is_400() {
+        let (store, fake) = fake::start().await;
+        let (resources, items) = memory();
+        let alice = who("sub-alice", &["analytics"], false);
+        let req = body(json!({
+            "type": "postgresql",
+            "config": { "host": "crm.example.com" },
+            "readableAsCatalog": true,
+        }));
+
+        let err = create_connection(&store, Some(&resources), &alice, &Secret::new("good"), req)
+            .await
+            .expect_err("no database to read");
+
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            err.message()
+                .contains("readableAsCatalog needs a group postgresql connection with config.database"),
+            "{}",
+            err.message()
+        );
+        assert!(
+            items.lock().unwrap().is_empty(),
+            "no resource is written"
+        );
+        assert!(
+            stored(&fake, "connections/group/analytics/crm-db").is_none(),
+            "no store entry is written"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_without_a_store_shows_the_source_catalog_flag() {
+        let (resources, items) = memory();
+        let mut readable = connection_row("shop-db", "group", Some("shop"), &[]);
+        readable.spec.readable_as_catalog = true;
+        {
+            let mut items = items.lock().unwrap();
+            items.insert("shop-db".into(), readable);
+            items.insert(
+                "plain-db".into(),
+                connection_row("plain-db", "group", Some("shop"), &[]),
+            );
+        }
+        let shop = who("sub-shop", &["shop"], false);
+
+        let views = list_from_resources(Some(&resources), &shop).await;
+        let readable = views.iter().find(|v| v.name == "shop-db").expect("shop-db");
+        assert!(readable.readable_as_catalog);
+        assert_eq!(
+            serde_json::to_value(readable).unwrap()["readableAsCatalog"],
+            json!(true)
+        );
+        let plain = views.iter().find(|v| v.name == "plain-db").expect("plain-db");
+        assert!(!plain.readable_as_catalog);
+        assert_eq!(
+            serde_json::to_value(plain).unwrap()["readableAsCatalog"],
+            json!(false)
         );
     }
 
