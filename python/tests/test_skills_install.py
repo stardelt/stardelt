@@ -54,3 +54,11 @@ def test_a_place_that_cannot_be_written_is_an_error_with_a_sentence(tmp_path, mo
     (tmp_path / "file").write_text("not a directory", encoding="utf-8")
     code, out, err = run(["skills", "install", "--dir", "file"], tmp_path, monkeypatch)
     assert (code, out) == (1, "") and err.startswith("stardelt: ")
+
+
+def test_the_use_skill_gets_the_generated_command_map(tmp_path, monkeypatch):
+    code, _, _ = run(["skills", "install"], tmp_path, monkeypatch)
+    assert code == 0
+    target = tmp_path / ".agents" / "skills" / "use-stardelt-cli" / "reference" / "cli.md"
+    assert target.read_text(encoding="utf-8") == skill.cli_text()
+    assert (tmp_path / ".agents" / "skills" / "install-stardelt-cli" / "SKILL.md").is_file()

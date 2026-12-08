@@ -95,6 +95,10 @@ def install(directory):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
         written.append(target)
+    commands = root / "use-stardelt-cli" / "reference" / "cli.md"
+    commands.parent.mkdir(parents=True, exist_ok=True)
+    commands.write_text(cli_text(), encoding="utf-8")
+    written.append(commands)
     return written
 
 

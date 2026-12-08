@@ -54,3 +54,14 @@ def test_every_skill_is_named_like_its_folder():
         text = path.read_text(encoding="utf-8")
         assert text.startswith(f"---\nname: {path.parent.name}\n"), path
         assert "\ndescription: " in text and "\nwhen_to_use: " in text, path
+
+
+def test_both_cli_skills_ship_and_name_their_key_commands():
+    install = (SKILLS / "install-stardelt-cli" / "SKILL.md").read_text(encoding="utf-8")
+    use = (SKILLS / "use-stardelt-cli" / "SKILL.md").read_text(encoding="utf-8")
+    for command in ("stardelt --version", "stardelt --host https://nova.example.com login", "stardelt logout", "STARDELT_TOKEN_FILE"):
+        assert command in install, command
+    for command in ("stardelt bundle plan", "stardelt bundle deploy --dry-run", "stardelt api --list", "reference/cli.md"):
+        assert command in use, command
+    for text in (install, use):
+        assert len(text.splitlines()) <= 130
