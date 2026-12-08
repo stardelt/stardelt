@@ -669,6 +669,87 @@ pub fn notebooks_bucket_job(
     }
 }
 
+/// The bucket of the volumes gateway (#92): the files of every Volume, plain and unversioned.
+pub const VOLUMES_BUCKET: &str = "volumes";
+/// Creates [`VOLUMES_BUCKET`] (idempotent; no versioning).
+pub const VOLUMES_BUCKET_SCRIPT: &str = include_str!("volumes_bucket.sh");
+
+fn volumes_bucket_job_name_for(endpoint: &str, script: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    (VOLUMES_BUCKET, endpoint, script).hash(&mut hasher);
+    format!("volumes-bucket-{:08x}", hasher.finish() as u32)
+}
+
+/// Name of the volumes-bucket Job. It changes when the endpoint or the script changes.
+pub fn volumes_bucket_job_name(endpoint: &str) -> String {
+    volumes_bucket_job_name_for(endpoint, VOLUMES_BUCKET_SCRIPT)
+}
+
+/// The Job that creates the plain volumes bucket with the AWS CLI, against the object store
+/// of the Lakehouse, with its credentials from Secret `stardelt-s3-creds`.
+pub fn volumes_bucket_job(
+    lakehouse: &str,
+    namespace: &str,
+    name: &str,
+    owner: OwnerReference,
+) -> Job {
+    let mut metadata = meta(name, namespace, lakehouse, "volumes-bucket");
+    metadata.owner_references = Some(vec![owner]);
+    Job {
+        metadata,
+        spec: Some(JobSpec {
+            ttl_seconds_after_finished: Some(600),
+            backoff_limit: Some(4),
+            template: PodTemplateSpec {
+                spec: Some(PodSpec {
+                    restart_policy: Some("OnFailure".into()),
+                    automount_service_account_token: Some(false),
+                    security_context: Some(archive_pod_security_context()),
+                    containers: vec![Container {
+                        name: "bucket".into(),
+                        image: Some(AWS_CLI_IMAGE.into()),
+                        command: Some(vec!["sh".into(), "-c".into()]),
+                        args: Some(vec![VOLUMES_BUCKET_SCRIPT.to_string()]),
+                        env: Some(vec![
+                            EnvVar {
+                                name: "BUCKET".into(),
+                                value: Some(VOLUMES_BUCKET.into()),
+                                ..Default::default()
+                            },
+                            secret_env("AWS_ACCESS_KEY_ID", "access-key"),
+                            secret_env("AWS_SECRET_ACCESS_KEY", "secret-key"),
+                            secret_env("AWS_ENDPOINT_URL", "endpoint"),
+                            secret_env("AWS_DEFAULT_REGION", "region"),
+                            EnvVar {
+                                name: "HOME".into(),
+                                value: Some("/tmp".into()),
+                                ..Default::default()
+                            },
+                        ]),
+                        security_context: Some(SecurityContext {
+                            allow_privilege_escalation: Some(false),
+                            capabilities: Some(Capabilities {
+                                drop: Some(vec!["ALL".into()]),
+                                add: None,
+                            }),
+                            seccomp_profile: Some(SeccompProfile {
+                                type_: "RuntimeDefault".into(),
+                                localhost_profile: None,
+                            }),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 /// Destination of the object-store archive: a copy of the live bucket outside itself
 /// (`design/operator-parity.md`, O8; platform#462). Append-only — the sync never deletes.
 pub const ARCHIVE_BUCKET: &str = "lakehouse-backup";
@@ -1610,6 +1691,51 @@ mod tests {
         let script = &c.args.as_ref().expect("args")[0];
         assert!(script.contains("create-bucket"));
         assert!(!script.contains("put-bucket-versioning"));
+    }
+
+    #[test]
+    fn the_volumes_bucket_job_creates_the_plain_bucket() {
+        let owner = OwnerReference {
+            name: "main".into(),
+            ..Default::default()
+        };
+        let job = volumes_bucket_job("main", "data", "volumes-bucket-1", owner);
+        assert_eq!(job.metadata.namespace.as_deref(), Some("data"));
+        let pod = job.spec.expect("spec").template.spec.expect("pod");
+        assert_eq!(pod.containers.len(), 1);
+        let c = &pod.containers[0];
+        let env: Vec<(&str, Option<&str>)> = c
+            .env
+            .as_ref()
+            .expect("env")
+            .iter()
+            .map(|e| (e.name.as_str(), e.value.as_deref()))
+            .collect();
+        // BUCKET=volumes
+        assert!(
+            env.iter()
+                .any(|(n, v)| *n == "BUCKET" && *v == Some("volumes"))
+        );
+        let script = &c.args.as_ref().expect("args")[0];
+        assert_eq!(script, VOLUMES_BUCKET_SCRIPT);
+        assert!(script.contains("create-bucket"));
+        assert!(!script.contains("put-bucket-versioning"));
+    }
+
+    #[test]
+    fn the_volumes_bucket_job_name_follows_the_endpoint() {
+        let a = volumes_bucket_job_name("http://seaweedfs-s3.data.svc.cluster.local:8333");
+        assert_eq!(
+            a,
+            volumes_bucket_job_name("http://seaweedfs-s3.data.svc.cluster.local:8333")
+        );
+        assert_ne!(
+            a,
+            volumes_bucket_job_name("http://seaweedfs-s3.other.svc.cluster.local:8333")
+        );
+        assert!(a.starts_with("volumes-bucket-"));
+        let b = volumes_bucket_job_name("http://seaweedfs-s3.other.svc.cluster.local:8333");
+        assert!(b.starts_with("volumes-bucket-"));
     }
 
     #[test]
