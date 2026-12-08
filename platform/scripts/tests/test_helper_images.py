@@ -31,6 +31,7 @@ AWS_CLI_PINS = {
     "scripts/create-backup-bucket.sh": 1,
     "scripts/create-notebooks-bucket.sh": 1,
     "scripts/create-volumes-bucket.sh": 1,
+    "scripts/seed-public-demo-volume.sh": 1,
     "scripts/verify-backups.sh": 1,
     "scripts/verify-backups-all.sh": 1,
 }

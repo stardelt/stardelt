@@ -116,6 +116,17 @@ spec:
   concurrency: { running: 2, queued: 10, memoryShare: "10%" }
   grants:
     - { group: $GROUP }
+---
+apiVersion: stardelt.io/v1alpha1
+kind: Volume
+metadata: { name: landing, namespace: $NAMESPACE, labels: { stardelt.io/managed-by: public-demo } }
+spec:
+  catalog: playground
+  purpose: data
+  storage: { managed: {} }
+  grants:
+    - { group: stardelt-admins, verbs: [read, write, manage] }
+    - { group: $GROUP, verbs: [read, write] }
 EOF
 }
 
@@ -1056,6 +1067,7 @@ would: make $PERSON a member of $GROUP and of no other group, $DEFAULT_GROUP inc
 would: remove the realm role $DEFAULT_ROLE from $PERSON
 would: grant $GROUP browse and select on ${PUBLIC_CATALOGS[*]}
 would: apply the Catalog playground and the SqlWarehouse demo (xs)
+would: apply the Volume landing (read and write for $GROUP) and put sample-orders.csv into the bucket volumes
 would: create the ConfigMap stardelt-public-demo (sharedAccounts=$PERSON) and restart Nova if it is new
 would: run one access sync and converge the catalogs (make catalogs)
 would: let $GROUP read the shop pipelines (viewers, never run)
@@ -1292,11 +1304,14 @@ for catalog in "${PUBLIC_CATALOGS[@]}"; do
 done
 
 # 6. The playground and the warehouse.
-apply_out="$(manifest | kubectl -n "$NAMESPACE" apply -f -)" || fail "cannot apply the playground Catalog and the SqlWarehouse demo"
+apply_out="$(manifest | kubectl -n "$NAMESPACE" apply -f -)" || fail "cannot apply the playground Catalog, the SqlWarehouse demo and the Volume landing"
 state=changed
 if printf '%s\n' "$apply_out" | grep -q ' unchanged$'; then state=unchanged; fi
 if printf '%s\n' "$apply_out" | grep -q ' created$'; then state=created; fi
-echo "› Catalog playground and SqlWarehouse demo: $state"
+echo "› Catalog playground, SqlWarehouse demo and Volume landing: $state"
+
+# 6b. The sample file the Volume holds.
+NAMESPACE="$NAMESPACE" bash scripts/seed-public-demo-volume.sh || fail "cannot put sample-orders.csv into the Volume landing"
 
 # 7. What tells Nova that the account is shared.
 configmap_existed=0

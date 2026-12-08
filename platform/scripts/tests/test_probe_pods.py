@@ -38,6 +38,7 @@ BUCKETS = (
     "scripts/create-backup-bucket.sh",
     "scripts/create-notebooks-bucket.sh",
     "scripts/create-volumes-bucket.sh",
+    "scripts/seed-public-demo-volume.sh",
 )
 
 # The pod guard applies probe pods as a driver ServiceAccount: `restricted` must admit each

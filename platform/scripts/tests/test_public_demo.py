@@ -92,6 +92,7 @@ class PublicDemo(unittest.TestCase):
         self.assertIn("would: create the person demo", done.stdout)
         self.assertIn("would: grant visitors browse and select on bronze silver gold", done.stdout)
         self.assertIn("would: apply the Catalog playground and the SqlWarehouse demo (xs)", done.stdout)
+        self.assertIn("would: apply the Volume landing (read and write for visitors) and put sample-orders.csv into the bucket volumes", done.stdout)
         self.assertIn("re-run with YES=1", done.stdout)
         self.assertEqual(
             self.calls(),
@@ -116,6 +117,11 @@ class PublicDemo(unittest.TestCase):
         self.assertIn("kind: SqlWarehouse", done.stdout)
         self.assertIn("size: xs", done.stdout)
         self.assertIn('memoryShare: "10%"', done.stdout)
+        self.assertIn("kind: Volume", done.stdout)
+        self.assertIn("name: landing", done.stdout)
+        self.assertIn("storage: { managed: {} }", done.stdout)
+        self.assertIn("{ group: stardelt-admins, verbs: [read, write, manage] }", done.stdout)
+        self.assertIn("{ group: visitors, verbs: [read, write] }", done.stdout)
         self.assertNotIn("stardelt-users", done.stdout)
         self.assertEqual(self.calls(), [], "--manifest asks nobody")
 
