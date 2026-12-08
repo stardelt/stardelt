@@ -329,6 +329,10 @@ def _parser():
     into.add_argument("--target", required=True, metavar="STAGE", help="the stage the import is for (dev, prod, …)")
     into.add_argument("--commit", default="", metavar="SHA", help="the commit the bundle was read at, for the provenance stamp")
     into.add_argument("--overwrite", action="store_true", help="replace a dashboard of the same name")
+    check_board = board_commands.add_parser(
+        "validate", help="check a dashboard file (datasets, charts, layout) offline: no host, no sign-in"
+    )
+    check_board.add_argument("file", metavar="FILE", help="the dashboard YAML file, for example shop-dashboard.yaml")
     evals = commands.add_parser("evals", help="the catalog's evals: a question with a known answer, run them or list them")
     evals_commands = evals.add_subparsers(dest="evals_command", required=True)
     evals_list = evals_commands.add_parser("list", help="the stored evals of a catalog")
@@ -639,6 +643,17 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
             return USAGE
         for name, (mode, pipelines) in resolved.items():
             stdout.write(f"{name} ({mode}): {', '.join(pipelines)}\n")
+        return OK
+
+    if args.command == "dashboards" and args.dashboards_command == "validate":
+        from stardelt import dashboard_spec
+
+        document, problems = dashboard_spec.load(args.file)
+        for where, message in problems:
+            stderr.write(f"stardelt: {args.file}: {where + ': ' if where else ''}{message}\n")
+        if problems:
+            return USAGE
+        stdout.write(f"ok: {document['title']}: {len(document['datasets'])} datasets, {len(document['charts'])} charts\n")
         return OK
 
     if args.command == "skill":
