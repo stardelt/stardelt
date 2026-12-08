@@ -526,7 +526,7 @@ export default function Query() {
     queryKey: ['catalog', 'all', catalog],
     queryFn: () => allTables(catalog),
   })
-  const sample = pickSample(tables.data, catalog)
+  const sample = pickSample(tables.data, catalog ?? catalogs.data?.default)
   // `null` = the user has not typed or picked anything: show the sample.
   const [typed, setTyped] = useState<string | null>(params.get('sql'))
   const sql = typed ?? sample
