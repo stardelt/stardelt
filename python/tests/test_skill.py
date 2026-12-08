@@ -140,7 +140,7 @@ def test_write_installs_the_command_reference(tmp_path):
             walk(command["commands"], path)
 
     walk(data["commands"])
-    assert len(paths) == 52
+    assert len(paths) == 54
     for path in paths:
         assert f"| `stardelt {' '.join(path)}` |" in text, path
 
