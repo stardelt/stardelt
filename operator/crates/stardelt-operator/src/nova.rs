@@ -39,6 +39,9 @@ use crate::{
 
 /// Name of the ServiceAccount, the Service, the Deployment and of `app.kubernetes.io/name`.
 pub const NAME: &str = "nova";
+/// Label only Deployment `nova`'s pods may carry (#3057; the `platform/manifests/nova-deployment.yaml`
+/// `nova-pod-label-*` policies enforce it).
+pub const POD_LABEL: &str = "stardelt.io/nova-pod";
 /// Role that lets Nova read the workloads of its namespace (the pins shown on the Health page).
 pub const WORKLOAD_READER_ROLE: &str = "nova-workload-reader";
 /// Role for the `Connection` resources (the Connections page and the break-glass notice).
@@ -761,6 +764,10 @@ pub fn deployment(
 ) -> Deployment {
     let mut labels = name_selector();
     labels.extend(part_of());
+    // The pod template carries the reserved label on top of the Deployment's own labels; the
+    // selector stays `{ app.kubernetes.io/name: nova }` because it is immutable on a live Deployment.
+    let mut pod_labels = labels.clone();
+    pod_labels.insert(POD_LABEL.to_string(), "true".to_string());
     Deployment {
         metadata: ObjectMeta {
             labels: Some(labels.clone()),
@@ -774,7 +781,7 @@ pub fn deployment(
             },
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
-                    labels: Some(labels),
+                    labels: Some(pod_labels),
                     ..ObjectMeta::default()
                 }),
                 spec: Some(PodSpec {
@@ -1120,6 +1127,9 @@ mod tests {
             assert_eq!(labels.get(key), Some(value));
         }
         assert_eq!(selector, name_selector());
+        // The pod carries the reserved label; the selector (immutable on a live Deployment) does not.
+        assert_eq!(labels.get(POD_LABEL).map(String::as_str), Some("true"));
+        assert!(!selector.contains_key(POD_LABEL));
     }
 
     #[test]
