@@ -1108,6 +1108,7 @@ fn test_state_at(
         table_locks: Mutex::new(std::collections::HashMap::new()),
         people_touched: Mutex::new(std::collections::HashMap::new()),
         notebooks: None,
+        volume_store: None,
         workspace: None,
         statements: Default::default(),
     })

@@ -2915,6 +2915,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/volumes/{name}/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/volumes/{name}/list`
+         * @description List the files and folders of one volume. Paths are relative to the volume; the answer never carries the bucket, the volume's storage prefix or a signed URL. At most `limit` entries per page; `nextCursor` continues the listing.
+         */
+        get: operations["volume_files_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/warehouses": {
         parameters: {
             query?: never;
@@ -6677,6 +6697,18 @@ export interface components {
             commit: string;
             /** @description `NOVA_VERSION` when the deployment sets it, else the crate version. */
             version: string;
+        };
+        VolumeFile: {
+            lastModified?: string | null;
+            path: string;
+            /** Format: int64 */
+            size: number;
+        };
+        VolumeListing: {
+            files: components["schemas"]["VolumeFile"][];
+            folders: string[];
+            nextCursor?: string | null;
+            prefix: string;
         };
         /** @description One volume as the caller sees it. */
         VolumeView: {
@@ -18327,6 +18359,99 @@ export interface operations {
                 };
             };
             /** @description Nova has no cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    volume_files_list: {
+        parameters: {
+            query?: {
+                /** @description Folder prefix relative to the volume */
+                prefix?: string;
+                /** @description Opaque continuation token */
+                cursor?: string;
+                /** @description Page size, 1 to 1000 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Volume name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The listing */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VolumeListing"];
+                };
+            };
+            /** @description Bad path, limit or cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No grant or missing verb */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such volume */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description External volume */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store or cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Volume storage or cluster not configured */
             503: {
                 headers: {
                     [name: string]: unknown;
