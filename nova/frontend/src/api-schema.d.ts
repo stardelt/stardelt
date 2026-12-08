@@ -2904,7 +2904,7 @@ export interface paths {
         };
         /**
          * `GET /api/volumes`: the volumes the signed-in person may use, sorted by name.
-         * @description The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator sees every volume; everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.
+         * @description The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.
          */
         get: operations["volumes_list"];
         put?: never;
@@ -6687,8 +6687,8 @@ export interface components {
             /** @description `data` or `libraries`. */
             purpose: string;
             /**
-             * @description The caller's verbs on it, in `read`, `write`, `manage` order; empty for an administrator
-             *     who is in none of its grants.
+             * @description The caller's verbs on it, in `read`, `write`, `manage` order; `manage` includes `read`
+             *     and `write`.
              */
             verbs: string[];
         };
