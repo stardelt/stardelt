@@ -174,6 +174,7 @@ mod update;
 mod user_settings;
 mod verified_queries;
 mod version;
+mod volume_files;
 mod volumes;
 mod warehouses;
 mod workspace;
@@ -348,6 +349,9 @@ pub struct AppState {
     /// all four `NOVA_S3_*` variables are set: the notebook routes then answer 503 and
     /// say so, never panic.
     pub notebooks: Option<notebooks::NotebookStore>,
+    /// The volume file gateway (stardelt/stardelt#92): `None` unless S3 is configured;
+    /// routes then answer 503.
+    pub volume_store: Option<volume_files::VolumeStore>,
     /// The statements people submitted through `/api/statements` (`statements.rs`), in this
     /// process's memory: a restart forgets them, and one replica sees only its own.
     pub statements: statements::StatementStore,
@@ -1086,6 +1090,7 @@ fn api_router() -> Router<Arc<AppState>> {
         .merge(migrations::router())
         // Published notebooks: immutable versions, owner-group scoped (stardelt-nova#225).
         .merge(notebooks::router())
+        .merge(volume_files::router())
         // One dashboard archive for a bundle's target (#115 a/3b2): the caller must be in
         // the bundle's owner group; the deploy-principal rule is the deployments' rule.
         .route("/dashboards/import", post(superset::import_dashboard))
@@ -1310,6 +1315,21 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => anyhow::bail!("refusing to start: notebook storage configuration: {e}"),
     };
 
+    // Volume files (stardelt/stardelt#92). Reuses the S3 endpoint and key pair, so the
+    // gateway is on exactly when notebook storage is; the bucket comes from
+    // NOVA_S3_VOLUME_BUCKET (default `volumes`).
+    let volume_store = match volume_files::VolumeStore::from_env(http.clone()) {
+        Ok(None) => {
+            info!("NOVA_S3_URL is not set — volume files answer 503");
+            None
+        }
+        Ok(Some(store)) => {
+            info!("volume storage configured");
+            Some(store)
+        }
+        Err(e) => anyhow::bail!("refusing to start: volume storage: {e}"),
+    };
+
     // The caller's own JupyterHub workspace (stardelt-nova#653). Both variables or neither:
     // without them the Notebooks page's workspace card says `unavailable` and still renders.
     // The service token is a `Secret` and never printed.
@@ -1517,6 +1537,7 @@ async fn main() -> anyhow::Result<()> {
         table_locks: Mutex::new(HashMap::new()),
         people_touched: Mutex::new(HashMap::new()),
         notebooks,
+        volume_store,
         workspace,
         statements: Default::default(),
     });
@@ -1667,6 +1688,26 @@ mod router_tests {
     ) -> Arc<AppState> {
         let mut state = test_state_with_kube(kube);
         Arc::get_mut(&mut state).expect("a fresh state").agent_image = image.map(str::to_string);
+        state
+    }
+
+    /// An `AppState` with a cluster client and a volume store pointed at `s3` (`volume_files.rs` tests).
+    pub(crate) fn test_state_with_volumes(kube: kube::Client, s3: &str) -> Arc<AppState> {
+        let mut state = test_state_with_kube(kube);
+        Arc::get_mut(&mut state)
+            .expect("a fresh state")
+            .volume_store = Some(
+            volume_files::VolumeStore::new(
+                reqwest::Client::new(),
+                notebooks::NotebookConfig {
+                    endpoint: Url::parse(s3).expect("fake S3 URL"),
+                    access_key: "test-access-key".into(),
+                    secret_key: crate::auth::Secret::new("test-secret-key"),
+                    bucket: "volumes".into(),
+                },
+            )
+            .expect("volume store"),
+        );
         state
     }
 
@@ -1838,6 +1879,7 @@ mod router_tests {
             table_locks: Mutex::new(std::collections::HashMap::new()),
             people_touched: Mutex::new(std::collections::HashMap::new()),
             notebooks: None,
+            volume_store: None,
             workspace: None,
             statements: Default::default(),
         })
