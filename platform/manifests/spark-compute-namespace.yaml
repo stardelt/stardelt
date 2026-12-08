@@ -1,0 +1,28 @@
+# #1112 slice 1: the namespace every Spark driver and executor of a platform runs in.
+# Its twin is `spark.rs::compute_namespace_object` and `ensure_spark` (operator path); this
+# manifest is the platform path. Nothing runs in the namespace yet, and no Role is bound there
+# in this slice: slices 2-7 move the network rules, the SparkCluster workloads and the streams
+# into it and remove the driver Roles from `stardelt`.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: stardelt-compute
+  labels:
+    app.kubernetes.io/part-of: stardelt
+    stardelt.io/compute-for: stardelt
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spark-executor
+  namespace: stardelt-compute
+  labels:
+    app.kubernetes.io/name: spark-executor
+    app.kubernetes.io/part-of: stardelt
+automountServiceAccountToken: false

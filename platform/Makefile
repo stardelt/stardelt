@@ -908,8 +908,10 @@ openfga: deps _context _helm-repos ## Install OpenFGA (catalog permission store;
 # manifest. The shared Connect server the install used to run is gone
 # (stardelt/stardelt#1829): a group's `SparkCluster` is the Connect server, and the
 # operator applies these runtime pieces on its path too (provision.rs::ensure_spark).
+# The namespace `stardelt-compute` is where Spark drivers move (#1112).
 # ---------------------------------------------------------------------------
 install-spark: deps _context ## Install the Spark runtime catalogue and the pieces a group SparkCluster and a stream need
+	@kubectl apply -f manifests/spark-compute-namespace.yaml
 	@jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"stardelt-spark-runtimes"},data:(with_entries(.value |= tojson))}' \
 	  chart/files/spark-runtimes.json | kubectl -n $(NAMESPACE) apply -f -
 	@# The stream driver's admissions are ValidatingAdmissionPolicy, which is
