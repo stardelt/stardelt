@@ -900,6 +900,27 @@ pub async fn reconcile_spark_cluster(
         crate::crd::SparkClusterState::Running => {}
     }
 
+    // The identity the executors run as (#3097): token-less, no Role. Applied here as well as by
+    // `provision::ensure_spark`, because a Lakehouse without `compute.spark.enabled` never creates
+    // it and the first group cluster would start with no executor identity.
+    if let Err(e) = objects::apply(
+        &ctx.client,
+        &namespace,
+        &crate::spark::executor_service_account(&namespace),
+        false,
+    )
+    .await
+    {
+        patch_status(
+            &clusters,
+            &name,
+            status_value("Failed", None, None, None, Some(&e.to_string()), generation),
+        )
+        .await?;
+        tracing::info!(cluster = %name, %namespace, error = %e, "spark cluster executor identity not applied");
+        return Ok(action_after_failure(&e));
+    }
+
     // The driver's identity must exist before the SparkConnect's driver pod is created.
     let mut driver_account = match objects::apply(
         &ctx.client,
@@ -1586,7 +1607,7 @@ mod tests {
             .split('/')
             .skip_while(|segment| *segment != "serviceaccounts")
             .nth(1)?;
-        name.starts_with("spark-cluster-driver")
+        (name.starts_with("spark-cluster-driver") || name == "spark-executor")
             .then(|| name.to_string())
     }
 
@@ -2077,6 +2098,7 @@ mod tests {
             .position(|line| line.starts_with("PATCH") && line.contains("/sparkconnects/spc-trial"))
             .expect("the SparkConnect is written");
         for path in [
+            "serviceaccounts/spark-executor",
             "serviceaccounts/spark-cluster-driver",
             "serviceaccounts/spark-cluster-driver-mobility-analytics",
             "roles/spark-cluster-driver",
@@ -2117,6 +2139,58 @@ mod tests {
             body["status"]["driverServiceAccount"],
             json!("spark-cluster-driver-mobility-analytics"),
             "{log}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_executor_identity_mounts_no_token_and_is_applied_once_per_reconcile() {
+        let (client, requests) = mock_client(|method, path, _body| {
+            if method == "GET" && path.contains("/configmaps/stardelt-spark-runtimes") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"stardelt-spark-runtimes","namespace":"data"},"data":{"spark-4.0-py3.12":"{\"image\":\"ghcr.io/example/spark@sha256:runtime\",\"sparkVersion\":\"4.0.1\",\"serviceAccount\":\"spark-runtime\",\"sparkConf\":{}}"}}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/sparkconnects/spc-trial") {
+                return (
+                    200,
+                    r#"{"apiVersion":"sparkoperator.k8s.io/v1alpha1","kind":"SparkConnect","metadata":{"name":"spc-trial","namespace":"data"}}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/networkpolicies/") {
+                return (
+                    200,
+                    r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"spc-trial-ingress","namespace":"data"}}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/sparkclusters/trial/status") {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"SparkCluster","metadata":{"name":"trial","namespace":"data"},"spec":{"owner":{"group":"mobility-analytics"},"runtime":"spark-4.0-py3.12","state":"Running"},"status":{"phase":"Starting"}}"#.into(),
+                );
+            }
+            (
+                200,
+                r#"{"apiVersion":"sparkoperator.k8s.io/v1alpha1","kind":"SparkConnect","metadata":{"name":"spc-trial","namespace":"data"}}"#.into(),
+            )
+        });
+        let action =
+            reconcile_spark_cluster(Arc::new(cluster(SparkClusterState::Running)), ctx(client))
+                .await
+                .expect("reconcile");
+        let _ = action;
+        let log = requests.lock().expect("requests").join("\n");
+        let lines: Vec<&str> = log.lines().collect();
+        let count = lines
+            .iter()
+            .filter(|line| {
+                line.starts_with("PATCH") && line.contains("serviceaccounts/spark-executor")
+            })
+            .count();
+        assert_eq!(count, 1, "spark-executor applied exactly once: {log}");
+        assert_eq!(
+            crate::spark::executor_service_account("data").automount_service_account_token,
+            Some(false)
         );
     }
 
