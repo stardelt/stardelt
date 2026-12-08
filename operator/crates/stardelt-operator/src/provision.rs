@@ -46,7 +46,8 @@ use crate::{
         discovery_config_map, discovery_config_map_name, generate_sts_signing_key,
         keycloak_pg_backup, keycloak_pg_cluster, notebooks_bucket_job, notebooks_bucket_job_name,
         nova_pg_backup, nova_pg_cluster, openfga_pg_backup, openfga_pg_cluster, platform_namespace,
-        s3_creds_secret, s3_endpoint, seaweedfs_config_secret,
+        s3_creds_secret, s3_endpoint, seaweedfs_config_secret, volumes_bucket_job,
+        volumes_bucket_job_name,
     },
     secrets, spark, superset,
 };
@@ -656,6 +657,58 @@ pub async fn ensure_notebooks_bucket(
             Some(ComponentStatus {
                 applied_hash: Some(job_name),
                 ..status(NAME, true, "bucket notebooks is versioned")
+            })
+        }
+        Ok(_) => Some(status(NAME, false, "the bucket Job is running")),
+    }
+}
+
+/// The plain bucket of the volumes gateway (#92): the files of every Volume. `None` with your
+/// own object store (`byoS3`): the buckets there are the administrator's, and the volumes bucket
+/// must be created by hand.
+pub async fn ensure_volumes_bucket(
+    ctx: &Context,
+    lh: &Lakehouse,
+    namespace: &str,
+    previous: &[ComponentStatus],
+) -> Option<ComponentStatus> {
+    const NAME: &str = "volumes-bucket";
+    if lh.spec.storage.implementation != StorageImpl::Seaweedfs {
+        return None;
+    }
+    if lh.spec.dry_run {
+        return Some(status(NAME, false, "planned (dry-run)"));
+    }
+    let secrets: Api<Secret> = Api::namespaced(ctx.client.clone(), namespace);
+    match secrets.get_opt(S3_SECRET).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Some(status(NAME, false, "waiting for Secret stardelt-s3-creds")),
+        Err(e) => return Some(status(NAME, false, e.to_string())),
+    }
+    let job_name = volumes_bucket_job_name(&s3_endpoint(namespace));
+    let done = previous
+        .iter()
+        .any(|p| p.name == NAME && p.ready && p.applied_hash.as_deref() == Some(job_name.as_str()));
+    if done {
+        return Some(ComponentStatus {
+            applied_hash: Some(job_name),
+            ..status(NAME, true, "bucket volumes exists")
+        });
+    }
+    let job = volumes_bucket_job(&lh.name_any(), namespace, &job_name, owner_reference(lh));
+    match apply::<Job>(&ctx.client, namespace, &job, false).await {
+        Err(e) => Some(status(NAME, false, e.to_string())),
+        Ok(applied)
+            if applied
+                .status
+                .as_ref()
+                .and_then(|s| s.succeeded)
+                .unwrap_or(0)
+                >= 1 =>
+        {
+            Some(ComponentStatus {
+                applied_hash: Some(job_name),
+                ..status(NAME, true, "bucket volumes exists")
             })
         }
         Ok(_) => Some(status(NAME, false, "the bucket Job is running")),
@@ -6126,6 +6179,63 @@ mod tests {
         }];
         let (client, requests) = mock_client(true);
         let status = ensure_notebooks_bucket(
+            &context(client),
+            &lakehouse_with_storage("seaweedfs", false),
+            "data",
+            &previous,
+        )
+        .await
+        .expect("a status");
+        assert!(status.ready, "{status:?}");
+        assert_eq!(status.applied_hash.as_deref(), Some(name.as_str()));
+        assert_eq!(patch_count(&requests), 0);
+    }
+
+    #[tokio::test]
+    async fn no_volumes_bucket_is_made_in_an_object_store_of_your_own() {
+        let (client, requests) = mock_client(true);
+        let status = ensure_volumes_bucket(
+            &context(client),
+            &lakehouse_with_storage("byoS3", false),
+            "data",
+            &[],
+        )
+        .await;
+        assert!(status.is_none());
+        assert!(requests.lock().expect("requests poisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_volumes_bucket_job_is_applied_once_the_secret_exists() {
+        let (client, requests) = mock_client(true);
+        let status = ensure_volumes_bucket(
+            &context(client),
+            &lakehouse_with_storage("seaweedfs", false),
+            "data",
+            &[],
+        )
+        .await
+        .expect("a status");
+        assert!(!status.ready);
+        assert_eq!(status.message.as_deref(), Some("the bucket Job is running"));
+        let name = volumes_bucket_job_name(&s3_endpoint("data"));
+        assert_eq!(
+            applied_paths(&requests),
+            [format!("/apis/batch/v1/namespaces/data/jobs/{name}")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_finished_volumes_bucket_job_is_remembered_and_not_applied_again() {
+        let name = volumes_bucket_job_name(&s3_endpoint("data"));
+        let previous = [ComponentStatus {
+            name: "volumes-bucket".into(),
+            ready: true,
+            message: None,
+            applied_hash: Some(name.clone()),
+        }];
+        let (client, requests) = mock_client(true);
+        let status = ensure_volumes_bucket(
             &context(client),
             &lakehouse_with_storage("seaweedfs", false),
             "data",

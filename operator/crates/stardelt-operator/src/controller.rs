@@ -69,7 +69,7 @@ use crate::provision::{
     ensure_openfga_network_policy, ensure_pg_dumps, ensure_pipeline_notebook_egress,
     ensure_s3_secrets, ensure_seaweedfs_network_policy, ensure_secrets_mode, ensure_spark,
     ensure_superset_group_roles, ensure_superset_rbac, ensure_superset_secrets,
-    ensure_trino_auth_secrets, ensure_trino_config_maps, ensure_trino_tls,
+    ensure_trino_auth_secrets, ensure_trino_config_maps, ensure_trino_tls, ensure_volumes_bucket,
 };
 use crate::stop;
 use crate::values::{deep_merge, effective_values, identity_values, parse_values_document};
@@ -2346,6 +2346,12 @@ async fn reconcile_lakehouse(lh: Arc<Lakehouse>, ctx: Arc<Context>) -> Result<Ac
     } else {
         None
     };
+    // The bucket of the volumes gateway (#92): the files of every Volume.
+    let volumes_bucket = if charts_ready || lh.spec.dry_run {
+        ensure_volumes_bucket(&ctx, &lh, &namespace, previous).await
+    } else {
+        None
+    };
     // The object-store archive: the destination bucket, then the nightly sync into it.
     let archive = if charts_ready || lh.spec.dry_run {
         ensure_archive(&ctx, &lh, &namespace, previous).await
@@ -2383,6 +2389,7 @@ async fn reconcile_lakehouse(lh: Arc<Lakehouse>, ctx: Arc<Context>) -> Result<Ac
     let mut components = vec![s3, openfga_database, database];
     components.append(&mut outcome.components);
     components.extend(notebooks_bucket);
+    components.extend(volumes_bucket);
     components.extend(archive);
     components.extend(network_policy);
     components.extend(openfga_policy);
@@ -4432,6 +4439,10 @@ mod tests {
             .iter()
             .position(|n| *n == "notebooks-bucket")
             .expect("the bucket step");
+        let volumes = names
+            .iter()
+            .position(|n| *n == "volumes-bucket")
+            .expect("the volumes bucket step");
         let archive = names
             .iter()
             .position(|n| *n == "object-store-archive")
@@ -4461,6 +4472,7 @@ mod tests {
             .position(|n| *n == "notebook-public-egress")
             .expect("the notebook public egress policy step");
         assert!(bucket < archive);
+        assert!(volumes < bootstrap);
         assert_eq!(archive + 1, policy, "{names:?}");
         assert_eq!(policy + 1, openfga_policy, "{names:?}");
         assert_eq!(openfga_policy + 1, seaweedfs_policy, "{names:?}");
