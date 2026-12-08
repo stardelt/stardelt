@@ -25,7 +25,7 @@ from pathlib import Path
 
 import requests
 
-from stardelt import __version__, agent, agent_serve, api, apply, bundle, lineage, login, maintenance, mcp, runs, shortcuts, skill, statements
+from stardelt import __version__, agent, agent_serve, api, apply, bundle, lineage, login, maintenance, mcp, runs, shortcuts, skill, statements, useragent
 
 OK, ERROR, USAGE, AUTH = 0, 1, 2, 3
 
@@ -468,7 +468,7 @@ def _validate_json(problems, warnings, resolved):
 
 
 def _login(args, environ, stderr, session):
-    http = session or requests.Session()
+    http = session or useragent.session()
     host = (args.host or environ.get("STARDELT_NOVA_URL", "")).strip()
     issuer = (args.issuer or environ.get("STARDELT_ISSUER", "")).strip()
     client_id = args.client_id or environ.get("STARDELT_CLIENT_ID", "")
@@ -579,7 +579,7 @@ def _nova_client(args, environ, session, stderr):
     ).strip()
     if not host:
         raise _NoHost("no host: pass --host or set STARDELT_NOVA_URL")
-    http = session or requests.Session()
+    http = session or useragent.session()
     token = environ.get("STARDELT_TOKEN", "").strip()
     if not token:
         token_file = environ.get("STARDELT_TOKEN_FILE", "").strip()
@@ -726,7 +726,7 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
     if args.command == "logout":
         stderr.write(
             "stardelt: signed out\n"
-            if login.forget(environ, session or requests.Session())
+            if login.forget(environ, session or useragent.session())
             else "stardelt: there was no stored sign-in\n"
         )
         return OK
@@ -774,7 +774,7 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
 
         stored = login.load(environ)
         host = (args.host or environ.get("STARDELT_NOVA_URL", "") or (stored or {}).get("host") or "").strip()
-        return doctor.run(host, environ, session or requests.Session(), stdout)
+        return doctor.run(host, environ, session or useragent.session(), stdout)
 
     body = None
     if args.command == "api" and args.body is not None:
