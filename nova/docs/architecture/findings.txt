@@ -21,7 +21,7 @@ Undeclared .rs files (dead): none
 OpenAPI: served /api operations not in nova.json: 0
 OpenAPI: nova.json operations not served by a scanned router: 0
 dev-mode administrator Identity built by hand: 2 in 1 files auth(2)
-group-membership test written inline: 36 in 17 files notebooks(7), compute(6), connection_routes(5), pipelines(3), catalog(2), deployments(2), access_requests(1), auth(1), connections(1), destinations(1), evals(1), mcp(1), query_log(1), streams(1), superset(1), volumes(1), warehouses(1)
+group-membership test written inline: 35 in 16 files notebooks(7), compute(6), connection_routes(5), pipelines(3), catalog(2), deployments(2), access_requests(1), auth(1), connections(1), destinations(1), evals(1), mcp(1), query_log(1), streams(1), superset(1), warehouses(1)
 hand-written GroupVersionKind: 6 in 5 files admin_catalogs(2), auth(1), compute(1), streams(1), volumes(1)
 inline error JSON json!({"error": 142 in 23 files mcp(35), superset(31), catalog(17), data(12), migrations(11), auth(7), samples(4), ask(3), catalog_metrics(3), agent_actions(2), ask_agent(2), catalog_docs(2), main(2), query_log_collector(2), api_json(1), apps(1), catalog_search(1), error(1), model_calls(1), saved_queries(1), stages(1), trino(1), volumes(1)
 own fail()/error_response() helper: 5 in 5 files agent_actions(1), ask(1), lineage_api(1), model_proxy(1), statements(1)

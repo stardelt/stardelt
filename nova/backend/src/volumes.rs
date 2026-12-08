@@ -4,16 +4,17 @@
 //! `GET /api/volumes` answers the `Volume` resources of the platform namespace that the
 //! caller may use, sorted by name, each with the caller's own verbs.
 //!
-//! - **Administrators see every volume.** Everyone else sees a volume only when one of its
-//!   `spec.grants` names one of their groups. `verbs` is what the *person* may do, so an
-//!   administrator outside the grants sees the volume with an empty list — the page that
-//!   changes grants is a later slice (#93).
+//! - **Administrators and a catalog's owner group hold `manage` on its volumes** (and
+//!   `manage` includes `read` and `write`). Everyone else sees a volume only when one of
+//!   its `spec.grants` names one of their groups. `verbs` is what the *person* may do.
+//!   The page that changes grants is a later slice (#93).
 //! - **Nothing here reads the object store** and no answer carries a storage path: this slice
 //!   is the caller's list and verbs. Files, listing, presign and move come next.
 //! - **Unset cluster connection is 503**; a cluster that refuses or fails is 502 `the cluster
 //!   did not answer` (rule U12), never a 500 and never an empty list that would read as
 //!   "no volumes exist".
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
@@ -41,20 +42,28 @@ pub(crate) struct VolumeView {
     pub catalog: String,
     /// `data` or `libraries`.
     pub purpose: String,
-    /// The caller's verbs on it, in `read`, `write`, `manage` order; empty for an administrator
-    /// who is in none of its grants.
+    /// The caller's verbs on it, in `read`, `write`, `manage` order; `manage` includes `read`
+    /// and `write`.
     pub verbs: Vec<String>,
 }
 
-/// The caller's verbs on one volume: every verb of every grant that names one of `groups`,
-/// in the order the page shows them (`read`, `write`, `manage`).
-fn granted_verbs(groups: &[String], grants: &[Value]) -> Vec<String> {
+/// The caller's verbs on one volume, in the order the page shows them (`read`, `write`,
+/// `manage`): every verb of every grant that names one of the caller's groups (exactly, or
+/// with Keycloak's leading `/`), plus `manage` for an administrator and for the owner group
+/// of the volume's catalog (`Catalog.spec.owner`). `manage` gives `read` and `write`
+/// (decision on #2862): a group that may rewrite the grants could give itself both anyway.
+/// Unknown verbs are dropped.
+pub(crate) fn caller_verbs(
+    identity: &Identity,
+    owner: Option<&str>,
+    grants: &[Value],
+) -> Vec<String> {
     let mut held = [false; 3];
     for grant in grants {
         let Some(group) = grant.get("group").and_then(Value::as_str) else {
             continue;
         };
-        if !groups.iter().any(|own| own == group) {
+        if !crate::auth::has_group(&identity.groups, group) {
             continue;
         }
         for verb in grant
@@ -71,6 +80,16 @@ fn granted_verbs(groups: &[String], grants: &[Value]) -> Vec<String> {
             }
         }
     }
+    if identity.is_admin {
+        held[2] = true;
+    }
+    if owner.is_some_and(|o| !o.is_empty() && crate::auth::has_group(&identity.groups, o)) {
+        held[2] = true;
+    }
+    if held[2] {
+        held[0] = true;
+        held[1] = true;
+    }
     ["read", "write", "manage"]
         .into_iter()
         .zip(held)
@@ -79,33 +98,36 @@ fn granted_verbs(groups: &[String], grants: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The volumes `identity` may see: an administrator sees every volume; everyone else sees the
-/// volumes whose `spec.grants` name one of their groups. `verbs` is what the *person* may do,
-/// so an administrator outside the grants sees the volume with an empty list (the page that
-/// changes grants is a later slice).
-fn visible_volumes(identity: &Identity, documents: Vec<Value>) -> Vec<VolumeView> {
-    let groups = &identity.groups;
+/// The volumes `identity` may see: a volume is listed when its verbs are not empty.
+/// `verbs` is what the *person* may do.
+fn visible_volumes(
+    identity: &Identity,
+    documents: Vec<Value>,
+    owners: &BTreeMap<String, String>,
+) -> Vec<VolumeView> {
     let mut rows: Vec<VolumeView> = documents
         .into_iter()
         .filter_map(|doc| {
             let name = doc.get("metadata")?.get("name")?.as_str()?.to_string();
             let spec = doc.get("spec")?.as_object()?;
+            let catalog = spec
+                .get("catalog")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             let grants = spec
                 .get("grants")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let verbs = granted_verbs(groups, &grants);
-            if !identity.is_admin && verbs.is_empty() {
+            let owner = owners.get(&catalog).map(String::as_str);
+            let verbs = caller_verbs(identity, owner, &grants);
+            if verbs.is_empty() {
                 return None;
             }
             Some(VolumeView {
                 name,
-                catalog: spec
-                    .get("catalog")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+                catalog,
                 purpose: spec
                     .get("purpose")
                     .and_then(Value::as_str)
@@ -125,7 +147,7 @@ fn visible_volumes(identity: &Identity, documents: Vec<Value>) -> Vec<VolumeView
     operation_id = "volumes_list",
     path = "/api/volumes",
     tag = "public",
-    description = "The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator sees every volume; everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.",
+    description = "The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.",
     responses(
         (status = 200, description = "The volumes the caller may use", body = [VolumeView]),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -138,6 +160,13 @@ pub(crate) async fn list(
     principal: Option<Extension<Principal>>,
 ) -> Response {
     let identity = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
+    if identity.groups_overage && !identity.is_admin {
+        return Fail::new(
+            StatusCode::FORBIDDEN,
+            "your sign-in does not carry your groups, so Nova cannot tell which volumes you may use; sign in again or ask an administrator",
+        )
+        .into_response();
+    }
     let Some(client) = state.kube.clone() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -147,7 +176,7 @@ pub(crate) async fn list(
     };
     // `Volume` is not in stardelt-crds yet (#1628 S4); this is the only copy of the name.
     let api: Api<DynamicObject> = Api::namespaced_with(
-        client,
+        client.clone(),
         &crate::cluster::namespace(),
         &ApiResource::from_gvk(&GroupVersionKind::gvk("stardelt.io", "v1alpha1", "Volume")),
     );
@@ -158,7 +187,35 @@ pub(crate) async fn list(
                 .into_iter()
                 .filter_map(|item| serde_json::to_value(item).ok())
                 .collect();
-            Json(visible_volumes(&identity, documents)).into_response()
+            // Catalog owners: a volume inherits `manage` from its catalog's `spec.owner`.
+            let catalog_api = crate::admin_catalogs::catalogs_api(client);
+            let owners = match catalog_api.list(&ListParams::default()).await {
+                Ok(clist) => {
+                    let mut map = BTreeMap::new();
+                    for item in clist.items {
+                        if let Ok(value) = serde_json::to_value(item) {
+                            let name = value
+                                .get("metadata")
+                                .and_then(|m| m.get("name"))
+                                .and_then(Value::as_str);
+                            let owner = value
+                                .get("spec")
+                                .and_then(|s| s.get("owner"))
+                                .and_then(Value::as_str);
+                            if let (Some(name), Some(owner)) = (name, owner) {
+                                map.insert(name.to_string(), owner.to_string());
+                            }
+                        }
+                    }
+                    map
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "catalog list for volume owners failed");
+                    return Fail::new(StatusCode::BAD_GATEWAY, "the cluster did not answer")
+                        .into_response();
+                }
+            };
+            Json(visible_volumes(&identity, documents, &owners)).into_response()
         }
         Err(error) => {
             // The detail names the API server (and sometimes the ServiceAccount), so it stays
@@ -204,14 +261,18 @@ mod tests {
             "data",
             json!([{ "group": "analytics", "verbs": ["manage", "read"] }]),
         );
-        let rows = visible_volumes(&person(&["analytics"]), vec![doc]);
+        let rows = visible_volumes(&person(&["analytics"]), vec![doc], &BTreeMap::new());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "raw");
         assert_eq!(rows[0].catalog, "analytics");
         assert_eq!(rows[0].purpose, "data");
         assert_eq!(
             rows[0].verbs,
-            vec!["read".to_string(), "manage".to_string()]
+            vec![
+                "read".to_string(),
+                "write".to_string(),
+                "manage".to_string()
+            ]
         );
     }
 
@@ -222,20 +283,27 @@ mod tests {
             "data",
             json!([{ "group": "analytics", "verbs": ["read"] }]),
         );
-        assert!(visible_volumes(&person(&["other"]), vec![doc]).is_empty());
+        assert!(visible_volumes(&person(&["other"]), vec![doc], &BTreeMap::new()).is_empty());
     }
 
     #[test]
-    fn an_administrator_outside_the_grants_sees_the_volume_with_no_verbs() {
+    fn an_administrator_manages_every_volume() {
         let doc = document(
             "raw",
             "data",
             json!([{ "group": "analytics", "verbs": ["read", "write", "manage"] }]),
         );
-        let rows = visible_volumes(&Identity::dev_admin("dev"), vec![doc]);
+        let rows = visible_volumes(&Identity::dev_admin("dev"), vec![doc], &BTreeMap::new());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "raw");
-        assert!(rows[0].verbs.is_empty());
+        assert_eq!(
+            rows[0].verbs,
+            vec![
+                "read".to_string(),
+                "write".to_string(),
+                "manage".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -248,7 +316,7 @@ mod tests {
                 { "group": "data", "verbs": ["read", "write"] },
             ]),
         );
-        let rows = visible_volumes(&person(&["analytics", "data"]), vec![doc]);
+        let rows = visible_volumes(&person(&["analytics", "data"]), vec![doc], &BTreeMap::new());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].verbs, vec!["read".to_string(), "write".to_string()]);
     }
@@ -262,10 +330,110 @@ mod tests {
         );
         let no_spec = json!({ "metadata": { "name": "no-spec" } });
         let no_name = json!({ "spec": { "catalog": "analytics", "grants": [] } });
-        let rows = visible_volumes(&person(&["analytics"]), vec![libraries, no_spec, no_name]);
+        let rows = visible_volumes(
+            &person(&["analytics"]),
+            vec![libraries, no_spec, no_name],
+            &BTreeMap::new(),
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "wheels");
         assert_eq!(rows[0].purpose, "libraries");
+    }
+
+    #[test]
+    fn the_catalog_owner_group_manages_the_volume() {
+        let doc = document(
+            "raw",
+            "data",
+            json!([{ "group": "analytics", "verbs": [] }]),
+        );
+        // owner group sales manages despite empty grants
+        let mut owners = BTreeMap::new();
+        owners.insert("analytics".to_string(), "sales".to_string());
+        let rows = visible_volumes(&person(&["sales"]), vec![doc.clone()], &owners);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].verbs,
+            vec![
+                "read".to_string(),
+                "write".to_string(),
+                "manage".to_string()
+            ]
+        );
+        // person not in owner group sees nothing (empty grants)
+        assert!(visible_volumes(&person(&["other"]), vec![doc], &owners).is_empty());
+    }
+
+    #[test]
+    fn a_keycloak_group_path_matches_its_group() {
+        let doc = document(
+            "raw",
+            "data",
+            json!([{ "group": "analytics", "verbs": ["read"] }]),
+        );
+        let rows = visible_volumes(&person(&["/analytics"]), vec![doc], &BTreeMap::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].verbs, vec!["read".to_string()]);
+    }
+
+    #[test]
+    fn unknown_verbs_are_dropped() {
+        let doc = document(
+            "raw",
+            "data",
+            json!([{ "group": "analytics", "verbs": ["read", "delete", "Write"] }]),
+        );
+        let rows = visible_volumes(&person(&["analytics"]), vec![doc], &BTreeMap::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].verbs, vec!["read".to_string()]);
+    }
+
+    #[test]
+    fn volumes_are_sorted_by_name() {
+        let zeta = document(
+            "zeta",
+            "data",
+            json!([{ "group": "analytics", "verbs": ["read"] }]),
+        );
+        let alpha = document(
+            "alpha",
+            "data",
+            json!([{ "group": "analytics", "verbs": ["read"] }]),
+        );
+        let mid = document(
+            "mid",
+            "data",
+            json!([{ "group": "analytics", "verbs": ["read"] }]),
+        );
+        let rows = visible_volumes(
+            &person(&["analytics"]),
+            vec![zeta, alpha, mid],
+            &BTreeMap::new(),
+        );
+        let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "mid", "zeta"]);
+    }
+
+    #[test]
+    fn the_demo_visitor_keeps_its_grant_and_does_not_manage() {
+        let doc = json!({
+            "metadata": { "name": "landing", "namespace": "stardelt" },
+            "spec": {
+                "catalog": "playground",
+                "purpose": "data",
+                "storage": { "managed": {} },
+                "grants": [
+                    { "group": "stardelt-admins", "verbs": ["read", "write", "manage"] },
+                    { "group": "visitors", "verbs": ["read", "write"] }
+                ]
+            },
+        });
+        let mut owners = BTreeMap::new();
+        owners.insert("playground".to_string(), "demo".to_string());
+        let rows = visible_volumes(&person(&["visitors"]), vec![doc], &owners);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "landing");
+        assert_eq!(rows[0].verbs, vec!["read".to_string(), "write".to_string()]);
     }
 
     /// An API server that fails the `Volume` list with its own words (the namespace and the
@@ -331,5 +499,31 @@ mod tests {
         let state = crate::router_tests::test_state();
         let response = list(State(state), None).await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn a_token_without_its_groups_is_told_so() {
+        use axum::Extension;
+        let principal = Principal {
+            identity: Identity {
+                sub: "person".to_string(),
+                display_name: "person".to_string(),
+                email: None,
+                name: None,
+                groups: Vec::new(),
+                roles: Vec::new(),
+                groups_overage: true,
+                is_admin: false,
+            },
+            via: "session",
+            access_token: None,
+            client_id: None,
+        };
+        let state = crate::router_tests::test_state();
+        let response = list(State(state), Some(Extension(principal))).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("does not carry your groups"), "{body}");
     }
 }

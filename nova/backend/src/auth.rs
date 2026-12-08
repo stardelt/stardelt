@@ -541,7 +541,7 @@ fn groups_overage(claims: &Value, group_claim: &str) -> bool {
 }
 
 /// Group names match exactly, or with Keycloak's leading `/` (full group path).
-fn has_group(groups: &[String], wanted: &str) -> bool {
+pub(crate) fn has_group(groups: &[String], wanted: &str) -> bool {
     groups
         .iter()
         .any(|g| g == wanted || g.strip_prefix('/') == Some(wanted))

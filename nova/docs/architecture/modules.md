@@ -53,6 +53,7 @@
 | `mcp_audit.rs` | AI (Ask, MCP, models) | 274 | 234 | 2 | PostgreSQL state store |
 | `catalog_doc_store.rs` | Catalog | 242 | 209 | 0 | PostgreSQL state store |
 | `cluster.rs` | Platform view | 234 | 111 | 1 | Kubernetes API (CRDs) |
+| `volumes.rs` | Catalog | 228 | 301 | 1 | Kubernetes API (CRDs) |
 | `model_endpoints.rs` | AI (Ask, MCP, models) | 214 | 192 | 2 | Kubernetes API (CRDs) |
 | `model_usage.rs` | AI (Ask, MCP, models) | 214 | 125 | 1 | PostgreSQL state store |
 | `update.rs` | Core & identity | 202 | 114 | 1 | - |
@@ -62,7 +63,6 @@
 | `lineage_store.rs` | Lineage | 179 | 218 | 0 | PostgreSQL state store |
 | `query_hints.rs` | SQL & query log | 176 | 118 | 0 | - |
 | `user_settings.rs` | Core & identity | 173 | 14 | 3 | PostgreSQL state store |
-| `volumes.rs` | Catalog | 171 | 164 | 1 | Kubernetes API (CRDs) |
 | `lineage_event.rs` | Lineage | 170 | 0 | 0 | - |
 | `embed.rs` | Core & identity | 153 | 181 | 0 | - |
 | `agent_routes.rs` | AI (Ask, MCP, models) | 152 | 65 | 0 | - |
@@ -81,4 +81,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (80 files)** | | **61296** | **55753** | **197** | |
+| **total (80 files)** | | **61353** | **55890** | **197** | |
