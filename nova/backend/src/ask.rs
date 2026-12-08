@@ -968,12 +968,31 @@ async fn agent_model_call(
 /// One `tools/call` answer as the value the model receives: the tool's structured body, or
 /// its sentence when the call failed.
 fn tool_value(body: &Value) -> Value {
+    // `mcp::call_tool` answers a missing scope (403) and the write limit (429) as a raw HTTP
+    // error, not as a JSON-RPC result: the sentence is in `error`, never in `result`.
+    if body.get("result").is_none() {
+        let sentence = match body.get("error").and_then(Value::as_str) {
+            Some("insufficient_scope") => format!(
+                "this conversation holds no {} scope: Ask mode and every production stage may read only",
+                body.get("required_scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stardelt:write")
+            ),
+            Some("too_many_requests") => format!(
+                "the hourly limit of {} write calls is spent; the person can try again later",
+                body.get("limit").and_then(Value::as_u64).unwrap_or(0)
+            ),
+            Some(other) => other.to_string(),
+            None => "the platform answered no tool result and gave no reason".to_string(),
+        };
+        return json!({ "error": sentence });
+    }
     let result = body.get("result").cloned().unwrap_or(Value::Null);
     if result.get("isError") == Some(&Value::Bool(true)) {
         let sentence = result
             .pointer("/content/0/text")
             .and_then(Value::as_str)
-            .unwrap_or("the tool failed");
+            .unwrap_or("the tool failed and the platform named no reason");
         return json!({ "error": sentence });
     }
     if let Some(structured) = result.get("structuredContent") {
@@ -5036,5 +5055,48 @@ mod tests {
             draft_sql_of("I cannot change data; my tools are read-only."),
             None
         );
+    }
+
+    #[test]
+    fn tool_value_names_the_missing_scope() {
+        let body = json!({"error": "insufficient_scope", "required_scope": "stardelt:write"});
+        let value = tool_value(&body);
+        assert!(
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .contains("stardelt:write"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn tool_value_names_the_write_limit() {
+        let body = json!({"error": "too_many_requests", "limit": 5, "window_seconds": 3600, "scope": "stardelt:write"});
+        let value = tool_value(&body);
+        assert!(
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .contains("5 write calls"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn tool_value_never_answers_an_empty_text() {
+        let value = tool_value(&Value::Null);
+        assert!(
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .contains("no reason"),
+            "{value}"
+        );
+        let body = json!({"result": {"content": [{"type": "text", "text": "{\"a\":1}"}]}});
+        assert_eq!(tool_value(&body), json!({"a": 1}));
     }
 }
