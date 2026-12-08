@@ -1,0 +1,56 @@
+"""The files in stardelt/skills/ name only commands this CLI has (stardelt/stardelt#3061)."""
+
+import importlib.util
+import re
+import shlex
+from pathlib import Path
+
+import stardelt
+from stardelt import api, cli, shortcuts
+
+SKILLS = Path(stardelt.__file__).with_name("skills")
+ROOT = Path(__file__).parent.parent
+
+
+def checker():
+    spec = importlib.util.spec_from_file_location("check_doc_commands", ROOT / "scripts" / "check_doc_commands.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_every_command_in_a_shell_block_is_one_this_cli_has():
+    problems, seen, pages = checker().check(SKILLS)
+    assert problems == []
+    assert seen >= 10 and pages >= 1
+
+
+def test_every_inline_command_is_one_this_cli_has():
+    module = checker()
+    tree = module.command_tree(cli._parser())
+    resources = shortcuts.resources(api.operations())
+    wrong = []
+    for page in sorted(SKILLS.rglob("*.md")):
+        for match in re.finditer(r"`stardelt ([^`]+)`", page.read_text(encoding="utf-8")):
+            try:
+                words = shlex.split(match.group(1))
+            except ValueError:
+                continue
+            problem = module.problem(words, tree, resources)
+            if problem:
+                wrong.append(f"{page.relative_to(SKILLS)}: {problem}")
+    assert wrong == []
+
+
+def test_stardelt_for_agents_is_one_page_with_its_five_parts():
+    text = (SKILLS / "stardelt-for-agents.md").read_text(encoding="utf-8")
+    assert len(text.split()) <= 700
+    for heading in ("## What stardelt is", "## How you reach it", "## Sign in once", "## The rules", "## More"):
+        assert heading in text, heading
+
+
+def test_every_skill_is_named_like_its_folder():
+    for path in sorted(SKILLS.glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith(f"---\nname: {path.parent.name}\n"), path
+        assert "\ndescription: " in text and "\nwhen_to_use: " in text, path
