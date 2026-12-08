@@ -668,7 +668,7 @@ step-cnpg-cluster: ## The catalog's Postgres cluster, its backup guard and the d
 step-s3-secrets: ## The S3 key pair (generated once, kept across installs)
 	@NAMESPACE=$(NAMESPACE) bash scripts/s3-secrets.sh
 
-step-storage: step-s3-secrets ## The object store (SeaweedFS), the versioned notebooks bucket and the daily archive copy
+step-storage: step-s3-secrets ## The object store (SeaweedFS), the notebooks, volumes and archive buckets
 	@echo "› SeaweedFS"
 	@# Before the upgrade, not after it: the chart's post-upgrade bucket hook runs inside
 	@# `helm upgrade` and meets the policy that is already live — the previous install's.
@@ -681,6 +681,8 @@ step-storage: step-s3-secrets ## The object store (SeaweedFS), the versioned not
 	  -f helm-values/seaweedfs.yaml
 	@echo "› Versioned notebooks bucket (published notebooks, platform#290)"
 	@$(MAKE) --no-print-directory notebooks-bucket
+	@echo "› Volumes bucket (the files of Volume resources, #92)"
+	@$(MAKE) --no-print-directory volumes-bucket
 	@echo "› Object-store archive: the lakehouse-backup bucket and its daily copy (platform#462)"
 	@$(MAKE) --no-print-directory backup-bucket
 	@kubectl apply -f manifests/object-store-backup.yaml
@@ -1978,6 +1980,12 @@ notebooks-bucket: _context ## Create the versioned `notebooks` bucket for publis
 .PHONY: backup-bucket
 backup-bucket: _context ## Create the `lakehouse-backup` bucket, the archive's destination (idempotent)
 	@NAMESPACE=$(NAMESPACE) bash scripts/create-backup-bucket.sh
+
+# The bucket of the volumes gateway (#92): the files of every `Volume` live under `<catalog>/<name>/`.
+# Plain bucket, no versioning.
+.PHONY: volumes-bucket
+volumes-bucket: _context ## Create the `volumes` bucket, where Volume files live (idempotent)
+	@NAMESPACE=$(NAMESPACE) bash scripts/create-volumes-bucket.sh
 
 # ---------------------------------------------------------------------------
 # Port-forwards
