@@ -160,7 +160,7 @@ singleuser:
     # test `notebook_task_image_matches_the_single_user_image` fails when values/airflow.yaml
     # disagrees.
     name: ghcr.io/stardelt/jupyter-singleuser
-    tag: "dev@sha256:8baed83016cb56ed15b72615a4ae3cb6f1c58fae69914d20d393fbc4cb6da065"
+    tag: "dev@sha256:0bd52fbce82d486fdf7d8887ed64cbd61c5b325366d30e11628cbab37d1fb296"
     pullSecrets:
       - name: ghcr-creds
   memory:
