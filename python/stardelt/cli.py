@@ -302,6 +302,18 @@ def _parser():
     )
     advice = commands.add_parser("skill", help="print the agent skill (SKILL.md); with --write DIR install it")
     advice.add_argument("--write", metavar="DIR", help="write DIR/stardelt/SKILL.md, for example .claude/skills")
+    kit = commands.add_parser("skills", help="install the stardelt skills where a coding agent looks for them")
+    kit_commands = kit.add_subparsers(dest="skills_command", required=True)
+    put = kit_commands.add_parser(
+        "install", help="write the skills and stardelt-for-agents.md into .agents/skills, .claude/skills or .opencode/skills"
+    )
+    put.add_argument(
+        "--target", choices=sorted(skill.TARGETS), default="agents", help="the agent's folder (default: agents, .agents/skills)"
+    )
+    put.add_argument("--dir", metavar="DIR", help="write into DIR instead of the target's folder under the current directory")
+    put.add_argument(
+        "--agents-md", metavar="FILE", help="also put stardelt-for-agents.md into FILE (an AGENTS.md) between stardelt markers"
+    )
     nb = commands.add_parser("notebook", help="work with published notebooks")
     nb_commands = nb.add_subparsers(dest="notebook_command", required=True)
     pub = nb_commands.add_parser("publish", help="publish a notebook as a new version that a schedule can pin")
@@ -665,6 +677,18 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
         except OSError as err:
             stderr.write(f"stardelt: {err}\n")
             return ERROR
+        return OK
+
+    if args.command == "skills" and args.skills_command == "install":
+        directory = args.dir or skill.TARGETS[args.target]
+        try:
+            written = skill.install(directory)
+            if args.agents_md:
+                written.append(skill.agents_md(args.agents_md))
+        except OSError as err:
+            stderr.write(f"stardelt: {err}\n")
+            return ERROR
+        stderr.write(f"stardelt: wrote {len(written)} files: {', '.join(str(p) for p in written)}\n")
         return OK
 
     if args.command == "maintenance":

@@ -47,4 +47,5 @@ Show the person the command you ran.
 
 The skills next to this file are `install-stardelt-cli` and `use-stardelt-cli`.
 `stardelt skill` prints the SQL and MCP skill (use `--write DIR` to install it).
+`stardelt skills install --target claude` (or `opencode`, `agents`) installs this page and the skills; `--agents-md AGENTS.md` also adds this page to a project's AGENTS.md.
 See https://stardelt.io/docs/guides/cli.

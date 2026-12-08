@@ -1,7 +1,9 @@
 """The agent skill: ``stardelt skill`` prints ``SKILL.md``; ``stardelt skill --write DIR`` installs it as
 ``DIR/stardelt/SKILL.md`` (for example ``.claude/skills``). The text is for an AI assistant that uses the stardelt
 MCP tools or the command line: how to find a table, how to query, what never to do. It names only tools that exist
-(``tests/test_skill.py`` checks every name against the server's tool list)."""
+(``tests/test_skill.py`` checks every name against the server's tool list). ``stardelt skills install`` writes it
+together with every file of ``stardelt/skills/``."""
+
 
 from pathlib import Path
 
@@ -74,4 +76,41 @@ def write(directory):
     reference.parent.mkdir(parents=True, exist_ok=True)
     reference.write_text(reference_text(), encoding="utf-8")
     (reference.parent / "cli.md").write_text(cli_text(), encoding="utf-8")
+    return target
+
+
+SKILLS = Path(__file__).with_name("skills")
+TARGETS = {"agents": ".agents/skills", "claude": ".claude/skills", "opencode": ".opencode/skills"}
+BEGIN = "<!-- stardelt:begin -->"
+END = "<!-- stardelt:end -->"
+
+
+def install(directory):
+    """Write the platform skill (as ``write`` does) and every file under ``stardelt/skills/`` into
+    ``directory``, keeping their paths; return the written paths."""
+    root = Path(directory)
+    written = [write(root)]
+    for source in sorted(p for p in SKILLS.rglob("*") if p.is_file()):
+        target = root / source.relative_to(SKILLS)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        written.append(target)
+    return written
+
+
+def agents_md(path):
+    """Put ``stardelt-for-agents.md`` into the file at ``path`` between the stardelt markers.
+    A second run replaces the block; the rest of the file is kept."""
+    block = f"{BEGIN}\n{(SKILLS / 'stardelt-for-agents.md').read_text(encoding='utf-8').rstrip()}\n{END}\n"
+    target = Path(path)
+    old = target.read_text(encoding="utf-8") if target.exists() else ""
+    if BEGIN in old and END in old:
+        head, rest = old.split(BEGIN, 1)
+        tail = rest.split(END, 1)[1].lstrip("\n")
+        new = head + block + tail
+    elif old:
+        new = old.rstrip("\n") + "\n\n" + block
+    else:
+        new = block
+    target.write_text(new, encoding="utf-8")
     return target

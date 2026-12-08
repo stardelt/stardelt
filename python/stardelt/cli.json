@@ -1055,6 +1055,48 @@
       "commands": []
     },
     {
+      "name": "skills",
+      "help": "install the stardelt skills where a coding agent looks for them",
+      "arguments": [],
+      "options": [],
+      "commands": [
+        {
+          "name": "install",
+          "help": "write the skills and stardelt-for-agents.md into .agents/skills, .claude/skills or .opencode/skills",
+          "arguments": [],
+          "options": [
+            {
+              "flags": [
+                "--target"
+              ],
+              "help": "the agent's folder (default: agents, .agents/skills)",
+              "choices": [
+                "agents",
+                "claude",
+                "opencode"
+              ],
+              "default": "agents"
+            },
+            {
+              "flags": [
+                "--dir"
+              ],
+              "help": "write into DIR instead of the target's folder under the current directory",
+              "metavar": "DIR"
+            },
+            {
+              "flags": [
+                "--agents-md"
+              ],
+              "help": "also put stardelt-for-agents.md into FILE (an AGENTS.md) between stardelt markers",
+              "metavar": "FILE"
+            }
+          ],
+          "commands": []
+        }
+      ]
+    },
+    {
       "name": "notebook",
       "help": "work with published notebooks",
       "arguments": [],
