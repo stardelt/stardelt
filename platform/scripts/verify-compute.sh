@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prove the Compute tier is wired: the SparkCluster CRD carries the schema the Compute page
 # writes, the live runtime catalogue is the repository's, Nova's ServiceAccount may list and
-# patch SparkClusters, and every SparkCluster has been reconciled by the operator.
+# patch SparkClusters, every SparkCluster has been reconciled by the operator,
+# and the executor ServiceAccount exists (#3097).
 #
 #   NS=stardelt bash scripts/verify-compute.sh
 #
@@ -228,6 +229,18 @@ else
   clusters="$(printf '%s' "$clusters_json" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items") or []))')"
   if [ "$clusters" -eq 0 ]; then
     echo "– clusters  0 SparkCluster(s)"
+  fi
+  if [ "$clusters" -gt 0 ]; then
+    if ! sa_token="$(kubectl -n "$NS" get serviceaccount spark-executor -o jsonpath='{.automountServiceAccountToken}' 2>&1)"; then
+      echo "✗ executor  ServiceAccount spark-executor does not exist in $NS — no SparkCluster executor can start"
+      echo "            hint: make install-spark (on an operator install the operator creates it with the first cluster)"
+      problems=$((problems + 1))
+    elif [ "$sa_token" != "false" ]; then
+      echo "✗ executor  ServiceAccount spark-executor mounts a token (automountServiceAccountToken=${sa_token:-unset})"
+      problems=$((problems + 1))
+    else
+      echo "✓ executor  ServiceAccount spark-executor exists and mounts no token"
+    fi
   fi
   rows="$(printf '%s' "$clusters_json" | python3 -c '
 import json, sys
