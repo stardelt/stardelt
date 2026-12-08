@@ -30,6 +30,7 @@ AWS_CLI_PINS = {
     "manifests/object-store-backup.yaml": 1,
     "scripts/create-backup-bucket.sh": 1,
     "scripts/create-notebooks-bucket.sh": 1,
+    "scripts/create-volumes-bucket.sh": 1,
     "scripts/verify-backups.sh": 1,
     "scripts/verify-backups-all.sh": 1,
 }
