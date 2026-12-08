@@ -909,11 +909,14 @@ openfga: deps _context _helm-repos ## Install OpenFGA (catalog permission store;
 # (stardelt/stardelt#1829): a group's `SparkCluster` is the Connect server, and the
 # operator applies these runtime pieces on its path too (provision.rs::ensure_spark).
 # The namespace `stardelt-compute` is where Spark drivers move (#1112).
+# The token-less `spark-executor` ServiceAccount comes from
+# `manifests/spark-executor-serviceaccount.yaml` (#3097).
 # ---------------------------------------------------------------------------
 install-spark: deps _context ## Install the Spark runtime catalogue and the pieces a group SparkCluster and a stream need
 	@kubectl apply -f manifests/spark-compute-namespace.yaml
 	@jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"stardelt-spark-runtimes"},data:(with_entries(.value |= tojson))}' \
 	  chart/files/spark-runtimes.json | kubectl -n $(NAMESPACE) apply -f -
+	@kubectl apply -f manifests/spark-executor-serviceaccount.yaml
 	@# The stream driver's admissions are ValidatingAdmissionPolicy, which is
 	@# admissionregistration.k8s.io/v1, Kubernetes 1.30+. On an older cluster it cannot
 	@# exist; say so instead of failing the install.
