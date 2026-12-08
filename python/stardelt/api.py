@@ -19,6 +19,7 @@ from importlib import resources
 from urllib.parse import quote
 
 import requests
+from stardelt import useragent
 
 DEFAULT_TIMEOUT = 60
 
@@ -146,7 +147,7 @@ class Client:
             raise ValueError("base_url is not set and STARDELT_NOVA_URL is empty")
         self.base_url = base
         self._token = token
-        self._session = session or requests.Session()
+        self._session = session or useragent.session()
         self._timeout = timeout
         # The first `x-stardelt-version` the server answers, and a callback called once with it
         # (the CLI's warning, #1773). `None` until an answer carries the header.

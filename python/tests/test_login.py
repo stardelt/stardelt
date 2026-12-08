@@ -276,7 +276,7 @@ def test_logout_revokes_without_an_injected_session(tmp_path, monkeypatch):
         FakeResponse(200, dict(META, revocation_endpoint=ISSUER + "/protocol/openid-connect/revoke")),
         FakeResponse(200, {}),
     )
-    monkeypatch.setattr(cli.requests, "Session", lambda: session)
+    monkeypatch.setattr(cli.useragent, "session", lambda: session)
     assert run(["logout"], None, environ)[0] == 0
     assert [call[:2] for call in session.calls] == [
         ("GET", ISSUER + "/.well-known/openid-configuration"),
