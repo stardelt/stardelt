@@ -1781,7 +1781,8 @@ pub(crate) fn tool_class(name: &str) -> &'static str {
         | "notebooks_list"
         | "notebook_read"
         | "dashboards_list"
-        | "dashboard_read" | "compute_list" => "read",
+        | "dashboard_read"
+        | "compute_list" => "read",
         // Metadata: documentation, evals and notebooks say what data means, never what it is.
         "table_documentation_update" | "eval_create" | "notebook_save" => "metadata",
         // Data: starting a run writes rows the platform is trusted for.
@@ -3898,7 +3899,11 @@ mod tests {
         let (app, _dir) = test_app("mcp-compute-list", true);
         let result = call(app, "compute_list", json!({})).await;
         assert!(result["isError"].is_null(), "{result}");
-        assert_eq!(result["structuredContent"]["clusters"], json!([]), "{result}");
+        assert_eq!(
+            result["structuredContent"]["clusters"],
+            json!([]),
+            "{result}"
+        );
     }
 
     #[tokio::test]
