@@ -10,7 +10,7 @@
 //!   write) is offered too. A `data`, `destructive` or `execute` tool — and a tool with no
 //!   class at all — is never offered directly: `pipeline_start` is `data`, and in Agent mode
 //!   the data and destructive tools are reached only as the steps of a plan (#2876). A call
-//!   naming anything else is answered to the model with [`NOT_AVAILABLE`] and is never run. The
+//!   naming anything else is answered to the model with [`not_available`] and is never run. The
 //!   caller runs the tools with that person's own `Principal` and the read scope, plus the
 //!   write scope when it offered the writes; the loop here only decides *which* call is
 //!   allowed, never as whom it runs.
@@ -45,8 +45,27 @@ pub(crate) const MAX_TOOL_RESULT_CHARS: usize = 8_000;
 const STEP_ROWS: usize = 50;
 /// The last message the model gets when the tool cap is reached (D3).
 pub(crate) const ANSWER_NOW: &str = "Answer now with what you have, in words.";
-/// What the model hears when it calls a tool Ask does not offer (D2).
-pub(crate) const NOT_AVAILABLE: &str = "this tool is not available to Ask";
+/// What the model hears when it calls a tool that is not in its menu: the tool, its class and
+/// what would allow it (#3100 slice 2). `tool_class` is the class `mcp::tools()` publishes.
+pub(crate) fn not_available(name: &str) -> String {
+    if name.is_empty() {
+        return "the call named no tool; call one of the tools you were offered".to_string();
+    }
+    match crate::mcp::tool_class(name) {
+        "read" => format!(
+            "{name} is a read tool, but it is not in this conversation's tool list; this is a fault of the platform, not of the person's permissions: say so, and do not retry"
+        ),
+        "metadata" => format!(
+            "{name} writes documentation, an eval or a notebook (class metadata); it is offered only in Agent mode outside production, so in Ask mode and in production the person must make this change"
+        ),
+        "data" => format!(
+            "{name} changes data (class data); this assistant cannot call it directly, the person starts it from the Pipelines page"
+        ),
+        _ => format!(
+            "{name} is not a tool this assistant has (unknown name, or class destructive or execute); use only the tools you were offered"
+        ),
+    }
+}
 /// How the model is told what `propose_data_change` does (D1 of #2417).
 const PROPOSE_DESCRIPTION: &str = "Propose one data change (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS). It is not run: the person sees it and approves or rejects it.";
 /// The parameters of `propose_data_change`.
@@ -360,7 +379,7 @@ where
                 }
             }
             let result = if name.is_empty() || !allowed(&name, offered) {
-                json!({ "error": NOT_AVAILABLE })
+                json!({ "error": not_available(&name) })
             } else {
                 tool_calls += 1;
                 let raw = tool(name.clone(), arguments.clone()).await;
@@ -895,9 +914,29 @@ mod tests {
             last["content"]
                 .as_str()
                 .expect("a string")
-                .contains(NOT_AVAILABLE),
+                .contains("class data"),
             "{last}"
         );
+    }
+
+    #[test]
+    fn a_metadata_tool_outside_agent_mode_names_its_class() {
+        let sentence = not_available("notebook_save");
+        assert!(sentence.contains("class metadata"), "{sentence}");
+        assert!(sentence.contains("Agent mode"), "{sentence}");
+    }
+
+    #[test]
+    fn a_read_tool_missing_from_the_menu_says_it_is_a_platform_fault() {
+        let sentence = not_available("notebook_read");
+        assert!(sentence.contains("read tool"), "{sentence}");
+        assert!(sentence.contains("fault of the platform"), "{sentence}");
+    }
+
+    #[test]
+    fn an_empty_or_unknown_tool_name_says_what_to_do() {
+        assert!(not_available("").contains("named no tool"));
+        assert!(not_available("brand_new_tool").contains("use only the tools you were offered"));
     }
 
     #[tokio::test]
