@@ -111,6 +111,25 @@ pub fn executor_service_account(namespace: &str) -> ServiceAccount {
     }
 }
 
+/// The namespace every Spark driver and executor of a platform runs in (#1112): the
+/// platform namespace's name plus `-compute` (`stardelt` -> `stardelt-compute`). A driver's
+/// Role is bound here, so it can never reach a platform pod.
+pub fn compute_namespace(platform: &str) -> String {
+    format!("{platform}-compute")
+}
+
+/// [`compute_namespace`] as an object: the platform namespace's `restricted` Pod Security
+/// floor (`prerequisites::platform_namespace`) plus `stardelt.io/compute-for: <platform>`,
+/// which names the platform it serves. Mirrors `platform/manifests/spark-compute-namespace.yaml` (D44).
+pub fn compute_namespace_object(platform: &str) -> k8s_openapi::api::core::v1::Namespace {
+    let mut ns = crate::prerequisites::platform_namespace(&compute_namespace(platform));
+    ns.metadata
+        .labels
+        .get_or_insert_with(BTreeMap::new)
+        .insert("stardelt.io/compute-for".to_string(), platform.to_string());
+    ns
+}
+
 /// Pods and one ConfigMap per session; no Services, no PVCs, and no `update` or
 /// `deletecollection` on ConfigMaps (platform#1121, #1096 slice 3): a client's code runs
 /// in the driver, and those verbs would rewrite or remove another workload's ConfigMap.
@@ -913,6 +932,29 @@ mod tests {
         assert_eq!(sa.metadata.name.as_deref(), Some("spark-executor"));
         assert_eq!(sa.metadata.namespace.as_deref(), Some("data"));
         assert_eq!(sa.automount_service_account_token, Some(false));
+    }
+
+    #[test]
+    fn the_compute_namespace_carries_the_platform_floor_and_names_its_platform() {
+        assert_eq!(compute_namespace("stardelt"), "stardelt-compute");
+        let ns = compute_namespace_object("stardelt");
+        assert_eq!(ns.metadata.name.as_deref(), Some("stardelt-compute"));
+        let labels = ns.metadata.labels.expect("labels");
+        assert_eq!(
+            labels.get("stardelt.io/compute-for").map(String::as_str),
+            Some("stardelt")
+        );
+        assert_eq!(
+            labels
+                .get("pod-security.kubernetes.io/enforce")
+                .map(String::as_str),
+            Some("restricted")
+        );
+        assert_eq!(
+            labels.get("app.kubernetes.io/part-of").map(String::as_str),
+            Some("stardelt")
+        );
+        assert_eq!(labels.len(), 8);
     }
 
     #[test]

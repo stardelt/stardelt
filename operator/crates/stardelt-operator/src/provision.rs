@@ -749,6 +749,32 @@ pub async fn ensure_spark(
     }
     let dry_run = lh.spec.dry_run;
     let client = &ctx.client;
+    // The compute namespace (#1112 slice 1): every Spark driver and executor moves here in the
+    // later slices. A name over 63 characters cannot be a namespace; say so instead of failing
+    // every apply below it.
+    let compute = spark::compute_namespace(namespace);
+    if compute.len() > 63 {
+        return Some(status(
+            NAME,
+            false,
+            format!("namespace {compute} is longer than 63 characters"),
+        ));
+    }
+    if let Err(e) =
+        apply_cluster(client, &spark::compute_namespace_object(namespace), dry_run).await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if let Err(e) = apply::<ServiceAccount>(
+        client,
+        &compute,
+        &spark::executor_service_account(&compute),
+        dry_run,
+    )
+    .await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
     if let Err(e) = apply::<ServiceAccount>(
         client,
         namespace,
@@ -6623,6 +6649,8 @@ mod tests {
             .map(|(_, path, _)| path.clone())
             .collect();
         let expected = [
+            "/api/v1/namespaces/data-compute",
+            "/api/v1/namespaces/data-compute/serviceaccounts/spark-executor",
             "/api/v1/namespaces/data/serviceaccounts/spark-executor",
             "/api/v1/namespaces/data/serviceaccounts/spark-batch-driver",
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-batch-driver",
