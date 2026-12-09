@@ -2037,6 +2037,22 @@
         "exposed": true
       }
     },
+    "volume_files_download": {
+      "method": "GET",
+      "path": "/api/volumes/{name}/files/{path}",
+      "path_params": [
+        "name",
+        "path"
+      ],
+      "query_params": [
+        "download"
+      ],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
     "volume_files_list": {
       "method": "GET",
       "path": "/api/volumes/{name}/list",

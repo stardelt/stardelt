@@ -717,6 +717,10 @@
       "class": "read",
       "exposed": true
     },
+    "volume_files_download": {
+      "class": "read",
+      "exposed": true
+    },
     "volume_files_list": {
       "class": "read",
       "exposed": true

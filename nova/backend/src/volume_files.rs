@@ -150,6 +150,31 @@ pub(crate) fn clean_path(raw: &str, folder: bool) -> Result<String, &'static str
     Ok(raw.to_string())
 }
 
+pub(crate) fn served_type(path: &str) -> (&'static str, bool) {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    let has_dot = path.contains('.');
+    let ext = if has_dot { ext } else { "" };
+    let ext = ext.to_ascii_lowercase();
+    match ext.as_str() {
+        "txt" | "log" | "md" => ("text/plain; charset=utf-8", true),
+        "csv" => ("text/csv; charset=utf-8", true),
+        "json" => ("application/json", true),
+        "png" => ("image/png", true),
+        "jpg" | "jpeg" => ("image/jpeg", true),
+        "gif" => ("image/gif", true),
+        "webp" => ("image/webp", true),
+        _ => ("application/octet-stream", false),
+    }
+}
+
+pub(crate) fn disposition(path: &str, inline: bool) -> String {
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    let mode = if inline { "inline" } else { "attachment" };
+    let encoded =
+        percent_encoding::utf8_percent_encode(file_name, percent_encoding::NON_ALPHANUMERIC);
+    format!("{mode}; filename*=UTF-8''{encoded}")
+}
+
 pub(crate) fn refuse(
     status: StatusCode,
     code: &'static str,
@@ -330,6 +355,11 @@ pub(crate) struct ListQuery {
     limit: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+pub(crate) struct DownloadQuery {
+    #[serde(default)]
+    pub download: bool,
+}
 /// `GET /api/volumes/{name}/list`
 #[utoipa::path(
     get,
@@ -496,9 +526,113 @@ pub(crate) async fn list(
     .into_response()
 }
 
+/// `GET /api/volumes/{name}/files/{*path}`
+#[utoipa::path(
+    get,
+    operation_id = "volume_files_download",
+    path = "/api/volumes/{name}/files/{path}",
+    tag = "public",
+    params(
+        ("name" = String, Path, description = "Volume name"),
+        ("path" = String, Path, description = "File path relative to the volume"),
+        ("download" = Option<bool>, Query, description = "Force an attachment download"),
+    ),
+    description = "Download one file from a volume. The gateway decides the served content type from the lower-cased extension (plain text, CSV, JSON and raster images inline; everything else, including HTML, SVG, PDF and unknown types, is a download), sets X-Content-Type-Options: nosniff and a restrictive CSP, and streams the bytes. The stored object's Content-Type is never used.",
+    responses(
+        (status = 200, description = "The file bytes", content_type = "application/octet-stream"),
+        (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn download(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path((name, path)): Path<(String, String)>,
+    Query(params): Query<DownloadQuery>,
+) -> Response {
+    let identity = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
+
+    let clean = match clean_path(&path, false) {
+        Ok(p) => p,
+        Err(msg) => return refuse(StatusCode::BAD_REQUEST, "bad_path", msg),
+    };
+    // Use the cleaned path for the key, but keep the original for the audit/headers?
+    // The ticket uses `path` in key and audit. clean_path returns the same string when ok.
+    let path = clean;
+
+    let target = match authorize(&state, &identity, &name, "read").await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let store = match state.volume_store.as_ref() {
+        Some(s) => s,
+        None => {
+            return refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_not_configured",
+                "volume storage is not configured",
+            );
+        }
+    };
+
+    let key = format!("{}{}", target.prefix, path);
+    let url = store
+        .bucket
+        .get_object(Some(&store.credentials), &key)
+        .sign(PRESIGN_TTL);
+    let response = match store.send(store.http.get(url)).await {
+        Ok(r) => r,
+        Err(VolumeStoreError::Refused(404)) => {
+            return refuse(
+                StatusCode::NOT_FOUND,
+                "file_not_found",
+                format!("no file {path} in volume {name}"),
+            );
+        }
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    };
+
+    let content_length = response.content_length();
+
+    let (content_type, inline_flag) = served_type(&path);
+    let inline = inline_flag && !params.download;
+    let disposition = disposition(&path, inline);
+
+    let body = axum::body::Body::from_stream(response.bytes_stream());
+
+    let mut resp = axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header("x-content-type-options", "nosniff")
+        .header("content-security-policy", "default-src 'none'; sandbox")
+        .header("cache-control", "no-store");
+    if let Some(len) = content_length {
+        resp = resp.header(axum::http::header::CONTENT_LENGTH, len);
+    }
+    let resp = resp.body(body).unwrap();
+
+    crate::audit::volume_file_event(&identity, "download", &target.name, &path, content_length);
+
+    resp
+}
+
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/volumes/{name}/list", get(list))
+        .route("/volumes/{name}/files/{*path}", get(download))
         .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
 }
 
@@ -655,6 +789,7 @@ mod tests {
     #[derive(Clone)]
     struct S3State {
         objects: Vec<(String, u64, String)>,
+        bodies: std::collections::HashMap<String, Vec<u8>>,
     }
 
     async fn start_fake_s3() -> (String, Arc<std::sync::Mutex<S3State>>) {
@@ -673,7 +808,25 @@ mod tests {
         async fn handler(
             axum::extract::State(state): axum::extract::State<Arc<std::sync::Mutex<S3State>>>,
             AxQuery(q): AxQuery<Q>,
+            uri: axum::http::Uri,
         ) -> axum::response::Response {
+            if uri.path() != "/volumes" && uri.path() != "/volumes/" {
+                let key = percent_encoding::percent_decode_str(
+                    uri.path().trim_start_matches("/volumes/"),
+                )
+                .decode_utf8_lossy()
+                .to_string();
+                let body = state.lock().unwrap().bodies.get(&key).cloned();
+                return match body {
+                    Some(bytes) => (
+                        StatusCode::OK,
+                        [("content-type", "text/html"), ("x-amz-request-id", "fake")],
+                        bytes,
+                    )
+                        .into_response(),
+                    None => (StatusCode::NOT_FOUND, axum::body::Body::empty()).into_response(),
+                };
+            }
             let prefix = q.prefix.clone().unwrap_or_default();
             let delimiter = q.delimiter.clone().unwrap_or_default();
             let max_keys = q.max_keys.unwrap_or(1000).max(1);
@@ -772,6 +925,15 @@ mod tests {
                 .replace('>', "&gt;")
         }
 
+        let mut bodies = std::collections::HashMap::new();
+        bodies.insert(
+            "playground/landing/sample-orders.csv".to_string(),
+            b"order_id,amount_eur\n1001,129.90\n".to_vec(),
+        );
+        bodies.insert(
+            "playground/landing/x.html".to_string(),
+            b"<script>alert(1)</script>".to_vec(),
+        );
         let state = Arc::new(std::sync::Mutex::new(S3State {
             objects: vec![
                 (
@@ -785,6 +947,7 @@ mod tests {
                     "2026-12-02T00:00:00.000Z".to_string(),
                 ),
             ],
+            bodies,
         }));
         let app = Router::new()
             .fallback(get(handler))
@@ -884,7 +1047,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_group_without_a_grant_is_refused() {
+    async fn a_group_without_a_grant_is_refused_when_listing() {
         let kube = start_fake_api().await;
         let (s3_base, _) = start_fake_s3().await;
         let state = make_state(kube, &s3_base).await;
@@ -1043,5 +1206,154 @@ mod tests {
             "sample-orders.csv",
             "{body}"
         );
+    }
+
+    #[test]
+    fn the_served_type_follows_the_allowlist() {
+        let cases = [
+            ("a.csv", "text/csv; charset=utf-8", true),
+            ("A.CSV", "text/csv; charset=utf-8", true),
+            ("x.json", "application/json", true),
+            ("p.PNG", "image/png", true),
+            ("notes.md", "text/plain; charset=utf-8", true),
+            ("page.html", "application/octet-stream", false),
+            ("logo.svg", "application/octet-stream", false),
+            ("doc.pdf", "application/octet-stream", false),
+            ("run.js", "application/octet-stream", false),
+            ("noext", "application/octet-stream", false),
+            ("a.csv.html", "application/octet-stream", false),
+        ];
+        for (name, ct, inline) in cases {
+            let (got_ct, got_inline) = served_type(name);
+            assert_eq!(got_ct, ct, "{name}");
+            assert_eq!(got_inline, inline, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_visitor_downloads_a_csv_inline_with_nosniff() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, headers) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/files/sample-orders.csv",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, "order_id,amount_eur\n1001,129.90\n", "{body}");
+        assert_eq!(
+            headers.get("content-type").unwrap().to_str().unwrap(),
+            "text/csv; charset=utf-8"
+        );
+        assert_eq!(
+            headers
+                .get("x-content-type-options")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "nosniff"
+        );
+        let cd = headers
+            .get("content-disposition")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(cd.starts_with("inline"), "{cd}");
+        assert!(headers.get("x-amz-request-id").is_none(), "x-amz leaked");
+        let recs = crate::audit::volume_test_sink::take_for("person");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].action, "download");
+        assert_eq!(recs[0].volume, "landing");
+        assert_eq!(recs[0].path, "sample-orders.csv");
+    }
+
+    #[tokio::test]
+    async fn download_true_forces_an_attachment() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (_, _, headers) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/files/sample-orders.csv?download=true",
+        )
+        .await;
+        let cd = headers
+            .get("content-disposition")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(cd.starts_with("attachment"), "{cd}");
+    }
+
+    #[tokio::test]
+    async fn stored_html_is_never_served_as_html() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, headers) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/files/x.html",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            headers.get("content-type").unwrap().to_str().unwrap(),
+            "application/octet-stream"
+        );
+        let cd = headers
+            .get("content-disposition")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(cd.starts_with("attachment"), "{cd}");
+    }
+
+    #[tokio::test]
+    async fn a_group_without_a_grant_is_refused() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["sales"]),
+            "/volumes/landing/files/sample-orders.csv",
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("\"code\":\"no_grant\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_404() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/files/does-not-exist.csv",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("\"code\":\"file_not_found\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_hostile_path_is_400() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/files/..%2Fx",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("\"code\":\"bad_path\""), "{body}");
     }
 }

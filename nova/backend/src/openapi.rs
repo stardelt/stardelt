@@ -213,6 +213,7 @@ pub struct ErrorResponse {
         crate::notebooks::list,
         crate::volumes::list,
         crate::volume_files::list,
+        crate::volume_files::download,
         crate::notebooks::versions,
         crate::notebooks::parameters,
         crate::notebooks::content,
