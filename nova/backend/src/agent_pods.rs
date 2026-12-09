@@ -567,8 +567,6 @@ const ASK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 const ASK_HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
 /// The most managed agent pods that may be active (`Pending` or `Running`) at once (#2945).
 const MAX_ACTIVE_AGENT_PODS: usize = 20;
-/// The most turns a question may carry, as `/api/ask` allows.
-const MAX_THREAD_TURNS: usize = 10;
 
 /// Where one pod's door is (D5).
 fn door_url(state: &AppState, agent: &str) -> String {
@@ -629,8 +627,14 @@ fn proposal_parts(payload: &Value) -> (Vec<Value>, String) {
 }
 
 fn pending_event(pending: &crate::agent_actions::PendingAction) -> axum::body::Bytes {
-    let data = serde_json::to_value(pending).unwrap_or(Value::Null);
-    axum::body::Bytes::from(format!("event: pending\ndata: {data}\n\n"))
+    match serde_json::to_value(pending) {
+        Ok(data) if !data.is_null() => {
+            axum::body::Bytes::from(format!("event: pending\ndata: {data}\n\n"))
+        }
+        // `PendingAction` serializes by construction; a failure must never reach the page as
+        // `data: null`, which the approval card cannot draw — it becomes a `422` instead.
+        _ => error_event("the checked plan could not be shown", 422),
+    }
 }
 
 fn error_event(sentence: &str, status: u16) -> axum::body::Bytes {
@@ -643,9 +647,10 @@ fn error_event(sentence: &str, status: u16) -> axum::body::Bytes {
 
 /// Relay the harness's `text/event-stream` to the browser: `step`, `answer` and `error`
 /// pass through byte for byte, while a `proposal` is checked as the browser caller.
-/// In `ask` mode it becomes an `error` with `status` 409; in `agent` mode `on_proposal`
-/// checks it (the browser caller's principal, never the pod's) and `Ok` becomes
-/// `pending`, `Err` an `error` with `status` 422.
+/// In `ask` mode it becomes an `error` with `status` 409; in `agent` mode the first is
+/// checked (the browser caller's principal, never the pod's) and `Ok` becomes the stream's
+/// single `pending` event, `Err` an `error` with `status` 422. A second `proposal` is a
+/// `422`: one question proposes at most one plan.
 fn relay<S, F, Fut>(
     stream: S,
     mode: String,
@@ -667,6 +672,7 @@ where
             on_proposal,
             std::collections::VecDeque::<axum::body::Bytes>::new(),
             false,
+            false,
         ),
         |mut state| async move {
             loop {
@@ -685,6 +691,14 @@ where
                             );
                             return Some((Ok(bytes), state));
                         }
+                        if state.6 {
+                            let bytes = error_event(
+                                "the pod proposed a second change; only the first is checked",
+                                422,
+                            );
+                            return Some((Ok(bytes), state));
+                        }
+                        state.6 = true;
                         let payload: Value =
                             serde_json::from_str(&frame.data).unwrap_or(Value::Null);
                         let (steps, reason) = proposal_parts(&payload);
@@ -734,6 +748,24 @@ pub struct AgentPodAskRequest {
     pub mode: Option<String>,
 }
 
+/// The principal a pod proposal is checked as: the browser caller, never the pod.
+/// `ask_pod` already gated on this principal, and the pod itself holds no write — so the
+/// check closure clones it through rather than synthesizing anything from the pod.
+fn proposal_principal(
+    principal: Option<Extension<Principal>>,
+    who: &crate::auth::Identity,
+) -> Principal {
+    match principal.as_ref() {
+        Some(Extension(caller)) => caller.clone(),
+        None => Principal {
+            identity: who.clone(),
+            via: "session",
+            access_token: None,
+            client_id: None,
+        },
+    }
+}
+
 /// `POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.
 #[utoipa::path(
     post,
@@ -780,11 +812,8 @@ async fn ask_pod(
             "question must be 1 to 2000 characters",
         ));
     }
-    if body.thread.len() > MAX_THREAD_TURNS {
-        return Err(Fail::new(
-            StatusCode::BAD_REQUEST,
-            format!("thread must carry at most {MAX_THREAD_TURNS} turns"),
-        ));
+    if let Some(sentence) = crate::ask::thread_refusal(&body.thread) {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, sentence));
     }
     let mode = body.mode.as_deref().unwrap_or("ask");
     if mode != "ask" && mode != "agent" {
@@ -920,17 +949,9 @@ async fn ask_pod(
         ));
     }
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    // The plan is checked as the browser caller, never as the pod: `ask_pod` already has
-    // that principal, and the pod never holds a write.
-    let browser_principal = match principal.as_ref() {
-        Some(Extension(caller)) => caller.clone(),
-        None => Principal {
-            identity: who.clone(),
-            via: "session",
-            access_token: None,
-            client_id: None,
-        },
-    };
+    // The plan is checked as the browser caller, never as the pod: `ask_pod` already gated
+    // on that principal, and the pod never holds a write.
+    let browser_principal = proposal_principal(principal.clone(), &who);
     let relay_state = Arc::clone(&state);
     let relay_principal = browser_principal.clone();
     let relay_sub = who.sub.clone();
@@ -2388,6 +2409,106 @@ mod tests {
         assert!(
             text.contains("a plan holds 1 to 5 steps"),
             "the sentence is the check's own: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_proposal_in_agent_mode_is_a_422() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let checks = std::sync::Arc::new(AtomicUsize::new(0));
+        let recorder = checks.clone();
+        let on_proposal = move |_steps: Vec<Value>, reason: String| {
+            let recorder = recorder.clone();
+            async move {
+                recorder.fetch_add(1, Ordering::SeqCst);
+                Ok(crate::agent_actions::PendingAction {
+                    id: "00000000-0000-4000-8000-000000000001".to_string(),
+                    statement: "INSERT INTO t (a) VALUES (1)".to_string(),
+                    reason,
+                    expires_at: "2030-01-01T00:00:00Z".to_string(),
+                    steps: vec![crate::agent_actions::PlanStep {
+                        kind: "sql".to_string(),
+                        sql: Some("INSERT INTO t (a) VALUES (1)".to_string()),
+                        tool: None,
+                        arguments: None,
+                        class: "data".to_string(),
+                        target: Some("t".to_string()),
+                        arguments_sha256: "aaa".to_string(),
+                    }],
+                })
+            }
+        };
+        let proposal = "event: proposal\ndata: {\"steps\":[{\"sql\":\"INSERT INTO t (a) VALUES (1)\"}],\"reason\":\"one row\"}\n\n";
+        let input = format!("{proposal}{proposal}");
+        let bytes = collect_relay(vec![input.as_str()], "agent", on_proposal).await;
+        let text = String::from_utf8(bytes).expect("relay emits UTF-8");
+        assert_eq!(
+            text.matches("event: pending").count(),
+            1,
+            "one question carries at most one pending event: {text}"
+        );
+        assert!(
+            text.contains("the pod proposed a second change; only the first is checked"),
+            "the second proposal names the single-plan rule: {text}"
+        );
+        assert!(
+            text.contains("\"status\":422"),
+            "the second proposal carries status 422: {text}"
+        );
+        assert_eq!(
+            checks.load(Ordering::SeqCst),
+            1,
+            "the check runs once, for the first proposal"
+        );
+    }
+
+    #[test]
+    fn the_proposal_check_keeps_the_browser_callers_principal() {
+        let caller = Principal {
+            identity: identity_with(&["demo"], false),
+            via: "session",
+            access_token: None,
+            client_id: None,
+        };
+        let kept = proposal_principal(Some(Extension(caller)), &identity_with(&["demo"], false));
+        assert_eq!(kept.identity.sub, SUB, "the check runs as the caller");
+        assert_eq!(kept.via, "session", "the caller's own channel is kept");
+        assert_ne!(kept.via, "agent", "a pod channel never reaches the check");
+    }
+
+    #[test]
+    fn the_proposal_check_without_a_session_falls_back_to_the_caller() {
+        let who = identity_with(&["demo"], false);
+        let fallback = proposal_principal(None, &who);
+        assert_eq!(fallback.identity.sub, SUB, "dev mode checks as the caller");
+        assert_eq!(
+            fallback.via, "session",
+            "the fallback is a session, never a pod"
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_refuses_an_over_long_thread_answer() {
+        let (door, seen) = fake_door().await;
+        let (app, _shared) = app_with_door(vec![alice_pod("Running", "default")], &door).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(
+                json!({"question": "how many?", "thread": [{"question": "q", "answer": "x".repeat(8_001)}]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("each thread answer must be 1 to 8000 characters"),
+            "the sentence is `/api/ask`'s own: {error}"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the door is never reached with an unvalidated thread"
         );
     }
 }
