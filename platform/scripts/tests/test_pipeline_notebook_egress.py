@@ -112,8 +112,14 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual([port_tuple(p) for p in s3["ports"]], [("TCP", 8333)])
 
         spark = rules[3]
-        self.assertEqual(to_peers(spark), [{"podSelector": {"matchExpressions": [
-            {"key": "sparkoperator.k8s.io/connect-name", "operator": "Exists"}]}}])
+        self.assertEqual(to_peers(spark), [
+            {"podSelector": {"matchExpressions": [
+                {"key": "sparkoperator.k8s.io/connect-name", "operator": "Exists"}]}},
+            {"namespaceSelector": {"matchLabels": {
+                "kubernetes.io/metadata.name": "stardelt-compute"}},
+             "podSelector": {"matchExpressions": [
+                 {"key": "sparkoperator.k8s.io/connect-name", "operator": "Exists"}]}},
+        ])
         self.assertEqual([port_tuple(p) for p in spark["ports"]], [("TCP", 15002)])
 
         shared = rules[4]
@@ -153,6 +159,14 @@ class ManifestTest(unittest.TestCase):
                 peer.get("podSelector", {}).get("matchExpressions"),
                 [{"key": "sparkoperator.k8s.io/connect-name", "operator": "Exists"}],
                 f"rule 3: the Spark peer must be the one named Exists expression: {peer}")
+        self.assertEqual(len(to_peers(rules[3])), 2,
+                         f"rule 3: the platform namespace and stardelt-compute: {to_peers(rules[3])}")
+        compute = [p for p in to_peers(rules[3]) if "namespaceSelector" in p]
+        self.assertEqual(len(compute), 1, f"rule 3: one compute peer: {to_peers(rules[3])}")
+        self.assertEqual(
+            compute[0]["namespaceSelector"],
+            {"matchLabels": {"kubernetes.io/metadata.name": "stardelt-compute"}},
+            f"rule 3: the namespaced peer names the compute namespace: {compute[0]}")
         for peer in to_peers(rules[4]):  # the shared Spark Connect server
             self.assertEqual(
                 peer.get("podSelector", {}).get("matchLabels"),

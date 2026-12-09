@@ -91,9 +91,18 @@ fn peer_any_namespace(labels: &[(&str, &str)]) -> NetworkPolicyPeer {
     }
 }
 
-/// The same pod labels in a **named** namespace: the public demo's sandbox lives in
+/// The same peer in a **named** namespace: the public demo's sandbox lives in
 /// `stardelt-demo-spark`, outside the platform namespace (stardelt/stardelt#314).
+/// The compute namespace (`stardelt-compute`, stardelt/stardelt#1112) uses the same
+/// shape through [`with_namespace`].
 fn peer_in_namespace(namespace: &str, labels: &[(&str, &str)]) -> NetworkPolicyPeer {
+    with_namespace(peer(labels), namespace)
+}
+
+/// The same peer with an explicit namespace selector: a peer without one matches only
+/// this policy's namespace, so naming the policy's own namespace is a no-op while the
+/// compute peers (stardelt/stardelt#1112 slice 2) admit nobody new yet.
+fn with_namespace(peer: NetworkPolicyPeer, namespace: &str) -> NetworkPolicyPeer {
     NetworkPolicyPeer {
         namespace_selector: Some(LabelSelector {
             match_labels: Some(BTreeMap::from([(
@@ -102,7 +111,7 @@ fn peer_in_namespace(namespace: &str, labels: &[(&str, &str)]) -> NetworkPolicyP
             )])),
             match_expressions: None,
         }),
-        ..peer(labels)
+        ..peer
     }
 }
 
@@ -146,6 +155,10 @@ pub const SPARK_BLOCK_MANAGER_PORT: i32 = 7079;
 /// Ingress to one `SparkConnect` server (internal#161 slice 4d): the server authenticates
 /// nobody, so the network admits only the owner's pods, Nova and Airflow. The caller sets
 /// the owner reference; the policy is created before the server exists.
+/// Every client peer is written twice — once for the platform namespace, once for the
+/// compute namespace (stardelt/stardelt#1112 slice 2) — each with an explicit
+/// `namespaceSelector`. While every client still lives in the platform namespace the
+/// platform half matches exactly the peers it replaces.
 pub fn spark_connect_ingress(
     name: &str,
     namespace: &str,
@@ -157,6 +170,12 @@ pub fn spark_connect_ingress(
             "`{connect}` is not a valid label value (1 to 63 characters, letters, digits, `-`, `_` and `.`, starting and ending with a letter or digit)"
         ));
     }
+    let auth_name = format!("spc-{name}-auth");
+    // The clients live in the platform namespace today; after #1112 moves the drivers
+    // they (also) live in the compute namespace, so every peer below is written once per
+    // namespace with an explicit selector. The platform half is a no-op while the policy
+    // itself lives there; the compute half admits nobody new yet.
+    let compute = crate::spark::compute_namespace(namespace);
     let owner_peer = match (&owner.group, &owner.user) {
         (Some(group), _) => {
             let segment = format!("group.{group}");
@@ -189,12 +208,28 @@ pub fn spark_connect_ingress(
             ingress: Some(vec![
                 NetworkPolicyIngressRule {
                     from: Some(vec![
-                        owner_peer,
-                        peer(&[("app.kubernetes.io/name", "nova")]),
-                        peer(&[("release", "airflow"), ("component", "worker")]),
+                        with_namespace(owner_peer.clone(), namespace),
+                        with_namespace(peer(&[("app.kubernetes.io/name", "nova")]), namespace),
+                        with_namespace(
+                            peer(&[("release", "airflow"), ("component", "worker")]),
+                            namespace,
+                        ),
                         // The cluster's own public front (stardelt/stardelt#1826 slice 1);
                         // `spark_auth::network_policy_named` labels its pods with this name.
-                        peer(&[("app.kubernetes.io/name", &format!("spc-{name}-auth"))]),
+                        with_namespace(
+                            peer(&[("app.kubernetes.io/name", auth_name.as_str())]),
+                            namespace,
+                        ),
+                        with_namespace(owner_peer, &compute),
+                        with_namespace(peer(&[("app.kubernetes.io/name", "nova")]), &compute),
+                        with_namespace(
+                            peer(&[("release", "airflow"), ("component", "worker")]),
+                            &compute,
+                        ),
+                        with_namespace(
+                            peer(&[("app.kubernetes.io/name", auth_name.as_str())]),
+                            &compute,
+                        ),
                     ]),
                     ports: Some(vec![port(SPARK_CONNECT_PORT)]),
                 },
@@ -243,8 +278,11 @@ fn port_udp(number: i32) -> NetworkPolicyPort {
 /// group `SparkCluster`'s driver (`sparkoperator.k8s.io/connect-name`, any value) do catalog
 /// work, so both are admitted; their executors and a pipeline task pod are not.
 /// The public demo's sandbox driver (`stardelt-demo-spark`, `lakekeeper_ingress`'s one named
-/// cross-namespace caller besides the scraper) is the demo's catalog client.
+/// cross-namespace caller besides the scraper) is the demo's catalog client. The compute
+/// namespace (stardelt/stardelt#1112 slice 2) admits the same two driver peers from
+/// `spark::compute_namespace(namespace)`: the drivers move there in a later slice.
 pub fn lakekeeper_ingress(namespace: &str) -> NetworkPolicy {
+    let compute = crate::spark::compute_namespace(namespace);
     NetworkPolicy {
         metadata: meta(LAKEKEEPER_POLICY, namespace),
         spec: Some(NetworkPolicySpec {
@@ -279,6 +317,11 @@ pub fn lakekeeper_ingress(namespace: &str) -> NetworkPolicy {
                             "stardelt-demo-spark",
                             &[("app.kubernetes.io/name", "spark-demo")],
                         ),
+                        // The compute namespace (stardelt/stardelt#1112 slice 2): the group
+                        // drivers and StreamApp drivers move there; the catalog admits them
+                        // from the new namespace exactly as it does in-namespace above.
+                        with_namespace(peer_key_exists(CONNECT_POD_LABEL), &compute),
+                        with_namespace(peer(&[("stardelt.io/component", "stream")]), &compute),
                     ]),
                     ports: Some(vec![port(8181)]),
                 },
@@ -460,6 +503,9 @@ pub const PIPELINE_NOTEBOOK_LABEL: &str = "pipeline-notebook";
 pub const PIPELINE_SPARK_PIPELINE_LABEL: &str = "pipeline-spark-pipeline";
 
 pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
+    // The compute namespace (stardelt/stardelt#1112 slice 2): the group Spark Connect
+    // servers move there, so the task may reach connect pods in both namespaces.
+    let compute = crate::spark::compute_namespace(namespace);
     NetworkPolicy {
         metadata: meta(PIPELINE_NOTEBOOK_POLICY, namespace),
         spec: Some(NetworkPolicySpec {
@@ -531,19 +577,37 @@ pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
                     ports: Some(vec![port(8333)]),
                 },
                 // A group's Spark Connect server (a SparkCluster): its own ingress admits only the
-                // owner group's pods (stardelt-platform#1425).
+                // owner group's pods (stardelt-platform#1425). The servers move to the compute
+                // namespace (stardelt/stardelt#1112 slice 2), so the rule reaches connect pods
+                // in both namespaces; the shape of the second peer mirrors the first.
                 NetworkPolicyEgressRule {
-                    to: Some(vec![NetworkPolicyPeer {
-                        pod_selector: Some(LabelSelector {
-                            match_expressions: Some(vec![LabelSelectorRequirement {
-                                key: CONNECT_POD_LABEL.to_string(),
-                                operator: "Exists".to_string(),
-                                values: None,
-                            }]),
+                    to: Some(vec![
+                        NetworkPolicyPeer {
+                            pod_selector: Some(LabelSelector {
+                                match_expressions: Some(vec![LabelSelectorRequirement {
+                                    key: CONNECT_POD_LABEL.to_string(),
+                                    operator: "Exists".to_string(),
+                                    values: None,
+                                }]),
+                                ..Default::default()
+                            }),
                             ..Default::default()
-                        }),
-                        ..Default::default()
-                    }]),
+                        },
+                        with_namespace(
+                            NetworkPolicyPeer {
+                                pod_selector: Some(LabelSelector {
+                                    match_expressions: Some(vec![LabelSelectorRequirement {
+                                        key: CONNECT_POD_LABEL.to_string(),
+                                        operator: "Exists".to_string(),
+                                        values: None,
+                                    }]),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            },
+                            &compute,
+                        ),
+                    ]),
                     ports: Some(vec![port(15002)]),
                 },
                 // The public internet, never a private range and never the metadata address.
@@ -654,9 +718,11 @@ mod tests {
             ingress[0].ports.as_ref().unwrap(),
             &vec![expected_port_8181]
         );
-        // eight peers (the shared Spark Connect server's peer went with #1829)
+        // ten peers: the eight same-namespace callers plus the two compute-namespace
+        // driver peers (stardelt/stardelt#1112 slice 2; the shared Spark Connect server's
+        // peer went with #1829)
         let from = ingress[0].from.as_ref().unwrap();
-        assert_eq!(from.len(), 8, "{from:?}");
+        assert_eq!(from.len(), 10, "{from:?}");
         assert!(
             from.iter().any(|p| p
                 .pod_selector
@@ -688,6 +754,67 @@ mod tests {
             "the demo sandbox's peer is missing: {from:?}"
         );
         // ... rest of test continues - let us just append new test at end
+    }
+
+    #[test]
+    fn lakekeeper_ingress_admits_the_drivers_from_the_compute_namespace() {
+        let policy = lakekeeper_ingress("stardelt");
+        let from = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap()[0]
+            .from
+            .as_ref()
+            .unwrap();
+        let compute_peers: Vec<_> = from
+            .iter()
+            .filter(|p| {
+                p.namespace_selector
+                    .as_ref()
+                    .and_then(|s| s.match_labels.as_ref())
+                    .map(|l| {
+                        l.get("kubernetes.io/metadata.name")
+                            == Some(&"stardelt-compute".to_string())
+                    })
+                    .unwrap_or(false)
+            })
+            .collect();
+        // Exactly the two driver peers, built from `spark::compute_namespace`, not a literal.
+        assert_eq!(compute_peers.len(), 2, "{from:?}");
+        assert!(
+            compute_peers.iter().any(|p| p
+                .pod_selector
+                .as_ref()
+                .and_then(|s| s.match_expressions.as_ref())
+                .map(|e| e
+                    .iter()
+                    .any(|r| r.key == CONNECT_POD_LABEL && r.operator == "Exists"))
+                .unwrap_or(false)),
+            "the compute-namespace connect peer is missing: {from:?}"
+        );
+        assert!(
+            compute_peers.iter().any(|p| p
+                .pod_selector
+                .as_ref()
+                .and_then(|s| s.match_labels.as_ref())
+                .map(|l| l.get("stardelt.io/component") == Some(&"stream".to_string()))
+                .unwrap_or(false)),
+            "the compute-namespace stream peer is missing: {from:?}"
+        );
+        // The compute name follows the platform one.
+        let other = lakekeeper_ingress("tenant");
+        assert!(
+            other.spec.as_ref().unwrap().ingress.as_ref().unwrap()[0]
+                .from
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|p| p
+                    .namespace_selector
+                    .as_ref()
+                    .and_then(|s| s.match_labels.as_ref())
+                    .map(|l| l.get("kubernetes.io/metadata.name")
+                        == Some(&"tenant-compute".to_string()))
+                    .unwrap_or(false)),
+            "the compute peer must derive from the namespace argument"
+        );
     }
 
     #[test]
@@ -995,7 +1122,8 @@ mod tests {
         assert_eq!(ingress.len(), 2);
         assert_eq!(ingress[0].ports.as_ref().unwrap(), &vec![port(15002)]);
         let from = ingress[0].from.as_ref().unwrap();
-        assert_eq!(from.len(), 4, "{from:?}");
+        // Eight peers: the four clients once per namespace (#1112 slice 2).
+        assert_eq!(from.len(), 8, "{from:?}");
         assert_eq!(
             owner_labels(&from[0]),
             BTreeMap::from([(
@@ -1022,6 +1150,27 @@ mod tests {
             )]),
             "the cluster's own front reaches its server"
         );
+        // The compute half mirrors the platform half's pod labels.
+        for (index, peer) in from.iter().enumerate().take(8) {
+            let expected_ns = if index < 4 { "data" } else { "data-compute" };
+            assert_eq!(
+                peer.namespace_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_labels
+                    .as_ref()
+                    .unwrap(),
+                &BTreeMap::from([(
+                    "kubernetes.io/metadata.name".to_string(),
+                    expected_ns.to_string()
+                )]),
+                "peer {index} must name its own namespace: {peer:?}"
+            );
+        }
+        assert_eq!(owner_labels(&from[4]), owner_labels(&from[0]));
+        assert_eq!(owner_labels(&from[5]), owner_labels(&from[1]));
+        assert_eq!(owner_labels(&from[6]), owner_labels(&from[2]));
+        assert_eq!(owner_labels(&from[7]), owner_labels(&from[3]));
         // The cluster's own executors reach the driver's RPC and block-manager ports.
         let executor_from = ingress[1].from.as_ref().unwrap();
         assert_eq!(executor_from.len(), 1, "{executor_from:?}");
@@ -1072,6 +1221,57 @@ mod tests {
             user: None,
         };
         assert!(spark_connect_ingress("trial", "data", &long).is_err());
+    }
+
+    #[test]
+    fn a_connect_server_admits_platform_and_compute_clients() {
+        let owner = crate::crd::SparkClusterOwner {
+            group: Some("mobility-analytics".into()),
+            user: None,
+        };
+        let policy = spark_connect_ingress("trial", "stardelt", &owner).expect("policy");
+        let from = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap()[0]
+            .from
+            .as_ref()
+            .unwrap();
+        let namespaces: Vec<String> = from
+            .iter()
+            .map(|p| {
+                p.namespace_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_labels
+                    .as_ref()
+                    .unwrap()
+                    .get("kubernetes.io/metadata.name")
+                    .unwrap()
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            namespaces,
+            vec![
+                "stardelt",
+                "stardelt",
+                "stardelt",
+                "stardelt",
+                "stardelt-compute",
+                "stardelt-compute",
+                "stardelt-compute",
+                "stardelt-compute",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>(),
+            "{from:?}"
+        );
+        // The executor rule stays same-namespace: the executors move with the server.
+        let executor_from = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap()[1]
+            .from
+            .as_ref()
+            .unwrap();
+        assert_eq!(executor_from.len(), 1);
+        assert!(executor_from[0].namespace_selector.is_none());
     }
 
     #[test]
@@ -1178,21 +1378,38 @@ mod tests {
             Some(IntOrString::Int(8333))
         );
 
-        // Rule 4: a group's Spark Connect server on 15002, selected by its connect label.
+        // Rule 4: a group's Spark Connect server on 15002, selected by its connect label,
+        // in the platform namespace and in the compute namespace (#1112 slice 2).
         let spark_peers = rules[3].to.as_ref().unwrap();
-        assert_eq!(spark_peers.len(), 1);
+        assert_eq!(spark_peers.len(), 2, "{spark_peers:?}");
         assert!(spark_peers[0].namespace_selector.is_none());
-        let spark = spark_peers[0]
-            .pod_selector
-            .as_ref()
-            .unwrap()
-            .match_expressions
-            .as_ref()
-            .unwrap();
-        assert_eq!(spark.len(), 1);
-        assert_eq!(spark[0].key, CONNECT_POD_LABEL);
-        assert_eq!(spark[0].operator, "Exists");
-        assert!(spark[0].values.is_none());
+        for peer in spark_peers {
+            let spark = peer
+                .pod_selector
+                .as_ref()
+                .unwrap()
+                .match_expressions
+                .as_ref()
+                .unwrap();
+            assert_eq!(spark.len(), 1);
+            assert_eq!(spark[0].key, CONNECT_POD_LABEL);
+            assert_eq!(spark[0].operator, "Exists");
+            assert!(spark[0].values.is_none());
+        }
+        assert_eq!(
+            spark_peers[1]
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                "data-compute".to_string()
+            )]),
+            "the second peer must be the compute namespace, derived from the argument"
+        );
         assert_eq!(
             rules[3].ports.as_ref().unwrap()[0].port,
             Some(IntOrString::Int(15002))

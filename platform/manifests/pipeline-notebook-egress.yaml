@@ -53,8 +53,15 @@ spec:
           port: 8333
     # A group's Spark Connect server (a SparkCluster): its own ingress admits only the
     # owner group's pods (stardelt-platform#1425). The shared server has no such label.
+    # The servers move to the compute namespace (stardelt/stardelt#1112 slice 2), so the
+    # rule reaches connect pods in both namespaces; the second peer mirrors the first.
     - to:
         - podSelector:
+            matchExpressions:
+              - { key: sparkoperator.k8s.io/connect-name, operator: Exists }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: stardelt-compute }
+          podSelector:
             matchExpressions:
               - { key: sparkoperator.k8s.io/connect-name, operator: Exists }
       ports:
