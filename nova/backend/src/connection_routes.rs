@@ -3084,6 +3084,7 @@ mod tests {
             table_locks: Mutex::new(HashMap::new()),
             people_touched: Mutex::new(HashMap::new()),
             notebooks: None,
+            volume_store: None,
             workspace: None,
             statements: Default::default(),
         })

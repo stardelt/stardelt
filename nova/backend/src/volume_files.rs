@@ -1,0 +1,1047 @@
+//! Volume file gateway (stardelt/stardelt#92, slice a): list, with path hygiene,
+//! grants and audit. Design note `design/volumes.md` §5.
+//!
+//! Rules this module fixes for every slice:
+//! - the client never sends the volume prefix, the bucket or a raw key;
+//! - every key is `<catalog>/<name>/` plus a cleaned relative path;
+//! - an answer never carries the bucket, the prefix, a signed URL or an S3 body.
+
+use std::sync::Arc;
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::ToSchema;
+
+use crate::AppState;
+use crate::auth::{Identity, Principal};
+use crate::notebooks::NotebookConfig;
+use crate::volumes::caller_verbs;
+use rusty_s3::S3Action;
+
+const S3_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const PRESIGN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+const S3_REGION: &str = "us-east-1";
+
+#[derive(Debug)]
+#[allow(dead_code)]
+pub enum VolumeStoreError {
+    Unreachable,
+    Refused(u16),
+    Malformed,
+}
+
+pub struct VolumeStore {
+    http: reqwest::Client,
+    bucket: rusty_s3::Bucket,
+    credentials: rusty_s3::Credentials,
+}
+
+impl VolumeStore {
+    pub fn new(http: reqwest::Client, config: NotebookConfig) -> Result<Self, String> {
+        let bucket = rusty_s3::Bucket::new(
+            config.endpoint,
+            rusty_s3::UrlStyle::Path,
+            config.bucket,
+            S3_REGION,
+        )
+        .map_err(|e| format!("the S3 endpoint or bucket is not usable: {e}"))?;
+        Ok(Self {
+            http,
+            bucket,
+            credentials: rusty_s3::Credentials::new(config.access_key, config.secret_key.expose()),
+        })
+    }
+
+    pub fn from_env(http: reqwest::Client) -> Result<Option<Self>, String> {
+        match NotebookConfig::from_env()? {
+            None => Ok(None),
+            Some(cfg) => {
+                let volume_bucket = std::env::var("NOVA_S3_VOLUME_BUCKET")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "volumes".to_string());
+                let cfg = NotebookConfig {
+                    endpoint: cfg.endpoint,
+                    access_key: cfg.access_key,
+                    secret_key: cfg.secret_key,
+                    bucket: volume_bucket,
+                };
+                Ok(Some(Self::new(http, cfg)?))
+            }
+        }
+    }
+
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, VolumeStoreError> {
+        let response = request.timeout(S3_TIMEOUT).send().await.map_err(|e| {
+            tracing::warn!(error = %e, "volume store request failed");
+            VolumeStoreError::Unreachable
+        })?;
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            tracing::warn!(status, "volume store refused a request");
+            return Err(VolumeStoreError::Refused(status));
+        }
+        Ok(response)
+    }
+}
+
+/// A Kubernetes object name (DNS-1123 label): the only shape a volume `{name}` may take.
+pub(crate) fn valid_volume_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return false;
+    }
+    let is_alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    if !is_alnum(bytes[0]) || !is_alnum(*bytes.last().unwrap()) {
+        return false;
+    }
+    bytes.iter().all(|&c| is_alnum(c) || c == b'-')
+}
+
+pub(crate) fn clean_path(raw: &str, folder: bool) -> Result<String, &'static str> {
+    if raw.chars().any(char::is_control) || raw.contains('\\') {
+        return Err("the path contains a control character or a backslash");
+    }
+    if raw.len() > 900 {
+        return Err("the path is longer than 900 bytes");
+    }
+    if raw.starts_with('/') {
+        return Err("the path must not start with a slash");
+    }
+    if folder {
+        if raw.is_empty() {
+            return Ok(raw.to_string());
+        }
+        if !raw.ends_with('/') {
+            return Err("a folder path must end with a slash");
+        }
+    } else {
+        if raw.is_empty() {
+            return Err("the path must not be empty");
+        }
+        if raw.ends_with('/') {
+            return Err("a file path must not end with a slash");
+        }
+    }
+    // Validate segments. A single trailing slash (the folder marker) is allowed for
+    // folders; every other empty segment is refused.
+    let stripped = if folder && raw.ends_with('/') {
+        &raw[..raw.len() - 1]
+    } else {
+        raw
+    };
+    for segment in stripped.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err("the path has an empty, '.' or '..' segment");
+        }
+    }
+    Ok(raw.to_string())
+}
+
+pub(crate) fn refuse(
+    status: StatusCode,
+    code: &'static str,
+    sentence: impl Into<String>,
+) -> Response {
+    (
+        status,
+        Json(json!({ "error": sentence.into(), "code": code })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Target {
+    pub name: String,
+    pub prefix: String,
+    pub purpose: String,
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) async fn authorize(
+    state: &AppState,
+    identity: &Identity,
+    name: &str,
+    verb: &str,
+) -> Result<Target, Response> {
+    if !valid_volume_name(name) {
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "volume_not_found",
+            format!("no volume {name}"),
+        ));
+    }
+    if identity.groups_overage && !identity.is_admin {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "groups_unknown",
+            "your sign-in does not carry your groups, so Nova cannot tell what you may do in this volume",
+        ));
+    }
+    let Some(client) = state.kube.clone() else {
+        return Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "cluster_unavailable",
+            "Nova has no cluster connection",
+        ));
+    };
+    let volume_api: Api<DynamicObject> = Api::namespaced_with(
+        client.clone(),
+        &crate::cluster::namespace(),
+        &ApiResource::from_gvk(&GroupVersionKind::gvk("stardelt.io", "v1alpha1", "Volume")),
+    );
+    let volume = match volume_api.get_opt(name).await {
+        Ok(Some(obj)) => obj,
+        Ok(None) => {
+            return Err(refuse(
+                StatusCode::NOT_FOUND,
+                "volume_not_found",
+                format!("no volume {name}"),
+            ));
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "volume lookup failed");
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "cluster_unavailable",
+                "the cluster did not answer",
+            ));
+        }
+    };
+    let volume_value = serde_json::to_value(&volume).unwrap_or(Value::Null);
+    let volume_name = volume_value
+        .get("metadata")
+        .and_then(|m| m.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or(name)
+        .to_string();
+    let spec = volume_value.get("spec").cloned().unwrap_or(Value::Null);
+    let catalog = spec
+        .get("catalog")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if catalog.is_empty() {
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "volume_not_found",
+            format!("no volume {name}"),
+        ));
+    }
+    let purpose = spec
+        .get("purpose")
+        .and_then(Value::as_str)
+        .unwrap_or("data")
+        .to_string();
+    if spec
+        .get("storage")
+        .and_then(|s| s.get("external"))
+        .and_then(Value::as_object)
+        .is_some()
+    {
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            "external_volume",
+            format!(
+                "volume {name} keeps its files in an external bucket, which the gateway does not serve yet"
+            ),
+        ));
+    }
+    let grants = spec
+        .get("grants")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let catalog_api = crate::admin_catalogs::catalogs_api(client);
+    let owner = match catalog_api.get_opt(&catalog).await {
+        Ok(Some(obj)) => {
+            let v = serde_json::to_value(&obj).unwrap_or(Value::Null);
+            v.get("spec")
+                .and_then(|s| s.get("owner"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "catalog lookup for volume owner failed");
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "cluster_unavailable",
+                "the cluster did not answer",
+            ));
+        }
+    };
+    let verbs = caller_verbs(identity, owner.as_deref(), &grants);
+    if verbs.is_empty() {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "no_grant",
+            format!("you have no grant on volume {name}"),
+        ));
+    }
+    if !verbs.iter().any(|v| v == verb) {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "verb_missing",
+            format!("your grant on volume {name} does not include {verb}"),
+        ));
+    }
+    Ok(Target {
+        name: volume_name.clone(),
+        prefix: format!("{catalog}/{volume_name}/"),
+        purpose,
+    })
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VolumeFile {
+    pub path: String,
+    pub size: u64,
+    pub last_modified: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VolumeListing {
+    pub prefix: String,
+    pub folders: Vec<String>,
+    pub files: Vec<VolumeFile>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct ListQuery {
+    prefix: Option<String>,
+    cursor: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /api/volumes/{name}/list`
+#[utoipa::path(
+    get,
+    operation_id = "volume_files_list",
+    path = "/api/volumes/{name}/list",
+    tag = "public",
+    params(
+        ("name" = String, Path, description = "Volume name"),
+        ("prefix" = Option<String>, Query, description = "Folder prefix relative to the volume"),
+        ("cursor" = Option<String>, Query, description = "Opaque continuation token"),
+        ("limit" = Option<u32>, Query, description = "Page size, 1 to 1000"),
+    ),
+    description = "List the files and folders of one volume. Paths are relative to the volume; the answer never carries the bucket, the volume's storage prefix or a signed URL. At most `limit` entries per page; `nextCursor` continues the listing.",
+    responses(
+        (status = 200, description = "The listing", body = VolumeListing),
+        (status = 400, description = "Bad path, limit or cursor", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage or cluster not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+#[allow(clippy::result_large_err)]
+pub(crate) async fn list(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path(name): Path<String>,
+    Query(params): Query<ListQuery>,
+) -> Response {
+    let identity = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
+
+    let prefix_raw = params.prefix.unwrap_or_default();
+    let prefix = match clean_path(&prefix_raw, true) {
+        Ok(p) => p,
+        Err(msg) => return refuse(StatusCode::BAD_REQUEST, "bad_path", msg),
+    };
+
+    let limit: usize = match params.limit.as_deref() {
+        None => 100,
+        Some(s) => match s.parse::<usize>() {
+            Ok(n) if (1..=1000).contains(&n) => n,
+            _ => {
+                return refuse(
+                    StatusCode::BAD_REQUEST,
+                    "bad_limit",
+                    "limit must be between 1 and 1000",
+                );
+            }
+        },
+    };
+
+    let cursor = params.cursor.unwrap_or_default();
+    if !cursor.is_empty() && (cursor.len() > 1024 || cursor.chars().any(char::is_control)) {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "bad_cursor",
+            "the cursor is not valid",
+        );
+    }
+
+    let target = match authorize(&state, &identity, &name, "read").await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let store = match state.volume_store.as_ref() {
+        Some(s) => s,
+        None => {
+            return refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_not_configured",
+                "volume storage is not configured",
+            );
+        }
+    };
+
+    let mut action = store.bucket.list_objects_v2(Some(&store.credentials));
+    action.with_prefix(format!("{}{}", target.prefix, prefix));
+    action.with_delimiter("/".to_string());
+    action.with_max_keys(limit);
+    if !cursor.is_empty() {
+        action.with_continuation_token(cursor.clone());
+    }
+    let url = action.sign(PRESIGN_TTL);
+
+    let response = match store.send(store.http.get(url)).await {
+        Ok(r) => r,
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    };
+    let body = match response.text().await {
+        Ok(b) => b,
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    };
+    let page = match rusty_s3::actions::ListObjectsV2::parse_response(&body) {
+        Ok(p) => p,
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    };
+
+    let mut folders: Vec<String> = Vec::new();
+    let mut files: Vec<VolumeFile> = Vec::new();
+    for cp in page.common_prefixes {
+        if !cp.prefix.starts_with(&target.prefix) {
+            continue;
+        }
+        let rel = cp.prefix[target.prefix.len()..].to_string();
+        if rel.is_empty() {
+            continue;
+        }
+        if clean_path(&rel, true).is_err() {
+            continue;
+        }
+        folders.push(rel);
+    }
+    for obj in page.contents {
+        let key = obj.key;
+        if !key.starts_with(&target.prefix) {
+            continue;
+        }
+        if key.ends_with('/') {
+            continue;
+        }
+        let rel = key[target.prefix.len()..].to_string();
+        if rel.is_empty() {
+            continue;
+        }
+        if clean_path(&rel, false).is_err() {
+            continue;
+        }
+        files.push(VolumeFile {
+            path: rel,
+            size: obj.size.unwrap_or(0),
+            last_modified: obj.last_modified,
+        });
+    }
+
+    let next_cursor = page.next_continuation_token.filter(|s| !s.is_empty());
+
+    Json(VolumeListing {
+        prefix: prefix.clone(),
+        folders,
+        files,
+        next_cursor,
+    })
+    .into_response()
+}
+
+pub(crate) fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/volumes/{name}/list", get(list))
+        .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    use crate::auth::Principal;
+
+    fn person(groups: &[&str]) -> Identity {
+        Identity {
+            sub: "person".to_string(),
+            display_name: "person".to_string(),
+            email: None,
+            name: None,
+            groups: groups.iter().map(|g| g.to_string()).collect(),
+            roles: Vec::new(),
+            groups_overage: false,
+            is_admin: false,
+        }
+    }
+
+    #[test]
+    fn hostile_paths_are_refused() {
+        for p in [
+            "../x", "a/../b", "./a", "a//b", "/a", "a\\b", "a\u{0}b", "a\nb",
+        ] {
+            assert!(clean_path(p, true).is_err(), "folder accepted {p:?}");
+            assert!(clean_path(p, false).is_err(), "file accepted {p:?}");
+        }
+        let long = "x".repeat(901);
+        assert!(clean_path(&long, true).is_err());
+        assert!(clean_path(&long, false).is_err());
+        assert!(clean_path("a/", false).is_err());
+        assert!(clean_path("a", true).is_err());
+        for p in ["", "a/", "a/b/"] {
+            assert!(clean_path(p, true).is_ok(), "folder refused {p:?}");
+        }
+        for p in ["a.csv", "a/b.csv", "spaces ok.csv"] {
+            assert!(clean_path(p, false).is_ok(), "file refused {p:?}");
+        }
+    }
+
+    // --- fake API server -----------------------------------------------
+
+    async fn start_fake_api() -> kube::Client {
+        use axum::{Json, Router, routing::get};
+        use serde_json::json;
+
+        async fn volume_handler(
+            axum::extract::Path((_ns, name)): axum::extract::Path<(String, String)>,
+        ) -> axum::response::Response {
+            let body = match name.as_str() {
+                "landing" => json!({
+                    "metadata": { "name": "landing", "namespace": "stardelt" },
+                    "spec": {
+                        "catalog": "playground",
+                        "purpose": "data",
+                        "storage": { "managed": {} },
+                        "grants": [
+                            { "group": "stardelt-admins", "verbs": ["read", "write", "manage"] },
+                            { "group": "visitors", "verbs": ["read", "write"] }
+                        ]
+                    }
+                }),
+                "emptycatalog" => json!({
+                    "metadata": { "name": "emptycatalog", "namespace": "stardelt" },
+                    "spec": {
+                        "catalog": "",
+                        "purpose": "data",
+                        "storage": { "managed": {} },
+                        "grants": [
+                            { "group": "visitors", "verbs": ["read", "write"] }
+                        ]
+                    }
+                }),
+                "renamed" => json!({
+                    "metadata": { "name": "landing", "namespace": "stardelt" },
+                    "spec": {
+                        "catalog": "playground",
+                        "purpose": "data",
+                        "storage": { "managed": {} },
+                        "grants": [
+                            { "group": "visitors", "verbs": ["read", "write"] }
+                        ]
+                    }
+                }),
+                "outside" => json!({
+                    "metadata": { "name": "outside", "namespace": "stardelt" },
+                    "spec": {
+                        "catalog": "playground",
+                        "purpose": "data",
+                        "storage": { "external": {} },
+                        "grants": [
+                            { "group": "visitors", "verbs": ["read", "write"] }
+                        ]
+                    }
+                }),
+                _ => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({ "kind": "Status", "status": "Failure", "message": "not found", "code": 404 })),
+                    )
+                        .into_response();
+                }
+            };
+            (StatusCode::OK, Json(body)).into_response()
+        }
+
+        async fn catalog_handler(
+            axum::extract::Path((_ns, name)): axum::extract::Path<(String, String)>,
+        ) -> axum::response::Response {
+            if name != "playground" {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "kind": "Status", "status": "Failure", "message": "not found", "code": 404 })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "metadata": { "name": "playground" },
+                    "spec": { "owner": "demo" }
+                })),
+            )
+                .into_response()
+        }
+
+        let app = Router::new()
+            .route(
+                "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/volumes/{name}",
+                get(volume_handler),
+            )
+            .route(
+                "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/catalogs/{name}",
+                get(catalog_handler),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let url = format!("http://{addr}").parse().unwrap();
+        kube::Client::try_from(kube::Config::new(url)).expect("fake api client")
+    }
+
+    // --- fake S3 -------------------------------------------------------
+
+    #[derive(Clone)]
+    struct S3State {
+        objects: Vec<(String, u64, String)>,
+    }
+
+    async fn start_fake_s3() -> (String, Arc<std::sync::Mutex<S3State>>) {
+        use axum::{Router, extract::Query as AxQuery, routing::get};
+
+        #[derive(serde::Deserialize, Default)]
+        struct Q {
+            prefix: Option<String>,
+            delimiter: Option<String>,
+            #[serde(rename = "max-keys")]
+            max_keys: Option<usize>,
+            #[serde(rename = "continuation-token")]
+            continuation_token: Option<String>,
+        }
+
+        async fn handler(
+            axum::extract::State(state): axum::extract::State<Arc<std::sync::Mutex<S3State>>>,
+            AxQuery(q): AxQuery<Q>,
+        ) -> axum::response::Response {
+            let prefix = q.prefix.clone().unwrap_or_default();
+            let delimiter = q.delimiter.clone().unwrap_or_default();
+            let max_keys = q.max_keys.unwrap_or(1000).max(1);
+            let offset: usize = q
+                .continuation_token
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+
+            let objects = state.lock().unwrap().objects.clone();
+
+            // Build entries: common prefixes (folders) first, then files, both sorted.
+            let mut folders: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            let mut files: Vec<(String, u64, String)> = Vec::new();
+            for (key, size, lm) in &objects {
+                if !key.starts_with(&prefix) {
+                    continue;
+                }
+                let rest = &key[prefix.len()..];
+                if rest.is_empty() {
+                    continue;
+                }
+                if !delimiter.is_empty()
+                    && let Some(pos) = rest.find(&delimiter)
+                {
+                    let folder = format!("{}{}", &rest[..pos + delimiter.len()], "");
+                    let full = format!("{}{}", prefix, folder);
+                    folders.insert(full);
+                    continue;
+                }
+                // skip folder markers
+                if key.ends_with('/') {
+                    continue;
+                }
+                files.push((key.clone(), *size, lm.clone()));
+            }
+            let mut entries: Vec<(bool, String)> = Vec::new(); // (is_folder, full_key_or_prefix)
+            for f in &folders {
+                entries.push((true, f.clone()));
+            }
+            // sort folders already (BTreeSet), files sorted by key
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            for (k, _, _) in &files {
+                entries.push((false, k.clone()));
+            }
+
+            let total = entries.len();
+            let end = (offset + max_keys).min(total);
+            let page = &entries[offset..end];
+            let truncated = end < total;
+
+            let mut xml = String::from(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
+            );
+            xml.push_str(&format!(
+                "<Name>volumes</Name><Prefix>{}</Prefix><MaxKeys>{}</MaxKeys><IsTruncated>{}</IsTruncated>",
+                xml_escape(&prefix),
+                max_keys,
+                truncated
+            ));
+            if truncated {
+                xml.push_str(&format!(
+                    "<NextContinuationToken>{}</NextContinuationToken>",
+                    end
+                ));
+            }
+            for (is_folder, val) in page {
+                if *is_folder {
+                    xml.push_str(&format!(
+                        "<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>",
+                        xml_escape(val)
+                    ));
+                } else {
+                    // find size/lm
+                    let (size, lm) = files
+                        .iter()
+                        .find(|(k, _, _)| k == val)
+                        .map(|(_, s, l)| (*s, l.clone()))
+                        .unwrap_or((0, String::new()));
+                    xml.push_str(&format!(
+                        "<Contents><Key>{}</Key><Size>{}</Size><LastModified>{}</LastModified></Contents>",
+                        xml_escape(val),
+                        size,
+                        xml_escape(&lm)
+                    ));
+                }
+            }
+            xml.push_str("</ListBucketResult>");
+
+            (StatusCode::OK, [("content-type", "application/xml")], xml).into_response()
+        }
+
+        fn xml_escape(v: &str) -> String {
+            v.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        }
+
+        let state = Arc::new(std::sync::Mutex::new(S3State {
+            objects: vec![
+                (
+                    "playground/landing/sample-orders.csv".to_string(),
+                    42,
+                    "2026-12-01T00:00:00.000Z".to_string(),
+                ),
+                (
+                    "playground/landing/raw/2026/a.csv".to_string(),
+                    7,
+                    "2026-12-02T00:00:00.000Z".to_string(),
+                ),
+            ],
+        }));
+        let app = Router::new()
+            .fallback(get(handler))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), state)
+    }
+
+    async fn make_state(kube: kube::Client, s3_base: &str) -> Arc<AppState> {
+        crate::router_tests::test_state_with_volumes(kube, s3_base)
+    }
+
+    async fn send_request(
+        state: Arc<AppState>,
+        identity: Identity,
+        uri: &str,
+    ) -> (StatusCode, String, axum::http::HeaderMap) {
+        let app = router()
+            .layer(axum::middleware::from_fn(
+                move |mut req: axum::http::Request<Body>, next: axum::middleware::Next| {
+                    let id = identity.clone();
+                    async move {
+                        req.extensions_mut().insert(Principal {
+                            identity: id,
+                            via: "session",
+                            access_token: None,
+                            client_id: None,
+                        });
+                        next.run(req).await
+                    }
+                },
+            ))
+            .with_state(state);
+        let response = app
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&bytes).to_string();
+        (status, body, headers)
+    }
+
+    #[tokio::test]
+    async fn a_visitor_lists_the_landing_volume() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/list?limit=10",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v.get("prefix").unwrap().as_str().unwrap(), "");
+        assert_eq!(v.get("folders").unwrap().as_array().unwrap(), &["raw/"]);
+        let files = v.get("files").unwrap().as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].get("path").unwrap().as_str().unwrap(),
+            "sample-orders.csv"
+        );
+        assert_eq!(files[0].get("size").unwrap().as_u64().unwrap(), 42);
+        assert!(!body.contains("playground/"), "{body}");
+        assert!(!body.contains("volumes"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_prefix_lists_one_folder_down() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/list?prefix=raw%2F",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v.get("prefix").unwrap().as_str().unwrap(), "raw/");
+        assert_eq!(
+            v.get("folders").unwrap().as_array().unwrap(),
+            &["raw/2026/"]
+        );
+        assert!(
+            v.get("files").unwrap().as_array().unwrap().is_empty(),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_group_without_a_grant_is_refused() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) =
+            send_request(state, person(&["sales"]), "/volumes/landing/list").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("\"code\":\"no_grant\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_page_size_of_one_returns_a_cursor() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["visitors"]);
+        let (status, body, _) =
+            send_request(state.clone(), id.clone(), "/volumes/landing/list?limit=1").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // parse nextCursor
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let cursor = v
+            .get("nextCursor")
+            .and_then(|c| c.as_str())
+            .expect("cursor");
+        assert!(!cursor.is_empty());
+        // second call
+        let uri = format!("/volumes/landing/list?limit=10&cursor={}", cursor);
+        let (status2, body2, _) = send_request(state, id, &uri).await;
+        assert_eq!(status2, StatusCode::OK, "{body2}");
+        let v2: serde_json::Value = serde_json::from_str(&body2).unwrap();
+        // total files+folders 2, first page 1, rest 1
+        let total = v2.get("files").unwrap().as_array().unwrap().len()
+            + v2.get("folders").unwrap().as_array().unwrap().len();
+        assert_eq!(total, 1, "{body2}");
+    }
+
+    #[tokio::test]
+    async fn a_hostile_prefix_is_400_before_any_lookup() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/list?prefix=..%2F",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("\"code\":\"bad_path\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_volume_is_404() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) =
+            send_request(state, person(&["visitors"]), "/volumes/no-such-volume/list").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("\"code\":\"volume_not_found\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn an_external_volume_is_409() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) =
+            send_request(state, person(&["visitors"]), "/volumes/outside/list").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("\"code\":\"external_volume\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn no_store_is_503() {
+        let kube = start_fake_api().await;
+        let state = crate::router_tests::test_state_with_kube(kube);
+        let (status, body, _) =
+            send_request(state, person(&["visitors"]), "/volumes/landing/list").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("\"code\":\"store_not_configured\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_token_without_its_groups_is_403() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let mut id = person(&["visitors"]);
+        id.groups_overage = true;
+        let (status, body, _) = send_request(state, id, "/volumes/landing/list").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("\"code\":\"groups_unknown\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_answer_is_not_cached() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (_, _, headers) =
+            send_request(state, person(&["visitors"]), "/volumes/landing/list").await;
+        assert_eq!(
+            headers.get("cache-control").unwrap().to_str().unwrap(),
+            "no-store"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_volume_name_that_is_not_an_object_name_is_404() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        for uri in [
+            "/volumes/Landing/list",
+            "/volumes/landing%2Fx/list",
+            "/volumes/landing%3Fx/list",
+        ] {
+            let (status, body, _) = send_request(state.clone(), person(&["visitors"]), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+            assert!(
+                body.contains("\"code\":\"volume_not_found\""),
+                "{uri}: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_catalog_volume_is_404() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) =
+            send_request(state, person(&["visitors"]), "/volumes/emptycatalog/list").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("\"code\":\"volume_not_found\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_prefix_comes_from_the_volume_metadata() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/renamed/list?limit=10",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let files = v.get("files").unwrap().as_array().unwrap();
+        assert_eq!(files.len(), 1, "{body}");
+        assert_eq!(
+            files[0].get("path").unwrap().as_str().unwrap(),
+            "sample-orders.csv",
+            "{body}"
+        );
+    }
+}
