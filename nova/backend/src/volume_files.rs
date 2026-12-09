@@ -97,6 +97,19 @@ impl VolumeStore {
     }
 }
 
+/// A Kubernetes object name (DNS-1123 label): the only shape a volume `{name}` may take.
+pub(crate) fn valid_volume_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return false;
+    }
+    let is_alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    if !is_alnum(bytes[0]) || !is_alnum(*bytes.last().unwrap()) {
+        return false;
+    }
+    bytes.iter().all(|&c| is_alnum(c) || c == b'-')
+}
+
 pub(crate) fn clean_path(raw: &str, folder: bool) -> Result<String, &'static str> {
     if raw.chars().any(char::is_control) || raw.contains('\\') {
         return Err("the path contains a control character or a backslash");
@@ -164,6 +177,13 @@ pub(crate) async fn authorize(
     name: &str,
     verb: &str,
 ) -> Result<Target, Response> {
+    if !valid_volume_name(name) {
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "volume_not_found",
+            format!("no volume {name}"),
+        ));
+    }
     if identity.groups_overage && !identity.is_admin {
         return Err(refuse(
             StatusCode::FORBIDDEN,
@@ -202,12 +222,25 @@ pub(crate) async fn authorize(
         }
     };
     let volume_value = serde_json::to_value(&volume).unwrap_or(Value::Null);
+    let volume_name = volume_value
+        .get("metadata")
+        .and_then(|m| m.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or(name)
+        .to_string();
     let spec = volume_value.get("spec").cloned().unwrap_or(Value::Null);
     let catalog = spec
         .get("catalog")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    if catalog.is_empty() {
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "volume_not_found",
+            format!("no volume {name}"),
+        ));
+    }
     let purpose = spec
         .get("purpose")
         .and_then(Value::as_str)
@@ -216,6 +249,7 @@ pub(crate) async fn authorize(
     if spec
         .get("storage")
         .and_then(|s| s.get("external"))
+        .and_then(Value::as_object)
         .is_some()
     {
         return Err(refuse(
@@ -243,7 +277,11 @@ pub(crate) async fn authorize(
         Ok(None) => None,
         Err(e) => {
             tracing::warn!(error = %e, "catalog lookup for volume owner failed");
-            None
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "cluster_unavailable",
+                "the cluster did not answer",
+            ));
         }
     };
     let verbs = caller_verbs(identity, owner.as_deref(), &grants);
@@ -262,8 +300,8 @@ pub(crate) async fn authorize(
         ));
     }
     Ok(Target {
-        name: name.to_string(),
-        prefix: format!("{catalog}/{name}/"),
+        name: volume_name.clone(),
+        prefix: format!("{catalog}/{volume_name}/"),
         purpose,
     })
 }
@@ -420,6 +458,9 @@ pub(crate) async fn list(
         if rel.is_empty() {
             continue;
         }
+        if clean_path(&rel, true).is_err() {
+            continue;
+        }
         folders.push(rel);
     }
     for obj in page.contents {
@@ -432,6 +473,9 @@ pub(crate) async fn list(
         }
         let rel = key[target.prefix.len()..].to_string();
         if rel.is_empty() {
+            continue;
+        }
+        if clean_path(&rel, false).is_err() {
             continue;
         }
         files.push(VolumeFile {
@@ -520,6 +564,28 @@ mod tests {
                         "storage": { "managed": {} },
                         "grants": [
                             { "group": "stardelt-admins", "verbs": ["read", "write", "manage"] },
+                            { "group": "visitors", "verbs": ["read", "write"] }
+                        ]
+                    }
+                }),
+                "emptycatalog" => json!({
+                    "metadata": { "name": "emptycatalog", "namespace": "stardelt" },
+                    "spec": {
+                        "catalog": "",
+                        "purpose": "data",
+                        "storage": { "managed": {} },
+                        "grants": [
+                            { "group": "visitors", "verbs": ["read", "write"] }
+                        ]
+                    }
+                }),
+                "renamed" => json!({
+                    "metadata": { "name": "landing", "namespace": "stardelt" },
+                    "spec": {
+                        "catalog": "playground",
+                        "purpose": "data",
+                        "storage": { "managed": {} },
+                        "grants": [
                             { "group": "visitors", "verbs": ["read", "write"] }
                         ]
                     }
@@ -779,13 +845,42 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(body.contains("\"path\":\"sample-orders.csv\""), "{body}");
-        assert!(
-            body.contains("\"folders\":[\"raw/\"]") || body.contains("raw/"),
-            "{body}"
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v.get("prefix").unwrap().as_str().unwrap(), "");
+        assert_eq!(v.get("folders").unwrap().as_array().unwrap(), &["raw/"]);
+        let files = v.get("files").unwrap().as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].get("path").unwrap().as_str().unwrap(),
+            "sample-orders.csv"
         );
+        assert_eq!(files[0].get("size").unwrap().as_u64().unwrap(), 42);
         assert!(!body.contains("playground/"), "{body}");
         assert!(!body.contains("volumes"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_prefix_lists_one_folder_down() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/list?prefix=raw%2F",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v.get("prefix").unwrap().as_str().unwrap(), "raw/");
+        assert_eq!(
+            v.get("folders").unwrap().as_array().unwrap(),
+            &["raw/2026/"]
+        );
+        assert!(
+            v.get("files").unwrap().as_array().unwrap().is_empty(),
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -895,6 +990,58 @@ mod tests {
         assert_eq!(
             headers.get("cache-control").unwrap().to_str().unwrap(),
             "no-store"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_volume_name_that_is_not_an_object_name_is_404() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        for uri in [
+            "/volumes/Landing/list",
+            "/volumes/landing%2Fx/list",
+            "/volumes/landing%3Fx/list",
+        ] {
+            let (status, body, _) = send_request(state.clone(), person(&["visitors"]), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+            assert!(
+                body.contains("\"code\":\"volume_not_found\""),
+                "{uri}: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_catalog_volume_is_404() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) =
+            send_request(state, person(&["visitors"]), "/volumes/emptycatalog/list").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("\"code\":\"volume_not_found\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_prefix_comes_from_the_volume_metadata() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/renamed/list?limit=10",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let files = v.get("files").unwrap().as_array().unwrap();
+        assert_eq!(files.len(), 1, "{body}");
+        assert_eq!(
+            files[0].get("path").unwrap().as_str().unwrap(),
+            "sample-orders.csv",
+            "{body}"
         );
     }
 }
