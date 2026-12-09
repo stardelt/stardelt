@@ -136,6 +136,10 @@ async function stub(page: Page, options: {
   pod?: (route: Route, method: string) => void
   /** The questions asked of the pod (`POST /api/agent-pods/{name}/ask`), in order. */
   podSent?: Array<Record<string, unknown>>
+  /** What the pod's stream answers with; `{ text }` by default. */
+  podAnswer?: unknown
+  /** The checked plan the pod's stream carries as one `pending` event, if any. */
+  podPending?: unknown
   /** What `GET /api/me` answers; `ME` (a member) by default. */
   me?: unknown
 } = {}) {
@@ -169,7 +173,17 @@ async function stub(page: Page, options: {
     }
     if (/^\/api\/agent-pods\/[^/]+\/ask$/.test(pathname)) {
       options.podSent?.push(route.request().postDataJSON() as Record<string, unknown>)
-      return stream(route, options.steps ?? STEPS, { text: 'Your pod ran the job.' })
+      const podBody =
+        (options.podPending
+          ? `event: pending\ndata: ${JSON.stringify(options.podPending)}\n\n`
+          : '')
+        + (options.steps ?? STEPS).map(step => `event: step\ndata: ${JSON.stringify(step)}\n\n`).join('')
+        + `event: answer\ndata: ${JSON.stringify(options.podAnswer ?? { text: 'Your pod ran the job.' })}\n\n`
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: podBody,
+      })
     }
     if (pathname === '/api/agent-pods' || /^\/api\/agent-pods\/[^/]+$/.test(pathname)) {
       if (options.pod) return options.pod(route, route.request().method())
@@ -760,7 +774,7 @@ test('/agent asks the managed pod while it is Running, and says so', async ({ pa
   await expect(answer).toContainText('answered by your managed pod')
   await expect(answer.getByTestId('agent-worked-toggle')).toHaveText('Worked · 2 steps')
   await expect(page.getByTestId('agent-pod-history-note')).toBeVisible()
-  expect(podSent).toEqual([{ question: 'run the dbt job', thread: [] }])
+  expect(podSent).toEqual([{ question: 'run the dbt job', thread: [], mode: 'ask' }])
   expect(sent).toEqual([])
 })
 
@@ -771,6 +785,35 @@ test('/agent asks Nova when no managed pod is running', async ({ page }) => {
   await ask(page, 'where is my shop data?')
   await expect(page.getByTestId('agent-answer')).toContainText('silver.shop')
   expect(sent).toHaveLength(1)
+})
+
+test('/agent in Agent mode shows the pod-proposed plan as an approval card', async ({ page }) => {
+  const podSent: Array<Record<string, unknown>> = []
+  const STATEMENT = "INSERT INTO bronze.shop.customers (id, name) VALUES (1001, 'Ada')"
+  await stub(page, {
+    podSent,
+    pod: route => json(route, [{
+      name: 'alice-pod', phase: 'Running', podName: 'agent-alice-pod',
+      idleStopMinutes: 60, modelEndpoint: 'lab',
+    }]),
+    podPending: {
+      id: '5c1f1a2e-0000-4000-8000-000000000004',
+      statement: STATEMENT,
+      reason: 'One new customer, as asked.',
+      expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+    },
+    podAnswer: { text: 'I proposed a plan; approve or reject it in the Agent panel.' },
+  })
+  await page.goto('/agent')
+  await page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true }).click()
+  await ask(page, 'add one customer to bronze.shop.customers')
+
+  const answer = page.getByTestId('agent-answer')
+  await expect(answer.getByTestId('ask-proposal')).toBeVisible()
+  await expect(page.getByTestId('ask-proposal-sql')).toHaveText(STATEMENT)
+  expect(podSent).toEqual([{
+    question: 'add one customer to bronze.shop.customers', thread: [], mode: 'agent',
+  }])
 })
 
 test('the empty Agent page says changes run only when approved', async ({ page }) => {

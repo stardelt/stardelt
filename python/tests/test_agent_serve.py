@@ -185,3 +185,40 @@ def test_the_door_passes_send_rows_on(door):
     assert [name for name, _ in events(body)] == ["step", "answer"]
     tool = [m for m in nova.bodies[1]["messages"] if m["role"] == "tool"][-1]
     assert json.loads(tool["content"])["rows"] == [[1]]
+
+
+def test_agent_mode_streams_a_proposal_event(door):
+    plan = {"steps": [{"sql": "INSERT INTO silver.shop (id) VALUES (1)"}], "reason": "add one customer"}
+    nova = FakeNova(answer(tool_calls=[tool_call("1", agent.PROPOSE_TOOL, plan)]))
+    port = door(nova)
+    status, content_type, body = call(
+        port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "add one customer"}], "mode": "agent"}
+    )
+    assert (status, content_type) == (200, "text/event-stream")
+    assert events(body) == [
+        ("proposal", plan),
+        ("answer", {"text": agent.PROPOSED_TEXT}),
+    ]
+
+
+def test_a_proposal_in_ask_mode_is_refused_and_the_loop_goes_on(door):
+    plan = {"steps": [{"sql": "INSERT INTO silver.shop (id) VALUES (1)"}], "reason": "add one customer"}
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("1", agent.PROPOSE_TOOL, plan)]),
+        answer("I can only read here."),
+    )
+    port = door(nova)
+    status, _, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "add one"}]})
+    assert status == 200
+    frames = events(body)
+    assert [name for name, _ in frames] == ["answer"]
+    assert frames == [("answer", {"text": "I can only read here."})]
+
+
+def test_an_unknown_mode_is_a_400(door):
+    port = door(FakeNova())
+    status, content_type, body = call(
+        port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "hi"}], "mode": "write"}
+    )
+    assert (status, content_type) == (400, "application/json")
+    assert json.loads(body) == {"error": "mode is ask or agent"}

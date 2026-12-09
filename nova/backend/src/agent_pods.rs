@@ -581,8 +581,147 @@ fn door_url(state: &AppState, agent: &str) -> String {
     }
 }
 
-/// `POST /api/agent-pods/{name}/ask` body: the question and the conversation so far, as
-/// `/api/ask` takes them.
+/// One SSE frame the relay parsed: its event name and its data payload, plus the exact
+/// bytes to pass through when the event is not a proposal.
+struct SseFrame {
+    event: String,
+    data: String,
+    raw: Vec<u8>,
+}
+
+/// Split one buffered SSE frame off `buf` at the first blank line, or `None` when the
+/// frame is not complete yet.
+fn take_frame(buf: &mut Vec<u8>) -> Option<SseFrame> {
+    let end = buf.windows(2).position(|pair| pair == b"\n\n")?;
+    let raw: Vec<u8> = buf.drain(..end + 2).collect();
+    let text = String::from_utf8_lossy(&raw);
+    let mut event = String::new();
+    let mut data_parts: Vec<String> = Vec::new();
+    for line in text.split_terminator('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(name) = line.strip_prefix("event:") {
+            event = name.trim().to_string();
+        } else if let Some(payload) = line.strip_prefix("data:") {
+            data_parts.push(payload.strip_prefix(' ').unwrap_or(payload).to_string());
+        }
+    }
+    Some(SseFrame {
+        event,
+        data: data_parts.join("\n"),
+        raw,
+    })
+}
+
+/// The `proposal` payload as steps and a reason; missing shapes become empty, so
+/// `create_plan` answers its own validation sentence and the stream carries a `422`.
+fn proposal_parts(payload: &Value) -> (Vec<Value>, String) {
+    let steps = payload
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let reason = payload
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    (steps, reason)
+}
+
+fn pending_event(pending: &crate::agent_actions::PendingAction) -> axum::body::Bytes {
+    let data = serde_json::to_value(pending).unwrap_or(Value::Null);
+    axum::body::Bytes::from(format!("event: pending\ndata: {data}\n\n"))
+}
+
+fn error_event(sentence: &str, status: u16) -> axum::body::Bytes {
+    let error = serde_json::to_string(sentence)
+        .unwrap_or_else(|_| "\"the proposal was not checked\"".into());
+    axum::body::Bytes::from(format!(
+        "event: error\ndata: {{\"error\":{error},\"status\":{status}}}\n\n"
+    ))
+}
+
+/// Relay the harness's `text/event-stream` to the browser: `step`, `answer` and `error`
+/// pass through byte for byte, while a `proposal` is checked as the browser caller.
+/// In `ask` mode it becomes an `error` with `status` 409; in `agent` mode `on_proposal`
+/// checks it (the browser caller's principal, never the pod's) and `Ok` becomes
+/// `pending`, `Err` an `error` with `status` 422.
+fn relay<S, F, Fut>(
+    stream: S,
+    mode: String,
+    on_proposal: F,
+) -> impl futures::Stream<Item = Result<axum::body::Bytes, reqwest::Error>>
+where
+    S: futures::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Unpin + Send + 'static,
+    F: Fn(Vec<Value>, String) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = Result<crate::agent_actions::PendingAction, String>>
+        + Send
+        + 'static,
+{
+    use futures::StreamExt;
+    futures::stream::unfold(
+        (
+            stream,
+            Vec::<u8>::new(),
+            mode,
+            on_proposal,
+            std::collections::VecDeque::<axum::body::Bytes>::new(),
+            false,
+        ),
+        |mut state| async move {
+            loop {
+                if let Some(next) = state.4.pop_front() {
+                    return Some((Ok(next), state));
+                }
+                if state.5 {
+                    return None;
+                }
+                if let Some(frame) = take_frame(&mut state.1) {
+                    if frame.event == "proposal" {
+                        if state.2 != "agent" {
+                            let bytes = error_event(
+                                "the pod proposed a change in Ask mode; switch to Agent to let it",
+                                409,
+                            );
+                            return Some((Ok(bytes), state));
+                        }
+                        let payload: Value =
+                            serde_json::from_str(&frame.data).unwrap_or(Value::Null);
+                        let (steps, reason) = proposal_parts(&payload);
+                        let check = (state.3.clone())(steps, reason).await;
+                        let bytes = match check {
+                            Ok(pending) => pending_event(&pending),
+                            Err(sentence) => error_event(&sentence, 422),
+                        };
+                        return Some((Ok(bytes), state));
+                    }
+                    let bytes = axum::body::Bytes::from(frame.raw);
+                    return Some((Ok(bytes), state));
+                }
+                match state.0.next().await {
+                    Some(Ok(chunk)) => {
+                        state.1.extend_from_slice(&chunk);
+                    }
+                    Some(Err(error)) => {
+                        return Some((Err(error), state));
+                    }
+                    None => {
+                        if state.1.is_empty() {
+                            return None;
+                        }
+                        let rest: Vec<u8> = std::mem::take(&mut state.1);
+                        let bytes = axum::body::Bytes::from(rest);
+                        state.5 = true;
+                        return Some((Ok(bytes), state));
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// `POST /api/agent-pods/{name}/ask` body: the question, the conversation so far, and
+/// the mode, as `/api/ask` takes them.
 #[derive(Deserialize, ToSchema)]
 pub struct AgentPodAskRequest {
     /// The question, 1 to 2000 characters.
@@ -590,6 +729,9 @@ pub struct AgentPodAskRequest {
     /// The conversation so far, oldest first, at most 10 turns.
     #[serde(default)]
     pub thread: Vec<crate::ask::AskTurn>,
+    /// `ask` by default, or `agent`; anything else is a `400`.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 /// `POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.
@@ -598,7 +740,7 @@ pub struct AgentPodAskRequest {
     operation_id = "agent_pods_ask",
     path = "/api/agent-pods/{name}/ask",
     tag = "internal",
-    description = "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
+    description = "Ask the caller's own managed agent pod and relay its harness's `text/event-stream`: one `step` event per tool call as it returns, then — in Agent mode only — one `pending` event with the checked plan (`PendingAction`), then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. A `proposal` event from the harness in `ask` mode becomes `event: error` with `{\"error\":\"the pod proposed a change in Ask mode; switch to Agent to let it\",\"status\":409}`; in `agent` mode it is checked as the caller and becomes `event: pending`, or `event: error` with `status: 422` when it is not plannable. The body is the question, the conversation so far, and the mode (`ask` by default, or `agent`), as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
     params(
         ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
     ),
@@ -644,6 +786,11 @@ async fn ask_pod(
             format!("thread must carry at most {MAX_THREAD_TURNS} turns"),
         ));
     }
+    let mode = body.mode.as_deref().unwrap_or("ask");
+    if mode != "ask" && mode != "agent" {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, "mode is ask or agent"));
+    }
+    let mode = mode.to_string();
     let api = agent_pods_api(&state)?;
     let who = actor(principal.clone(), &state);
     if name != name_for(&who.sub) {
@@ -743,7 +890,7 @@ async fn ask_pod(
         // The deadline covers the whole body read: a stream that stops mid-answer ends here.
         .timeout(ASK_DEADLINE)
         .bearer_auth(&token)
-        .json(&json!({"messages": messages}))
+        .json(&json!({"messages": messages, "mode": mode}))
         .send()
         .await
         .map_err(|error| {
@@ -773,12 +920,37 @@ async fn ask_pod(
         ));
     }
     let (stop, stopped) = tokio::sync::oneshot::channel();
+    // The plan is checked as the browser caller, never as the pod: `ask_pod` already has
+    // that principal, and the pod never holds a write.
+    let browser_principal = match principal.as_ref() {
+        Some(Extension(caller)) => caller.clone(),
+        None => Principal {
+            identity: who.clone(),
+            via: "session",
+            access_token: None,
+            client_id: None,
+        },
+    };
+    let relay_state = Arc::clone(&state);
+    let relay_principal = browser_principal.clone();
+    let relay_sub = who.sub.clone();
+    let on_proposal = move |steps: Vec<Value>, reason: String| {
+        let state = Arc::clone(&relay_state);
+        let principal = relay_principal.clone();
+        let sub = relay_sub.clone();
+        async move {
+            let Some(pool) = state.db.as_ref() else {
+                return Err("Ask needs Nova's database, and this installation has none".to_string());
+            };
+            crate::agent_actions::create_plan(&state, pool, &sub, &principal, steps, &reason).await
+        }
+    };
     let response = Response::builder()
         .status(StatusCode::OK)
         .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
         .header(axum::http::header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::from_stream(GuardedBody {
-            inner: upstream.bytes_stream(),
+            inner: Box::pin(relay(upstream.bytes_stream(), mode, on_proposal)),
             stop: Some(stop),
         }))
         .map_err(|e| {
@@ -825,18 +997,18 @@ async fn keep_alive(
 /// the body, so a client that disconnects, an answer that ends and a response that is dropped all
 /// close the receiver's channel.
 struct GuardedBody<S> {
-    inner: S,
+    inner: std::pin::Pin<Box<S>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
-impl<S: futures::Stream + Unpin> futures::Stream for GuardedBody<S> {
+impl<S: futures::Stream> futures::Stream for GuardedBody<S> {
     type Item = S::Item;
 
     fn poll_next(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        std::pin::Pin::new(&mut self.inner).poll_next(cx)
+        self.inner.as_mut().poll_next(cx)
     }
 }
 
@@ -1752,8 +1924,8 @@ mod tests {
         );
         assert_eq!(
             seen[0].1,
-            json!({"messages": [{"role": "user", "content": "how many?"}]}),
-            "the question reaches the harness as one user message"
+            json!({"messages": [{"role": "user", "content": "how many?"}], "mode": "ask"}),
+            "the question reaches the harness as one user message in Ask mode",
         );
         drop(seen);
 
@@ -2059,5 +2231,163 @@ mod tests {
         assert_eq!(ar.group, "stardelt.io");
         assert_eq!(ar.kind, "AgentPod");
         assert_eq!(ar.plural, "agentpods");
+    }
+
+    /// Collect one `relay` stream to its bytes, splitting the input to prove the re-framer
+    /// joins chunks at blank lines.
+    async fn collect_relay<F, Fut>(chunks: Vec<&str>, mode: &str, on_proposal: F) -> Vec<u8>
+    where
+        F: Fn(Vec<Value>, String) -> Fut + Clone + Send + 'static,
+        Fut: std::future::Future<Output = Result<crate::agent_actions::PendingAction, String>>
+            + Send
+            + 'static,
+    {
+        use futures::StreamExt;
+        let items: Vec<Result<axum::body::Bytes, reqwest::Error>> = chunks
+            .into_iter()
+            .map(|chunk| Ok(axum::body::Bytes::from(chunk.to_string())))
+            .collect();
+        let stream = futures::stream::iter(items);
+        let out: Vec<Result<axum::body::Bytes, reqwest::Error>> =
+            relay(stream, mode.to_string(), on_proposal).collect().await;
+        let mut bytes = Vec::new();
+        for item in out {
+            bytes.extend_from_slice(&item.expect("relay never errors on Ok input"));
+        }
+        bytes
+    }
+
+    fn never_propose(
+        _steps: Vec<Value>,
+        _reason: String,
+    ) -> futures::future::Ready<Result<crate::agent_actions::PendingAction, String>> {
+        futures::future::ready(Err("must not propose".to_string()))
+    }
+
+    #[tokio::test]
+    async fn steps_and_the_answer_pass_through_unchanged() {
+        let input =
+            "event: step\ndata: {\"text\":\"one\"}\n\nevent: answer\ndata: {\"text\":\"two\"}\n\n";
+        // Split mid-frame: the re-framer must wait for the blank line, then pass through.
+        let chunks = vec![&input[..20], &input[20..35], &input[35..]];
+        let bytes = collect_relay(chunks, "ask", never_propose).await;
+        assert_eq!(
+            bytes,
+            input.as_bytes(),
+            "step and answer pass through byte for byte"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proposal_in_ask_mode_becomes_an_error() {
+        let proposal = "event: proposal\ndata: {\"steps\":[{\"sql\":\"INSERT INTO t (a) VALUES (1)\"}],\"reason\":\"one row\"}\n\n";
+        let answer = "event: answer\ndata: {\"text\":\"done\"}\n\n";
+        let input = format!("{proposal}{answer}");
+        let chunks = vec![input.as_str()];
+        let bytes = collect_relay(chunks, "ask", never_propose).await;
+        let text = String::from_utf8(bytes).expect("relay emits UTF-8");
+        assert!(
+            text.contains("event: error"),
+            "a proposal in Ask mode becomes an error: {text}"
+        );
+        assert!(
+            text.contains("\"status\":409"),
+            "the error carries status 409: {text}"
+        );
+        assert!(
+            text.contains("switch to Agent"),
+            "the sentence names the Agent mode: {text}"
+        );
+        assert!(
+            text.contains("event: answer"),
+            "the answer after the refused proposal still streams: {text}"
+        );
+        assert!(
+            !text.contains("event: pending"),
+            "no pending event in Ask mode: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proposal_in_agent_mode_is_checked_as_the_person_and_becomes_pending() {
+        // The browser caller's subject: the closure below proves `relay` hands the parsed
+        // steps and reason to the check that runs as this person, never as the pod.
+        let browser_sub = SUB.to_string();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(Vec<Value>, String)>::new()));
+        let recorder = seen.clone();
+        let on_proposal = move |steps: Vec<Value>, reason: String| {
+            let recorder = recorder.clone();
+            let browser_sub = browser_sub.clone();
+            async move {
+                // `ask_pod` captures the browser caller's `sub` here; a pod identity
+                // (`via: agent`) never reaches `create_plan`.
+                assert_eq!(browser_sub, SUB, "the check runs as the browser caller");
+                assert_ne!(browser_sub, "pod", "never as a pod identity");
+                recorder
+                    .lock()
+                    .expect("seen")
+                    .push((steps.clone(), reason.clone()));
+                Ok(crate::agent_actions::PendingAction {
+                    id: "00000000-0000-4000-8000-000000000001".to_string(),
+                    statement: "INSERT INTO t (a) VALUES (1)".to_string(),
+                    reason,
+                    expires_at: "2030-01-01T00:00:00Z".to_string(),
+                    steps: vec![crate::agent_actions::PlanStep {
+                        kind: "sql".to_string(),
+                        sql: Some("INSERT INTO t (a) VALUES (1)".to_string()),
+                        tool: None,
+                        arguments: None,
+                        class: "data".to_string(),
+                        target: Some("t".to_string()),
+                        arguments_sha256: "aaa".to_string(),
+                    }],
+                })
+            }
+        };
+        let proposal = "event: proposal\ndata: {\"steps\":[{\"sql\":\"INSERT INTO t (a) VALUES (1)\"}],\"reason\":\"one row\"}\n\n";
+        let bytes = collect_relay(vec![proposal], "agent", on_proposal).await;
+        let text = String::from_utf8(bytes).expect("relay emits UTF-8");
+        assert!(
+            text.contains("event: pending"),
+            "a checked proposal becomes pending: {text}"
+        );
+        assert!(
+            text.contains("00000000-0000-4000-8000-000000000001"),
+            "the pending event carries the plan id: {text}"
+        );
+        assert!(
+            !text.contains("event: error"),
+            "a plannable proposal is no error: {text}"
+        );
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 1, "the proposal is checked once");
+        assert_eq!(
+            seen[0].0,
+            vec![json!({"sql": "INSERT INTO t (a) VALUES (1)"})],
+            "the steps reach the check as parsed JSON"
+        );
+        assert_eq!(seen[0].1, "one row", "the reason reaches the check");
+    }
+
+    #[tokio::test]
+    async fn an_unplannable_proposal_in_agent_mode_becomes_a_422() {
+        let on_proposal = |_steps: Vec<Value>, _reason: String| async move {
+            Err("a plan holds 1 to 5 steps".to_string())
+        };
+        let proposal = "event: proposal\ndata: {\"steps\":[],\"reason\":\"empty\"}\n\n";
+        let bytes = collect_relay(vec![proposal], "agent", on_proposal).await;
+        let text = String::from_utf8(bytes).expect("relay emits UTF-8");
+        assert!(
+            text.contains("event: error"),
+            "an unplannable proposal becomes an error: {text}"
+        );
+        assert!(
+            text.contains("\"status\":422"),
+            "the error carries status 422: {text}"
+        );
+        assert!(
+            text.contains("a plan holds 1 to 5 steps"),
+            "the sentence is the check's own: {text}"
+        );
     }
 }

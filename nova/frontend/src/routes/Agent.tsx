@@ -18,6 +18,7 @@ import {
   errorMessage,
   type AskAnswer,
   type AskConversationSummary,
+  type AskPendingAction,
   type AskStep,
 } from '../api'
 import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread, type Turn } from '../agentThread'
@@ -128,6 +129,8 @@ export default function Agent() {
     let refusal: ApiError | undefined
     // A pod answer carries no steps of its own: they are the turn's, taken at settle time (D2).
     let fromPod = false
+    // The checked plan, when the pod proposes one in Agent mode (slice 6).
+    let pending: AskPendingAction | undefined
     try {
       // The conversation so far, as the model reads it (#2434): every answered turn.
       const thread = turnsToThread(turns)
@@ -135,10 +138,11 @@ export default function Agent() {
         fromPod = true
         await api.agentPodAskStream(
           pod.name,
-          { question: q, thread },
+          { question: q, thread, mode },
           {
             signal: controller.signal,
             onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
+            onPending: action => { pending = action },
             onAnswer: body => {
               // The harness answers words and steps; the rest of `AskAnswer` is what the pod
               // cannot produce (no votes, no statement, no proposed change) — D2.
@@ -151,9 +155,10 @@ export default function Agent() {
                 tables: [],
                 explain: 'not_run',
                 error: null,
-                mode: 'agent',
+                mode,
                 text: (body as unknown as { text?: string }).text ?? '',
                 steps: [],
+                pendingAction: pending ?? null,
               }
             },
             onError: error => { refusal = error },

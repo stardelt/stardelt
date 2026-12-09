@@ -5,9 +5,11 @@ The terminal REPL (``stardelt agent``) is for a person at a keyboard. The manage
 question and stream the steps back:
 
 - ``GET /healthz`` answers ``{"status": "ok", "endpoint": "<name>"}``;
-- ``POST /v1/ask`` takes ``{"messages": [{"role": "user", "content": "..."}]}`` and answers
+- ``POST /v1/ask`` takes ``{"messages": [{"role": "user", "content": "..."}]}`` (plus
+  ``mode``: ``"ask"`` by default, or ``"agent"``) and answers
   ``text/event-stream``: one ``step`` event (``{"text": "..."}``) per tool call as it returns,
-  then one ``answer`` event (``{"text": "..."}``), or one ``error`` event
+  then — in Agent mode only — one ``proposal`` event with the plan (``{"steps": [...],
+  "reason": "..."}``), then one ``answer`` event (``{"text": "..."}``), or one ``error`` event
   (``{"error": "...", "status": <code>}``) in place of the answer. One question at a time:
   while another question is running the door answers ``429`` before any stream header.
 
@@ -89,7 +91,8 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log, token=""):
             if body is None:
                 return
             messages = body.get("messages") if isinstance(body, dict) else None
-            problem = _check(messages)
+            mode = body.get("mode", "ask") if isinstance(body, dict) else "ask"
+            problem = _check(messages, mode)
             if problem:
                 self._json(400, {"error": problem})
                 return
@@ -116,6 +119,11 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log, token=""):
                         max_steps=max_steps,
                         send_rows=send_rows,
                         say=lambda line: self._event("step", {"text": line}),
+                        propose=(
+                            (lambda plan: self._event("proposal", plan))
+                            if mode == "agent"
+                            else None
+                        ),
                     )
                 except Exception as error:  # the door answers a sentence, never a traceback
                     self._event("error", {"error": _sentence(error), "status": _status(error)})
@@ -156,8 +164,10 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log, token=""):
     return Handler
 
 
-def _check(messages):
+def _check(messages, mode="ask"):
     """None for a well-shaped thread, else the sentence the door answers with."""
+    if mode not in ("ask", "agent"):
+        return "mode is ask or agent"
     if not isinstance(messages, list) or not messages:
         return "messages must be a non-empty list"
     for index, message in enumerate(messages):
