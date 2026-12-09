@@ -59,7 +59,7 @@ test('an_empty_answer_says_what_a_volume_is', async ({ page }) => {
   await expect(page.getByRole('table')).toHaveCount(0)
 })
 
-test('a_caller_with_no_grant_sees_no_access', async ({ page }) => {
+test('a_row_without_verbs_says_no_grant', async ({ page }) => {
   await stub(page, [
     { name: 'shared', catalog: 'lakehouse', purpose: 'data', verbs: [] },
   ])
@@ -68,4 +68,28 @@ test('a_caller_with_no_grant_sees_no_access', async ({ page }) => {
   const row = page.getByRole('row').filter({ hasText: 'shared' })
   await expect(row.getByText('No grant')).toBeVisible()
   await expect(row.locator('.badge')).toHaveCount(0)
+})
+
+test('a_failed_list_shows_the_servers_sentence_and_a_retry', async ({ page }) => {
+  await page.route('**/api/**', (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname === '/api/volumes')
+      return route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'the cluster did not answer' }),
+      })
+    if (url.pathname === '/api/me') return json(route, ME)
+    if (url.pathname === '/api/catalog/catalogs')
+      return json(route, { catalogs: [], default: 'warehouse' })
+    return json(route, [])
+  })
+  await page.goto('/volumes')
+
+  // A 5xx is retried once after a second (main.tsx), so the alert comes after the retry.
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('the cluster did not answer', { timeout: 10_000 })
+  await expect(alert.getByRole('button', { name: 'Retry' })).toBeVisible()
+  await expect(page.getByText('No volumes yet')).toHaveCount(0)
+  await expect(page.getByRole('table')).toHaveCount(0)
 })

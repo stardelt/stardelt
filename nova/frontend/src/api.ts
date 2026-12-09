@@ -716,15 +716,8 @@ export type PublishedNotebook = {
   viewers?: string[]
 }
 
-/** One `Volume` as the caller sees it: its catalog, purpose and the caller's own verbs (#2768). */
-export type VolumeView = {
-  name: string
-  catalog: string
-  /** `data` or `libraries`. */
-  purpose: string
-  /** `read`, `write`, `manage` in that order; empty for an administrator outside the grants. */
-  verbs: string[]
-}
+/** One `Volume` as the caller sees it: its catalog, purpose and the caller's own verbs (#2768, #2862). */
+export type VolumeView = Schema<'VolumeView'>
 
 /** Where a published version came from, as the publisher reported it (#819). A claim: Nova
  * stores it and does not check it against a Git server. */
