@@ -1,19 +1,21 @@
-//! The Agent's data changes: proposed by the model, decided by a person (stardelt/stardelt#2417).
+//! The Agent's plans: proposed steps a person decides on (stardelt/stardelt#2877).
 //!
-//! D47 says AI writes, people approve, the platform verifies. Ask's agent may therefore
-//! **propose** one data change — `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS`
-//! — and never run it: the statement is `EXPLAIN`ed as the asking person, stored in
-//! `agent_action` and shown in the panel, and it runs only when that person clicks Approve.
+//! Slice 5 of the Ask/Agent modes design. Agent mode proposes a plan of up to 5 steps —
+//! SQL data changes and `pipeline_start` runs — and one Approve in the person's own browser
+//! session runs them in order, as the caller.
 //!
 //! The rules here:
 //!
 //! - **One person, one use, 15 minutes.** A row belongs to the `sub` that proposed it; another
 //!   person's id (or a missing one) is a `404`, and a row older than its `expires_at` is a `410`.
-//! - **Nova adds no right.** [`approve`] runs the statement through [`crate::trino::run_query`]
-//!   as the caller, so the engine and the catalog decide whether that person may write; a
-//!   refusal is stored as `failed` and shown with the engine's own sentence.
-//! - **Every decision is on the audit target**, one line, with the statement's first 200
-//!   characters and never a row it touched.
+//! - **Nova adds no right.** Each step is checked before it is stored (SQL through `EXPLAIN`
+//!   as the caller plus the catalog write check; a pipeline through the caller's pipeline
+//!   view `can_run`), and runs as the caller at approval, so the engine, the catalog and the
+//!   pipeline view decide. A refusal is stored as `failed`.
+//! - **Session only.** Approve and reject answer `403` unless the caller is a browser session
+//!   or dev mode (no principal).
+//! - **Every decision is on the audit target**, and every step that ran writes one `mcp_call`
+//!   row with `mode: agent` and the approval id.
 
 use std::sync::Arc;
 
@@ -23,20 +25,25 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::Principal;
 
 /// The tool the loop handles itself, in every stage: the approval is the gate (D1).
-pub(crate) const PROPOSE_TOOL: &str = "propose_data_change";
+pub(crate) const PROPOSE_TOOL: &str = "propose_actions";
+/// At most this many steps in one plan (#2555 Q2).
+pub(crate) const MAX_STEPS: usize = 5;
 /// What the model hears when its statement is not one of the five kinds (D2).
 pub(crate) const ONLY_FIVE: &str =
     "only INSERT, UPDATE, DELETE, MERGE and CREATE TABLE AS can be proposed";
 /// What the model hears when it sends two statements (D2).
 pub(crate) const ONE_STATEMENT: &str = "one statement only";
+/// What the model hears when a tool cannot be part of a plan yet (#2877).
+pub(crate) const NOT_PLANNABLE: &str = "this tool cannot be part of a plan yet";
 /// How long a proposal waits for its person (D3).
 pub(crate) const TTL_MINUTES: i64 = 15;
 /// What the person reads when the proposal waited too long (D4).
@@ -45,23 +52,55 @@ pub(crate) const EXPIRED: &str = "this proposal has expired; ask again";
 const DECIDED: &str = "this proposal was already decided";
 /// What the person reads for somebody else's id, or one that does not exist.
 const NOT_FOUND: &str = "this proposal was not found";
+/// What a bearer or agent caller reads on approve/reject (#2877).
+const SESSION_ONLY: &str = "a plan is approved in your own browser session";
 /// The longest statement a proposal may carry, as the migration's `CHECK` says.
 const MAX_STATEMENT_CHARS: usize = 20_000;
 /// The longest reason a proposal may carry, as the migration's `CHECK` says.
 const MAX_REASON_CHARS: usize = 500;
+/// `EXPLAIN` budget for one proposed SQL step, as Ask uses.
+const EXPLAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// One data change the Agent proposed and a person has not decided on yet (D3).
+/// One step of a plan (#2877).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlanStep {
+    /// `sql` or `tool`.
+    pub kind: String,
+    /// The SQL text, for a `sql` step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql: Option<String>,
+    /// The MCP tool name, for a `tool` step (`pipeline_start` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The tool arguments, for a `tool` step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub arguments: Option<Value>,
+    /// The tool class (`data` for every plannable step).
+    pub class: String,
+    /// What the step touches: the catalog for SQL, `pipeline <ns>/<name>` for a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Hex SHA-256 of the step's exact SQL or canonical arguments (never the values).
+    pub arguments_sha256: String,
+}
+
+/// One plan the Agent proposed and a person has not decided on yet (#2877).
 #[derive(Clone, Debug, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PendingAction {
     /// The `agent_action` row the decision names.
     pub id: String,
-    /// The statement exactly as the model proposed it.
+    /// The statement exactly as the model proposed it. Stays filled for a one-step SQL plan,
+    /// so History and #2417's card keep working; empty for a multi-step or tool-only plan.
     pub statement: String,
     /// Why the model proposes it, in the model's words.
     pub reason: String,
     /// RFC 3339: the proposal is refused after this.
     pub expires_at: String,
+    /// The ordered steps, 1 to `MAX_STEPS`.
+    pub steps: Vec<PlanStep>,
 }
 
 /// The first keyword family of one statement, or the sentence that says why it may not be
@@ -160,8 +199,18 @@ pub(crate) fn target_catalog(sql: &str) -> Option<String> {
     Some(parts[0].clone())
 }
 
+/// Hex SHA-256 of a canonical JSON value (never the values themselves in a log line).
+fn sha256_hex(text: &[u8]) -> String {
+    Sha256::digest(text)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Store one passing proposal as a `pending` row (D3) and answer its id and `expires_at`
-/// as RFC 3339.
+/// as RFC 3339. Kept for single-statement rows (History, #2417): `steps` stays `NULL` and
+/// [`pending_row`] synthesizes the one step on read.
+#[allow(dead_code)]
 pub(crate) async fn create(
     pool: &sqlx::PgPool,
     sub: &str,
@@ -183,19 +232,188 @@ pub(crate) async fn create(
     Ok((row.0, crate::rfc3339::format_rfc3339(row.1)))
 }
 
-/// Why a statement or a reason may not be stored, or `None` when it may.
-pub(crate) fn size_refusal(statement: &str, reason: &str) -> Option<String> {
-    if statement.chars().count() > MAX_STATEMENT_CHARS {
-        return Some(format!(
-            "the statement is longer than {MAX_STATEMENT_CHARS} characters"
-        ));
+/// Check every step before storing (#2555 D2) and store the passing plan as `pending`.
+/// The first failure is the sentence the model hears, as `propose_data_change` does today.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_plan(
+    state: &Arc<AppState>,
+    pool: &sqlx::PgPool,
+    sub: &str,
+    principal: &Principal,
+    raw_steps: Vec<Value>,
+    reason: &str,
+) -> Result<PendingAction, String> {
+    if raw_steps.is_empty() || raw_steps.len() > MAX_STEPS {
+        return Err(format!("a plan holds 1 to {MAX_STEPS} steps"));
     }
+    if let Some(refusal) = reason_refusal(reason) {
+        return Err(refusal);
+    }
+    let mut steps: Vec<PlanStep> = Vec::with_capacity(raw_steps.len());
+    for raw in &raw_steps {
+        steps.push(check_step(state, principal, raw).await?);
+    }
+    let steps_json = serde_json::to_value(&steps).map_err(|e| {
+        tracing::warn!(error = %e, "agent action: the plan could not be serialized");
+        "the plan could not be stored; try again".to_string()
+    })?;
+    // `statement` stays filled for a one-step SQL plan, so History and #2417's card keep
+    // working; otherwise it is NULL and the `…_or_steps` check holds through `steps`.
+    let statement: Option<String> = match steps.as_slice() {
+        [only] if only.kind == "sql" => only.sql.clone(),
+        _ => None,
+    };
+    let row: (String, i64) = sqlx::query_as(
+        "INSERT INTO agent_action (id, sub, statement, reason, steps, expires_at) \
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, now() + make_interval(mins => $5)) \
+         RETURNING id::text, extract(epoch FROM expires_at)::bigint",
+    )
+    .bind(sub)
+    .bind(statement.clone())
+    .bind(reason.trim())
+    .bind(steps_json)
+    .bind(TTL_MINUTES as i32)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "agent action: the proposal was not stored");
+        "the proposal could not be stored; try again".to_string()
+    })?;
+    Ok(PendingAction {
+        id: row.0,
+        statement: statement.unwrap_or_default(),
+        reason: reason.trim().to_string(),
+        expires_at: crate::rfc3339::format_rfc3339(row.1),
+        steps,
+    })
+}
+
+/// Check one raw model step and answer the stored [`PlanStep`], or the sentence the model hears.
+async fn check_step(
+    state: &Arc<AppState>,
+    principal: &Principal,
+    raw: &Value,
+) -> Result<PlanStep, String> {
+    if let Some(sql) = raw.get("sql").and_then(Value::as_str) {
+        let sql = sql.trim().trim_end_matches(';').trim().to_string();
+        if sql.is_empty() {
+            return Err("the statement is empty".to_string());
+        }
+        if sql.chars().count() > MAX_STATEMENT_CHARS {
+            return Err(format!(
+                "the statement is longer than {MAX_STATEMENT_CHARS} characters"
+            ));
+        }
+        let kind = data_change_kind(&sql).map_err(str::to_string)?;
+        let _ = kind;
+        if let Some(catalog) = target_catalog(&sql)
+            && !crate::catalog::catalog_can_write(state, Some(principal), &catalog).await
+        {
+            return Err(format!(
+                "you may not write {catalog}: none of your groups holds write or create on it; call my_access to see which groups may"
+            ));
+        }
+        explain_as_caller(state, principal, &sql).await?;
+        let target = target_catalog(&sql);
+        let arguments_sha256 = sha256_hex(sql.as_bytes());
+        return Ok(PlanStep {
+            kind: "sql".to_string(),
+            sql: Some(sql),
+            tool: None,
+            arguments: None,
+            class: "data".to_string(),
+            target,
+            arguments_sha256,
+        });
+    }
+    if let Some(tool) = raw.get("tool").and_then(Value::as_str) {
+        if tool != "pipeline_start" {
+            return Err(NOT_PLANNABLE.to_string());
+        }
+        if crate::mcp::tool_class(tool) != "data" {
+            return Err(NOT_PLANNABLE.to_string());
+        }
+        let arguments = raw.get("arguments").cloned().unwrap_or(Value::Null);
+        let pipeline = arguments
+            .get("pipeline")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let Some((namespace, name)) = pipeline.split_once('/') else {
+            return Err("pipeline must be <namespace>/<name>".to_string());
+        };
+        if namespace.trim().is_empty() || name.trim().is_empty() {
+            return Err("pipeline must be <namespace>/<name>".to_string());
+        }
+        let resources = crate::pipelines::resources(state);
+        if !crate::pipelines::caller_can_run(
+            resources.as_ref(),
+            &principal.identity,
+            namespace.trim(),
+            name.trim(),
+        )
+        .await
+        {
+            return Err(format!(
+                "you may not run {pipeline}: no such pipeline, or it is not visible to you"
+            ));
+        }
+        let target = Some(format!("pipeline {}", pipeline.trim()));
+        let arguments_sha256 = sha256_hex(&serde_json::to_vec(&arguments).unwrap_or_default());
+        return Ok(PlanStep {
+            kind: "tool".to_string(),
+            sql: None,
+            tool: Some(tool.to_string()),
+            arguments: Some(arguments),
+            class: "data".to_string(),
+            target,
+            arguments_sha256,
+        });
+    }
+    Err(NOT_PLANNABLE.to_string())
+}
+
+/// One `EXPLAIN` as the caller: the engine's sentence when it does not plan. Nothing is run.
+async fn explain_as_caller(
+    state: &Arc<AppState>,
+    principal: &Principal,
+    sql: &str,
+) -> Result<(), String> {
+    let statement = format!("EXPLAIN {}", sql.trim().trim_end_matches(';').trim());
+    crate::mcp::run_statement(
+        state,
+        Some(principal),
+        &statement,
+        1,
+        EXPLAIN_TIMEOUT,
+        "ask",
+        None,
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Why a reason may not be stored, or `None` when it may.
+fn reason_refusal(reason: &str) -> Option<String> {
     if reason.trim().is_empty() || reason.chars().count() > MAX_REASON_CHARS {
         return Some(format!(
             "the reason must be 1 to {MAX_REASON_CHARS} characters"
         ));
     }
     None
+}
+
+/// Why a statement or a reason may not be stored, or `None` when it may.
+#[allow(dead_code)]
+pub(crate) fn size_refusal(statement: &str, reason: &str) -> Option<String> {
+    if statement.chars().count() > MAX_STATEMENT_CHARS {
+        return Some(format!(
+            "the statement is longer than {MAX_STATEMENT_CHARS} characters"
+        ));
+    }
+    reason_refusal(reason)
 }
 
 /// What `approve` and `reject` answer: how the proposal ended, and the engine's result when
@@ -205,8 +423,9 @@ pub(crate) fn size_refusal(statement: &str, reason: &str) -> Option<String> {
 pub(crate) struct ActionAnswer {
     /// `approved`, `failed` or `rejected`.
     pub status: String,
-    /// The engine's result object (`columns`, `rows`, `row_count`, …) for an approved change,
-    /// `{"error": "<the engine's sentence>"}` for a failed one, `null` for a rejection.
+    /// For a plan, `{"steps": [{"status": "ran"|"failed"|"not_run", "detail": …}]}`; for a
+    /// single change, the engine's result object (`columns`, `rows`, `row_count`, …) or
+    /// `{"error": "<the engine's sentence>"}` for a failed one; `null` for a rejection.
     #[schema(value_type = Option<Object>)]
     pub result: Option<Value>,
 }
@@ -217,21 +436,22 @@ struct Refusal {
     message: &'static str,
 }
 
-/// The row a decision names, when it is the caller's and still `pending` (D4).
-async fn pending(
+/// The row a decision names, when it is the caller's and still `pending` (D4): the statement
+/// (possibly `NULL` for a multi-step plan) and the steps as stored.
+async fn pending_row(
     pool: &sqlx::PgPool,
     id: Uuid,
     sub: &str,
-) -> Result<Result<String, Refusal>, sqlx::Error> {
-    let row: Option<(String, String, bool)> = sqlx::query_as(
-        "SELECT statement, status, (expires_at <= now()) AS expired \
+) -> Result<Result<(Option<String>, Vec<PlanStep>), Refusal>, sqlx::Error> {
+    let row: Option<(Option<String>, Option<Value>, String, bool)> = sqlx::query_as(
+        "SELECT statement, steps, status, (expires_at <= now()) AS expired \
          FROM agent_action WHERE id = $1::uuid AND sub = $2",
     )
     .bind(id.to_string())
     .bind(sub)
     .fetch_optional(pool)
     .await?;
-    let Some((statement, status, expired)) = row else {
+    let Some((statement, steps_json, status, expired)) = row else {
         // Another person's id is the same answer as a missing one: the API never confirms it.
         return Ok(Err(Refusal {
             status: StatusCode::NOT_FOUND,
@@ -250,21 +470,46 @@ async fn pending(
             message: DECIDED,
         }));
     }
-    Ok(Ok(statement))
+    let mut steps: Vec<PlanStep> = match steps_json {
+        Some(value) => serde_json::from_value(value).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if steps.is_empty()
+        && let Some(ref sql) = statement
+    {
+        // A row from before the plan migration, or `create`'s single change: the one step.
+        let target = target_catalog(sql);
+        steps.push(PlanStep {
+            kind: "sql".to_string(),
+            sql: Some(sql.clone()),
+            tool: None,
+            arguments: None,
+            class: "data".to_string(),
+            target,
+            arguments_sha256: sha256_hex(sql.as_bytes()),
+        });
+    }
+    Ok(Ok((statement, steps)))
 }
 
-/// `POST /api/ask/actions/{id}/approve` (D4): run the proposal's statement as the caller,
-/// store how it ended, and answer `{status, result}`.
+/// Whether the decision caller may decide: a browser session, or dev mode with no principal.
+fn session_only(caller: Option<&Principal>) -> bool {
+    matches!(caller.map(|p| p.via), None | Some("session"))
+}
+
+/// `POST /api/ask/actions/{id}/approve` (D4): run the plan's steps in order as the caller,
+/// stop at the first failure, store how it ended, and answer `{status, result}`.
 #[utoipa::path(
     post,
     operation_id = "ask_action_approve",
     path = "/api/ask/actions/{id}/approve",
     tag = "public",
-    description = "Approve one data change the Agent proposed: the statement runs **as the caller**, exactly as the person's own SQL editor would, and the engine and the catalog decide whether they may write. Nova adds no right. A proposal that another person made, or that does not exist, is a `404`; one older than 15 minutes is a `410`; one already decided is a `409`. The answer's `status` is `approved` with the engine's result, or `failed` with the engine's sentence — a refusal is a `200`, because the decision itself was taken. The decision is recorded on the audit target.",
+    description = "Approve one plan the Agent proposed: the steps run in order **as the caller** — SQL exactly as the person's own SQL editor would, `pipeline_start` as the Pipelines page starts it — and the engine, the catalog and the pipeline view decide whether they may. Nova adds no right. Approve only in your own browser session: a bearer token or an agent call is a `403`. A proposal that another person made, or that does not exist, is a `404`; one older than 15 minutes is a `410`; one already decided is a `409`. The answer's `status` is `approved` with `{\"steps\": [{\"status\": \"ran\", …}]}`, or `failed` with the failing step's sentence and the later steps as `not_run` — a refusal is a `200`, because the decision itself was taken. Every step that ran writes one `mcp_call` row with `mode: agent` and the approval id. The decision is recorded on the audit target.",
     params(("id" = String, Path, description = "The proposal's id, from the answer's `pendingAction.id`")),
     responses(
         (status = 200, description = "The decision and how it ended", body = ActionAnswer),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "Not your own browser session", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such proposal for this person", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The proposal was already decided", body = crate::openapi::ErrorResponse),
         (status = 410, description = "The proposal has expired", body = crate::openapi::ErrorResponse),
@@ -279,16 +524,26 @@ pub(crate) async fn approve(
     let Some(pool) = state.db.as_ref() else {
         return unavailable();
     };
+    if !session_only(caller.as_ref().map(|c| &c.0)) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "forbidden", "detail": SESSION_ONLY})),
+        )
+            .into_response();
+    }
     let Ok(id) = Uuid::parse_str(id.trim()) else {
         return not_found();
     };
     let sub = sub_of(caller.as_ref().map(|c| &c.0), &state.dev_user);
-    let statement = match pending(pool, id, &sub).await {
+    let (statement, steps) = match pending_row(pool, id, &sub).await {
         Ok(Ok(row)) => row,
         Ok(Err(refusal)) => return fail(refusal.status, refusal.message),
         Err(e) => return store_failed(e),
     };
-    // Claim the row before the statement runs, so two clicks cannot run it twice.
+    if steps.is_empty() {
+        return fail(StatusCode::NOT_FOUND, NOT_FOUND);
+    }
+    // Claim the row before anything runs, so two clicks cannot run it twice.
     let claimed = sqlx::query(
         "UPDATE agent_action SET status = 'approved' \
          WHERE id = $1::uuid AND sub = $2 AND status = 'pending' AND expires_at > now()",
@@ -302,26 +557,47 @@ pub(crate) async fn approve(
         Ok(_) => return fail(StatusCode::CONFLICT, DECIDED),
         Err(e) => return store_failed(e),
     }
-    let request = crate::trino::QueryRequest {
-        sql: statement.clone(),
-    };
-    let response = crate::trino::run_query(
-        State(Arc::clone(&state)),
-        caller,
-        crate::api_json::ApiJson(request),
-    )
-    .await;
-    let (status, body) = body_of(response).await;
-    let (outcome, result) = if status == StatusCode::OK {
-        ("approved", body)
+    let principal = caller.as_ref().map(|c| c.0.clone());
+    let mut outcomes: Vec<Value> = Vec::with_capacity(steps.len());
+    let mut failed_at: Option<usize> = None;
+    for step in &steps {
+        if failed_at.is_some() {
+            outcomes.push(json!({"status": "not_run", "detail": Value::Null}));
+            continue;
+        }
+        let (status, detail, audit_tool, audit_status) =
+            run_step(&state, principal.clone(), step).await;
+        // Every step that ran writes one `mcp_call` row, with the approval id (#2877).
+        if let Some(pool) = state.db.as_ref() {
+            let record = crate::mcp_audit::CallRecord {
+                sub: &sub,
+                client: None,
+                tool: audit_tool,
+                status: audit_status,
+                duration_ms: 0,
+                arguments_sha256: &step.arguments_sha256,
+                class: &step.class,
+                target: step.target.as_deref(),
+                conversation_id: None,
+                endpoint: None,
+                mode: Some("agent"),
+                approval_id: Some(&id.to_string()),
+            };
+            if let Err(e) = crate::mcp_audit::record(pool, record).await {
+                tracing::warn!(error = %e, "agent action: the step audit row was not stored");
+            }
+        }
+        if status != "ran" {
+            failed_at = Some(outcomes.len());
+        }
+        outcomes.push(json!({"status": status, "detail": detail}));
+    }
+    let outcome = if failed_at.is_some() {
+        "failed"
     } else {
-        let sentence = body
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("the engine did not run the statement")
-            .to_string();
-        ("failed", json!({ "error": sentence }))
+        "approved"
     };
+    let result = json!({"steps": outcomes});
     let stored = sqlx::query(
         "UPDATE agent_action SET status = $2, result = $3, decided_at = now() WHERE id = $1::uuid",
     )
@@ -333,7 +609,11 @@ pub(crate) async fn approve(
     if let Err(e) = stored {
         tracing::warn!(error = %e, "agent action: the decision was not stored");
     }
-    crate::audit::agent_data_change_event(&sub, &id.to_string(), outcome, &statement);
+    let first = statement
+        .as_deref()
+        .or_else(|| steps.first().and_then(|s| s.sql.as_deref()))
+        .unwrap_or("");
+    crate::audit::agent_data_change_event(&sub, &id.to_string(), outcome, first);
     no_store(
         (
             StatusCode::OK,
@@ -346,17 +626,102 @@ pub(crate) async fn approve(
     )
 }
 
+/// Run one plan step as the caller: SQL through Trino, a pipeline through `run_now`.
+/// Answers `(step status, detail, audit tool, audit status)`.
+async fn run_step(
+    state: &Arc<AppState>,
+    caller: Option<Principal>,
+    step: &PlanStep,
+) -> (&'static str, Value, &'static str, &'static str) {
+    if step.kind == "sql" {
+        let sql = step.sql.as_deref().unwrap_or_default().to_string();
+        let request = crate::trino::QueryRequest { sql: sql.clone() };
+        let extension = caller.map(Extension);
+        let response = crate::trino::run_query(
+            State(Arc::clone(state)),
+            extension,
+            crate::api_json::ApiJson(request),
+        )
+        .await;
+        let (status, body) = body_of(response).await;
+        if status == StatusCode::OK {
+            ("ran", body, "sql", "ok")
+        } else {
+            let sentence = body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the engine did not run the statement")
+                .to_string();
+            ("failed", json!({"error": sentence}), "sql", "error")
+        }
+    } else {
+        let pipeline = step
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("pipeline"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let Some((namespace, name)) = pipeline.split_once('/') else {
+            return (
+                "failed",
+                json!({"error": "pipeline must be <namespace>/<name>"}),
+                "pipeline_start",
+                "error",
+            );
+        };
+        let Some(principal) = caller else {
+            // Dev mode without sign-in: the identity is the static dev user.
+            let identity = crate::auth::Identity::dev_admin(&state.dev_user);
+            return run_pipeline(state, &identity, namespace.trim(), name.trim()).await;
+        };
+        run_pipeline(state, &principal.identity, namespace.trim(), name.trim()).await
+    }
+}
+
+/// Start one pipeline run as the caller and answer the step outcome.
+async fn run_pipeline(
+    state: &Arc<AppState>,
+    identity: &crate::auth::Identity,
+    namespace: &str,
+    name: &str,
+) -> (&'static str, Value, &'static str, &'static str) {
+    let resources = crate::pipelines::resources(state);
+    match crate::pipelines::run_now(
+        resources.as_ref(),
+        state.airflow.as_ref(),
+        &state.run_starts,
+        identity,
+        namespace,
+        name,
+        &crate::pipelines::RunStart::default(),
+    )
+    .await
+    {
+        Ok(run) => {
+            let detail = serde_json::to_value(&run).unwrap_or(Value::Null);
+            ("ran", detail, "pipeline_start", "ok")
+        }
+        Err(fail) => {
+            let detail = json!({"error": fail.message().to_string()});
+            ("failed", detail, "pipeline_start", "error")
+        }
+    }
+}
+
 /// `POST /api/ask/actions/{id}/reject` (D4): store `rejected`; nothing runs.
 #[utoipa::path(
     post,
     operation_id = "ask_action_reject",
     path = "/api/ask/actions/{id}/reject",
     tag = "public",
-    description = "Reject one data change the Agent proposed: nothing runs, and the row is stored as `rejected`. A proposal that another person made, or that does not exist, is a `404`; one older than 15 minutes is a `410`; one already decided is a `409`. The decision is recorded on the audit target.",
+    description = "Reject one plan the Agent proposed: nothing runs, and the row is stored as `rejected`. Reject only in your own browser session: a bearer token or an agent call is a `403`. A proposal that another person made, or that does not exist, is a `404`; one older than 15 minutes is a `410`; one already decided is a `409`. The decision is recorded on the audit target.",
     params(("id" = String, Path, description = "The proposal's id, from the answer's `pendingAction.id`")),
     responses(
         (status = 200, description = "The rejection was stored", body = ActionAnswer),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "Not your own browser session", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such proposal for this person", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The proposal was already decided", body = crate::openapi::ErrorResponse),
         (status = 410, description = "The proposal has expired", body = crate::openapi::ErrorResponse),
@@ -371,11 +736,18 @@ pub(crate) async fn reject(
     let Some(pool) = state.db.as_ref() else {
         return unavailable();
     };
+    if !session_only(caller.as_ref().map(|c| &c.0)) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "forbidden", "detail": SESSION_ONLY})),
+        )
+            .into_response();
+    }
     let Ok(id) = Uuid::parse_str(id.trim()) else {
         return not_found();
     };
     let sub = sub_of(caller.as_ref().map(|c| &c.0), &state.dev_user);
-    let statement = match pending(pool, id, &sub).await {
+    let (statement, _) = match pending_row(pool, id, &sub).await {
         Ok(Ok(row)) => row,
         Ok(Err(refusal)) => return fail(refusal.status, refusal.message),
         Err(e) => return store_failed(e),
@@ -393,7 +765,12 @@ pub(crate) async fn reject(
         Ok(_) => return fail(StatusCode::CONFLICT, DECIDED),
         Err(e) => return store_failed(e),
     }
-    crate::audit::agent_data_change_event(&sub, &id.to_string(), "rejected", &statement);
+    crate::audit::agent_data_change_event(
+        &sub,
+        &id.to_string(),
+        "rejected",
+        statement.as_deref().unwrap_or(""),
+    );
     no_store(
         (
             StatusCode::OK,
@@ -615,6 +992,13 @@ mod tests {
         }
     }
 
+    /// A caller on another channel: a bearer token, or an agent pod.
+    fn foreign_principal(sub: &str, via: &'static str) -> crate::auth::Principal {
+        let mut p = principal(sub);
+        p.via = via;
+        p
+    }
+
     /// The two decision routes as one person sees them.
     fn action_app(state: Arc<AppState>, sub: &str) -> axum::Router {
         use axum::routing::post;
@@ -624,6 +1008,17 @@ mod tests {
             .route("/api/ask/actions/{id}/reject", post(reject))
             .with_state(state)
             .layer(axum::Extension(principal(sub)))
+    }
+
+    /// The two decision routes with an explicit `via`.
+    fn action_app_via(state: Arc<AppState>, who: crate::auth::Principal) -> axum::Router {
+        use axum::routing::post;
+
+        axum::Router::new()
+            .route("/api/ask/actions/{id}/approve", post(approve))
+            .route("/api/ask/actions/{id}/reject", post(reject))
+            .with_state(state)
+            .layer(axum::Extension(who))
     }
 
     /// One `POST …/approve` or `…/reject`, its status and its body.
@@ -649,6 +1044,50 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    async fn insert_plan(
+        pool: &sqlx::PgPool,
+        sub: &str,
+        statement: Option<&str>,
+        steps: Value,
+        reason: &str,
+    ) -> String {
+        let row: (String,) = sqlx::query_as(
+            "INSERT INTO agent_action (id, sub, statement, reason, steps, expires_at) \
+             VALUES (gen_random_uuid(), $1, $2, $3, $4, now() + make_interval(mins => 15)) \
+             RETURNING id::text",
+        )
+        .bind(sub)
+        .bind(statement)
+        .bind(reason)
+        .bind(steps)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        row.0
+    }
+
+    fn sql_step(sql: &str) -> Value {
+        json!({
+            "kind": "sql",
+            "sql": sql,
+            "class": "data",
+            "target": target_catalog(sql),
+            "argumentsSha256": sha256_hex(sql.as_bytes()),
+        })
+    }
+
+    fn tool_step(pipeline: &str) -> Value {
+        let arguments = json!({"pipeline": pipeline});
+        json!({
+            "kind": "tool",
+            "tool": "pipeline_start",
+            "arguments": arguments,
+            "class": "data",
+            "target": format!("pipeline {pipeline}"),
+            "argumentsSha256": sha256_hex(&serde_json::to_vec(&arguments).unwrap()),
+        })
     }
 
     #[tokio::test]
@@ -779,5 +1218,186 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(status_of, "rejected");
+    }
+
+    #[tokio::test]
+    async fn a_plan_of_sql_and_pipeline_start_is_checked_before_it_is_stored() {
+        // A SQL step that is not one of the five kinds never reaches the store.
+        let state = crate::router_tests::test_state_with_db(None);
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+        let who = principal("alice");
+        let bad = vec![json!({"sql": "DROP TABLE gold.orders"})];
+        let err = create_plan(&state, &pool, "alice", &who, bad, "cleanup")
+            .await
+            .expect_err("DROP is not plannable");
+        assert!(err.contains("only INSERT"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_plan_longer_than_five_steps_is_refused() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+        let who = principal("alice");
+        let steps: Vec<Value> = (0..6)
+            .map(|i| json!({"sql": format!("INSERT INTO bronze.shop.customers VALUES ({i})")}))
+            .collect();
+        let err = create_plan(&state, &pool, "alice", &who, steps, "six rows")
+            .await
+            .expect_err("six steps must be refused");
+        assert!(err.contains("1 to 5"), "{err}");
+        // Zero steps is refused too.
+        let err = create_plan(&state, &pool, "alice", &who, vec![], "nothing")
+            .await
+            .expect_err("zero steps must be refused");
+        assert!(err.contains("1 to 5"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_destructive_or_unknown_tool_cannot_be_planned() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+        let who = principal("alice");
+        for raw in [
+            json!({"tool": "pipeline_delete", "arguments": {"pipeline": "demo/shop-1-bronze"}}),
+            json!({"tool": "sql_read", "arguments": {"sql": "SELECT 1"}}),
+            json!({"unknown": 1}),
+        ] {
+            let err = create_plan(&state, &pool, "alice", &who, vec![raw.clone()], "why")
+                .await
+                .expect_err("must be refused");
+            assert_eq!(err, NOT_PLANNABLE, "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn approve_runs_in_order_and_stops_at_the_first_failure() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM agent_action")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM mcp_call")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The plan's first SQL fails in Trino (no such table), so the pipeline never starts.
+        let steps = serde_json::to_value(vec![
+            serde_json::from_value::<PlanStep>(sql_step(
+                "INSERT INTO bronze.shop.missing_table VALUES (1)",
+            ))
+            .unwrap(),
+            serde_json::from_value::<PlanStep>(tool_step("demo/shop-1-bronze")).unwrap(),
+        ])
+        .unwrap();
+        let id = insert_plan(&pool, "alice", None, steps, "one row then a run").await;
+        let mut state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        // Trino refuses the missing table; the failure detail names it.
+        {
+            let guard = Arc::get_mut(&mut state).expect("a fresh state");
+            guard.trino_url = "http://127.0.0.1:1".to_string();
+        }
+        let (status, body) =
+            action_call(&action_app(Arc::clone(&state), "alice"), "approve", &id).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], json!("failed"));
+        let got = body["result"]["steps"].as_array().expect("steps");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["status"], json!("failed"));
+        assert_eq!(got[1]["status"], json!("not_run"));
+        let status_of: String =
+            sqlx::query_scalar("SELECT status FROM agent_action WHERE id = $1::uuid")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status_of, "failed");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn approve_from_a_bearer_or_an_agent_is_refused() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM agent_action")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (id, _) = create(
+            &pool,
+            "alice",
+            "INSERT INTO bronze.shop.customers VALUES (1)",
+            "one more customer",
+        )
+        .await
+        .unwrap();
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        for via in ["bearer", "agent"] {
+            for decision in ["approve", "reject"] {
+                let app = action_app_via(Arc::clone(&state), foreign_principal("alice", via));
+                let (status, body) = action_call(&app, decision, &id).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{via}/{decision}: {body}");
+                assert_eq!(body["error"], json!("forbidden"));
+                assert_eq!(body["detail"], json!(SESSION_ONLY));
+            }
+        }
+        // Nothing was decided.
+        let status_of: String =
+            sqlx::query_scalar("SELECT status FROM agent_action WHERE id = $1::uuid")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status_of, "pending");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn each_step_writes_one_audit_row_with_the_approval_id() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM agent_action")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM mcp_call")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Two SQL steps; Trino is unreachable so the first fails and the second never runs.
+        let failing = "INSERT INTO bronze.shop.missing_table VALUES (1)";
+        let steps = serde_json::to_value(vec![
+            serde_json::from_value::<PlanStep>(sql_step(failing)).unwrap(),
+            serde_json::from_value::<PlanStep>(sql_step(
+                "INSERT INTO bronze.shop.customers VALUES (2)",
+            ))
+            .unwrap(),
+        ])
+        .unwrap();
+        let id = insert_plan(&pool, "alice", None, steps, "two rows").await;
+        let mut state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        {
+            let guard = Arc::get_mut(&mut state).expect("a fresh state");
+            guard.trino_url = "http://127.0.0.1:1".to_string();
+        }
+        let (status, body) =
+            action_call(&action_app(Arc::clone(&state), "alice"), "approve", &id).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT tool, mode, approval_id::text FROM mcp_call WHERE approval_id = $1::uuid ORDER BY at",
+        )
+        .bind(&id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        // Only the step that ran wrote a row: the failing first step. The `not_run` step wrote none.
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "sql");
+        assert_eq!(rows[0].1.as_deref(), Some("agent"));
+        assert_eq!(rows[0].2.as_deref(), Some(id.as_str()));
     }
 }

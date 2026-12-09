@@ -1701,6 +1701,7 @@ pub(crate) async fn call_tool(
             mode: agent
                 .map(|a| a.mode.as_str())
                 .filter(|mode| !mode.is_empty()),
+            approval_id: None,
         };
         if let Err(e) = crate::mcp_audit::record(pool, record).await {
             tracing::warn!(error = %e, "could not store the mcp call");

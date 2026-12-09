@@ -369,7 +369,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/ask` — a question in, checked SQL out.
-         * @description A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like "only org domains" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In `ask` and `agent` mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in either tool mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In `ask` mode the model gets the read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In `agent` mode it may also propose a data change (`propose_data_change`) and, outside production, write documentation, evals and notebooks. In both tool modes, at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` or `pipeline_task_log` result reaches the model whole or without its rows and log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. The proposal is available in `agent` mode, in every stage: one `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS`, which runs nothing — the statement is `EXPLAIN`-checked as the caller, stored for 15 minutes and answered as `pendingAction` (`id`, `statement`, `reason`, `expiresAt`), for that person to approve or reject with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. An explicit `ask` or `agent` on a model that cannot use tools is a `400`; so is an explicit `ask` or `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In `ask` and `agent` mode a `sql_read` result reaches the model with its rows, and a `pipeline_task_log` result with its text, only when an administrator set `sendRows` on that endpoint (off by default); otherwise the model gets the columns and the row count, or the log's line count. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.
+         * @description A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like "only org domains" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In `ask` and `agent` mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in either tool mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In `ask` mode the model gets the read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In `agent` mode it may also propose a plan (`propose_actions`: 1 to 5 SQL data changes and `pipeline_start` runs) and, outside production, write documentation, evals and notebooks. In both tool modes, at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` or `pipeline_task_log` result reaches the model whole or without its rows and log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. The proposal is available in `agent` mode, in every stage: a plan of 1 to 5 steps (each an `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS` SQL change, or a `pipeline_start` run), which runs nothing — every step is checked as the caller before it is stored (SQL through `EXPLAIN` and the catalog write check, a pipeline through the caller's pipeline view), stored for 15 minutes and answered as `pendingAction` (`id`, `statement` filled for a one-step SQL plan, `steps`, `reason`, `expiresAt`), for that person to approve or reject once in their own browser session with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. Approval runs the steps in order as the caller and stops at the first failure. An explicit `ask` or `agent` on a model that cannot use tools is a `400`; so is an explicit `ask` or `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In `ask` and `agent` mode a `sql_read` result reaches the model with its rows, and a `pipeline_task_log` result with its text, only when an administrator set `sendRows` on that endpoint (off by default); otherwise the model gets the columns and the row count, or the log's line count. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.
          */
         post: operations["ask_answer"];
         delete?: never;
@@ -388,9 +388,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * `POST /api/ask/actions/{id}/approve` (D4): run the proposal's statement as the caller,
-         *     store how it ended, and answer `{status, result}`.
-         * @description Approve one data change the Agent proposed: the statement runs **as the caller**, exactly as the person's own SQL editor would, and the engine and the catalog decide whether they may write. Nova adds no right. A proposal that another person made, or that does not exist, is a `404`; one older than 15 minutes is a `410`; one already decided is a `409`. The answer's `status` is `approved` with the engine's result, or `failed` with the engine's sentence — a refusal is a `200`, because the decision itself was taken. The decision is recorded on the audit target.
+         * `POST /api/ask/actions/{id}/approve` (D4): run the plan's steps in order as the caller,
+         *     stop at the first failure, store how it ended, and answer `{status, result}`.
+         * @description Approve one plan the Agent proposed: the steps run in order **as the caller** — SQL exactly as the person's own SQL editor would, `pipeline_start` as the Pipelines page starts it — and the engine, the catalog and the pipeline view decide whether they may. Nova adds no right. Approve only in your own browser session: a bearer token or an agent call is a `403`. A proposal that another person made, or that does not exist, is a `404`; one older than 15 minutes is a `410`; one already decided is a `409`. The answer's `status` is `approved` with `{"steps": [{"status": "ran", …}]}`, or `failed` with the failing step's sentence and the later steps as `not_run` — a refusal is a `200`, because the decision itself was taken. Every step that ran writes one `mcp_call` row with `mode: agent` and the approval id. The decision is recorded on the audit target.
          */
         post: operations["ask_action_approve"];
         delete?: never;
@@ -410,7 +410,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/ask/actions/{id}/reject` (D4): store `rejected`; nothing runs.
-         * @description Reject one data change the Agent proposed: nothing runs, and the row is stored as `rejected`. A proposal that another person made, or that does not exist, is a `404`; one older than 15 minutes is a `410`; one already decided is a `409`. The decision is recorded on the audit target.
+         * @description Reject one plan the Agent proposed: nothing runs, and the row is stored as `rejected`. Reject only in your own browser session: a bearer token or an agent call is a `403`. A proposal that another person made, or that does not exist, is a `404`; one older than 15 minutes is a `410`; one already decided is a `409`. The decision is recorded on the audit target.
          */
         post: operations["ask_action_reject"];
         delete?: never;
@@ -3109,8 +3109,9 @@ export interface components {
          */
         ActionAnswer: {
             /**
-             * @description The engine's result object (`columns`, `rows`, `row_count`, …) for an approved change,
-             *     `{"error": "<the engine's sentence>"}` for a failed one, `null` for a rejection.
+             * @description For a plan, `{"steps": [{"status": "ran"|"failed"|"not_run", "detail": …}]}`; for a
+             *     single change, the engine's result object (`columns`, `rows`, `row_count`, …) or
+             *     `{"error": "<the engine's sentence>"}` for a failed one; `null` for a rejection.
              */
             result?: Record<string, never> | null;
             /** @description `approved`, `failed` or `rejected`. */
@@ -3310,7 +3311,7 @@ export interface components {
             explain: string;
             /**
              * @description `ask`, `agent` or `sql`: `ask` when the model used the read-only tools, `agent` when
-             *     it may also propose a data change (`propose_data_change`) and, outside production,
+             *     it may also propose a plan (`propose_actions`: SQL changes and `pipeline_start` runs) and, outside production,
              *     write documentation, evals and notebooks, `sql` for one checked statement.
              */
             mode: string;
@@ -3421,8 +3422,8 @@ export interface components {
              * @description `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint can use tools
              *     and Nova's MCP endpoint is on, and `sql` otherwise. In `ask` mode the model gets the
              *     read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In
-             *     `agent` mode it may also propose a data change (`propose_data_change`) and, outside
-             *     production, write documentation, evals and notebooks.
+             *     `agent` mode it may also propose a plan (`propose_actions`: 1 to 5 SQL changes and
+             *     `pipeline_start` runs) and, outside production, write documentation, evals and notebooks.
              */
             mode?: string | null;
             previous?: components["schemas"]["AskPrevious"] | null;
@@ -4729,6 +4730,11 @@ export interface components {
          *     before that change has `None` there. Arguments and results are still never stored.
          */
         McpCall: {
+            /**
+             * @description The `agent_action` approval this step ran under (stardelt/stardelt#2877); `None`
+             *     for every other call. Arguments and results are still never stored.
+             */
+            approvalId?: string | null;
             argumentsSha256: string;
             /** Format: int64 */
             atMs: number;
@@ -5214,7 +5220,7 @@ export interface components {
             /** @description The peer's base URL, without a trailing slash. */
             url: string;
         };
-        /** @description One data change the Agent proposed and a person has not decided on yet (D3). */
+        /** @description One plan the Agent proposed and a person has not decided on yet (#2877). */
         PendingAction: {
             /** @description RFC 3339: the proposal is refused after this. */
             expiresAt: string;
@@ -5222,8 +5228,13 @@ export interface components {
             id: string;
             /** @description Why the model proposes it, in the model's words. */
             reason: string;
-            /** @description The statement exactly as the model proposed it. */
+            /**
+             * @description The statement exactly as the model proposed it. Stays filled for a one-step SQL plan,
+             *     so History and #2417's card keep working; empty for a multi-step or tool-only plan.
+             */
             statement: string;
+            /** @description The ordered steps, 1 to `MAX_STEPS`. */
+            steps: components["schemas"]["PlanStep"][];
         };
         /** @description The pin body: `pinned` keeps the conversation, or lets it fall off. */
         PinRequest: {
@@ -5486,6 +5497,23 @@ export interface components {
             files: components["schemas"]["MigrationFile"][];
             /** @description The bundle target whose ledger rows count (`dev`, `prod`, …). */
             target: string;
+        };
+        /** @description One step of a plan (#2877). */
+        PlanStep: {
+            /** @description The tool arguments, for a `tool` step. */
+            arguments?: Record<string, never> | null;
+            /** @description Hex SHA-256 of the step's exact SQL or canonical arguments (never the values). */
+            argumentsSha256: string;
+            /** @description The tool class (`data` for every plannable step). */
+            class: string;
+            /** @description `sql` or `tool`. */
+            kind: string;
+            /** @description The SQL text, for a `sql` step. */
+            sql?: string | null;
+            /** @description What the step touches: the catalog for SQL, `pipeline <ns>/<name>` for a run. */
+            target?: string | null;
+            /** @description The MCP tool name, for a `tool` step (`pipeline_start` only). */
+            tool?: string | null;
         };
         PlannedFile: {
             /** @description `additive` when every statement only adds (see `classify`), else `breaking`. */
@@ -8172,6 +8200,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Not your own browser session */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No such proposal for this person */
             404: {
                 headers: {
@@ -8233,6 +8270,15 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not your own browser session */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
