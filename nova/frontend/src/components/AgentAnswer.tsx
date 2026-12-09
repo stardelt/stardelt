@@ -255,7 +255,7 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
         <p className="text-xs text-bad">✕ Not runnable: {answer.error}. The model tried twice.</p>
       )}
 
-      {answer?.pendingAction && answer.mode === 'agent' && (
+      {answer?.pendingAction && answer.mode !== 'ask' && (
         <PendingCard action={answer.pendingAction} initial={answer.actionOutcome} />
       )}
 

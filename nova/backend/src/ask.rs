@@ -297,6 +297,8 @@ pub(crate) struct AskStoredAction {
     pub id: String,
     /// The statement exactly as the model proposed it.
     pub statement: String,
+    /// The stored plan steps, in order; empty for a row stored before plans (#3226).
+    pub steps: Vec<crate::agent_actions::PlanStep>,
     /// Why the model proposed it, in its words.
     pub reason: String,
     /// RFC 3339: the proposal is refused after this.
@@ -2731,7 +2733,7 @@ async fn conversation_detail(
     let rows = sqlx::query(
         "SELECT c.question, c.endpoint, c.model, c.call_id, c.sql, c.sentence, c.explain, \
                 c.error, c.text, c.steps, c.draft_sql, c.mode, c.pinned, \
-                a.id::text AS action_id, a.statement AS action_statement, \
+                a.id::text AS action_id, a.statement AS action_statement, a.steps AS action_steps, \
                 a.reason AS action_reason, \
                 to_char(a.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
                     AS action_expires_at, \
@@ -2771,6 +2773,10 @@ async fn conversation_detail(
                         id: action_id,
                         statement: row
                             .get::<Option<String>, _>("action_statement")
+                            .unwrap_or_default(),
+                        steps: row
+                            .get::<Option<Value>, _>("action_steps")
+                            .and_then(|steps| serde_json::from_value(steps).ok())
                             .unwrap_or_default(),
                         reason: row.get("action_reason"),
                         expires_at: row.get("action_expires_at"),
@@ -4448,6 +4454,91 @@ mod tests {
         assert!(
             detail.turns[0].answer.action.is_none(),
             "alice's proposal is in bob's history"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn a_stored_two_step_plan_keeps_its_steps_and_outcomes() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM ask_conversation")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let steps = json!([
+            {
+                "kind": "sql",
+                "sql": "INSERT INTO t VALUES (1)",
+                "class": "data",
+                "target": null,
+                "argumentsSha256": "abc123",
+            },
+            {
+                "kind": "tool",
+                "tool": "pipeline_start",
+                "arguments": {"pipeline": "ns/pipe"},
+                "class": "data",
+                "target": "pipeline ns/pipe",
+                "argumentsSha256": "def456",
+            },
+        ]);
+        let action_id: String = sqlx::query_scalar(
+            "INSERT INTO agent_action (id, sub, statement, reason, steps, expires_at) \
+              VALUES (gen_random_uuid(), 'alice', NULL, 'two steps', $1, \
+              now() + make_interval(mins => 15)) RETURNING id::text",
+        )
+        .bind(steps)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Alice's turn carries the two-step proposal it made.
+        let question = "insert one row then run the pipeline";
+        let mut answer = conversation_answer(question);
+        answer.pending_action = Some(crate::agent_actions::PendingAction {
+            id: action_id.clone(),
+            statement: String::new(),
+            reason: "two steps".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+            steps: vec![],
+        });
+        record_conversation(&pool, "alice", question, None, &answer).await;
+        let id = conversation_id(&pool, "alice", question).await;
+
+        // The person approves: History reads both steps with their outcomes.
+        sqlx::query("UPDATE agent_action SET status = 'approved', result = $2 WHERE id = $1::uuid")
+            .bind(&action_id)
+            .bind(json!({"steps": [{"status": "ran", "detail": 1}, {"status": "ran", "detail": "ns/pipe"}]}))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let detail = conversation_detail(&pool, "alice", id)
+            .await
+            .unwrap()
+            .expect("alice's conversation");
+        let action = detail.turns[0]
+            .answer
+            .action
+            .as_ref()
+            .expect("the turn carries its plan");
+        assert_eq!(action.id, action_id);
+        assert_eq!(action.status, "approved");
+        assert_eq!(action.steps.len(), 2, "both plan steps");
+        assert_eq!(action.steps[0].kind, "sql");
+        assert_eq!(
+            action.steps[0].sql.as_deref(),
+            Some("INSERT INTO t VALUES (1)")
+        );
+        assert_eq!(action.steps[1].kind, "tool");
+        assert_eq!(action.steps[1].tool.as_deref(), Some("pipeline_start"));
+        assert_eq!(
+            action.result,
+            Some(
+                json!({"steps": [{"status": "ran", "detail": 1}, {"status": "ran", "detail": "ns/pipe"}]})
+            )
         );
     }
 

@@ -16241,6 +16241,7 @@
         "required": [
           "id",
           "statement",
+          "steps",
           "reason",
           "expiresAt",
           "status"
@@ -16271,6 +16272,13 @@
           "status": {
             "type": "string",
             "description": "`pending`, `approved`, `rejected` or `failed`."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanStep"
+            },
+            "description": "The stored plan steps, in order; empty for a row stored before plans (#3226)."
           }
         }
       },

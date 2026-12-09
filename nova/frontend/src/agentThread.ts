@@ -143,19 +143,21 @@ export function restoredAnswer(stored: AskStoredAnswer): AskAnswer {
           statement: action.statement,
           reason: action.reason,
           expiresAt: action.expiresAt,
-          // History carries no steps (#2877 keeps `statement` filled for a one-step SQL
-          // plan): synthesize the one step so the card keeps working.
-          steps: action.statement
-            ? [{
-                kind: 'sql',
-                class: 'data',
-                argumentsSha256: '',
-                sql: action.statement,
-                tool: null,
-                arguments: null,
-                target: null,
-              }]
-            : [],
+          // History carries the stored plan steps (#3226); rows stored before
+          // the change carry none, so the one statement stays the one step.
+          steps: action.steps?.length
+            ? action.steps
+            : action.statement
+              ? [{
+                  kind: 'sql',
+                  class: 'data',
+                  argumentsSha256: '',
+                  sql: action.statement,
+                  tool: null,
+                  arguments: null,
+                  target: null,
+                }]
+              : [],
         }
       : null,
     actionOutcome: decided,
