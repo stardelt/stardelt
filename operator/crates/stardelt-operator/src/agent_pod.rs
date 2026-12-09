@@ -556,6 +556,22 @@ fn already_stopped(pod: &AgentPod) -> bool {
         .is_some_and(|status| status.phase == "Stopped")
 }
 
+/// How long a `Stopped` `AgentPod` is kept before the operator deletes it (#3058). Nova starts a
+/// stopped pod by deleting and recreating the resource, so nothing is lost: the next start
+/// writes a fresh one.
+pub const STOPPED_RETENTION_DAYS: i64 = 7;
+
+/// Whether a `Stopped` pod has been unused for longer than the retention. `since` is
+/// `status.lastUsedAt`, else the resource's creation time (RFC 3339); a value that does not parse
+/// never deletes (a delete must not run on a guess, as the idle stop's rule).
+pub fn stopped_past_retention(since: Option<&str>, now: k8s_openapi::jiff::Timestamp) -> bool {
+    let Some(since) = since.and_then(|value| value.parse::<k8s_openapi::jiff::Timestamp>().ok())
+    else {
+        return false;
+    };
+    now.as_second() - since.as_second() >= STOPPED_RETENTION_DAYS * 24 * 60 * 60
+}
+
 /// One status write, skipped when the pod already carries it: a 60-second requeue must not
 /// hammer the API server.
 async fn patch_status(
@@ -685,8 +701,44 @@ pub async fn reconcile_agent_pod(
     }
     // A stopped `AgentPod` stays stopped: Nova starts the pod again by deleting and recreating
     // the resource (slice 3), so the controller never resurrects one the idle stop deleted. Its
-    // own status patch wakes the watch, so this gate is what ends the loop.
+    // own status patch wakes the watch, so this gate is what ends the loop. After the retention
+    // it is deleted (#3058); the door Secret follows through its ownerReference. Until then the
+    // reconcile looks again every hour, because nothing else changes on a stopped resource.
     if already_stopped(&pod) {
+        let since = pod
+            .status
+            .as_ref()
+            .and_then(|status| status.last_used_at.clone())
+            .or_else(|| {
+                pod.metadata
+                    .creation_timestamp
+                    .as_ref()
+                    .map(|time| time.0.to_string())
+            });
+        if !stopped_past_retention(since.as_deref(), k8s_openapi::jiff::Timestamp::now()) {
+            return Ok(Action::requeue(Duration::from_secs(3600)));
+        }
+        let namespace = pod.namespace().unwrap_or_else(|| "default".into());
+        let agent_pods: Api<AgentPod> = Api::namespaced(ctx.client.clone(), &namespace);
+        // The UID precondition: never delete a newer AgentPod that took the same name.
+        match agent_pods
+            .delete(
+                &pod.name_any(),
+                &DeleteParams {
+                    preconditions: Some(Preconditions {
+                        uid: pod.metadata.uid.clone(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(error) if is_not_found(&error) => {}
+            Err(error) => return Err(error),
+        }
+        tracing::info!(agent_pod = %pod.name_any(), %namespace, "stopped agent pod deleted after its retention");
         return Ok(Action::await_change());
     }
     let name = pod.name_any();
@@ -1492,6 +1544,24 @@ mod tests {
         assert!(already_stopped(&pod));
     }
 
+    #[test]
+    fn a_stopped_pod_inside_its_retention_is_kept() {
+        assert!(!stopped_past_retention(
+            Some(&at(6 * 24 * 60).to_string()),
+            at(0)
+        ));
+    }
+
+    #[test]
+    fn a_stopped_pod_past_its_retention_is_deleted_by_the_rule() {
+        assert!(stopped_past_retention(
+            Some(&at(7 * 24 * 60).to_string()),
+            at(0)
+        ));
+        assert!(!stopped_past_retention(None, at(0)));
+        assert!(!stopped_past_retention(Some("yesterday"), at(0)));
+    }
+
     use std::sync::Mutex;
 
     /// A kube client that answers every request from `handler(method, path, body)` and records
@@ -1761,6 +1831,62 @@ mod tests {
         assert!(
             !seen.contains(r#""kind":"Pod""#) && !seen.contains("/secrets"),
             "neither a Pod nor a Secret is written:\n{seen}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reconcile_deletes_a_stopped_pod_past_its_retention() {
+        let (client, requests) = mock_pods(|method, path| {
+            if method == "DELETE" && path.ends_with("/agentpods/p-alice") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.to_string(),
+                );
+            }
+            (404, NOT_FOUND.into())
+        });
+        let mut agent = agent_pod();
+        agent.status = Some(crate::crd::AgentPodStatus {
+            phase: "Stopped".into(),
+            last_used_at: Some("2026-01-01T00:00:00Z".into()),
+            ..Default::default()
+        });
+
+        let action = reconcile_agent_pod(std::sync::Arc::new(agent), context_for(client))
+            .await
+            .expect("the reconcile succeeds");
+
+        assert_eq!(action, Action::await_change());
+        let seen = requests.lock().expect("requests poisoned").join("\n");
+        assert!(
+            seen.lines().any(|line| {
+                line.starts_with(
+                    "DELETE /apis/stardelt.io/v1alpha1/namespaces/stardelt/agentpods/p-alice",
+                ) && line.contains(r#""uid":"u-1""#)
+            }),
+            "the recorded requests must contain the preconditioned delete:\n{seen}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reconcile_keeps_a_stopped_pod_inside_its_retention_and_looks_again() {
+        let (client, requests) = mock_pods(|_method, _path| (404, NOT_FOUND.into()));
+        let mut agent = agent_pod();
+        agent.status = Some(crate::crd::AgentPodStatus {
+            phase: "Stopped".into(),
+            last_used_at: Some(k8s_openapi::jiff::Timestamp::now().to_string()),
+            ..Default::default()
+        });
+
+        let action = reconcile_agent_pod(std::sync::Arc::new(agent), context_for(client))
+            .await
+            .expect("the reconcile succeeds");
+
+        assert_eq!(action, Action::requeue(Duration::from_secs(3600)));
+        let seen = requests.lock().expect("requests poisoned").join("\n");
+        assert!(
+            seen.trim().is_empty(),
+            "no request may be made at all:\n{seen}"
         );
     }
 
