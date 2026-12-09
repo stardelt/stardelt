@@ -10,8 +10,9 @@
 //!   person's id (or a missing one) is a `404`, and a row older than its `expires_at` is a `410`.
 //! - **Nova adds no right.** Each step is checked before it is stored (SQL through `EXPLAIN`
 //!   as the caller plus the catalog write check; a pipeline through the caller's pipeline
-//!   view `can_run`), and runs as the caller at approval, so the engine, the catalog and the
-//!   pipeline view decide. A refusal is stored as `failed`.
+//!   view `can_run`), is checked again as the approver at approval — a grant revoked in
+//!   between refuses the step before it runs — and runs as the caller, so the engine, the
+//!   catalog and the pipeline view decide. A refusal is stored as `failed`.
 //! - **Session only.** Approve and reject answer `403` unless the caller is a browser session
 //!   or dev mode (no principal).
 //! - **Every decision is on the audit target**, and every step that ran writes one `mcp_call`
@@ -199,6 +200,58 @@ pub(crate) fn target_catalog(sql: &str) -> Option<String> {
     Some(parts[0].clone())
 }
 
+/// The sentence a caller without the grant hears, naming the refused catalog — or the
+/// target as written when it names no catalog (stardelt/stardelt#3227).
+fn no_write_sentence(name: &str) -> String {
+    format!(
+        "you may not write {name}: none of your groups holds write or create on it; call my_access to see which groups may"
+    )
+}
+
+/// The target a data change names as written (any number of parts), lower-cased and
+/// unquoted, or `None` when it names none. `target_catalog` stays the
+/// three-part-or-`None` reader; this names the two-part and unqualified targets the
+/// no-write sentence refuses instead.
+fn written_target(sql: &str) -> Option<String> {
+    let (text, _) = crate::mcp::strip_comments(sql);
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|word| word.to_lowercase())
+        .collect();
+    let keyword = |at: usize, word: &str| words.get(at).map(String::as_str) == Some(word);
+    let at = match words.first()?.trim_start_matches('(') {
+        "insert" if keyword(1, "into") => 2,
+        "update" => 1,
+        "delete" if keyword(1, "from") => 2,
+        "merge" if keyword(1, "into") => 2,
+        "create" => {
+            let mut at = 1;
+            if keyword(at, "or") && keyword(at + 1, "replace") {
+                at += 2;
+            }
+            if !keyword(at, "table") {
+                return None;
+            }
+            at += 1;
+            if keyword(at, "if") && keyword(at + 1, "not") && keyword(at + 2, "exists") {
+                at += 3;
+            }
+            at
+        }
+        _ => return None,
+    };
+    let target = words
+        .get(at)?
+        .trim_end_matches(';')
+        .trim_end_matches(',')
+        .trim_matches('"')
+        .to_string();
+    if target.is_empty() {
+        return None;
+    }
+    Some(target)
+}
+
 /// Hex SHA-256 of a canonical JSON value (never the values themselves in a log line).
 fn sha256_hex(text: &[u8]) -> String {
     Sha256::digest(text)
@@ -306,12 +359,15 @@ async fn check_step(
         }
         let kind = data_change_kind(&sql).map_err(str::to_string)?;
         let _ = kind;
-        if let Some(catalog) = target_catalog(&sql)
-            && !crate::catalog::catalog_can_write(state, Some(principal), &catalog).await
-        {
-            return Err(format!(
-                "you may not write {catalog}: none of your groups holds write or create on it; call my_access to see which groups may"
+        let Some(catalog) = target_catalog(&sql) else {
+            // No catalog names no writer: refuse with the same no-write sentence, naming
+            // the target the model wrote (#3227). `target_catalog` itself is untouched.
+            return Err(no_write_sentence(
+                &written_target(&sql).unwrap_or_else(|| "an unqualified table".to_string()),
             ));
+        };
+        if !crate::catalog::catalog_can_write(state, Some(principal), &catalog).await {
+            return Err(no_write_sentence(&catalog));
         }
         explain_as_caller(state, principal, &sql).await?;
         let target = target_catalog(&sql);
@@ -565,6 +621,13 @@ pub(crate) async fn approve(
             outcomes.push(json!({"status": "not_run", "detail": Value::Null}));
             continue;
         }
+        if let Some(sentence) = approve_refusal(&state, principal.as_ref(), step).await {
+            // A grant revoked after propose: the step never runs and writes no audit row;
+            // later steps are `not_run`, the same shape as an engine refusal.
+            failed_at = Some(outcomes.len());
+            outcomes.push(json!({"status": "failed", "detail": json!({"error": sentence})}));
+            continue;
+        }
         let (status, detail, audit_tool, audit_status) =
             run_step(&state, principal.clone(), step).await;
         // Every step that ran writes one `mcp_call` row, with the approval id (#2877).
@@ -624,6 +687,68 @@ pub(crate) async fn approve(
         )
             .into_response(),
     )
+}
+
+/// Re-check one stored step as the approving principal (#3227): a grant revoked between
+/// propose and approve refuses the step here, before anything runs. Answers the refusal
+/// sentence, or `None` when the step may run.
+async fn approve_refusal(
+    state: &Arc<AppState>,
+    caller: Option<&Principal>,
+    step: &PlanStep,
+) -> Option<String> {
+    if step.kind == "sql" {
+        let sql = step.sql.as_deref().unwrap_or_default();
+        match target_catalog(sql) {
+            Some(catalog) if crate::catalog::catalog_can_write(state, caller, &catalog).await => {
+                None
+            }
+            Some(catalog) => Some(no_write_sentence(&catalog)),
+            None => Some(no_write_sentence(
+                &written_target(sql).unwrap_or_else(|| "an unqualified table".to_string()),
+            )),
+        }
+    } else {
+        // `pipeline_start`: the same visibility read propose used, as the approver.
+        let pipeline = step
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("pipeline"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let Some((namespace, name)) = pipeline.split_once('/') else {
+            return Some("pipeline must be <namespace>/<name>".to_string());
+        };
+        if namespace.trim().is_empty() || name.trim().is_empty() {
+            return Some("pipeline must be <namespace>/<name>".to_string());
+        }
+        let dev;
+        let identity = match caller {
+            Some(principal) => &principal.identity,
+            None => {
+                // Dev mode without sign-in: the identity is the static dev user.
+                dev = crate::auth::Identity::dev_admin(&state.dev_user);
+                &dev
+            }
+        };
+        let resources = crate::pipelines::resources(state);
+        if crate::pipelines::caller_can_run(
+            resources.as_ref(),
+            identity,
+            namespace.trim(),
+            name.trim(),
+        )
+        .await
+        {
+            None
+        } else {
+            Some(format!(
+                "you may not run {pipeline}: no such pipeline, or it is not visible to you"
+            ))
+        }
+    }
 }
 
 /// Run one plan step as the caller: SQL through Trino, a pipeline through `run_now`.
@@ -1270,6 +1395,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_part_sql_is_refused_at_propose() {
+        // No catalog names no writer: the same no-write sentence as a refused grant (#3227).
+        let state = crate::router_tests::test_state_with_db(None);
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+        let who = principal("alice");
+        let err = create_plan(
+            &state,
+            &pool,
+            "alice",
+            &who,
+            vec![json!({"sql": "INSERT INTO shop.missing_table VALUES (1)"})],
+            "one row",
+        )
+        .await
+        .expect_err("two-part SQL names no catalog and must be refused");
+        assert_eq!(
+            err,
+            "you may not write shop.missing_table: none of your groups holds write or create on it; call my_access to see which groups may",
+        );
+        // An unqualified target names its table in the same sentence.
+        let err = create_plan(
+            &state,
+            &pool,
+            "alice",
+            &who,
+            vec![json!({"sql": "UPDATE orders SET total = 0"})],
+            "reset totals",
+        )
+        .await
+        .expect_err("unqualified SQL names no catalog and must be refused");
+        assert_eq!(
+            err,
+            "you may not write orders: none of your groups holds write or create on it; call my_access to see which groups may",
+        );
+        // A three-part name the caller may not write hears the same sentence.
+        let err = create_plan(
+            &state,
+            &pool,
+            "alice",
+            &who,
+            vec![json!({"sql": "INSERT INTO bronze.shop.customers VALUES (1)"})],
+            "one row",
+        )
+        .await
+        .expect_err("an ungranted catalog must be refused");
+        assert_eq!(
+            err,
+            "you may not write bronze: none of your groups holds write or create on it; call my_access to see which groups may",
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn revoked_grant_is_refused_at_approve() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM agent_action")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM mcp_call")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The row was stored when the grant held (stored the way a writer's passing
+        // propose stores it); at approve the caller holds no grant on `bronze`.
+        let steps = serde_json::to_value(vec![
+            serde_json::from_value::<PlanStep>(sql_step(
+                "INSERT INTO bronze.shop.customers VALUES (1)",
+            ))
+            .unwrap(),
+        ])
+        .unwrap();
+        let id = insert_plan(&pool, "alice", None, steps, "one row").await;
+        let mut state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        // Trino would run the statement: the refusal below is Nova's guard, not the
+        // engine's, so the sentence names the grant, not a missing table.
+        {
+            let guard = Arc::get_mut(&mut state).expect("a fresh state");
+            guard.trino_url = "http://127.0.0.1:1".to_string();
+        }
+        let (status, body) =
+            action_call(&action_app(Arc::clone(&state), "alice"), "approve", &id).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], json!("failed"));
+        let got = body["result"]["steps"].as_array().expect("steps");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["status"], json!("failed"));
+        assert!(
+            got[0]["detail"]["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("you may not write bronze"),
+            "{body}"
+        );
+        let status_of: String =
+            sqlx::query_scalar("SELECT status FROM agent_action WHERE id = $1::uuid")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status_of, "failed");
+        // The refused step never ran: no audit row for a run exists.
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT tool FROM mcp_call WHERE approval_id = $1::uuid")
+                .bind(&id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[tokio::test]
     #[ignore = "needs NOVA_TEST_DATABASE_URL"]
     async fn approve_runs_in_order_and_stops_at_the_first_failure() {
         use crate::db::test_support::migrated_pool;
@@ -1283,7 +1522,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // The plan's first SQL fails in Trino (no such table), so the pipeline never starts.
+        // The plan's first SQL names a catalog the approver holds no grant on, so the
+        // Nova guard refuses it and the pipeline never starts.
         let steps = serde_json::to_value(vec![
             serde_json::from_value::<PlanStep>(sql_step(
                 "INSERT INTO bronze.shop.missing_table VALUES (1)",
@@ -1294,7 +1534,7 @@ mod tests {
         .unwrap();
         let id = insert_plan(&pool, "alice", None, steps, "one row then a run").await;
         let mut state = crate::router_tests::test_state_with_db(Some(pool.clone()));
-        // Trino refuses the missing table; the failure detail names it.
+        // The Nova guard refuses the ungranted catalog before Trino is reached.
         {
             let guard = Arc::get_mut(&mut state).expect("a fresh state");
             guard.trino_url = "http://127.0.0.1:1".to_string();
@@ -1368,7 +1608,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // Two SQL steps; Trino is unreachable so the first fails and the second never runs.
+        // Two SQL steps; the approver holds the grant, Trino is unreachable so the first
+        // fails in the engine and the second never runs.
         let failing = "INSERT INTO bronze.shop.missing_table VALUES (1)";
         let steps = serde_json::to_value(vec![
             serde_json::from_value::<PlanStep>(sql_step(failing)).unwrap(),
@@ -1384,8 +1625,12 @@ mod tests {
             let guard = Arc::get_mut(&mut state).expect("a fresh state");
             guard.trino_url = "http://127.0.0.1:1".to_string();
         }
-        let (status, body) =
-            action_call(&action_app(Arc::clone(&state), "alice"), "approve", &id).await;
+        // An administrator holds every grant, so the Nova guard passes and the engine
+        // refusal is what the audit row records.
+        let mut approver = principal("alice");
+        approver.identity.is_admin = true;
+        let app = action_app_via(Arc::clone(&state), approver);
+        let (status, body) = action_call(&app, "approve", &id).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT tool, mode, approval_id::text FROM mcp_call WHERE approval_id = $1::uuid ORDER BY at",
