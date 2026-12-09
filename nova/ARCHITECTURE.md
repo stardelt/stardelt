@@ -90,7 +90,7 @@ flowchart LR
   fe_detail_pages -->|2| be_platform_view
   fe_detail_pages -->|2| be_sql_query_log
   fe_explore -->|1| be_ai_ask_mcp_models
-  fe_explore -->|30| be_catalog
+  fe_explore -->|29| be_catalog
   fe_explore -->|3| be_core_identity
   fe_explore -->|5| be_lineage
   fe_explore -->|3| be_notebooks_compute
