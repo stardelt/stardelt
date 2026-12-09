@@ -24,7 +24,26 @@ KUBECTL_STUB = """#!/usr/bin/env bash
 # Fake kubectl: fixtures come from $FAKE_DIR, so each test case answers differently.
 set -u
 joined=" $* "
+printf '%s\\n' "$*" >> "$FAKE_DIR/kubectl_log"
 case "$joined" in
+  *" exec "*)
+    # `kubectl exec deploy/trino-coordinator -c trino-coordinator -- sh -c <script> sh <curl args>`:
+    # the last argument says which probe this is (#3056).
+    [ -f "$FAKE_DIR/exec_fail" ] && { echo 'Error from server (NotFound): deployments.apps "trino-coordinator" not found' >&2; exit 1; }
+    case "${!#}" in
+      --version)
+        [ -f "$FAKE_DIR/no_curl" ] && { echo "sh: 1: exec: /usr/sbin/curl: not found" >&2; exit 127; }
+        echo "curl 8.5.0"; exit 0 ;;
+      */health)
+        printf x >> "$FAKE_DIR/lakekeeper_tries"
+        tries="$(wc -c < "$FAKE_DIR/lakekeeper_tries" | tr -d ' ')"
+        if [ -f "$FAKE_DIR/lakekeeper_fail_first" ] && [ "$tries" -le "$(cat "$FAKE_DIR/lakekeeper_fail_first")" ]; then
+          echo "curl: (28) Connection timed out after 5001 milliseconds" >&2; exit 28
+        fi
+        cat "$FAKE_DIR/lakekeeper_health"; exit 0 ;;
+      */management/v1/warehouse) cat "$FAKE_DIR/lakekeeper_management_code"; exit 0 ;;
+    esac
+    exit 1 ;;
   *" wait "*) exit 0 ;;
   *" rollout "*) exit 0 ;;
   *" port-forward "*) exec sleep 60 ;;
@@ -131,8 +150,6 @@ case "$url" in
   */api/health) cat "$FAKE_DIR/health" ;;
   */api/v2/monitor/health) cat "$FAKE_DIR/airflow_health" ;;
   *:18083/health) cat "$FAKE_DIR/superset_health" ;;
-  *:18084/health) cat "$FAKE_DIR/lakekeeper_health" ;;
-  *:18084/management/v1/warehouse) cat "$FAKE_DIR/lakekeeper_management_code" ;;
   http://127.0.0.1:18080/) cat "$FAKE_DIR/nova_page_code" ;;
   */v1/info) cat "$FAKE_DIR/trino_info" ;;
   */.well-known/openid-configuration) cat "$FAKE_DIR/oidc" ;;
@@ -444,6 +461,61 @@ class FreshNodeTest(unittest.TestCase):
         )
         self.assertEqual(result.code, 1, result.out)
         self.assertIn("the management API answers without a token", result.out)
+
+    # -- the Lakekeeper check asks from inside the cluster (#3056) --------------------------------
+    LAKEKEEPER_ENV = {"LAKEKEEPER_WAIT_SECONDS": "3", "LAKEKEEPER_RETRY_SECONDS": "1"}
+
+    def test_lakekeeper_is_probed_from_the_trino_coordinator_not_through_a_port_forward(self):
+        result = self.run_script_full(args=["product"], env_extra=self.LAKEKEEPER_ENV)
+        self.assertEqual(result.code, 0, result.out)
+        log = result.artifacts["kubectl_log"]
+        self.assertIn("exec deploy/trino-coordinator -c trino-coordinator --", log)
+        self.assertIn("http://lakekeeper:8181/health", log)
+        self.assertIn("http://lakekeeper:8181/management/v1/warehouse", log)
+        self.assertNotIn("port-forward svc/lakekeeper", log)
+
+    def test_lakekeeper_that_answers_late_is_retried_until_it_answers(self):
+        result = self.run_script_full(
+            args=["product"],
+            overrides={"lakekeeper_fail_first": "2"},
+            env_extra=self.LAKEKEEPER_ENV,
+        )
+        self.assertEqual(result.code, 0, result.out)
+        self.assertIn("✓ lakekeeper healthy", result.out)
+        self.assertEqual(result.artifacts["lakekeeper_tries"], "xxx")
+
+    def test_lakekeeper_that_never_answers_is_a_bounded_failure_with_its_reason(self):
+        result = self.run_script_full(
+            args=["product"],
+            overrides={"lakekeeper_fail_first": "999"},
+            env_extra=self.LAKEKEEPER_ENV,
+        )
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn("✗ lakekeeper", result.out)
+        self.assertIn(
+            "no healthy answer from http://lakekeeper:8181/health inside deploy/trino-coordinator "
+            "within 3s",
+            result.out,
+        )
+        self.assertIn("Connection timed out", result.out)
+        self.assertEqual(result.artifacts["lakekeeper_tries"], "xxx")
+
+    def test_a_coordinator_without_curl_leaves_lakekeeper_unverified(self):
+        result = self.run_script_full(
+            args=["product"], marker="no_curl", env_extra=self.LAKEKEEPER_ENV
+        )
+        self.assertEqual(result.code, 3, result.out)
+        self.assertIn("? lakekeeper", result.out)
+        self.assertIn("cannot run curl in deploy/trino-coordinator", result.out)
+        self.assertIn("✓ superset answers OK", result.out)
+
+    def test_a_refused_exec_leaves_lakekeeper_unverified_not_failed(self):
+        result = self.run_script_full(
+            args=["product"], marker="exec_fail", env_extra=self.LAKEKEEPER_ENV
+        )
+        self.assertEqual(result.code, 3, result.out)
+        self.assertIn("? lakekeeper", result.out)
+        self.assertIn("NotFound", result.out)
 
     def test_an_unhealthy_airflow_is_a_failure(self):
         result = self.run_script_full(
