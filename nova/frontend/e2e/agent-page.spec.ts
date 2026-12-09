@@ -590,6 +590,72 @@ test('a proposed data change is decided on the full-screen page too', async ({ p
   await expect(page.getByTestId('ask-proposal-outcome')).toHaveText('Approved · 5 rows')
 })
 
+test('a plan card shows three steps and their outcomes', async ({ page }) => {
+  const SQL_STEP = "INSERT INTO bronze.shop.customers (id, name) VALUES (1001, 'Ada')"
+  await stub(page, {
+    answer: {
+      ...ANSWER,
+      sql: null,
+      steps: [],
+      text: 'I prepared the plan; nothing ran.',
+      pendingAction: {
+        id: '5c1f1a2e-0000-4000-8000-000000000003',
+        statement: '',
+        reason: 'One row, then two runs.',
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+        steps: [
+          {
+            kind: 'sql', sql: SQL_STEP, tool: null, arguments: null,
+            class: 'data', target: 'bronze', argumentsSha256: 'aaa',
+          },
+          {
+            kind: 'tool', sql: null, tool: 'pipeline_start',
+            arguments: { pipeline: 'demo/shop-1-bronze' },
+            class: 'data', target: 'pipeline demo/shop-1-bronze', argumentsSha256: 'bbb',
+          },
+          {
+            kind: 'tool', sql: null, tool: 'pipeline_start',
+            arguments: { pipeline: 'demo/shop-1-silver' },
+            class: 'data', target: 'pipeline demo/shop-1-silver', argumentsSha256: 'ccc',
+          },
+        ],
+      },
+    },
+    action: (route) => json(route, {
+      status: 'approved',
+      result: {
+        steps: [
+          { status: 'ran', detail: { row_count: 1, rows: [[1000]] } },
+          { status: 'ran', detail: { runId: 'run-bronze-1', state: 'queued', type: 'manual' } },
+          { status: 'ran', detail: { runId: 'run-silver-1', state: 'queued', type: 'manual' } },
+        ],
+      },
+    }),
+  })
+  await page.goto('/agent')
+  await ask(page, 'insert one row into bronze.shop.customers and then run shop-1-bronze and shop-1-silver')
+
+  const proposal = page.getByTestId('ask-proposal')
+  await expect(proposal).toBeVisible()
+  await expect(page.getByTestId('ask-proposal-step')).toHaveCount(3)
+  await expect(page.getByTestId('ask-proposal-step-class')).toHaveText(['data', 'data', 'data'])
+  await expect(page.getByTestId('ask-proposal-sql')).toHaveText(SQL_STEP)
+  await expect(proposal).toContainText('pipeline demo/shop-1-bronze')
+  await expect(proposal).toContainText('pipeline demo/shop-1-silver')
+  await expect(page.getByTestId('ask-proposal-pipelines-note'))
+    .toHaveText('Pipeline starts begin together; their schedule chains them')
+
+  await page.getByTestId('ask-proposal-approve').click()
+  await expect(page.getByTestId('ask-proposal-outcome')).toHaveText('Approved')
+  const outcomes = page.getByTestId('ask-proposal-step-outcome')
+  await expect(outcomes).toHaveCount(3)
+  await expect(outcomes.nth(0)).toHaveText('Ran as you · 1000 rows')
+  await expect(outcomes.nth(1)).toContainText('Started run shop-1-bronze/run-bronze-1')
+  await expect(outcomes.nth(2)).toContainText('Started run shop-1-silver/run-silver-1')
+  await expect(page.getByTestId('ask-proposal-step-run-link').first())
+    .toHaveAttribute('href', '/pipelines/demo/shop-1-bronze/runs/run-bronze-1')
+})
+
 test('at 1440 px History is a sidebar beside the conversation', async ({ page }) => {
   await stub(page)
   await page.setViewportSize({ width: 1440, height: 900 })

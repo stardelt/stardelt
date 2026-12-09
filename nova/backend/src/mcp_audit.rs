@@ -66,11 +66,16 @@ pub struct McpCall {
     /// when an agent made the call and the mode is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The `agent_action` approval this step ran under (stardelt/stardelt#2877); `None`
+    /// for every other call. Arguments and results are still never stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
 }
 
 /// The columns every read of `mcp_call` answers, so `list` and `mine` report one shape.
 const COLUMNS: &str = "(extract(epoch FROM at) * 1000)::bigint AS at_ms, sub, client, tool, status, \
-     duration_ms, arguments_sha256, class, target, conversation_id, endpoint, mode";
+     duration_ms, arguments_sha256, class, target, conversation_id, endpoint, mode, \
+     approval_id::text AS approval_id";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct AuditParams {
@@ -103,14 +108,16 @@ pub(crate) struct CallRecord<'a> {
     pub endpoint: Option<&'a str>,
     /// The mode the question was answered in (`ask` or `agent`), when known.
     pub mode: Option<&'a str>,
+    /// The `agent_action` approval this step ran under (stardelt/stardelt#2877).
+    pub approval_id: Option<&'a str>,
 }
 
 /// Best effort: a failed insert must never fail the tool call.
 pub(crate) async fn record(pool: &PgPool, call: CallRecord<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO mcp_call (sub, client, tool, status, duration_ms, arguments_sha256, class, \
-            target, conversation_id, endpoint, mode) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            target, conversation_id, endpoint, mode, approval_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::uuid)",
     )
     .bind(call.sub)
     .bind(call.client)
@@ -123,6 +130,7 @@ pub(crate) async fn record(pool: &PgPool, call: CallRecord<'_>) -> Result<(), sq
     .bind(call.conversation_id)
     .bind(call.endpoint)
     .bind(call.mode)
+    .bind(call.approval_id)
     .execute(pool)
     .await
     .map(|_| ())
@@ -291,6 +299,7 @@ mod tests {
             conversation_id: None,
             endpoint: None,
             mode: None,
+            approval_id: None,
         }
     }
 
@@ -312,6 +321,7 @@ mod tests {
                 conversation_id: None,
                 endpoint: None,
                 mode: None,
+                approval_id: None,
             },
         )
         .await
@@ -360,6 +370,7 @@ mod tests {
                 conversation_id: Some(42),
                 endpoint: Some("shop-model"),
                 mode: Some("agent"),
+                approval_id: None,
             },
         )
         .await

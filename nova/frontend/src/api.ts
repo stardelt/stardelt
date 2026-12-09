@@ -465,25 +465,27 @@ export type AskAnswer = {
   conversationId?: number | null
 }
 
-/** One data change the Agent proposed and only you can decide on (stardelt/stardelt#2417). */
-export type AskPendingAction = {
-  id: string
-  /** The statement exactly as the model wrote it; it runs only after Approve. */
-  statement: string
-  /** Why the model proposes it, in its words. */
-  reason: string
-  /** RFC 3339: after this the proposal is refused, and you ask again. */
-  expiresAt: string
+/** One step of a plan the Agent proposed (stardelt/stardelt#2877). */
+export type AskPlanStep = Schema<'PlanStep'>
+
+/** One step's outcome after Approve: `ran`, `failed` or `not_run` with its detail. */
+export type AskStepOutcome = {
+  status: 'ran' | 'failed' | 'not_run'
+  detail?: unknown | null
 }
 
+/** One plan the Agent proposed and only you can decide on (stardelt/stardelt#2877). */
+export type AskPendingAction = Schema<'PendingAction'>
+
 /**
- * How one proposal ended: `approved` with the engine's result, `failed` with the engine's
- * sentence (a `200`, because the decision itself was taken), or `rejected`.
+ * How one proposal ended: `approved` with `{"steps": [...]}` (one entry per plan step,
+ * in order), `failed` with the failing step and later steps as `not_run` (a `200`,
+ * because the decision itself was taken), or `rejected`.
  */
 export type AskActionResult = {
   status: 'approved' | 'failed' | 'rejected'
-  /** The engine's result object for an approved change, `{ error }` for a failed one. */
-  result?: { row_count?: number; rows?: unknown[][]; error?: string } | null
+  /** For a plan, `{"steps": [{"status", "detail"}]}`; for an older single change, the engine's result object or `{ error }`; `null` for a rejection. */
+  result?: { steps?: AskStepOutcome[]; row_count?: number; rows?: unknown[][]; error?: string } | null
 }
 
 /**

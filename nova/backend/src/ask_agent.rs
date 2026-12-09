@@ -66,23 +66,49 @@ pub(crate) fn not_available(name: &str) -> String {
         ),
     }
 }
-/// How the model is told what `propose_data_change` does (D1 of #2417).
-const PROPOSE_DESCRIPTION: &str = "Propose one data change (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS). It is not run: the person sees it and approves or rejects it.";
-/// The parameters of `propose_data_change`.
+/// How the model is told what `propose_actions` does (#2877).
+const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"} and pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
+/// The parameters of `propose_actions`.
 fn propose_parameters() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "statement": {
-                "type": "string",
-                "description": "One complete Trino statement. Look the table's columns up first.",
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5,
+                "description": "The ordered steps. Each is {\"sql\": \"…\"} or {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "sql": {
+                            "type": "string",
+                            "description": "One complete Trino data-change statement. Look the table's columns up first.",
+                        },
+                        "tool": {
+                            "type": "string",
+                            "description": "The MCP tool for a tool step: only pipeline_start.",
+                            "enum": ["pipeline_start"],
+                        },
+                        "arguments": {
+                            "type": "object",
+                            "description": "The tool arguments, for example {\"pipeline\": \"demo/shop-1-bronze\"}.",
+                            "properties": {
+                                "pipeline": {
+                                    "type": "string",
+                                    "description": "The pipeline as <namespace>/<name>.",
+                                },
+                            },
+                        },
+                    },
+                },
             },
             "reason": {
                 "type": "string",
-                "description": "Why this change, in one sentence, for the person who approves it.",
+                "description": "Why this plan, in one sentence, for the person who approves it.",
             },
         },
-        "required": ["statement", "reason"],
+        "required": ["steps", "reason"],
     })
 }
 
@@ -122,8 +148,8 @@ pub(crate) struct AgentOutcome {
 /// plus — with `writes` — the `metadata` ones (documentation, evals and notebooks). `data`,
 /// `destructive` and `execute` tools are never offered directly, and a tool with no class is
 /// refused: in Agent mode those are reached only as the steps of a plan (#2876). With
-/// `propose`, `propose_data_change` is offered too, in every stage: it runs nothing, and the
-/// person's approval is the gate (D1 of #2417). Ask mode offers the read tools only, and no
+/// `propose`, `propose_actions` is offered too, in every stage: it runs nothing, and the
+/// person's approval is the gate (#2877). Ask mode offers the read tools only, and no
 /// proposal (#2874).
 pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Value {
     let mut tools: Vec<Value> = mcp_tools
@@ -285,8 +311,8 @@ fn rows_of(result: &Value) -> Option<Value> {
 /// cap is reached (D2, D3).
 ///
 /// `model(messages, with_tools)` is one chat call; `tool(name, arguments)` runs one tool and
-/// answers its JSON result; `propose(statement, reason)` classifies, `EXPLAIN`s and stores
-/// one data change and answers it, or the sentence the model hears (D1–D3 of #2417). All
+/// answers its JSON result; `propose(steps, reason)` checks the plan's steps, `EXPLAIN`s them
+/// and stores the plan and answers it, or the sentence the model hears (#2877). All
 /// three are closures so the tests drive the loop without a network.
 /// `on_step` hears every step as it is pushed, before the model is asked again: the streaming
 /// route sends it on, and `/api/ask` passes a no-op (D2 of stardelt/stardelt#2418).
@@ -304,7 +330,7 @@ where
     MF: Future<Output = Result<Answer, ChatError>>,
     T: FnMut(String, Value) -> TF,
     TF: Future<Output = Value>,
-    P: FnMut(String, String) -> PF,
+    P: FnMut(Value, String) -> PF,
     PF: Future<Output = Result<PendingAction, String>>,
 {
     let mut messages: Vec<Value> = messages.as_array().cloned().unwrap_or_default();
@@ -349,18 +375,17 @@ where
                 .and_then(|text| serde_json::from_str::<Value>(text).ok())
                 .unwrap_or(Value::Null);
             let id = call.get("id").cloned().unwrap_or(Value::Null);
-            // A proposal never goes through a tool: Ask classifies and `EXPLAIN`s it, stores it
-            // and ends the turn, and nothing runs (D1–D3 of #2417).
+            // A proposal never goes through a tool: Ask checks and stores the plan and
+            // ends the turn, and nothing runs (#2877).
             if name == PROPOSE_TOOL && allowed(&name, offered) {
-                let part = |key: &str| {
-                    arguments
-                        .get(key)
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string()
-                };
-                match propose(part("statement"), part("reason")).await {
+                let reason = arguments
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let steps = arguments.get("steps").cloned().unwrap_or(Value::Null);
+                match propose(steps, reason).await {
                     Ok(action) => {
                         let words = answer.content.trim();
                         text = (!words.is_empty()).then(|| words.to_string());
@@ -522,8 +547,8 @@ mod tests {
     /// A `propose` the tests that are not about proposals use: if the model ever reaches it,
     /// the loop hears a sentence instead of storing anything.
     fn refuse_proposals()
-    -> impl FnMut(String, String) -> std::future::Ready<Result<PendingAction, String>> {
-        move |_statement: String, _reason: String| {
+    -> impl FnMut(Value, String) -> std::future::Ready<Result<PendingAction, String>> {
+        move |_steps: Value, _reason: String| {
             std::future::ready(Err("a proposal was not expected here".to_string()))
         }
     }
@@ -543,7 +568,7 @@ mod tests {
                 "catalog_search",
                 "sql_read",
                 "table_documentation",
-                "propose_data_change"
+                "propose_actions"
             ],
             "the write tool must not be offered; the proposal tool always is"
         );
@@ -1195,6 +1220,15 @@ mod tests {
             statement: statement.to_string(),
             reason: "the person asked for 50 new customers".to_string(),
             expires_at: "2026-11-28T21:00:00Z".to_string(),
+            steps: vec![crate::agent_actions::PlanStep {
+                kind: "sql".to_string(),
+                sql: Some(statement.to_string()),
+                tool: None,
+                arguments: None,
+                class: "data".to_string(),
+                target: crate::agent_actions::target_catalog(statement),
+                arguments_sha256: "abc".to_string(),
+            }],
         }
     }
 
@@ -1203,8 +1237,8 @@ mod tests {
         let offered = openai_tools(&mcp_tools(), false, true);
         // The model proposes in its first call and never speaks again.
         let mut answers = vec![tool_call(
-            "propose_data_change",
-            json!({"statement": "INSERT INTO bronze.shop.customers VALUES (1)", "reason": "one more"}),
+            "propose_actions",
+            json!({"steps": [{"sql": "INSERT INTO bronze.shop.customers VALUES (1)"}], "reason": "one more"}),
         )]
         .into_iter();
         let model = move |_messages: Value, _with_tools: bool| {
@@ -1219,14 +1253,20 @@ mod tests {
                 async { json!({"started": true}) }
             }
         };
-        let proposed: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let proposed: Arc<Mutex<Vec<(Value, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let propose = {
             let proposed = Arc::clone(&proposed);
-            move |statement: String, reason: String| {
+            move |steps: Value, reason: String| {
                 proposed
                     .lock()
                     .expect("the log")
-                    .push((statement.clone(), reason));
+                    .push((steps.clone(), reason));
+                let statement = steps
+                    .get(0)
+                    .and_then(|step| step.get("sql"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let action = stored_action(&statement);
                 async move { Ok(action) }
             }
@@ -1253,7 +1293,10 @@ mod tests {
         assert!(outcome.steps.is_empty(), "{:?}", outcome.steps);
         let seen = proposed.lock().expect("the log");
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].0, "INSERT INTO bronze.shop.customers VALUES (1)");
+        assert_eq!(
+            seen[0].0[0]["sql"],
+            json!("INSERT INTO bronze.shop.customers VALUES (1)")
+        );
         assert_eq!(seen[0].1, "one more");
         let pending = outcome.pending.expect("the action is pending");
         assert_eq!(
@@ -1268,8 +1311,8 @@ mod tests {
         let offered = openai_tools(&mcp_tools(), false, true);
         let mut answers = vec![
             tool_call(
-                "propose_data_change",
-                json!({"statement": "DROP TABLE bronze.shop.customers", "reason": "cleanup"}),
+                "propose_actions",
+                json!({"steps": [{"sql": "DROP TABLE bronze.shop.customers"}], "reason": "cleanup"}),
             ),
             words("I cannot drop tables; I can only propose a data change."),
         ]
@@ -1284,7 +1327,7 @@ mod tests {
             }
         };
         let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
-        let propose = |_statement: String, _reason: String| async {
+        let propose = |_steps: Value, _reason: String| async {
             Err(
                 "only INSERT, UPDATE, DELETE, MERGE and CREATE TABLE AS can be proposed"
                     .to_string(),

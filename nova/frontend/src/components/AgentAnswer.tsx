@@ -21,7 +21,9 @@ import {
   type AskActionResult,
   type AskAnswer,
   type AskPendingAction,
+  type AskPlanStep,
   type AskStep,
+  type AskStepOutcome,
 } from '../api'
 import { cellText } from '../agentThread'
 import { tokenizeSql } from '../sqlHighlight'
@@ -448,9 +450,10 @@ const HEADER: Record<'pending' | 'approved' | 'rejected' | 'failed' | 'expired',
 }
 
 /**
- * The Agent's proposed data change (D6 of stardelt/stardelt#2417): the statement, why, and
- * two buttons. Nothing ran until Approve, which runs it **as the person** — the engine and
- * the catalog decide whether they may write. After a decision the card keeps the outcome.
+ * The Agent's proposed plan (stardelt/stardelt#2877; D6 of #2417 for the single change):
+ * the numbered steps, why, and two buttons. Nothing ran until Approve, which runs the
+ * steps in order **as the person** — the engine, the catalog and the pipeline view decide
+ * whether they may. After a decision the card keeps each step's outcome.
  */
 export function PendingCard({ action, initial }: { action: AskPendingAction; initial?: AskActionResult | null }) {
   // Restored from History, the card opens on the decision already taken (#2511, D3).
@@ -492,10 +495,30 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
   }
 
   // `Approved · <n> rows`: an `INSERT` answers one row whose single cell is the count, a
-  // `SELECT`-shaped change answers its rows.
+  // `SELECT`-shaped change answers its rows. A plan answers `{"steps": [...]}`; an older
+  // single change answers the engine's result object directly.
   const changed = rowsSummary(result)
   const tone = result?.status ?? (expired ? 'expired' : 'pending')
   const header = HEADER[tone]
+  // The plan, oldest first. Older answers (and History) carry no `steps`: the one
+  // statement is the one step, so #2417's card keeps working.
+  const planSteps: AskPlanStep[] = action.steps?.length
+    ? action.steps
+    : action.statement
+      ? [{
+          kind: 'sql',
+          class: 'data',
+          argumentsSha256: '',
+          sql: action.statement,
+          tool: null,
+          arguments: null,
+          target: null,
+        }]
+      : []
+  const pipelineStarts = planSteps.filter(step => step.tool === 'pipeline_start').length
+  const outcomes = Array.isArray((result?.result as { steps?: unknown } | null | undefined)?.steps)
+    ? (result?.result as { steps: AskStepOutcome[] }).steps
+    : null
 
   return (
     <div
@@ -504,14 +527,41 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
       data-state={tone}
     >
       <p className={`text-xs ${header.text_class}`}>{header.text}</p>
-      <pre
-        data-testid="ask-proposal-sql"
-        className="whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg-soft/60 p-3 font-mono text-xs"
-      >
-        {tokenizeSql(action.statement).map((token, i) => (
-          <span key={i} data-token={token.kind} className={TOKEN_CLASS[token.kind]}>{token.text}</span>
+      <ol className="space-y-2" data-testid="ask-proposal-steps">
+        {planSteps.map((step, index) => (
+          <li key={index} className="space-y-1" data-testid="ask-proposal-step">
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <span className="text-text-dim">Step {index + 1}</span>
+              <span
+                className="rounded border border-border px-1.5 py-px font-mono"
+                data-testid="ask-proposal-step-class"
+              >{step.class}</span>
+              {step.target && <span className="font-mono text-text-dim">{step.target}</span>}
+            </p>
+            {step.kind === 'sql' && step.sql ? (
+              <pre
+                data-testid="ask-proposal-sql"
+                className="whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg-soft/60 p-3 font-mono text-xs"
+              >
+                {tokenizeSql(step.sql).map((token, i) => (
+                  <span key={i} data-token={token.kind} className={TOKEN_CLASS[token.kind]}>{token.text}</span>
+                ))}
+              </pre>
+            ) : (
+              <pre
+                data-testid="ask-proposal-arguments"
+                className="whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg-soft/60 p-3 font-mono text-xs"
+              >{JSON.stringify(step.arguments ?? {}, null, 2)}</pre>
+            )}
+            <StepOutcome step={step} outcome={outcomes?.[index] ?? null} index={index} />
+          </li>
         ))}
-      </pre>
+      </ol>
+      {pipelineStarts > 1 && (
+        <p className="text-xs text-text-dim" data-testid="ask-proposal-pipelines-note">
+          Pipeline starts begin together; their schedule chains them
+        </p>
+      )}
       <p className="text-xs text-text-dim">{action.reason}</p>
 
       {result === null ? (
@@ -538,6 +588,14 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
         )
       ) : result.status === 'rejected' ? (
         <p className="text-xs text-text-dim" data-testid="ask-proposal-outcome">Rejected</p>
+      ) : outcomes ? (
+        result.status === 'approved' ? (
+          <p className="text-xs text-ok" data-testid="ask-proposal-outcome">Approved</p>
+        ) : (
+          <p className="text-xs text-bad" data-testid="ask-proposal-outcome">
+            Failed: {planFailure(outcomes) ?? result.result?.error ?? 'the engine did not run the statement'}
+          </p>
+        )
       ) : result.status === 'approved' ? (
         <p className="text-xs text-ok" data-testid="ask-proposal-outcome">Approved · {changed} rows</p>
       ) : (
@@ -548,6 +606,63 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
       {error !== null && <p className="text-xs text-bad" data-testid="ask-proposal-error">{error}</p>}
     </div>
   )
+}
+
+/** One decided plan step: what running it as the person did (#2877). */
+function StepOutcome({ step, outcome, index }: { step: AskPlanStep; outcome: AskStepOutcome | null; index: number }) {
+  if (outcome === null) return null
+  if (outcome.status === 'not_run') {
+    return <p className="text-xs text-text-dim" data-testid="ask-proposal-step-outcome" data-step={index}>Not run</p>
+  }
+  if (outcome.status === 'failed') {
+    const message = (outcome.detail as { error?: unknown } | null | undefined)?.error
+    return (
+      <p className="text-xs text-bad" data-testid="ask-proposal-step-outcome" data-step={index}>
+        Failed: {typeof message === 'string' && message ? message : 'the engine did not run the statement'}
+      </p>
+    )
+  }
+  if (step.tool === 'pipeline_start') {
+    const pipeline = (step.arguments as { pipeline?: unknown } | null | undefined)?.pipeline
+    const text = typeof pipeline === 'string' ? pipeline.trim() : ''
+    const [namespace, name] = text.split('/')
+    const detail = (outcome.detail ?? {}) as { runId?: unknown; run_id?: unknown }
+    const runId = typeof detail.runId === 'string' ? detail.runId : typeof detail.run_id === 'string' ? detail.run_id : ''
+    if (namespace?.trim() && name?.trim() && runId) {
+      return (
+        <p className="text-xs text-ok" data-testid="ask-proposal-step-outcome" data-step={index}>
+          <Link
+            to={`/pipelines/${encodeURIComponent(namespace.trim())}/${encodeURIComponent(name.trim())}/runs/${encodeURIComponent(runId)}`}
+            data-testid="ask-proposal-step-run-link"
+          >Started run {name.trim()}/{runId}</Link>
+        </p>
+      )
+    }
+    return <p className="text-xs text-ok" data-testid="ask-proposal-step-outcome" data-step={index}>Ran as you</p>
+  }
+  return (
+    <p className="text-xs text-ok" data-testid="ask-proposal-step-outcome" data-step={index}>
+      Ran as you · {stepRowCount(outcome.detail)} rows
+    </p>
+  )
+}
+
+/** The first failing plan step's sentence, for the card's overall outcome. */
+function planFailure(outcomes: AskStepOutcome[]): string | null {
+  const failed = outcomes.find(outcome => outcome.status === 'failed')
+  const message = (failed?.detail as { error?: unknown } | null | undefined)?.error
+  return typeof message === 'string' && message ? message : null
+}
+
+/** How many rows one ran SQL step reports: the one cell of a single-row answer, or its count. */
+function stepRowCount(detail: unknown): number {
+  const result = (detail ?? {}) as { row_count?: unknown; rows?: unknown }
+  const count = typeof result.row_count === 'number' ? result.row_count : 0
+  const only = Array.isArray(result.rows) ? (result.rows as unknown[])[0] : undefined
+  if (count === 1 && Array.isArray(only) && only.length === 1 && typeof only[0] === 'number') {
+    return only[0]
+  }
+  return count
 }
 
 /** How many rows an approved change reports: the one cell of a single-row answer, or its count. */

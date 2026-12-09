@@ -4630,6 +4630,21 @@ async fn load_actionable(
     load_allowed(resources, who, namespace, name, may_act).await
 }
 
+/// Whether the caller's pipeline view says `can_run` (stardelt/stardelt#2877): the same
+/// read `GET /api/pipelines/{ns}/{name}` builds its view with. `false` when there is no
+/// cluster, no such pipeline, or the caller may not see it.
+pub(crate) async fn caller_can_run(
+    resources: Option<&PipelineResources>,
+    who: &Identity,
+    namespace: &str,
+    name: &str,
+) -> bool {
+    let Some(resources) = resources else {
+        return false;
+    };
+    load_visible(resources, who, namespace, name).await.is_ok()
+}
+
 fn scheduler(airflow: Option<&AirflowClient>) -> Result<&AirflowClient, Fail> {
     airflow.ok_or_else(scheduler_not_configured)
 }
