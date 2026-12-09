@@ -282,6 +282,17 @@ fn reachable(flows: &[Flow], focus: &Dataset, forward: bool) -> HashSet<Dataset>
     seen
 }
 
+/// An engine's inspection table, not data (#3107): an Iceberg metadata table (`orders$snapshots`,
+/// `orders$files`), a catalog's `information_schema`, or the `system` catalog. The same rule as
+/// `TOP_READS_SQL`'s filter. `ns` is `<catalog>.<schema>` (or a bare catalog).
+pub(crate) fn is_inspection_dataset(ns: &str, name: &str) -> bool {
+    name.contains('$')
+        || ns == "information_schema"
+        || ns.ends_with(".information_schema")
+        || ns == "system"
+        || ns.starts_with("system.")
+}
+
 /// Build the answer from the window's edge rows. Data flows `from` → `to`; `level` is 0 at
 /// the focus, negative upstream, positive downstream.
 pub(crate) fn build_graph(
@@ -293,6 +304,9 @@ pub(crate) fn build_graph(
     // One flow per (input, output, job): 30 daily runs of one job are one flow.
     let mut by_run: BTreeMap<&str, (Vec<&EdgeRow>, Vec<&EdgeRow>)> = BTreeMap::new();
     for row in rows {
+        if is_inspection_dataset(&row.ns, &row.name) {
+            continue;
+        }
         let entry = by_run.entry(row.run.as_str()).or_default();
         if row.output {
             entry.1.push(row);
@@ -1396,6 +1410,55 @@ mod tests {
             !graph.edges.iter().any(|e| e.from == clean && e.to == raw),
             "clean is not fed by its own source"
         );
+    }
+
+    #[test]
+    fn inspection_tables_are_never_nodes() {
+        let mut rows = fixture();
+        // One query read clean, its snapshots and information_schema, and wrote audit.
+        for (ns, name, output) in [
+            ("l.staging", "clean", false),
+            ("l.staging", "clean$snapshots", false),
+            ("l.information_schema", "columns", false),
+            ("l.reports", "audit", true),
+        ] {
+            rows.push(edge(
+                "inspect-1",
+                "trino",
+                "q-inspect",
+                ns,
+                name,
+                output,
+                "2026-11-02T00:00:00Z",
+            ));
+        }
+        let graph = graph_of(&rows, ("l.reports", "audit"), 2);
+        node(&graph, "l.staging", "clean"); // the real input stays upstream of audit
+        let names: Vec<String> = graph
+            .nodes
+            .iter()
+            .map(|n| format!("{}.{}", n.namespace, n.name))
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|n| !n.contains('$') && !n.contains("information_schema")),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn the_inspection_rule_matches_the_sql_filter() {
+        assert!(is_inspection_dataset("bronze.shop", "customers$snapshots"));
+        assert!(is_inspection_dataset(
+            "bronze.information_schema",
+            "columns"
+        ));
+        assert!(is_inspection_dataset("information_schema", "tables"));
+        assert!(is_inspection_dataset("system.runtime", "queries"));
+        assert!(!is_inspection_dataset("bronze.shop", "customers"));
+        assert!(!is_inspection_dataset("bronze.system", "events"));
+        assert!(!is_inspection_dataset("a.information_schemax", "t"));
     }
 
     #[test]
