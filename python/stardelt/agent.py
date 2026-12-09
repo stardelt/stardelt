@@ -30,10 +30,61 @@ MAX_STEPS = 8
 MAX_TOOLS = 6
 ANSWER_NOW = "Answer now with what you have, in words."
 
+PROPOSE_TOOL = "propose_actions"
+PROPOSE_DESCRIPTION = (
+    "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE "
+    "or CREATE TABLE … AS) as {\"sql\": \"…\"} and pipeline starts as "
+    "{\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}. "
+    "Nothing runs: the person sees the steps and approves or rejects them once, and "
+    "approval runs them in order, as the person."
+)
+PROPOSE_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "The ordered steps. Each is {\"sql\": \"…\"} or {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "sql": {
+                        "type": "string",
+                        "description": "One complete Trino data-change statement. Look the table's columns up first.",
+                    },
+                    "tool": {
+                        "type": "string",
+                        "description": "The MCP tool for a tool step: only pipeline_start.",
+                        "enum": ["pipeline_start"],
+                    },
+                    "arguments": {
+                        "type": "object",
+                        "description": "The tool arguments, for example {\"pipeline\": \"demo/shop-1-bronze\"}.",
+                        "properties": {
+                            "pipeline": {
+                                "type": "string",
+                                "description": "The pipeline as <namespace>/<name>.",
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        "reason": {
+            "type": "string",
+            "description": "Why this plan, in one sentence, for the person who approves it.",
+        },
+    },
+    "required": ["steps", "reason"],
+}
+PROPOSE_UNAVAILABLE = "this tool is not available in Ask mode"
+PROPOSED_TEXT = "I proposed a plan; approve or reject it in the Agent panel."
 
-def openai_tools(listed):
+
+def openai_tools(listed, propose=False):
     """MCP `tools/list` entries -> OpenAI function tools (D2)."""
-    return [
+    tools = [
         {
             "type": "function",
             "function": {
@@ -44,6 +95,18 @@ def openai_tools(listed):
         }
         for tool in listed
     ]
+    if propose:
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": PROPOSE_TOOL,
+                    "description": PROPOSE_DESCRIPTION,
+                    "parameters": PROPOSE_PARAMETERS,
+                },
+            }
+        )
+    return tools
 
 
 def pick_endpoint(rows, wanted=None):
@@ -86,13 +149,17 @@ def without_rows(text):
     )
 
 
-def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows=False, say=lambda line: None):
+def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows=False, say=lambda line: None, propose=None):
     """Run the loop for the last user message in `messages`; return the answer text.
 
-    `messages` is extended in place, so a REPL keeps the thread.
+    `messages` is extended in place, so a REPL keeps the thread. When `propose` is a
+    callable, the model is offered `propose_actions`: a call to it invokes
+    `propose(arguments)` and ends the turn. Without it, such a call is answered
+    "this tool is not available in Ask mode" and the loop goes on.
     """
     listed = (server.handle({"jsonrpc": "2.0", "id": 0, "method": "tools/list"}) or {}).get("result") or {}
-    tools = openai_tools(listed.get("tools") or [])
+    offer_propose = callable(propose)
+    tools = openai_tools(listed.get("tools") or [], propose=offer_propose)
     path = f"/api/models/{endpoint}/v1/chat/completions"
     used_tools = 0
     for _ in range(max(0, max_steps)):
@@ -111,6 +178,14 @@ def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows
         for index, call in enumerate(calls):
             name = (call.get("function") or {}).get("name") or ""
             arguments = _arguments_of(call)
+            if name == PROPOSE_TOOL:
+                if offer_propose:
+                    propose(arguments)
+                    messages.append({"role": "assistant", "content": PROPOSED_TEXT})
+                    return PROPOSED_TEXT
+                text = PROPOSE_UNAVAILABLE
+                messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": text})
+                continue
             say(f"· {name} {_cut(json.dumps(arguments, ensure_ascii=False), SHOWN_ARGUMENTS)}")
             reply = server.handle(
                 {

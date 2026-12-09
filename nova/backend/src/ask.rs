@@ -1648,7 +1648,7 @@ fn previous_refusal(previous: &AskPrevious) -> Option<String> {
 }
 
 /// Why a conversation thread may not be sent, or `None` when it may.
-fn thread_refusal(thread: &[AskTurn]) -> Option<String> {
+pub(crate) fn thread_refusal(thread: &[AskTurn]) -> Option<String> {
     if thread.len() > MAX_THREAD_TURNS {
         return Some(format!(
             "the thread must be at most {MAX_THREAD_TURNS} turns"

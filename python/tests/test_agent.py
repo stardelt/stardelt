@@ -228,3 +228,55 @@ def test_without_rows_fails_closed_when_mcp_cut_the_result():
 
 def test_without_rows_keeps_a_sentence_that_is_not_a_result():
     assert agent.without_rows("cannot reach the platform") == "cannot reach the platform"
+
+
+def test_propose_is_offered_only_with_a_callback():
+    listed = mcp.Server(FakeNova()).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+
+    offered = agent.openai_tools(listed)
+    assert [t["function"]["name"] for t in offered] == [t["name"] for t in listed]
+    assert agent.PROPOSE_TOOL not in [t["function"]["name"] for t in offered]
+
+    with_propose = agent.openai_tools(listed, propose=True)
+    propose = next(t for t in with_propose if t["function"]["name"] == agent.PROPOSE_TOOL)
+    parameters = propose["function"]["parameters"]
+    assert parameters["required"] == ["steps", "reason"]
+    assert parameters["properties"]["steps"]["minItems"] == 1
+    assert parameters["properties"]["steps"]["maxItems"] == 5
+
+
+def test_a_proposal_ends_the_turn():
+    plan = {"steps": [{"sql": "INSERT INTO silver.shop (id) VALUES (1)"}], "reason": "add one customer"}
+    nova = FakeNova(answer(tool_calls=[tool_call("call_1", agent.PROPOSE_TOOL, plan)]))
+    messages = [{"role": "user", "content": "add one customer"}]
+    seen = []
+
+    text = agent.ask(nova, mcp.Server(nova), "local", messages, propose=seen.append)
+
+    assert text == agent.PROPOSED_TEXT
+    assert seen == [plan]
+    assert messages[-1] == {"role": "assistant", "content": agent.PROPOSED_TEXT}
+    assert len(nova.bodies) == 1, "the turn ends: the model is not asked again"
+    offered = nova.bodies[0]["tools"]
+    assert agent.PROPOSE_TOOL in [t["function"]["name"] for t in offered]
+
+
+def test_a_proposal_without_a_callback_is_refused_and_the_loop_goes_on():
+    plan = {"steps": [{"sql": "INSERT INTO silver.shop (id) VALUES (1)"}], "reason": "add one customer"}
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("call_1", agent.PROPOSE_TOOL, plan)]),
+        answer(content="I can only read here."),
+    )
+    messages = [{"role": "user", "content": "add one customer"}]
+    said = []
+
+    text = agent.ask(nova, mcp.Server(nova), "local", messages, say=said.append)
+
+    assert text == "I can only read here."
+    tool_messages = [m for m in messages if m.get("role") == "tool"]
+    assert tool_messages == [
+        {"role": "tool", "tool_call_id": "call_1", "content": agent.PROPOSE_UNAVAILABLE}
+    ]
+    assert said == [], "a refused proposal is not a step"
+    offered = nova.bodies[0]["tools"]
+    assert agent.PROPOSE_TOOL not in [t["function"]["name"] for t in offered]
