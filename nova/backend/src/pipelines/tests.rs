@@ -633,7 +633,12 @@ mod fake_airflow {
                 Json(json!({ "detail": "DagRun not found" })),
             ));
         }
+        let dry_run = body["dry_run"] == json!(true);
         state.clear_bodies.push(body);
+        if !dry_run {
+            // Airflow 3.2 answers the real clear with the DAG run (#3104).
+            return Ok(Json(json!({ "dag_run_id": run_id, "state": "queued" })));
+        }
         if state.clear_empty {
             return Ok(Json(json!({ "task_instances": [] })));
         }
@@ -5937,14 +5942,18 @@ async fn retry_clears_only_a_failed_run() {
     assert_eq!(
         clears,
         vec![
+            "POST /api/v2/dags/stardelt__smoke/dagRuns/manual__2026-10-20T07%3A23%3A50.608876%2B00%3A00/clear",
             "POST /api/v2/dags/stardelt__smoke/dagRuns/manual__2026-10-20T07%3A23%3A50.608876%2B00%3A00/clear"
         ],
-        "exactly one clear, on this run: {:?}",
+        "a dry run, then one clear, on this run: {:?}",
         fake.calls
     );
-    assert_eq!(fake.clear_bodies.len(), 1);
-    assert_eq!(fake.clear_bodies[0]["only_failed"], json!(true));
-    assert_eq!(fake.clear_bodies[0]["dry_run"], json!(false));
+    assert_eq!(fake.clear_bodies.len(), 2);
+    assert_eq!(fake.clear_bodies[0]["dry_run"], json!(true));
+    assert_eq!(fake.clear_bodies[1]["dry_run"], json!(false));
+    for body in &fake.clear_bodies {
+        assert_eq!(body["only_failed"], json!(true));
+    }
 }
 
 #[tokio::test]
@@ -6040,6 +6049,36 @@ async fn retry_refuses_an_empty_clear() {
     .expect_err("nothing selected is a refusal");
     assert_eq!(error.status(), StatusCode::CONFLICT);
     assert_eq!(error.message(), "this run has no failed tasks to retry");
+    let fake = fake.lock().unwrap();
+    assert_eq!(
+        fake.clear_bodies.len(),
+        1,
+        "only the dry run: {:?}",
+        fake.clear_bodies
+    );
+    assert_eq!(fake.clear_bodies[0]["dry_run"], json!(true));
+}
+
+#[tokio::test]
+async fn retry_answers_the_run_when_the_real_clear_returns_the_dag_run() {
+    let resources = memory(&[("smoke", resource("smoke", Some("analytics")))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    fake.lock()
+        .unwrap()
+        .runs
+        .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+
+    let retried = retry_run(
+        Some(&resources),
+        Some(&airflow),
+        &who("sub-ada", &["analytics"], false),
+        &crate::cluster::namespace(),
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect("Airflow 3.2's DAG-run answer to the clear is a retry, not a 409 (#3104)");
+    assert_eq!(retried.run_id, SMOKE_RUN);
 }
 
 #[tokio::test]
