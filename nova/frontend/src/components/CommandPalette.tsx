@@ -4,7 +4,7 @@ import { useQueries, useQuery } from '@tanstack/react-query'
 import { Icon, type IconName } from './Icon'
 import { api } from '../api'
 import { formatTime } from '../format'
-import { NAV_GROUPS } from '../nav'
+import { NAV_SECTIONS } from '../nav'
 import {
   Command,
   CommandDialog,
@@ -34,7 +34,7 @@ function firstWords(sql: string, n: number): string {
 /**
  * ⌘K / Ctrl+K: a keyboard-first way to reach a page or a table.
  *
- * The page list is `NAV_GROUPS`, filtered by the same admin rule as the sidebar, so the
+ * The page list is `NAV_SECTIONS` (every section's tabs), filtered by the same admin rule as the sidebar, so the
  * palette can never offer a page the person cannot see in navigation. Tables come from
  * `GET /api/catalog/search` once the query is two characters long; a result opens the
  * catalog explorer with that table selected. The dialog is Base UI's, through the
@@ -98,13 +98,13 @@ export default function CommandPalette({
   const pages = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase()
     const out: Row[] = []
-    for (const group of NAV_GROUPS) {
-      if (group.admin && !admin) continue
+    for (const section of NAV_SECTIONS) {
+      if (section.admin && !admin) continue
       let shown = 0
-      for (const item of group.items) {
+      for (const item of section.tabs) {
         if (q && !item.label.toLowerCase().includes(q) && !item.to.toLowerCase().includes(q)) continue
         if (shown >= 8) break
-        out.push({ key: item.to, group: group.label, label: item.label, hint: item.to, icon: item.icon, to: item.to })
+        out.push({ key: item.to, group: section.label, label: item.label, hint: item.to, icon: item.icon, to: item.to })
         shown++
       }
     }
