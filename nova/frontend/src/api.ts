@@ -1348,6 +1348,40 @@ function catalogPath(path: string, catalog?: string): string {
   return catalog ? `${path}?catalog=${seg(catalog)}` : path
 }
 
+/** The most catalogs one search asks: the same ten the MCP tool `catalog_search` reads (`mcp.rs` `MAX_CATALOGS`). */
+const SEARCH_CATALOGS = 10
+
+/**
+ * Tables whose `namespace.table` contains every word of `q`, in every catalog the caller may
+ * browse (#3106). `GET /api/catalog/search` without `?catalog=` searches the default catalog
+ * only, so this asks each catalog of `GET /api/catalog/catalogs` (at most ten, in that order)
+ * in parallel and merges the answers in catalog order, as the MCP tool `catalog_search` does
+ * (`merge_searches` in `nova/backend/src/mcp.rs`). A catalog that fails is left out; when every
+ * catalog fails, the first failure is thrown.
+ */
+async function searchAllTables(q: string, limit: number): Promise<SearchResult> {
+  const list = await jget<CatalogList>('/api/catalog/catalogs')
+  const names = (list.catalogs ?? []).map((c) => c.name).slice(0, SEARCH_CATALOGS)
+  const answers = await Promise.allSettled(
+    names.map((name) =>
+      jget<SearchResult>(`/api/catalog/search?q=${encodeURIComponent(q)}&limit=${limit}&catalog=${encodeURIComponent(name)}`),
+    ),
+  )
+  const failed = answers.find((a): a is PromiseRejectedResult => a.status === 'rejected')
+  if (names.length > 0 && answers.every((a) => a.status === 'rejected')) throw failed!.reason
+  const matches: SearchMatch[] = []
+  let truncated = false
+  for (const answer of answers) {
+    if (answer.status !== 'fulfilled') continue
+    const found = answer.value.matches ?? []
+    if (answer.value.truncated) truncated = true
+    const room = limit - matches.length
+    if (found.length > room) truncated = true
+    matches.push(...found.slice(0, Math.max(room, 0)))
+  }
+  return { query: q.trim(), matches, truncated }
+}
+
 /** One row of the query log list (`GET /api/query-log`). Times are epoch milliseconds. */
 export type QueryLogItem = Schema<'QueryLogItem'>
 
@@ -1729,9 +1763,8 @@ export const api = {
   warehouseStart: (name: string) => jpost<{ name: string; phase: string }>(`/api/warehouses/${encodeURIComponent(name)}/start`, {}),
   /** The catalogs the caller may browse and the one a request without `?catalog=` uses. */
   catalogs:     ()                            => jget<CatalogList>('/api/catalog/catalogs'),
-  /** Tables whose name contains every word of `q`, in the default catalog. */
-  searchTables: (q: string, limit = 8) =>
-    jget<SearchResult>(`/api/catalog/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  /** Tables whose name contains every word of `q`, in every catalog the caller may browse (#3106). */
+  searchAllTables: (q: string, limit = 8) => searchAllTables(q, limit),
   /** Schemas, tables, rows, bytes and the newest commit per catalog, plus the totals (#249). */
   catalogMetrics: ()                          => jget<CatalogMetrics>('/api/catalog/metrics'),
   /** Read every catalog again now (administrators; 429 when a minute has not passed). */
