@@ -966,34 +966,38 @@ async fn agent_model_call(
 }
 
 /// One `tools/call` answer as the value the model receives: the tool's structured body, or
-/// its sentence when the call failed.
-fn tool_value(body: &Value) -> Value {
+/// its sentence when the call failed. Every refusal reuses [`crate::ask_agent::not_available`]
+/// for the tool, its class, the mode, the rule and what would allow it (#3215): the handler's
+/// own sentence is kept after it, never as a second shape.
+fn tool_value(tool: &str, body: &Value) -> Value {
     // `mcp::call_tool` answers a missing scope (403) and the write limit (429) as a raw HTTP
     // error, not as a JSON-RPC result: the sentence is in `error`, never in `result`.
     if body.get("result").is_none() {
+        let refused = crate::ask_agent::not_available(tool);
         let sentence = match body.get("error").and_then(Value::as_str) {
             Some("insufficient_scope") => format!(
-                "this conversation holds no {} scope: Ask mode and every production stage may read only",
+                "{refused}: this conversation holds no {} scope: Ask mode and every production stage may read only",
                 body.get("required_scope")
                     .and_then(Value::as_str)
                     .unwrap_or("stardelt:write")
             ),
             Some("too_many_requests") => format!(
-                "the hourly limit of {} write calls is spent; the person can try again later",
+                "{refused}: the hourly limit of {} write calls is spent; the person can try again later",
                 body.get("limit").and_then(Value::as_u64).unwrap_or(0)
             ),
-            Some(other) => other.to_string(),
-            None => "the platform answered no tool result and gave no reason".to_string(),
+            Some(other) => format!("{refused}: {other}"),
+            None => format!("{refused}: the platform answered no tool result and gave no reason"),
         };
         return json!({ "error": sentence });
     }
     let result = body.get("result").cloned().unwrap_or(Value::Null);
     if result.get("isError") == Some(&Value::Bool(true)) {
+        let refused = crate::ask_agent::not_available(tool);
         let sentence = result
             .pointer("/content/0/text")
             .and_then(Value::as_str)
             .unwrap_or("the tool failed and the platform named no reason");
-        return json!({ "error": sentence });
+        return json!({ "error": format!("{refused}: {sentence}") });
     }
     if let Some(structured) = result.get("structuredContent") {
         return structured.clone();
@@ -1150,7 +1154,7 @@ impl AgentCall<'_> {
                 )
                 .await;
                 let (_, body) = body_of(response).await;
-                tool_value(&body)
+                tool_value(&name, &body)
             }
         };
         let send_rows = crate::model_endpoints::row(object).send_rows;
@@ -5037,7 +5041,7 @@ mod tests {
     #[test]
     fn tool_value_names_the_missing_scope() {
         let body = json!({"error": "insufficient_scope", "required_scope": "stardelt:write"});
-        let value = tool_value(&body);
+        let value = tool_value("table_documentation_update", &body);
         assert!(
             value
                 .get("error")
@@ -5051,7 +5055,7 @@ mod tests {
     #[test]
     fn tool_value_names_the_write_limit() {
         let body = json!({"error": "too_many_requests", "limit": 5, "window_seconds": 3600, "scope": "stardelt:write"});
-        let value = tool_value(&body);
+        let value = tool_value("table_documentation_update", &body);
         assert!(
             value
                 .get("error")
@@ -5064,7 +5068,7 @@ mod tests {
 
     #[test]
     fn tool_value_never_answers_an_empty_text() {
-        let value = tool_value(&Value::Null);
+        let value = tool_value("notebook_read", &Value::Null);
         assert!(
             value
                 .get("error")
@@ -5074,6 +5078,6 @@ mod tests {
             "{value}"
         );
         let body = json!({"result": {"content": [{"type": "text", "text": "{\"a\":1}"}]}});
-        assert_eq!(tool_value(&body), json!({"a": 1}));
+        assert_eq!(tool_value("notebook_read", &body), json!({"a": 1}));
     }
 }
