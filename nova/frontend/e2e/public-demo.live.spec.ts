@@ -7,14 +7,21 @@ import { test, expect } from '@playwright/test'
 test.skip(process.env.PUBLIC_DEMO !== '1', 'live public-demo acceptance; set PUBLIC_DEMO=1')
 
 // The shared account of the public demo. It is not a secret in the configuration sense: every
-// visitor is told to sign in with it, and the account can only read the demo catalogs and write
-// to `playground`.
+// visitor is told to sign in with it; the account reads the demo catalogs, writes to
+// `playground`, and may use the shared notebook server and Superset.
 const SHARED_USER = 'demo'
 const SHARED_PASSWORD = 'demo'
 
-test('a visitor sees the demo catalogs, can query and write, and is closed out of the apps', async ({ page }) => {
+test('a visitor sees the demo catalogs, can query and write, and may use notebooks and dashboards', async ({ page }) => {
   // Sign in as a visitor: the app redirects to the IdP's login form, the same one everyone sees.
   await page.goto('/')
+  // When the IdP form does not come, say where the browser is: the report of a failed night
+  // must name the page, not only the selector (#3059: three nights of "waiting for #username").
+  try {
+    await page.waitForSelector('#username', { timeout: 60_000 })
+  } catch {
+    throw new Error(`no sign-in form after 60 s: at ${page.url().split('?')[0]} titled "${await page.title()}"`)
+  }
   await page.fill('#username', SHARED_USER)
   await page.fill('#password', SHARED_PASSWORD)
   await page.click('#kc-login')
@@ -54,25 +61,20 @@ test('a visitor sees the demo catalogs, can query and write, and is closed out o
   await run(`select * from ${table}`)
   await expect(page.locator('tbody')).toContainText('1', { timeout: 60_000 })
 
-  // closed apps: notebooks — the hub has never seen this person, so Start is refused and the
-  // workspace stays stopped (the hub's 404 for an unknown user answers `stopped`).
+  // notebooks: a visitor may use JupyterLab (maintainer, 2026-12-03). Everyone shares one
+  // server, so its state is whatever the last visitor left: the card reports one of the four
+  // states and offers a way in. The run never starts or stops the shared server.
   await page.goto('/notebooks')
   const workspace = page.getByRole('region', { name: 'My workspace' })
-  await expect(workspace.getByText('stopped', { exact: true })).toBeVisible({ timeout: 30_000 })
-  // Start is the hub's own spawn route, a link that opens in a new tab (nova#808, nova#829).
-  // Nova's API start is never offered while the app list is unanswered, so there is no button
-  // to click and no alert to read: the spawn lands on the hub's login and the card stays
-  // `stopped`.
-  const start = workspace.getByRole('link', { name: 'Start' })
-  await expect(start).toHaveAttribute('href', /\/hub\/spawn$/)
-  const [spawned] = await Promise.all([page.waitForEvent('popup'), start.click()])
-  await spawned.close()
-  await expect(workspace.getByText('starting', { exact: true })).toHaveCount(0)
-  await expect(workspace.getByText('stopped', { exact: true })).toBeVisible()
+  await expect(workspace.getByText(/^(running|starting|stopping|stopped)$/)).toBeVisible({ timeout: 30_000 })
+  await expect(workspace.getByRole('link', { name: /Open JupyterLab/ })).toBeVisible()
+  if (await workspace.getByText('stopped', { exact: true }).isVisible()) {
+    await expect(workspace.getByRole('link', { name: 'Start' })).toHaveAttribute('href', /\/hub\/spawn$/)
+  }
   await expect(page.getByRole('alert')).toHaveCount(0)
 
-  // closed apps: Superset — Nova renders the embed and lists no dashboard of its own. The
-  // cross-origin dashboard list behind the IdP is not asserted here (see stardelt-nova#787).
+  // dashboards: a visitor may use Superset (maintainer, 2026-12-03); Nova renders the embed.
+  // The cross-origin dashboard list behind the IdP is not asserted here (see stardelt-nova#787).
   await page.goto('/dashboards')
   await expect(page.locator('iframe[title="Superset"]')).toBeVisible({ timeout: 30_000 })
 })
