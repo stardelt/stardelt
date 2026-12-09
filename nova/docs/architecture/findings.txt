@@ -10,7 +10,7 @@ B1 file-size budget (1500 production lines): 10 backend files over
   query_log_api.rs 1716
   main.rs 1638
 F-size frontend files over 800 lines: 7
-  api-schema.d.ts 18870
+  api-schema.d.ts 19064
   api.ts 2080
   components/ScheduleDialog.tsx 1508
   routes/AdminCatalogs.tsx 1174
@@ -18,10 +18,14 @@ F-size frontend files over 800 lines: 7
   routes/Catalog.tsx 1093
   routes/Query.tsx 1071
 Undeclared .rs files (dead): none
-OpenAPI: served /api operations not in nova.json: 1
+OpenAPI: served /api operations not in nova.json: 3
+  DELETE /api/volumes/{name}/files/{*path}
   GET /api/volumes/{name}/files/{*path}
-OpenAPI: nova.json operations not served by a scanned router: 1
+  PUT /api/volumes/{name}/files/{*path}
+OpenAPI: nova.json operations not served by a scanned router: 3
+  DELETE /api/volumes/{name}/files/{path}
   GET /api/volumes/{name}/files/{path}
+  PUT /api/volumes/{name}/files/{path}
 dev-mode administrator Identity built by hand: 2 in 1 files auth(2)
 group-membership test written inline: 35 in 16 files notebooks(7), compute(6), connection_routes(5), pipelines(3), catalog(2), deployments(2), access_requests(1), auth(1), connections(1), destinations(1), evals(1), mcp(1), query_log(1), streams(1), superset(1), warehouses(1)
 hand-written GroupVersionKind: 7 in 6 files admin_catalogs(2), auth(1), compute(1), streams(1), volume_files(1), volumes(1)

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
@@ -29,6 +29,7 @@ use rusty_s3::S3Action;
 const S3_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const PRESIGN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const S3_REGION: &str = "us-east-1";
+pub(crate) const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -360,6 +361,19 @@ pub(crate) struct DownloadQuery {
     #[serde(default)]
     pub download: bool,
 }
+
+#[derive(Deserialize, Default)]
+pub(crate) struct UploadQuery {
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UploadedFile {
+    pub path: String,
+    pub size: u64,
+}
 /// `GET /api/volumes/{name}/list`
 #[utoipa::path(
     get,
@@ -629,10 +643,232 @@ pub(crate) async fn download(
     resp
 }
 
+/// `PUT /api/volumes/{name}/files/{*path}`
+#[utoipa::path(
+    put,
+    operation_id = "volume_files_upload",
+    path = "/api/volumes/{name}/files/{path}",
+    tag = "public",
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    params(
+        ("name" = String, Path, description = "Volume name"),
+        ("path" = String, Path, description = "File path relative to the volume"),
+        ("overwrite" = Option<bool>, Query, description = "Replace an existing file (default false)"),
+    ),
+    description = "Upload one file (up to 25 MiB, MAX_UPLOAD_BYTES) into a volume. The stored object's content type is always application/octet-stream; the download decides the served type from the name. An existing file is replaced only with overwrite=true (409 file_exists otherwise). Audited as an upload with person, volume, path and size.",
+    responses(
+        (status = 201, description = "The uploaded file", body = UploadedFile),
+        (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "File already exists, or external volume", body = crate::openapi::ErrorResponse),
+        (status = 413, description = "Larger than 25 MiB", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+#[allow(clippy::result_large_err)]
+pub(crate) async fn upload(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path((name, path)): Path<(String, String)>,
+    Query(query): Query<UploadQuery>,
+    request: Request,
+) -> Response {
+    let identity = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
+
+    let clean = match clean_path(&path, false) {
+        Ok(p) => p,
+        Err(msg) => return refuse(StatusCode::BAD_REQUEST, "bad_path", msg),
+    };
+    let path = clean;
+
+    let target = match authorize(&state, &identity, &name, "write").await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let store = match state.volume_store.as_ref() {
+        Some(s) => s,
+        None => {
+            return refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_not_configured",
+                "volume storage is not configured",
+            );
+        }
+    };
+
+    let body = match axum::body::to_bytes(request.into_body(), MAX_UPLOAD_BYTES + 1).await {
+        Ok(b) if b.len() <= MAX_UPLOAD_BYTES => b.to_vec(),
+        _ => {
+            return refuse(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "a file sent through Nova must be 25 MiB or smaller",
+            );
+        }
+    };
+    let n = body.len() as u64;
+
+    if !query.overwrite {
+        let key = format!("{}{}", target.prefix, path);
+        let action = store.bucket.head_object(Some(&store.credentials), &key);
+        let url = action.sign(PRESIGN_TTL);
+        match store.send(store.http.head(url)).await {
+            Ok(_) => {
+                return refuse(
+                    StatusCode::CONFLICT,
+                    "file_exists",
+                    format!(
+                        "volume {} already has {}; send overwrite=true to replace it",
+                        name, path
+                    ),
+                );
+            }
+            Err(VolumeStoreError::Refused(404)) => {}
+            Err(_) => {
+                return refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "store_unavailable",
+                    "the volume store did not answer",
+                );
+            }
+        }
+    }
+
+    let key = format!("{}{}", target.prefix, path);
+    let mut action = store.bucket.put_object(Some(&store.credentials), &key);
+    action
+        .headers_mut()
+        .insert("content-type", "application/octet-stream".to_string());
+    let url = action.sign(PRESIGN_TTL);
+    let request_builder = store
+        .http
+        .put(url)
+        .header("content-type", "application/octet-stream")
+        .body(body);
+    match store.send(request_builder).await {
+        Ok(_) => {}
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    }
+
+    crate::audit::volume_file_event(&identity, "upload", &target.name, &path, Some(n));
+
+    (
+        StatusCode::CREATED,
+        Json(UploadedFile {
+            path: path.clone(),
+            size: n,
+        }),
+    )
+        .into_response()
+}
+
+/// `DELETE /api/volumes/{name}/files/{*path}`
+#[utoipa::path(
+    delete,
+    operation_id = "volume_files_delete",
+    path = "/api/volumes/{name}/files/{path}",
+    tag = "public",
+    params(
+        ("name" = String, Path, description = "Volume name"),
+        ("path" = String, Path, description = "File path relative to the volume"),
+    ),
+    description = "Delete one file from a volume. Audited as a delete with person, volume and path.",
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+#[allow(clippy::result_large_err)]
+pub(crate) async fn remove(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path((name, path)): Path<(String, String)>,
+) -> Response {
+    let identity = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
+
+    let clean = match clean_path(&path, false) {
+        Ok(p) => p,
+        Err(msg) => return refuse(StatusCode::BAD_REQUEST, "bad_path", msg),
+    };
+    let path = clean;
+
+    let target = match authorize(&state, &identity, &name, "write").await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let store = match state.volume_store.as_ref() {
+        Some(s) => s,
+        None => {
+            return refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_not_configured",
+                "volume storage is not configured",
+            );
+        }
+    };
+
+    let key = format!("{}{}", target.prefix, path);
+    let action = store.bucket.head_object(Some(&store.credentials), &key);
+    let url = action.sign(PRESIGN_TTL);
+    match store.send(store.http.head(url)).await {
+        Ok(_) => {}
+        Err(VolumeStoreError::Refused(404)) => {
+            return refuse(
+                StatusCode::NOT_FOUND,
+                "file_not_found",
+                format!("no file {path} in volume {name}"),
+            );
+        }
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    }
+
+    let action = store.bucket.delete_object(Some(&store.credentials), &key);
+    let url = action.sign(PRESIGN_TTL);
+    match store.send(store.http.delete(url)).await {
+        Ok(_) => {}
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    }
+
+    crate::audit::volume_file_event(&identity, "delete", &target.name, &path, None);
+
+    StatusCode::NO_CONTENT.into_response()
+}
+
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/volumes/{name}/list", get(list))
-        .route("/volumes/{name}/files/{*path}", get(download))
+        .route(
+            "/volumes/{name}/files/{*path}",
+            get(download).put(upload).delete(remove),
+        )
         .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
 }
 
@@ -735,6 +971,17 @@ mod tests {
                         ]
                     }
                 }),
+                "reports" => json!({
+                    "metadata": { "name": "reports", "namespace": "stardelt" },
+                    "spec": {
+                        "catalog": "playground",
+                        "purpose": "data",
+                        "storage": { "managed": {} },
+                        "grants": [
+                            { "group": "analysts", "verbs": ["read"] }
+                        ]
+                    }
+                }),
                 _ => {
                     return (
                         StatusCode::NOT_FOUND,
@@ -790,10 +1037,11 @@ mod tests {
     struct S3State {
         objects: Vec<(String, u64, String)>,
         bodies: std::collections::HashMap<String, Vec<u8>>,
+        content_types: std::collections::HashMap<String, String>,
     }
 
     async fn start_fake_s3() -> (String, Arc<std::sync::Mutex<S3State>>) {
-        use axum::{Router, extract::Query as AxQuery, routing::get};
+        use axum::{Router, extract::Query as AxQuery};
 
         #[derive(serde::Deserialize, Default)]
         struct Q {
@@ -808,7 +1056,10 @@ mod tests {
         async fn handler(
             axum::extract::State(state): axum::extract::State<Arc<std::sync::Mutex<S3State>>>,
             AxQuery(q): AxQuery<Q>,
+            method: axum::http::Method,
+            headers: axum::http::HeaderMap,
             uri: axum::http::Uri,
+            body: axum::body::Bytes,
         ) -> axum::response::Response {
             if uri.path() != "/volumes" && uri.path() != "/volumes/" {
                 let key = percent_encoding::percent_decode_str(
@@ -816,16 +1067,58 @@ mod tests {
                 )
                 .decode_utf8_lossy()
                 .to_string();
-                let body = state.lock().unwrap().bodies.get(&key).cloned();
-                return match body {
-                    Some(bytes) => (
-                        StatusCode::OK,
-                        [("content-type", "text/html"), ("x-amz-request-id", "fake")],
-                        bytes,
-                    )
-                        .into_response(),
-                    None => (StatusCode::NOT_FOUND, axum::body::Body::empty()).into_response(),
-                };
+                match method {
+                    m if m == axum::http::Method::GET => {
+                        let stored = state.lock().unwrap().bodies.get(&key).cloned();
+                        return match stored {
+                            Some(bytes) => (
+                                StatusCode::OK,
+                                [("content-type", "text/html"), ("x-amz-request-id", "fake")],
+                                bytes,
+                            )
+                                .into_response(),
+                            None => {
+                                (StatusCode::NOT_FOUND, axum::body::Body::empty()).into_response()
+                            }
+                        };
+                    }
+                    m if m == axum::http::Method::HEAD => {
+                        let st = state.lock().unwrap();
+                        if st.bodies.contains_key(&key) {
+                            let len = st.bodies.get(&key).map(|b| b.len()).unwrap_or(0);
+                            return (
+                                StatusCode::OK,
+                                [
+                                    ("content-length", len.to_string().as_str()),
+                                    ("x-amz-request-id", "fake"),
+                                ],
+                            )
+                                .into_response();
+                        }
+                        return (StatusCode::NOT_FOUND, axum::body::Body::empty()).into_response();
+                    }
+                    m if m == axum::http::Method::PUT => {
+                        let ct = headers
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("application/octet-stream")
+                            .to_string();
+                        let mut st = state.lock().unwrap();
+                        st.bodies.insert(key.clone(), body.to_vec());
+                        st.content_types.insert(key, ct);
+                        return (StatusCode::OK, axum::body::Body::empty()).into_response();
+                    }
+                    m if m == axum::http::Method::DELETE => {
+                        let mut st = state.lock().unwrap();
+                        st.bodies.remove(&key);
+                        st.content_types.remove(&key);
+                        return (StatusCode::NO_CONTENT, axum::body::Body::empty()).into_response();
+                    }
+                    _ => {
+                        return (StatusCode::METHOD_NOT_ALLOWED, axum::body::Body::empty())
+                            .into_response();
+                    }
+                }
             }
             let prefix = q.prefix.clone().unwrap_or_default();
             let delimiter = q.delimiter.clone().unwrap_or_default();
@@ -948,9 +1241,10 @@ mod tests {
                 ),
             ],
             bodies,
+            content_types: std::collections::HashMap::new(),
         }));
         let app = Router::new()
-            .fallback(get(handler))
+            .fallback(axum::routing::any(handler))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -987,6 +1281,46 @@ mod tests {
             .with_state(state);
         let response = app
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&bytes).to_string();
+        (status, body, headers)
+    }
+
+    async fn send_with(
+        state: Arc<AppState>,
+        identity: Identity,
+        method: &str,
+        uri: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, String, axum::http::HeaderMap) {
+        let app = router()
+            .layer(axum::middleware::from_fn(
+                move |mut req: axum::http::Request<Body>, next: axum::middleware::Next| {
+                    let id = identity.clone();
+                    async move {
+                        req.extensions_mut().insert(Principal {
+                            identity: id,
+                            via: "session",
+                            access_token: None,
+                            client_id: None,
+                        });
+                        next.run(req).await
+                    }
+                },
+            ))
+            .with_state(state);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let status = response.status();
@@ -1235,9 +1569,12 @@ mod tests {
         let kube = start_fake_api().await;
         let (s3_base, _) = start_fake_s3().await;
         let state = make_state(kube, &s3_base).await;
+        let mut id = person(&["visitors"]);
+        id.sub = "download-csv".to_string();
+        id.display_name = "download-csv".to_string();
         let (status, body, headers) = send_request(
             state,
-            person(&["visitors"]),
+            id.clone(),
             "/volumes/landing/files/sample-orders.csv",
         )
         .await;
@@ -1262,11 +1599,12 @@ mod tests {
             .unwrap();
         assert!(cd.starts_with("inline"), "{cd}");
         assert!(headers.get("x-amz-request-id").is_none(), "x-amz leaked");
-        let recs = crate::audit::volume_test_sink::take_for("person");
-        assert_eq!(recs.len(), 1, "{recs:?}");
-        assert_eq!(recs[0].action, "download");
-        assert_eq!(recs[0].volume, "landing");
-        assert_eq!(recs[0].path, "sample-orders.csv");
+        let recs = crate::audit::volume_test_sink::take_for("download-csv");
+        let rec = recs
+            .iter()
+            .find(|r| r.action == "download" && r.path == "sample-orders.csv")
+            .expect("a download record");
+        assert_eq!(rec.volume, "landing");
     }
 
     #[tokio::test]
@@ -1313,7 +1651,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_group_without_a_grant_is_refused() {
+    async fn a_group_without_a_grant_is_refused_when_downloading() {
         let kube = start_fake_api().await;
         let (s3_base, _) = start_fake_s3().await;
         let state = make_state(kube, &s3_base).await;
@@ -1343,7 +1681,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_hostile_path_is_400() {
+    async fn a_hostile_path_is_400_when_downloading() {
         let kube = start_fake_api().await;
         let (s3_base, _) = start_fake_s3().await;
         let state = make_state(kube, &s3_base).await;
@@ -1351,6 +1689,200 @@ mod tests {
             state,
             person(&["visitors"]),
             "/volumes/landing/files/..%2Fx",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("\"code\":\"bad_path\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_visitor_uploads_and_reads_back() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let mut id = person(&["visitors"]);
+        id.sub = "upload-read".to_string();
+        id.display_name = "upload-read".to_string();
+        let (status, body, _) = send_with(
+            state.clone(),
+            id.clone(),
+            "PUT",
+            "/volumes/landing/files/qa/upload.txt",
+            b"hello".to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v.get("path").unwrap().as_str().unwrap(), "qa/upload.txt");
+        assert_eq!(v.get("size").unwrap().as_u64().unwrap(), 5);
+        {
+            let st = s3_state.lock().unwrap();
+            assert!(st.bodies.contains_key("playground/landing/qa/upload.txt"));
+            assert_eq!(
+                st.content_types
+                    .get("playground/landing/qa/upload.txt")
+                    .unwrap(),
+                "application/octet-stream"
+            );
+        }
+        let (status, body, _) = send_request(
+            state.clone(),
+            id.clone(),
+            "/volumes/landing/files/qa/upload.txt",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, "hello", "{body}");
+        let recs = crate::audit::volume_test_sink::take_for("upload-read");
+        assert!(recs.iter().any(|r| r.action == "upload"), "{recs:?}");
+        assert!(recs.iter().any(|r| r.action == "download"), "{recs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_second_upload_needs_overwrite() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["visitors"]);
+        let (status, _, _) = send_with(
+            state.clone(),
+            id.clone(),
+            "PUT",
+            "/volumes/landing/files/qa/upload.txt",
+            b"hello".to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, body, _) = send_with(
+            state.clone(),
+            id.clone(),
+            "PUT",
+            "/volumes/landing/files/qa/upload.txt",
+            b"hello".to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("\"code\":\"file_exists\""), "{body}");
+        let (status, body, _) = send_with(
+            state.clone(),
+            id.clone(),
+            "PUT",
+            "/volumes/landing/files/qa/upload.txt?overwrite=true",
+            b"hello".to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_read_only_group_may_not_upload() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["analysts"]);
+        let (status, body, _) = send_with(
+            state.clone(),
+            id,
+            "PUT",
+            "/volumes/reports/files/x.txt",
+            b"hi".to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("\"code\":\"verb_missing\""), "{body}");
+        let st = s3_state.lock().unwrap();
+        assert!(!st.bodies.contains_key("playground/reports/x.txt"));
+    }
+
+    #[tokio::test]
+    async fn a_group_without_a_grant_is_refused() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["sales"]);
+        let (status, body, _) = send_with(
+            state,
+            id,
+            "PUT",
+            "/volumes/landing/files/x.txt",
+            b"hi".to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("\"code\":\"no_grant\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn one_byte_over_the_cap_is_413() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["visitors"]);
+        let body = vec![0u8; MAX_UPLOAD_BYTES + 1];
+        let (status, resp_body, _) =
+            send_with(state, id, "PUT", "/volumes/landing/files/big.bin", body).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{resp_body}");
+        assert!(resp_body.contains("\"code\":\"too_large\""), "{resp_body}");
+        let st = s3_state.lock().unwrap();
+        assert!(!st.bodies.contains_key("playground/landing/big.bin"));
+    }
+
+    #[tokio::test]
+    async fn delete_removes_the_file_and_is_audited() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let mut id = person(&["visitors"]);
+        id.sub = "delete-audit".to_string();
+        id.display_name = "delete-audit".to_string();
+        let (status, _, _) = send_with(
+            state.clone(),
+            id.clone(),
+            "PUT",
+            "/volumes/landing/files/qa/del.txt",
+            b"bye".to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, body, _) = send_with(
+            state.clone(),
+            id.clone(),
+            "DELETE",
+            "/volumes/landing/files/qa/del.txt",
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        {
+            let st = s3_state.lock().unwrap();
+            assert!(!st.bodies.contains_key("playground/landing/qa/del.txt"));
+        }
+        let recs = crate::audit::volume_test_sink::take_for("delete-audit");
+        assert!(recs.iter().any(|r| r.action == "delete"), "{recs:?}");
+        let (status, body, _) = send_with(
+            state,
+            id,
+            "DELETE",
+            "/volumes/landing/files/qa/del.txt",
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("\"code\":\"file_not_found\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_hostile_path_is_400() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["visitors"]);
+        let (status, body, _) = send_with(
+            state,
+            id,
+            "PUT",
+            "/volumes/landing/files/..%2Fx",
+            b"hi".to_vec(),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
