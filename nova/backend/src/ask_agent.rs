@@ -45,24 +45,25 @@ pub(crate) const MAX_TOOL_RESULT_CHARS: usize = 8_000;
 const STEP_ROWS: usize = 50;
 /// The last message the model gets when the tool cap is reached (D3).
 pub(crate) const ANSWER_NOW: &str = "Answer now with what you have, in words.";
-/// What the model hears when it calls a tool that is not in its menu: the tool, its class and
-/// what would allow it (#3100 slice 2). `tool_class` is the class `mcp::tools()` publishes.
+/// What the model hears when it calls a tool that is not in its menu: the tool, its class,
+/// the mode, the rule and what would allow it (#3100 slice 2, #3215). `tool_class` is the
+/// class `mcp::tools()` publishes.
 pub(crate) fn not_available(name: &str) -> String {
     if name.is_empty() {
         return "the call named no tool; call one of the tools you were offered".to_string();
     }
     match crate::mcp::tool_class(name) {
         "read" => format!(
-            "{name} is a read tool, but it is not in this conversation's tool list; this is a fault of the platform, not of the person's permissions: say so, and do not retry"
+            "{name} is a read tool (class read) offered in Ask mode and in Agent mode alike, but it is not in this conversation's tool list; this is a fault of the platform, not of the person's permissions: say so, and do not retry"
         ),
         "metadata" => format!(
-            "{name} writes documentation, an eval or a notebook (class metadata); it is offered only in Agent mode outside production, so in Ask mode and in production the person must make this change"
+            "{name} writes documentation, an eval or a notebook (class metadata); it is offered only in Agent mode outside production, so in Ask mode and in production the person must make this change — switch to Agent mode outside production, or ask an administrator to allow it"
         ),
         "data" => format!(
-            "{name} changes data (class data); this assistant cannot call it directly, the person starts it from the Pipelines page"
+            "{name} changes data (class data); in Ask mode and in Agent mode alike this assistant cannot call it directly, the person starts it from the Pipelines page"
         ),
         _ => format!(
-            "{name} is not a tool this assistant has (unknown name, or class destructive or execute); use only the tools you were offered"
+            "{name} is not a tool this assistant has in Ask mode or in Agent mode (unknown name, or class destructive or execute); use only the tools you were offered"
         ),
     }
 }
@@ -150,7 +151,9 @@ pub(crate) struct AgentOutcome {
 /// refused: in Agent mode those are reached only as the steps of a plan (#2876). With
 /// `propose`, `propose_actions` is offered too, in every stage: it runs nothing, and the
 /// person's approval is the gate (#2877). Ask mode offers the read tools only, and no
-/// proposal (#2874).
+/// proposal (#2874). A tool without `_meta` falls back to `mcp::tool_class` by name, so a
+/// class-`read` tool the person may call runs in both modes whichever list built the menu
+/// (#3215); the class system is unchanged.
 pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Value {
     let mut tools: Vec<Value> = mcp_tools
         .as_array()
@@ -158,12 +161,14 @@ pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Va
         .unwrap_or(&[])
         .iter()
         .filter(|tool| {
-            match tool
+            let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+            let class = tool
                 .pointer("/_meta/stardelt.io~1class")
                 .and_then(Value::as_str)
-            {
-                Some("read") => true,
-                Some("metadata") => writes,
+                .unwrap_or_else(|| crate::mcp::tool_class(name));
+            match class {
+                "read" => true,
+                "metadata" => writes,
                 _ => false,
             }
         })
@@ -962,6 +967,153 @@ mod tests {
     fn an_empty_or_unknown_tool_name_says_what_to_do() {
         assert!(not_available("").contains("named no tool"));
         assert!(not_available("brand_new_tool").contains("use only the tools you were offered"));
+    }
+
+    /// #3215: `notebook_read` is class `read`, so the Ask-mode menu offers it and the loop
+    /// runs it instead of refusing it.
+    #[tokio::test]
+    async fn ask_mode_runs_notebook_read() {
+        let offered = openai_tools(&crate::mcp::tools(), false, false);
+        assert!(allowed("notebook_read", &offered), "{offered}");
+        let mut answers = vec![
+            tool_call("notebook_read", json!({"group": "demo", "name": "report"})),
+            words("The notebook reads fine."),
+        ]
+        .into_iter();
+        let model = move |_messages: Value, _with_tools: bool| {
+            let answer = answers.next().expect("two prepared answers");
+            async move { Ok(answer) }
+        };
+        let ran: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let tool = {
+            let ran = Arc::clone(&ran);
+            move |name: String, arguments: Value| {
+                ran.lock().expect("the log").push((name, arguments));
+                async { json!({"notebook": "demo/report"}) }
+            }
+        };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "read the demo notebook"}]),
+                &offered,
+                true,
+                |_| {},
+            )
+            .await,
+        );
+        let ran = ran.lock().expect("the log");
+        assert_eq!(ran.len(), 1, "Ask mode refused notebook_read");
+        assert_eq!(ran[0].0, "notebook_read");
+        assert_eq!(outcome.steps.len(), 1);
+        assert_eq!(outcome.steps[0].tool, "notebook_read");
+        assert_eq!(outcome.text.as_deref(), Some("The notebook reads fine."));
+    }
+
+    /// #3215: `table_documentation` is class `read`, so the Ask-mode menu offers it and the
+    /// loop runs it instead of refusing it.
+    #[tokio::test]
+    async fn ask_mode_runs_table_documentation() {
+        let offered = openai_tools(&crate::mcp::tools(), false, false);
+        assert!(allowed("table_documentation", &offered), "{offered}");
+        let mut answers = vec![
+            tool_call(
+                "table_documentation",
+                json!({"namespace": "bronze", "table": "customers"}),
+            ),
+            words("The table holds customers."),
+        ]
+        .into_iter();
+        let model = move |_messages: Value, _with_tools: bool| {
+            let answer = answers.next().expect("two prepared answers");
+            async move { Ok(answer) }
+        };
+        let ran: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let tool = {
+            let ran = Arc::clone(&ran);
+            move |name: String, arguments: Value| {
+                ran.lock().expect("the log").push((name, arguments));
+                async { json!({"documentation": "customers"}) }
+            }
+        };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "what does bronze.customers mean"}]),
+                &offered,
+                true,
+                |_| {},
+            )
+            .await,
+        );
+        let ran = ran.lock().expect("the log");
+        assert_eq!(ran.len(), 1, "Ask mode refused table_documentation");
+        assert_eq!(ran[0].0, "table_documentation");
+        assert_eq!(outcome.steps.len(), 1);
+        assert_eq!(outcome.steps[0].tool, "table_documentation");
+        assert_eq!(outcome.text.as_deref(), Some("The table holds customers."));
+    }
+
+    /// #3215: `my_access` is class `read`, so the Ask-mode menu offers it and the loop runs
+    /// it instead of refusing it.
+    #[tokio::test]
+    async fn ask_mode_runs_my_access() {
+        let offered = openai_tools(&crate::mcp::tools(), false, false);
+        assert!(allowed("my_access", &offered), "{offered}");
+        let mut answers =
+            vec![tool_call("my_access", json!({})), words("You may read.")].into_iter();
+        let model = move |_messages: Value, _with_tools: bool| {
+            let answer = answers.next().expect("two prepared answers");
+            async move { Ok(answer) }
+        };
+        let ran: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let tool = {
+            let ran = Arc::clone(&ran);
+            move |name: String, arguments: Value| {
+                ran.lock().expect("the log").push((name, arguments));
+                async { json!({"access": "read"}) }
+            }
+        };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "what may I access"}]),
+                &offered,
+                true,
+                |_| {},
+            )
+            .await,
+        );
+        let ran = ran.lock().expect("the log");
+        assert_eq!(ran.len(), 1, "Ask mode refused my_access");
+        assert_eq!(ran[0].0, "my_access");
+        assert_eq!(outcome.steps.len(), 1);
+        assert_eq!(outcome.steps[0].tool, "my_access");
+        assert_eq!(outcome.text.as_deref(), Some("You may read."));
+    }
+
+    /// #3215: every refusal names the tool, its class and what would allow it.
+    #[test]
+    fn refusal_names_tool_class_and_remedy() {
+        let sentence = not_available("table_documentation");
+        assert!(sentence.contains("table_documentation"), "{sentence}");
+        assert!(sentence.contains("class read"), "{sentence}");
+        assert!(sentence.contains("Ask mode"), "{sentence}");
+        assert!(sentence.contains("Agent mode"), "{sentence}");
+        assert!(
+            sentence.contains("fault of the platform") || sentence.contains("do not retry"),
+            "{sentence}"
+        );
+        let sentence = not_available("notebook_save");
+        assert!(sentence.contains("notebook_save"), "{sentence}");
+        assert!(sentence.contains("class metadata"), "{sentence}");
+        assert!(sentence.contains("switch to Agent mode"), "{sentence}");
     }
 
     #[tokio::test]
