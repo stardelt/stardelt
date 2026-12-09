@@ -22,7 +22,7 @@
 | `apps.rs` | Platform view | 946 | 346 | 4 | JupyterHub, Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Superset, Trino |
 | `migrations.rs` | Pipelines & delivery | 862 | 395 | 3 | PostgreSQL state store, Trino |
 | `data.rs` | SQL & query log | 856 | 104 | 2 | Trino |
-| `agent_pods.rs` | AI (Ask, MCP, models) | 849 | 1215 | 5 | Kubernetes API (CRDs) |
+| `agent_pods.rs` | AI (Ask, MCP, models) | 848 | 1215 | 5 | Kubernetes API (CRDs) |
 | `verified_queries.rs` | Catalog | 836 | 381 | 5 | PostgreSQL state store, Trino |
 | `catalog_metrics.rs` | Catalog | 833 | 1187 | 2 | Lakekeeper (Iceberg REST) |
 | `audit.rs` | Core & identity | 755 | 82 | 0 | - |
@@ -81,4 +81,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (80 files)** | | **61405** | **56049** | **197** | |
+| **total (80 files)** | | **61404** | **56049** | **197** | |

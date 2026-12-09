@@ -338,10 +338,9 @@ async fn create_pod(
         .count();
     // The caller's own pod is brought up to date, not counted as a new one: it may be
     // `Stopped`/`Failed` (deleted and created again below) or already `Running`.
-    let own_pod_listed = pods
-        .items
-        .iter()
-        .any(|object| object.metadata.name.as_deref() == Some(name.as_str()));
+    let own_pod_listed = pods.items.iter().any(|object| {
+        object.metadata.name.as_deref() == Some(name.as_str()) && owned_by(object, &who.sub)
+    });
     if active >= MAX_ACTIVE_AGENT_PODS && !own_pod_listed {
         return Err(Fail::new(
             StatusCode::TOO_MANY_REQUESTS,
