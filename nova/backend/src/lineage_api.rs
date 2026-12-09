@@ -761,6 +761,16 @@ pub struct ReadTablesQuery {
     pub limit: Option<usize>,
 }
 
+/// Iceberg system tables (`name$...`) and system schemas never belong in
+/// `GET /api/lineage/read-tables`: metadata SQL pollutes the answer (#3107).
+pub(crate) fn system_table(ns: &str, name: &str) -> bool {
+    name.contains('$')
+        || ns
+            .rsplit('.')
+            .next()
+            .is_some_and(|s| s == "information_schema" || s == "system")
+}
+
 #[utoipa::path(
     get,
     operation_id = "lineage_read_tables",
@@ -820,7 +830,7 @@ pub async fn read_tables(
     };
     let mut tables: Vec<ReadTable> = rows
         .into_iter()
-        .filter(|(ns, _, _, _)| visible(ns))
+        .filter(|(ns, name, _, _)| visible(ns) && !system_table(ns, name))
         .map(|(namespace, name, queries, last_read)| ReadTable {
             namespace,
             name,
@@ -1195,6 +1205,22 @@ mod tests {
 
     fn allowed(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn read_tables_drops_system_tables_and_system_namespaces() {
+        assert!(
+            system_table("bronze.information_schema", "columns"),
+            "information_schema is dropped"
+        );
+        assert!(
+            system_table("playground.fleet_de1", "fleet_de1_people$snapshots"),
+            "$-tables are dropped"
+        );
+        assert!(
+            !system_table("playground.fleet_de1", "fleet_de1_people"),
+            "a real table is kept"
+        );
     }
 
     fn source(catalog: &str, schema: &str, table: &str, column: &str) -> serde_json::Value {
