@@ -277,10 +277,10 @@ fn port_udp(number: i32) -> NetworkPolicyPort {
 /// namespace (stardelt-operator#607). A StreamApp driver (`stardelt.io/component: stream`) and a
 /// group `SparkCluster`'s driver (`sparkoperator.k8s.io/connect-name`, any value) do catalog
 /// work, so both are admitted; their executors and a pipeline task pod are not.
-/// The public demo's sandbox driver (`stardelt-demo-spark`, `lakekeeper_ingress`'s one named
-/// cross-namespace caller besides the scraper) is the demo's catalog client. The compute
-/// namespace (stardelt/stardelt#1112 slice 2) admits the same two driver peers from
-/// `spark::compute_namespace(namespace)`: the drivers move there in a later slice.
+/// The public demo's sandbox driver (`stardelt-demo-spark`) is the demo's catalog
+/// client. The compute namespace (stardelt/stardelt#1112 slice 2) admits the same
+/// two driver peers from `spark::compute_namespace(namespace)`: the drivers move
+/// there in a later slice.
 pub fn lakekeeper_ingress(namespace: &str) -> NetworkPolicy {
     let compute = crate::spark::compute_namespace(namespace);
     NetworkPolicy {
