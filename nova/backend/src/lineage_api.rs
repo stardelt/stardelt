@@ -203,6 +203,8 @@ const TOP_READS_SQL: &str = "SELECT dataset_namespace, dataset_name, sum(queries
      WHERE job_namespace IN ('sql-editor','notebook') \
        AND job_name = ANY($1::text[]) \
        AND day > (now() - make_interval(days => $2::int))::date \
+       AND position('$' in dataset_name) = 0 \
+       AND dataset_namespace !~* '(^|\\.)information_schema$|^system(\\.|$)' \
      GROUP BY 1, 2 \
      ORDER BY 3 DESC, 1, 2 \
      LIMIT $3";
