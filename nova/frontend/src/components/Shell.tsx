@@ -7,7 +7,7 @@ import { bindUser } from '../catalogCache'
 import { Icon } from './Icon'
 import { applyTheme, counterpart, themeLabel, useTheme } from '../theme'
 import { isAdmin } from '../roles'
-import { NAV_GROUPS } from '../nav'
+import { NAV_SECTIONS } from '../nav'
 import AskPanel from './AskPanel'
 import { askEndpointsOf } from './AgentModelPicker'
 import CommandPalette from './CommandPalette'
@@ -56,7 +56,7 @@ const titles: Record<string, string> = {
  * `titles` stays for the pages that are not in the sidebar (preferences, profile).
  */
 const navTitles: Record<string, string> = Object.fromEntries(
-  NAV_GROUPS.flatMap((group) => group.items.map((item) => [item.to, item.label])),
+  NAV_SECTIONS.flatMap((section) => section.tabs.map((tab) => [tab.to, tab.label])),
 )
 
 /** The app detail route carries its own id, so the header can be specific. */
@@ -300,7 +300,7 @@ export default function Shell() {
         </div>
 
         <nav className="px-3 pb-4 flex-1 min-h-0 overflow-y-auto">
-          {NAV_GROUPS
+          {NAV_SECTIONS
             .filter(group => !group.admin || admin)
             .map((group, index) => (
             <div key={group.label} className={[
@@ -309,7 +309,7 @@ export default function Shell() {
             ].filter(Boolean).join(' ')}>
               <div className={['label px-3 mb-1.5', collapsed && 'md:sr-only'].filter(Boolean).join(' ')}>{group.label}</div>
               <div className="space-y-1">
-                {group.items.map(item => (
+                {group.tabs.map(item => (
                   <NavLink key={item.to} to={item.to} end={item.end} className={navClass} title={collapsed ? item.label : undefined}>
                     <Icon name={item.icon} className="w-4 h-4 shrink-0" />
                     <span className={collapsed ? 'md:sr-only' : ''}>{item.label}</span>

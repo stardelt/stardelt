@@ -234,7 +234,9 @@ def scan_frontend(fe: Path):
         label = re.search(r"label: '([^']+)'", block)
         if not label:
             continue
-        pages = [page_of_path.get(to) for to in re.findall(r"to: '([^']+)'", block)]
+        # A section (#2880) has its own `to` before `tabs`; only the tabs are its pages.
+        tabs = block[block.find("tabs:"):] if "tabs:" in block else block
+        pages = [page_of_path.get(to) for to in re.findall(r"to: '([^']+)'", tabs)]
         groups[label.group(1)] = [p for p in pages if p]
     in_nav = {p for ps in groups.values() for p in ps}
     rest = sorted(set(page_of_path.values()) - in_nav)
