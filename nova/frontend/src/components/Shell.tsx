@@ -7,11 +7,12 @@ import { bindUser } from '../catalogCache'
 import { Icon } from './Icon'
 import { applyTheme, counterpart, themeLabel, useTheme } from '../theme'
 import { isAdmin } from '../roles'
-import { NAV_SECTIONS } from '../nav'
+import { NAV_SECTIONS, sectionOf } from '../nav'
 import AskPanel from './AskPanel'
 import { askEndpointsOf } from './AgentModelPicker'
 import CommandPalette from './CommandPalette'
 import ErrorBoundary from './ErrorBoundary'
+import SectionTabs from './SectionTabs'
 import StageBadge from './StageBadge'
 import StageCard from './StageCard'
 import UserMenu from './UserMenu'
@@ -140,6 +141,8 @@ export default function Shell() {
   const theme = useTheme()
   const title = titleFor(location.pathname)
   const admin = isAdmin(me.data)
+  const section = sectionOf(location.pathname)
+  const sectionTabs = section && !section.legacyGroup && (!section.admin || admin) ? section : undefined
   const [navOpen, setNavOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   useEffect(() => { setNavOpen(false) }, [location.pathname])
@@ -447,6 +450,7 @@ export default function Shell() {
                 </p>
               </>
             )}
+            {sectionTabs && <SectionTabs section={sectionTabs} />}
             <ErrorBoundary key={location.pathname}>
               <Outlet />
             </ErrorBoundary>
