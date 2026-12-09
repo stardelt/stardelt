@@ -30,9 +30,10 @@ export default function FreshnessCard() {
     retry: false,
   })
   const rows = tables.data?.tables ?? []
+  const displayRows = rows.filter((t) => !t.name.includes('$') && !/(^|\.)(information_schema|system)$/.test(t.namespace))
   const now = Date.now()
   const health = useQueries({
-    queries: rows.map((t) => {
+    queries: displayRows.map((t) => {
       const { catalog, schema } = splitNamespace(t.namespace)
       return {
         queryKey: ['table-freshness', catalog, schema, t.name],
@@ -60,12 +61,12 @@ export default function FreshnessCard() {
           {[0, 1, 2].map((i) => <Skeleton key={i} className="h-6" />)}
         </div>
       )}
-      {!tables.isError && tables.data !== undefined && rows.length === 0 && (
+      {!tables.isError && tables.data !== undefined && displayRows.length === 0 && (
         <EmptyState icon="clock" title="No tables read yet">Run a query and the tables you use show up here.</EmptyState>
       )}
-      {rows.length > 0 && (
+      {displayRows.length > 0 && (
         <ul className="mt-3 divide-y divide-border">
-          {rows.map((t, index) => {
+          {displayRows.map((t, index) => {
             const { catalog, schema } = splitNamespace(t.namespace)
             const qs = new URLSearchParams()
             if (catalog !== '') qs.set('catalog', catalog)
