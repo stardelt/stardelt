@@ -1261,7 +1261,7 @@
           "internal"
         ],
         "summary": "`POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.",
-        "description": "Ask the caller's own managed agent pod and pass the harness's `text/event-stream` through unchanged: one `step` event per tool call, then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. The body is the question and the conversation so far, as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
+        "description": "Ask the caller's own managed agent pod and relay its harness's `text/event-stream`: one `step` event per tool call as it returns, then — in Agent mode only — one `pending` event with the checked plan (`PendingAction`), then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. A `proposal` event from the harness in `ask` mode becomes `event: error` with `{\"error\":\"the pod proposed a change in Ask mode; switch to Agent to let it\",\"status\":409}`; in `agent` mode it is checked as the caller and becomes `event: pending`, or `event: error` with `status: 422` when it is not plannable. The body is the question, the conversation so far, and the mode (`ask` by default, or `agent`), as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
         "operationId": "agent_pods_ask",
         "parameters": [
           {
@@ -15565,11 +15565,18 @@
       },
       "AgentPodAskRequest": {
         "type": "object",
-        "description": "`POST /api/agent-pods/{name}/ask` body: the question and the conversation so far, as\n`/api/ask` takes them.",
+        "description": "`POST /api/agent-pods/{name}/ask` body: the question, the conversation so far, and\nthe mode, as `/api/ask` takes them.",
         "required": [
           "question"
         ],
         "properties": {
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`ask` by default, or `agent`; anything else is a `400`."
+          },
           "question": {
             "type": "string",
             "description": "The question, 1 to 2000 characters."

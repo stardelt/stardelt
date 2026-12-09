@@ -532,6 +532,8 @@ export type AskStreamBody = {
 export type AskStreamHandlers = {
   /** One tool call, the moment its tool returned. */
   onStep?: (step: AskStep) => void
+  /** The checked plan, before the answer, for a pod answer in Agent mode. */
+  onPending?: (action: AskPendingAction) => void
   /** The answer, exactly what `POST /api/ask` would answer. */
   onAnswer?: (answer: AskAnswer) => void
   /** The refusal, with the status `/api/ask` would have answered with, in place of an answer. */
@@ -1607,7 +1609,7 @@ function queryUsageUrl(p: { scope: 'mine' | 'team' | 'all'; by: UsagePage['by'];
 /** One answer of `PUT /api/settings/{key}`: the value as the store now holds it. */
 export type SettingAnswer = { key: string; value: unknown }
 
-/** Read one `text/event-stream` answer: `step`, then `answer` or `error`. */
+/** Read one `text/event-stream` answer: `step`, then `pending` (a pod in Agent mode), then `answer` or `error`. */
 async function streamAnswer(path: string, body: unknown, handlers: AskStreamHandlers = {}): Promise<void> {
   const r = await send(path, {
     method: 'POST',
@@ -1641,6 +1643,8 @@ async function streamAnswer(path: string, body: unknown, handlers: AskStreamHand
       }
       if (event.event === 'step') {
         handlers.onStep?.(payload as AskStep)
+      } else if (event.event === 'pending') {
+        handlers.onPending?.(payload as AskPendingAction)
       } else if (event.event === 'answer') {
         settled = true
         handlers.onAnswer?.(payload as AskAnswer)
@@ -1670,10 +1674,11 @@ async function askStream(body: AskStreamBody, handlers: AskStreamHandlers = {}):
 }
 
 /** Ask the caller's own managed agent pod (`POST /api/agent-pods/{name}/ask`): the same events,
- * with the harness's `answer` payload `{ text }` rather than Nova's `AskAnswer`. */
+ * with the harness's `answer` payload `{ text }` rather than Nova's `AskAnswer`. In Agent
+ * mode the stream may also carry one `pending` event with the checked plan. */
 async function agentPodAskStream(
   name: string,
-  body: { question: string; thread: AskTurn[] },
+  body: { question: string; thread: AskTurn[]; mode: 'ask' | 'agent' },
   handlers: AskStreamHandlers = {},
 ): Promise<void> {
   await streamAnswer(`/api/agent-pods/${seg(name)}/ask`, body, handlers)
