@@ -334,6 +334,54 @@ the fresh-node run still needs a person (not checked here):
 EOF
 }
 
+# --- the Lakekeeper check (#3056) ----------------------------------------------------------
+# lakekeeper_curl <curl arguments...>: run curl inside the Trino coordinator, the pod that
+# `lakekeeper-ingress` admits. The image keeps curl in /usr/sbin, which a minimal PATH can miss.
+LAKEKEEPER_URL="${LAKEKEEPER_URL:-http://lakekeeper:8181}"
+LAKEKEEPER_WAIT_SECONDS="${LAKEKEEPER_WAIT_SECONDS:-60}"
+LAKEKEEPER_RETRY_SECONDS="${LAKEKEEPER_RETRY_SECONDS:-3}"
+COORDINATOR_DEPLOY="${COORDINATOR_DEPLOY:-trino-coordinator}"
+lakekeeper_curl() {
+  # shellcheck disable=SC2016  # expands inside the pod, from the pod's own environment
+  kubectl -n "$NAMESPACE" exec "deploy/${COORDINATOR_DEPLOY}" -c "$COORDINATOR_DEPLOY" -- sh -c \
+    'c="$(command -v curl || true)"; [ -n "$c" ] || c=/usr/sbin/curl; exec "$c" "$@"' sh "$@"
+}
+
+# 3. Lakekeeper answers /health from the coordinator within a bounded time, and its management
+# API refuses a request without a token. No curl or no exec is a doubt (`?`); a Lakekeeper that
+# does not answer the pod it admits is a failure.
+lakekeeper_check() {
+  local out first body="" code tick=0 attempts
+  if ! out="$(lakekeeper_curl --version 2>&1)"; then
+    first="$(printf '%s' "$out" | head -n 1 | head -c 160)"
+    unknown lakekeeper "\"cannot run curl in deploy/${COORDINATOR_DEPLOY}: ${first:-no output}\""
+    return 0
+  fi
+  attempts=$(((LAKEKEEPER_WAIT_SECONDS + LAKEKEEPER_RETRY_SECONDS - 1) / LAKEKEEPER_RETRY_SECONDS))
+  [ "$attempts" -ge 1 ] || attempts=1
+  while [ "$tick" -lt "$attempts" ]; do
+    body="$(lakekeeper_curl -fsS --max-time 5 "${LAKEKEEPER_URL}/health" 2>&1 || true)"
+    if printf '%s' "$body" | grep -q '"health":"ok"'; then
+      break
+    fi
+    tick=$((tick + 1))
+    if [ "$tick" -lt "$attempts" ]; then
+      sleep "$LAKEKEEPER_RETRY_SECONDS"
+    fi
+  done
+  if ! printf '%s' "$body" | grep -q '"health":"ok"'; then
+    bad lakekeeper "\"no healthy answer from ${LAKEKEEPER_URL}/health inside deploy/${COORDINATOR_DEPLOY} within ${LAKEKEEPER_WAIT_SECONDS}s (last: $(printf '%s' "${body:-nothing}" | head -n 1 | head -c 160))\""
+    return 0
+  fi
+  code="$(lakekeeper_curl -sS -o /dev/null -w '%{http_code}' --max-time 5 \
+    "${LAKEKEEPER_URL}/management/v1/warehouse" 2>/dev/null || true)"
+  case "$code" in
+    401) ok lakekeeper "healthy, and the management API refuses a request without a token (401)" ;;
+    200) bad lakekeeper '"the management API answers without a token"' ;;
+    *) bad lakekeeper "\"the management API answered ${code:-nothing} without a token\"" ;;
+  esac
+}
+
 # --- phase `product` ----------------------------------------------------------------------
 # The four product checks #48's acceptance names that the readiness checks do not make (#614):
 # Airflow, Superset and Lakekeeper answer, Lakekeeper's management API refuses a request without
@@ -376,26 +424,10 @@ phase_product() {
     fi
   fi
 
-  # 3. Lakekeeper is healthy and its management API refuses a request without a token
-  url="http://127.0.0.1:18084/health"
-  rc=0
-  forward lakekeeper 18084 8181 -fsS --max-time 5 "$url" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    forward_result lakekeeper lakekeeper "$rc"
-  else
-    body="$(curl -fsS --max-time 5 "$url" 2>/dev/null || true)"
-    if ! printf '%s' "$body" | grep -q '"health":"ok"'; then
-      bad lakekeeper "\"health answers ${body:-nothing}\""
-    else
-      code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 \
-        http://127.0.0.1:18084/management/v1/warehouse || true)"
-      case "$code" in
-        401) ok lakekeeper "healthy, and the management API refuses a request without a token (401)" ;;
-        200) bad lakekeeper '"the management API answers without a token"' ;;
-        *) bad lakekeeper "\"the management API answered ${code:-nothing} without a token\"" ;;
-      esac
-    fi
-  fi
+  # 3. Lakekeeper is healthy and its management API refuses a request without a token. Asked from
+  # inside the cluster, from the Trino coordinator, the pod `lakekeeper-ingress` admits and the
+  # path Trino really uses (#3056): a port-forward got no answer on a fresh node.
+  lakekeeper_check
 
   # 4. Nova serves its sign-in page. readiness() already holds the forward on 18080 when it got
   # as far as its Nova check; when it stopped before that (UNVERIFIED), open one here — never a
@@ -597,7 +629,7 @@ usage: verify-fresh-node.sh [ready|product|upgrade|delete]
   product  the readiness checks, then Airflow, Superset, Lakekeeper and Nova's sign-in page answer
            airflow    api/v2/monitor/health reports the metadatabase and scheduler healthy
            superset   /health answers OK
-           lakekeeper /health is healthy and the management API refuses a token (401)
+           lakekeeper /health is healthy and the management API refuses a token (401), asked from inside the Trino coordinator
            signin     Nova's page is served (200, text/html)
   upgrade  the readiness checks, then upgrade the operator image and check it converges
            needs OPERATOR_CHART (path to stardelt-operator/chart) and OPERATOR_IMAGE
