@@ -81,7 +81,6 @@ export const NAV_SECTIONS: NavSection[] = [
     to: '/platform',
     admin: true,
     placement: 'bottom',
-    legacyGroup: true,
     tabs: [
       { to: '/admin/agent-calls', label: 'Agent calls', icon: 'eye' },
       { to: '/admin/models', label: 'Models', icon: 'chip' },
