@@ -119,7 +119,7 @@ export default function CommandPalette({
 
   const tables = useQuery({
     queryKey: ['palette-tables', tableQuery],
-    queryFn: () => api.searchTables(tableQuery, 8),
+    queryFn: () => api.searchAllTables(tableQuery, 8),
     enabled: open && tableQuery.length >= 2,
     staleTime: 30_000,
     retry: false,

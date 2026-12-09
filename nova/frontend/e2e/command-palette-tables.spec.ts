@@ -65,3 +65,33 @@ test('the keyboard reaches a table result', async ({ page }) => {
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/\/catalog\?catalog=lakehouse&ns=silver&tbl=trips$/)
 })
+
+test('the palette finds a table outside the default catalog (#3106)', async ({ page }) => {
+  const searched: string[] = []
+  await page.route('**/api/**', (route) => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    if (path === '/api/me') return json(route, ME)
+    if (path === '/api/catalog/catalogs')
+      return json(route, { catalogs: [{ name: 'bronze' }, { name: 'playground' }], default: 'bronze' })
+    if (path === '/api/catalog/search') {
+      const catalog = url.searchParams.get('catalog') ?? ''
+      searched.push(catalog)
+      const matches = catalog === 'playground'
+        ? [{ catalog: 'playground', namespace: 'fleet_de3', table: 'fleet_de3_orders' }]
+        : []
+      return json(route, { query: 'fleet_de3_orders', matches, truncated: false })
+    }
+    if (path === '/api/apps/links' || path === '/api/saved-queries') return json(route, [])
+    return json(route, {})
+  })
+  await page.goto('/')
+  await expect(page).toHaveTitle('Overview · stardelt Nova')
+  await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog')
+  await page.getByRole('combobox', { name: 'Search pages, catalogs, schemas, tables and queries' }).fill('fleet_de3_orders')
+  await expect(dialog.getByRole('option', { name: /fleet_de3\.fleet_de3_orders/ })).toBeVisible()
+  expect([...new Set(searched)].sort()).toEqual(['bronze', 'playground'])
+  await dialog.getByRole('option', { name: /fleet_de3\.fleet_de3_orders/ }).click()
+  await expect(page).toHaveURL(/\/catalog\?catalog=playground&ns=fleet_de3&tbl=fleet_de3_orders$/)
+})

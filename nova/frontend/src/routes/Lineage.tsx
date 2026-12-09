@@ -280,7 +280,7 @@ function TablePicker({ value, onPick }: { value: string; onPick: (c: string, s: 
 
   const search = useQuery({
     queryKey: ['lineage-tables', query],
-    queryFn: () => api.searchTables(query, 8),
+    queryFn: () => api.searchAllTables(query, 8),
     enabled: query.length >= 2,
     staleTime: 30_000,
     retry: false,
