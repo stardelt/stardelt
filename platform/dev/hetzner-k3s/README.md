@@ -48,6 +48,76 @@ make install                # full: + Airflow + Superset
 
 Then set up ingress + TLS from [dev/playground](../playground).
 
+## Gateway API (Envoy Gateway)
+
+ingress-nginx gets no releases and no security fixes after March 2026, so the lab
+moves to the Gateway API with Envoy Gateway (Apache-2.0, an OSI-permissive licence).
+The product side already renders `HTTPRoute` per component in
+`operator/crates/stardelt-operator/src/http_route.rs` and `GRPCRoute` for the Spark
+front in `operator/crates/stardelt-operator/src/grpc_route.rs`. The switch itself
+stays a maintainer step after the v0.0.6 tag; this runbook is what the maintainer runs.
+
+### Install
+
+Chart `oci://docker.io/envoyproxy/gateway-helm`, version `v1.10.0`, pinned by the
+values file `dev/playground/envoy-gateway-values.yaml` (host-network DaemonSet on
+:80/:443, `Service` stays `ClusterIP`, so there is still no Hetzner load-balancer cost —
+the same shape as `ingress-nginx-values.yaml`):
+
+```sh
+helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
+  -n envoy-gateway-system --create-namespace \
+  -f dev/playground/envoy-gateway-values.yaml --wait
+kubectl wait --timeout=5m -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available
+```
+
+The lab's `GatewayClass` is `envoy`
+(`spec.controllerName: gateway.envoyproxy.io/gatewayclass-controller`), and the lab
+`Gateway` is `lab` in namespace `envoy-gateway-system` (listeners HTTP :80 /
+HTTPS :443, `allowedRoutes.namespaces.from: All`, backed by a host-network
+`EnvoyProxy` so the node IP answers directly). Keep both names: the operator's
+`spec.ingress.gateway` points at them (`name: lab`,
+`namespace: envoy-gateway-system`), and every `HTTPRoute`/`GRPCRoute` below carries
+that `parentRef`.
+
+### Switch `mode: ingress` to `mode: gateway`
+
+On the lab `PlatformInstance`, flip `spec.ingress.mode: ingress` to
+`spec.ingress.mode: gateway` with `spec.ingress.gateway: {name: lab,
+namespace: envoy-gateway-system}` (TLS, the listener hostnames and source filtering
+move to the `lab` Gateway; `className`, `allowedCidrs` and `tls` are ignored in this
+mode). The operator then renders, instead of one `Ingress` per component, one
+`HTTPRoute` per component from
+`operator/crates/stardelt-operator/src/http_route.rs` (Nova on the base domain,
+`id.`/Keycloak, `airflow.`, `jupyter.`, `superset.`, `trino.` — same hosts, pillars and
+identity gates as the Ingresses), plus one `GRPCRoute` per group SparkCluster from
+`operator/crates/stardelt-operator/src/grpc_route.rs` on
+`spark-<cluster>.<baseDomain>` (the `spark.<baseDomain>` shape) to
+`spc-<cluster>-auth:15002` (the token-checking front, the ticket's shorthand
+`spark-connect-auth:15002`). Expect with `kubectl -n stardelt get httproutes,grpcroutes`
+one `HTTPRoute` per enabled component and one `GRPCRoute` per SparkCluster, all with
+`parentRef` `lab`/`envoy-gateway-system`.
+
+### Rollback
+
+Set `spec.ingress.mode: ingress` again (keep `className`/TLS/`allowedCidrs` as before).
+The operator restores the `Ingress` objects and deletes the `HTTPRoute` and `GRPCRoute`
+objects it rendered — verify with `kubectl -n stardelt get httproutes,grpcroutes`
+that the `HTTPRoute` removal (and the `GRPCRoute` removal) is complete, then check the
+`Ingress` objects answer again.
+
+### `AllowListNotEnforced`
+
+In `gateway` mode `spec.ingress.allowedCidrs` is ignored (the operator reports the
+`AllowListNotEnforced` condition: `reason: GatewayOwnsSourceFiltering`, message names
+`allowedCidrs`). The check: set `allowedCidrs` on a gateway-mode instance and read
+`kubectl -n stardelt get platforminstance <name> -o jsonpath='{.status.conditions}'` —
+`AllowListNotEnforced=True` must be there. Source filtering now lives on the lab
+`Gateway` (`lab` in `envoy-gateway-system`), not in an annotation: configure the
+allowed ranges on its listeners (or a `NetworkPolicy`), never
+`nginx.ingress.kubernetes.io/whitelist-source-range`, which no Gateway implementation
+reads.
+
 ## Configure
 
 | Var | Default | Meaning |
