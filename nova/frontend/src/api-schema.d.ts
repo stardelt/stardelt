@@ -3469,6 +3469,8 @@ export interface components {
             statement: string;
             /** @description `pending`, `approved`, `rejected` or `failed`. */
             status: string;
+            /** @description The stored plan steps, in order; empty for a row stored before plans (#3226). */
+            steps: components["schemas"]["PlanStep"][];
         };
         /**
          * @description The answer History keeps: the words, the steps without their rows, the drafted statement
