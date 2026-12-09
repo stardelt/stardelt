@@ -13,8 +13,10 @@
 # `namespaceSelector: {}` rule is the metrics scrape source below — a pod
 # labelled `app.kubernetes.io/name: prometheus` (stardelt-operator#607) reads
 # port 9000 from any namespace, read-only; every caller rule stays
-# same-namespace except the one named caller — the public demo's Spark sandbox
-# driver in `stardelt-demo-spark` (stardelt/stardelt#314). Kubelet probes come
+# same-namespace except the named callers — the public demo's Spark sandbox
+# driver in `stardelt-demo-spark` (stardelt/stardelt#314), and since
+# stardelt/stardelt#1112 slice 2 the group and StreamApp drivers in
+# `stardelt-compute`. Kubelet probes come
 # from the node and are unaffected.
 #
 # The callers below are the pods that actually use the catalog, checked against
@@ -126,6 +128,21 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: spark-demo
+        # The compute namespace (`stardelt-compute`, stardelt/stardelt#1112 slice 2): the
+        # group drivers and StreamApp drivers move there; the catalog admits them from the
+        # new namespace exactly as it does in-namespace above.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-compute
+          podSelector:
+            matchExpressions:
+              - {key: sparkoperator.k8s.io/connect-name, operator: Exists}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-compute
+          podSelector:
+            matchLabels:
+              stardelt.io/component: stream
       ports:
         - protocol: TCP
           port: 8181

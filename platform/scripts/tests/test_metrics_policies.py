@@ -20,12 +20,23 @@ ROOT = Path(__file__).resolve().parents[2]
 
 SCRAPER = {"app.kubernetes.io/name": "prometheus"}
 
-# The one named cross-namespace caller besides the scraper (stardelt/stardelt#314): the
-# public demo's Spark sandbox driver, in the fixed namespace `stardelt-demo-spark`
-# (manifests/spark-demo-sandbox.yaml). Local mode, so there are no executors to admit.
+# The named cross-namespace callers besides the scraper: the public demo's Spark
+# sandbox driver (stardelt/stardelt#314) in the fixed namespace `stardelt-demo-spark`
+# (manifests/spark-demo-sandbox.yaml; local mode, so there are no executors), and —
+# since stardelt/stardelt#1112 slice 2 — the group drivers and StreamApp drivers in
+# the compute namespace `stardelt-compute`, admitted on the catalog port only.
 DEMO_SANDBOX = {
     "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "stardelt-demo-spark"}},
     "podSelector": {"matchLabels": {"app.kubernetes.io/name": "spark-demo"}},
+}
+COMPUTE_CONNECT = {
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "stardelt-compute"}},
+    "podSelector": {"matchExpressions": [
+        {"key": "sparkoperator.k8s.io/connect-name", "operator": "Exists"}]},
+}
+COMPUTE_STREAM = {
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "stardelt-compute"}},
+    "podSelector": {"matchLabels": {"stardelt.io/component": "stream"}},
 }
 
 
@@ -71,11 +82,23 @@ class PolicyTest(unittest.TestCase):
             if rule is scrape[0]:
                 continue
             for peer in rule.get("from") or []:
-                if peer == DEMO_SANDBOX:
+                if peer in (DEMO_SANDBOX, COMPUTE_CONNECT, COMPUTE_STREAM):
                     continue
                 self.assertNotIn("namespaceSelector", peer,
-                                 "%s: a caller rule must stay same-namespace, or be the one "
-                                 "named demo-sandbox peer" % name)
+                                 "%s: a caller rule must stay same-namespace, or be one of "
+                                 "the named cross-namespace peers" % name)
+
+    def test_the_catalog_policy_admits_the_compute_drivers_on_8181(self):
+        policy = load_policy("lakekeeper-network-policy.yaml")
+        catalog = [rule for rule in policy["spec"]["ingress"]
+                   if rule.get("ports") == [{"protocol": "TCP", "port": 8181}]]
+        self.assertEqual(len(catalog), 1,
+                         "expected exactly one rule on port 8181, found %d" % len(catalog))
+        for peer in (COMPUTE_CONNECT, COMPUTE_STREAM):
+            self.assertIn(peer, catalog[0]["from"],
+                          "stardelt/stardelt#1112 slice 2 admits the drivers from "
+                          "stardelt-compute on the catalog port; without this peer the "
+                          "moved drivers cannot reach the catalog: %r" % (peer,))
 
     def test_the_catalog_policy_admits_the_demo_sandbox_driver_on_8181(self):
         policy = load_policy("lakekeeper-network-policy.yaml")
