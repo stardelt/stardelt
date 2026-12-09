@@ -51,7 +51,7 @@ flowchart LR
     be_notebooks_compute["<b>Notebooks & compute</b><br/><small>notebooks 2568 ⚠<br/>compute 1326<br/>workspace 380</small>"]
     be_connections["<b>Connections</b><br/><small>connection_routes 1943 ⚠<br/>secret_store 699<br/>connections 673</small>"]
     be_lineage["<b>Lineage</b><br/><small>lineage_api 1175<br/>lineage_store 179<br/>lineage_event 170</small>"]
-    be_ai_ask_mcp_models["<b>AI (Ask, MCP, models)</b><br/><small>ask 3010 ⚠<br/>mcp 2267 ⚠<br/>agent_pods 823<br/>model_probe 599<br/>agent_actions 460<br/>ask_agent 427<br/>model_proxy 390<br/>model_calls 282<br/>mcp_audit 274<br/>model_endpoints 214<br/>model_usage 214<br/>model_chat 190<br/>agent_routes 152</small>"]
+    be_ai_ask_mcp_models["<b>AI (Ask, MCP, models)</b><br/><small>ask 3010 ⚠<br/>mcp 2267 ⚠<br/>agent_pods 848<br/>model_probe 599<br/>agent_actions 460<br/>ask_agent 427<br/>model_proxy 390<br/>model_calls 282<br/>mcp_audit 274<br/>model_endpoints 214<br/>model_usage 214<br/>model_chat 190<br/>agent_routes 152</small>"]
     be_platform_view["<b>Platform view</b><br/><small>apps 946<br/>cluster 234</small>"]
   end
   subgraph EXT["external systems"]

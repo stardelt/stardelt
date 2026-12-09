@@ -123,6 +123,14 @@ fn not_found() -> Fail {
     Fail::new(StatusCode::NOT_FOUND, "not found")
 }
 
+/// Whether the resource is the caller's: `spec.owner` is the subject Nova wrote when it created
+/// it, and the CRD keeps it fixed (`self.owner == oldSelf.owner`). The name is derived from the
+/// subject too, but a name is not proof: an `AgentPod` written outside Nova under that name names
+/// another owner, and Nova must neither use nor change it.
+fn owned_by(object: &DynamicObject, sub: &str) -> bool {
+    object.data.pointer("/spec/owner").and_then(Value::as_str) == Some(sub)
+}
+
 /// One of the caller's agent pods.
 #[derive(Serialize, ToSchema)]
 pub struct AgentPodView {
@@ -254,7 +262,8 @@ pub(crate) async fn list(
             .map_err(unavailable)?;
         let mut pods = Vec::new();
         for object in objects.items {
-            if object.metadata.name.as_deref() == Some(name.as_str()) {
+            if object.metadata.name.as_deref() == Some(name.as_str()) && owned_by(&object, &who.sub)
+            {
                 pods.push(view_of(&object)?);
             }
         }
@@ -329,10 +338,9 @@ async fn create_pod(
         .count();
     // The caller's own pod is brought up to date, not counted as a new one: it may be
     // `Stopped`/`Failed` (deleted and created again below) or already `Running`.
-    let own_pod_listed = pods
-        .items
-        .iter()
-        .any(|object| object.metadata.name.as_deref() == Some(name.as_str()));
+    let own_pod_listed = pods.items.iter().any(|object| {
+        object.metadata.name.as_deref() == Some(name.as_str()) && owned_by(object, &who.sub)
+    });
     if active >= MAX_ACTIVE_AGENT_PODS && !own_pod_listed {
         return Err(Fail::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -367,6 +375,13 @@ async fn create_pod(
         let (token, spec) = make()?;
         return create_object(&api, &name, spec, &token).await;
     };
+    if !owned_by(&existing, &who.sub) {
+        tracing::warn!(agent_pod = %name, "an AgentPod under the caller's name names another owner; refusing it");
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "a managed pod under your name belongs to someone else; ask an administrator to remove it",
+        ));
+    }
     let value = serde_json::to_value(&existing)
         .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
     let phase = value
@@ -525,6 +540,13 @@ async fn stop_pod(
     if name != name_for(&who.sub) {
         return Err(not_found());
     }
+    let object = api.get(name).await.map_err(|e| match e {
+        kube::Error::Api(er) if er.code == 404 => not_found(),
+        other => unavailable(other),
+    })?;
+    if !owned_by(&object, &who.sub) {
+        return Err(not_found());
+    }
     api.delete(name, &DeleteParams::default())
         .await
         .map_err(|e| match e {
@@ -638,6 +660,9 @@ async fn ask_pod(
         kube::Error::Api(er) if er.code == 404 => not_found(),
         other => unavailable(other),
     })?;
+    if !owned_by(&object, &who.sub) {
+        return Err(not_found());
+    }
     // The endpoint the pod reaches through Nova: it may not act until an administrator says so.
     let endpoint_name = object
         .data
@@ -1052,6 +1077,13 @@ mod tests {
             },
             "status": {"phase": phase},
         })
+    }
+
+    /// An `AgentPod` under Alice's name whose `spec.owner` is someone else.
+    fn foreign_pod(phase: &str) -> Value {
+        let mut pod = alice_pod(phase, "default");
+        pod["spec"]["owner"] = json!("someone-else");
+        pod
     }
 
     /// The agent-pod routes on a test state, Alice signed in.
@@ -1933,6 +1965,92 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"], json!(crate::ask::AGENT_GROUPS_REFUSAL));
         assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_foreign_owner_under_the_callers_name() {
+        let (app, shared) = app_with(vec![foreign_pod("Running")], Some(&configured_image())).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "other"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("belongs to someone else"),
+            "the sentence names it: {error}"
+        );
+        let state = shared.lock().unwrap();
+        assert!(state.created.is_empty(), "created is empty");
+        assert!(state.deleted.is_empty(), "deleted is empty");
+        assert!(state.patches.is_empty(), "patches is empty");
+    }
+
+    #[tokio::test]
+    async fn create_never_deletes_a_stopped_foreign_owner() {
+        let (app, shared) = app_with(vec![foreign_pod("Stopped")], Some(&configured_image())).await;
+        let (status, _body) = call(
+            app,
+            "POST",
+            "/agent-pods",
+            Some(json!({"modelEndpoint": "other"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let state = shared.lock().unwrap();
+        assert!(state.deleted.is_empty(), "deleted is empty");
+        assert!(state.created.is_empty(), "created is empty");
+    }
+
+    #[tokio::test]
+    async fn ask_answers_404_for_a_foreign_owner() {
+        let (door, seen) = fake_door().await;
+        let (app, shared) = app_with_door(vec![foreign_pod("Running")], &door).await;
+        let (status, body) = call(
+            app,
+            "POST",
+            &format!("/agent-pods/{}/ask", name_for(SUB)),
+            Some(json!({"question": "how many?", "thread": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], json!("not found"));
+        assert!(seen.lock().unwrap().is_empty(), "the door received nothing");
+        assert!(
+            shared.lock().unwrap().patches.is_empty(),
+            "no heartbeat for a foreign pod"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_answers_404_for_a_foreign_owner() {
+        let (app, shared) = app_with(vec![foreign_pod("Running")], Some(&configured_image())).await;
+        let (status, _) = call(
+            app,
+            "DELETE",
+            &format!("/agent-pods/{}", name_for(SUB)),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(
+            shared.lock().unwrap().deleted.is_empty(),
+            "deleted is empty"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_hides_a_foreign_owner() {
+        let (client, _shared) = fake_kube::start(vec![foreign_pod("Running")]).await;
+        let state =
+            crate::router_tests::test_state_with_kube_and_image(client, Some(&configured_image()));
+        let app = router_for(state);
+        let (status, body) = call(app, "GET", "/agent-pods", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!([]));
     }
 
     #[test]
