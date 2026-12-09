@@ -4533,13 +4533,12 @@ mod tests {
             Some("INSERT INTO t VALUES (1)")
         );
         assert_eq!(action.steps[1].kind, "tool");
-        assert_eq!(
-            action.steps[1].tool.as_deref(),
-            Some("pipeline_start")
-        );
+        assert_eq!(action.steps[1].tool.as_deref(), Some("pipeline_start"));
         assert_eq!(
             action.result,
-            Some(json!({"steps": [{"status": "ran", "detail": 1}, {"status": "ran", "detail": "ns/pipe"}]}))
+            Some(
+                json!({"steps": [{"status": "ran", "detail": 1}, {"status": "ran", "detail": "ns/pipe"}]})
+            )
         );
     }
 
