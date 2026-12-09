@@ -420,3 +420,32 @@ test('the lists mark each table with the state of the run that wrote it', async 
   const upstream = page.locator('li').filter({ hasText: 'trips_raw' })
   await expect(upstream.getByTestId('list-health')).toHaveCount(0)
 })
+
+test('the table picker finds tables in every catalog (#3106)', async ({ page }) => {
+  await page.route('**/api/**', (r) => {
+    const url = new URL(r.request().url())
+    const path = url.pathname
+    if (path === '/api/me') return json(r, me)
+    if (path === '/api/catalog/catalogs') {
+      return json(r, { catalogs: [{ name: 'bronze', id: '1' }, { name: 'playground', id: '2' }], default: 'bronze' })
+    }
+    if (path === '/api/catalog/search') {
+      const catalog = url.searchParams.get('catalog')
+      const matches = catalog === 'playground'
+        ? [{ catalog: 'playground', namespace: 'fleet_de3', table: 'fleet_de3_orders' }]
+        : catalog === 'bronze'
+          ? [{ catalog: 'bronze', namespace: 'public_db', table: 'orders_raw' }]
+          : []
+      return json(r, { query: 'orders', matches, truncated: false })
+    }
+    if (path === '/api/lineage') return json(r, { nodes: [], edges: [], jobs: [], impact: { downstream: 0, upstream: 0, downstreamJobs: 0 } })
+    if (path === '/api/lineage/read-tables') return json(r, { tables: [] })
+    return json(r, [])
+  })
+  await page.goto('/lineage')
+  await page.getByRole('combobox', { name: 'Table' }).fill('orders')
+  const options = page.locator('#lineage-table-options option')
+  await expect(options).toHaveCount(2)
+  await expect(options.nth(0)).toHaveAttribute('value', 'bronze.public_db.orders_raw')
+  await expect(options.nth(1)).toHaveAttribute('value', 'playground.fleet_de3.fleet_de3_orders')
+})
