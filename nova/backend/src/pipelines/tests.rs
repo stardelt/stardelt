@@ -242,6 +242,10 @@ mod fake_airflow {
         pub clear_bodies: Vec<Value>,
         /// When set, the clear selects nothing: a run with no failed task.
         pub clear_empty: bool,
+        /// When set, the clear restarts the run: its stored state becomes
+        /// `running` before answering (#3104 slice 1 — an empty selection whose
+        /// retry still took effect).
+        pub clear_restarts_run: bool,
         /// Delay before every `dags`, `runs` and batch answer, to time Nova's fan-out (spike).
         pub latency: std::time::Duration,
         /// Every batch listing's JSON body, in order.
@@ -635,6 +639,12 @@ mod fake_airflow {
         }
         let dry_run = body["dry_run"] == json!(true);
         state.clear_bodies.push(body);
+        if state.clear_restarts_run
+            && let Some(runs) = state.runs.get_mut(&dag_id)
+            && let Some(run) = runs.iter_mut().find(|run| run["dag_run_id"] == run_id)
+        {
+            run["state"] = json!("running");
+        }
         if !dry_run {
             // Airflow 3.2 answers the real clear with the DAG run (#3104).
             return Ok(Json(json!({ "dag_run_id": run_id, "state": "queued" })));
@@ -6058,6 +6068,39 @@ async fn retry_refuses_an_empty_clear() {
         fake.clear_bodies
     );
     assert_eq!(fake.clear_bodies[0]["dry_run"], json!(true));
+}
+
+#[tokio::test]
+async fn retry_answers_the_restarted_run_when_the_clear_selects_nothing() {
+    let resources = memory(&[("smoke", resource("smoke", Some("analytics")))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.runs
+            .insert("stardelt__smoke".into(), vec![run(SMOKE_RUN, "failed")]);
+        fake.clear_empty = true;
+        fake.clear_restarts_run = true;
+    }
+
+    let retried = retry_run(
+        Some(&resources),
+        Some(&airflow),
+        &who("sub-ada", &["analytics"], false),
+        &crate::cluster::namespace(),
+        "smoke",
+        SMOKE_RUN,
+    )
+    .await
+    .expect("an empty clear that restarted the run answers the fresh run");
+    assert_eq!(retried.run_id, SMOKE_RUN);
+    assert_eq!(retried.state, "running");
+    let fake = fake.lock().unwrap();
+    assert_eq!(
+        fake.clear_bodies.len(),
+        1,
+        "only the dry run: {:?}",
+        fake.clear_bodies
+    );
 }
 
 #[tokio::test]
