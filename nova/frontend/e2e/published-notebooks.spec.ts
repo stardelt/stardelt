@@ -402,6 +402,22 @@ test.describe('published notebooks', () => {
     await context.close()
   })
 
+  test('a viewer sees who may see usage and runs, not a 403 alert, and the page has its title', async ({ browser }) => {
+    const { context, page } = await open(browser)
+    const refused = { error: 'you are not a member of the group analytics' }
+    const name = 'smoke.ipynb'
+    await page.route(`**/api/notebooks/analytics/${name}/usage`, (route) => json(route, refused, 403))
+    await page.route('**/api/runs?**', (route) => json(route, refused, 403))
+    await page.goto(`/notebooks/analytics/${name}`)
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
+    await expect(page.getByText('Only members of the group analytics see where this notebook is used.')).toBeVisible()
+    await expect(page.getByText('Only members of the group analytics see the runs of this notebook.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
+    await expect(page.locator('body')).toContainText('smoke.ipynb · Notebooks')
+    await expect(page.locator('body')).not.toContainText('Not found')
+    await context.close()
+  })
+
   test('an unreadable principal list keeps the notebooks and blocks Schedule', async ({ browser }) => {
     const { context, page } = await open(browser, { principalsStatus: 503 })
     const section = page.getByRole('region', { name: 'Published notebooks' })

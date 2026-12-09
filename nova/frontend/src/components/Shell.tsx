@@ -72,6 +72,12 @@ function titleFor(pathname: string): string {
       return segment
     }
   }
+  // A run's executed notebook (#3108): the pipeline's name and the page's own.
+  const runNotebook = pathname.match(/^\/pipelines\/[^/]+\/([^/]+)\/runs\/[^/]+\/notebook\/[^/]+$/)
+  if (runNotebook) return `${nameOf(runNotebook[1])} · Notebook`
+  // One published notebook (#3108): its file name.
+  const notebook = pathname.match(/^\/notebooks\/[^/]+\/([^/]+)$/)
+  if (notebook) return `${nameOf(notebook[1])} · Notebooks`
   // One run of a pipeline (#1111): the pipeline's name and the page's own.
   const run = pathname.match(/^\/pipelines\/[^/]+\/([^/]+)\/runs\/[^/]+$/)
   if (run) return `${nameOf(run[1])} · Run`

@@ -80,6 +80,8 @@ export default function NotebookDetail() {
     queryFn: () => api.runs({ notebook: `${group}/${name}`, limit: 10 }),
     enabled: versions.data !== undefined,
   })
+  // Usage and runs belong to the owning group (#3108): a viewer's 403 is a fact, not an error.
+  const membersOnly = (error: unknown) => error instanceof ApiError && error.status === 403
   const content = useQuery({
     queryKey: ['notebook-content', group, name, selected],
     queryFn: () => api.notebookContent(group, name, selected),
@@ -337,7 +339,12 @@ export default function NotebookDetail() {
       <section className="card p-5">
         <h2 className="text-lg font-semibold">Where it is used</h2>
         {usage.isLoading && <p className="mt-2 text-sm text-text-mute">Loading schedules…</p>}
-        {usage.isError && (
+        {usage.isError && membersOnly(usage.error) && (
+          <p className="mt-2 text-sm text-text-mute">
+            Only members of the group <span className="font-mono">{group}</span> see where this notebook is used.
+          </p>
+        )}
+        {usage.isError && !membersOnly(usage.error) && (
           <div className="mt-2"><ErrorBox error={usage.error} onRetry={() => void usage.refetch()} /></div>
         )}
         {usage.data && usage.data.schedules.length === 0 && (
@@ -400,7 +407,12 @@ export default function NotebookDetail() {
           <Link to="/runs?kind=notebook" className={cn(buttonVariants({ variant: 'raised', className: 'py-1 text-xs' }))}>All runs</Link>
         </div>
         {runs.isLoading && <p className="mt-2 text-sm text-text-mute">Loading runs…</p>}
-        {runs.isError && (
+        {runs.isError && membersOnly(runs.error) && (
+          <p className="mt-2 text-sm text-text-mute">
+            Only members of the group <span className="font-mono">{group}</span> see the runs of this notebook.
+          </p>
+        )}
+        {runs.isError && !membersOnly(runs.error) && (
           <div className="mt-2"><ErrorBox error={runs.error} onRetry={() => void runs.refetch()} /></div>
         )}
         {runs.data && runs.data.runs.length === 0 && (
