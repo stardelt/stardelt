@@ -891,7 +891,8 @@ impl AirflowClient {
     /// and parameters, and the tasks that succeeded are not repeated. This is Airflow's
     /// run-scoped `clear`; the DAG-level `clearTaskInstances` is 403 for
     /// `stardelt-nova-operator` (measured on 3.2.2 — nova#816). Answers the task instances the
-    /// clear selected; an empty list means there was nothing failed to retry.
+    /// dry run selected; an empty list means there was nothing failed to retry, and then nothing
+    /// is cleared.
     pub async fn clear_failed_tasks(
         &self,
         dag_id: &str,
@@ -902,15 +903,28 @@ impl AirflowClient {
             encode_segment(dag_id),
             encode_segment(run_id)
         ));
+        // Airflow 3.2: a dry run answers the task instances the clear selects and changes
+        // nothing; the real clear answers the DAG run, not a task list (dag_run.py,
+        // `clear_dag_run`). So the list comes from the dry run (stardelt/stardelt#3104).
         let body = self
             .send(|token| {
                 self.http
                     .post(&url)
                     .bearer_auth(token)
-                    .json(&json!({ "dry_run": false, "only_failed": true }))
+                    .json(&json!({ "dry_run": true, "only_failed": true }))
             })
             .await?;
         let page: TasksPage = Self::parse(body)?;
+        if page.task_instances.is_empty() {
+            return Ok(page.task_instances);
+        }
+        self.send(|token| {
+            self.http
+                .post(&url)
+                .bearer_auth(token)
+                .json(&json!({ "dry_run": false, "only_failed": true }))
+        })
+        .await?;
         Ok(page.task_instances)
     }
 }
@@ -1344,6 +1358,10 @@ mod fake {
         let mut state = s.lock().unwrap();
         remember(&mut state, "POST", &uri, Some(body.clone()));
         authorize(&mut state, &headers)?;
+        if body["dry_run"] == json!(false) {
+            // The real clear answers the DAG run, never a task list (Airflow 3.2).
+            return Ok(Json(json!({ "dag_run_id": "cleared", "state": "queued" })));
+        }
         Ok(Json(json!({
             "task_instances": [
                 { "task_id": "insert", "state": "failed", "try_number": 2 },
@@ -1854,18 +1872,28 @@ mod tests {
             ]
         );
         let state = fake.lock().unwrap();
-        let (line, body) = state
+        let clears: Vec<&(String, Option<Value>)> = state
             .calls
             .iter()
-            .rev()
-            .find(|(line, _)| line.contains("/clear"))
-            .expect("a clear call");
+            .filter(|(line, _)| line.contains("/clear"))
+            .collect();
         assert_eq!(
-            line,
-            "POST /api/v2/dags/stardelt__spike-j1/dagRuns/manual__2026-10-20T07%3A23%3A50.608876%2B00%3A00/clear"
+            clears.len(),
+            2,
+            "a dry run, then the clear: {:?}",
+            state.calls
         );
-        assert_eq!(body.as_ref().unwrap()["only_failed"], json!(true));
-        assert_eq!(body.as_ref().unwrap()["dry_run"], json!(false));
+        for (line, _) in &clears {
+            assert_eq!(
+                line,
+                "POST /api/v2/dags/stardelt__spike-j1/dagRuns/manual__2026-10-20T07%3A23%3A50.608876%2B00%3A00/clear"
+            );
+        }
+        assert_eq!(clears[0].1.as_ref().unwrap()["dry_run"], json!(true));
+        assert_eq!(clears[1].1.as_ref().unwrap()["dry_run"], json!(false));
+        for (_, body) in &clears {
+            assert_eq!(body.as_ref().unwrap()["only_failed"], json!(true));
+        }
     }
 
     #[tokio::test]
