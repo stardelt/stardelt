@@ -48,7 +48,7 @@ export default function FreshnessCard() {
     <section className="card p-5 min-w-0 min-h-[306px]" aria-labelledby="freshness-title">
       <div className="flex items-baseline justify-between gap-2">
         <h2 id="freshness-title" className="text-sm font-semibold">Freshness</h2>
-        <span className="text-xs text-text-mute">The five tables you read most · 30 days · promise when set</span>
+        <span className="text-xs text-text-mute">The tables you read most · 30 days · promise when set</span>
       </div>
       {tables.isError && (
         <div className="mt-3">

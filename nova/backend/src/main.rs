@@ -3229,6 +3229,23 @@ mod router_tests {
         seed_read(&pool, "alice", ("bronze.shop", "customers"), 2, 3).await;
         // Bob's read of another table in the same catalog is not hers.
         seed_read(&pool, BOB_SUB, ("bronze.shop", "orders"), 7, 1).await;
+        // Alice's own reads of an engine's inspection tables are not tables she reads (#3107).
+        seed_read(
+            &pool,
+            ALICE_SUB,
+            ("bronze.information_schema", "columns"),
+            9,
+            1,
+        )
+        .await;
+        seed_read(
+            &pool,
+            ALICE_SUB,
+            ("bronze.shop", "customers$snapshots"),
+            9,
+            1,
+        )
+        .await;
 
         let dir = StaticDir::new("read-tables");
         let state = build_test_state(
@@ -3263,6 +3280,10 @@ mod router_tests {
         assert!(
             !body.to_string().contains("orders"),
             "somebody else's table is not listed: {body}"
+        );
+        assert!(
+            !body.to_string().contains("information_schema") && !body.to_string().contains('$'),
+            "system tables are not listed: {body}"
         );
     }
 
