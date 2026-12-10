@@ -1,7 +1,8 @@
 {{- if .Values.airflow.enabled }}
 # A scheduled notebook pod (app.kubernetes.io/name: pipeline-notebook) or a `spark-pipeline`
 # task pod (pipeline-spark-pipeline) executes a person's code. It reaches the query engine, the
-# object store's S3 gateway, DNS and the public internet — and no other private address
+# object store's S3 gateway, DNS, the public internet, and HTTPS (443) on a private address
+# for the identity provider (#3103) — and no other private port
 # (platform#1100). Without this policy it can reach every database pod in the namespace. Same
 # object the Makefile path applies from manifests/pipeline-notebook-egress.yaml, and the same
 # one the operator renders (stardelt-operator#649), so the install paths agree.
@@ -82,4 +83,15 @@ spec:
         - ipBlock:
             cidr: 0.0.0.0/0
             except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.169.254/32]
+    # HTTPS to a private address (#3103): the identity provider's token endpoint when the
+    # cluster resolves its public name in-cluster (a DNS rewrite to the ingress controller,
+    # split-horizon DNS) or when the IdP has a private address. Port 443 only: no platform
+    # database, catalog or API port listens there.
+    - to:
+        - ipBlock: { cidr: 10.0.0.0/8 }
+        - ipBlock: { cidr: 172.16.0.0/12 }
+        - ipBlock: { cidr: 192.168.0.0/16 }
+      ports:
+        - protocol: TCP
+          port: 443
 {{- end }}
