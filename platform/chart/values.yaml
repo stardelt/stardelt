@@ -62,6 +62,9 @@ ingress:
   # 1 MiB unless told otherwise; Nova's notebook publish route takes up to 5 MiB, so give that
   # path `nginx.ingress.kubernetes.io/proxy-body-size: "6m"` (a second Ingress for
   # `/api/notebooks`, as dev/playground/ingress.yaml does) or set it here for the whole host.
+  # Nova's volume upload route takes up to 25 MiB, so `/api/volumes` needs
+  # `nginx.ingress.kubernetes.io/proxy-body-size: "26m"` (a third Ingress, as
+  # dev/playground/ingress.yaml does) or the host-wide value.
   annotations: {}
   # Source ranges that may open a connection to the public endpoints (stardelt-platform#427). Empty =
   # open to everyone. A list renders `nginx.ingress.kubernetes.io/whitelist-source-range` on every

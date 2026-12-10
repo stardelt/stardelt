@@ -2927,9 +2927,17 @@ export interface paths {
          * @description Download one file from a volume. The gateway decides the served content type from the lower-cased extension (plain text, CSV, JSON and raster images inline; everything else, including HTML, SVG, PDF and unknown types, is a download), sets X-Content-Type-Options: nosniff and a restrictive CSP, and streams the bytes. The stored object's Content-Type is never used.
          */
         get: operations["volume_files_download"];
-        put?: never;
+        /**
+         * `PUT /api/volumes/{name}/files/{*path}`
+         * @description Upload one file (up to 25 MiB, MAX_UPLOAD_BYTES) into a volume. The stored object's content type is always application/octet-stream; the download decides the served type from the name. An existing file is replaced only with overwrite=true (409 file_exists otherwise). Audited as an upload with person, volume, path and size.
+         */
+        put: operations["volume_files_upload"];
         post?: never;
-        delete?: never;
+        /**
+         * `DELETE /api/volumes/{name}/files/{*path}`
+         * @description Delete one file from a volume. Audited as a delete with person, volume and path.
+         */
+        delete: operations["volume_files_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -6598,6 +6606,11 @@ export interface components {
             namespace: string;
             rows_loaded: number;
             table: string;
+        };
+        UploadedFile: {
+            path: string;
+            /** Format: int64 */
+            size: number;
         };
         /** @description One recorded call, without `sub`-scoped text. */
         UsageCall: {
@@ -18503,6 +18516,187 @@ export interface operations {
             };
             /** @description External volume */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Volume storage not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    volume_files_upload: {
+        parameters: {
+            query?: {
+                /** @description Replace an existing file (default false) */
+                overwrite?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Volume name */
+                name: string;
+                /** @description File path relative to the volume */
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description The uploaded file */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedFile"];
+                };
+            };
+            /** @description Bad path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No grant or missing verb */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such volume */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description File already exists, or external volume */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Larger than 25 MiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Volume storage not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    volume_files_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Volume name */
+                name: string;
+                /** @description File path relative to the volume */
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No grant or missing verb */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such volume or file */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

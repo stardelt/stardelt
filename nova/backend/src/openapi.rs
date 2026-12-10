@@ -214,6 +214,8 @@ pub struct ErrorResponse {
         crate::volumes::list,
         crate::volume_files::list,
         crate::volume_files::download,
+        crate::volume_files::upload,
+        crate::volume_files::remove,
         crate::notebooks::versions,
         crate::notebooks::parameters,
         crate::notebooks::content,

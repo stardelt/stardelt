@@ -20,6 +20,7 @@ DELETE	/api/settings/{key}	user_settings	main	signed-in
 DELETE	/api/statements/{id}	statements	statements	signed-in
 DELETE	/api/streams/{namespace}/{name}	streams	streams	signed-in
 DELETE	/api/verified-queries/{id}	verified_queries	main	signed-in
+DELETE	/api/volumes/{name}/files/{*path}	volume_files	volume_files	signed-in
 GET	/.well-known/oauth-protected-resource	mcp	mcp	mcp (bearer)
 GET	/.well-known/oauth-protected-resource/mcp	mcp	mcp	mcp (bearer)
 GET	/api/access-requests	access_requests	main	signed-in
@@ -198,3 +199,4 @@ PUT	/api/notebooks/{group}/{name}	notebooks	notebooks	signed-in
 PUT	/api/pipelines/{namespace}/{name}	pipelines	pipelines	signed-in
 PUT	/api/settings/{key}	user_settings	main	signed-in
 PUT	/api/streams/{namespace}/{name}	streams	streams	signed-in
+PUT	/api/volumes/{name}/files/{*path}	volume_files	volume_files	signed-in
