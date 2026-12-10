@@ -1,8 +1,8 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
 
-// The Volumes page (stardelt/stardelt#93 slice 1): the volumes the caller may use, one row
-// each, with the verbs their own grants give them. Read-only: no row is a link and there is
-// no upload button until the files API lands (a later #92 slice).
+// The Volumes page (stardelt/stardelt#93 slice 2): the volumes the caller may use, one row
+// each, with the verbs their own grants give them. A readable volume's name is a link to its
+// folder view; a volume without `read` stays plain text.
 
 const ME = { user: 'e2e', auth_mode: 'static-dev', demo: false, warehouse: '', groups: ['sales'] }
 
@@ -43,7 +43,7 @@ test('the_list_shows_each_volume_and_the_callers_verbs', async ({ page }) => {
   // One badge per verb: `read` for models, `read` and `write` for scratch.
   await expect(table.getByRole('row').filter({ hasText: 'models' }).locator('.badge')).toHaveCount(1)
   await expect(table.getByRole('row').filter({ hasText: 'scratch' }).locator('.badge')).toHaveCount(2)
-  await expect(table.getByRole('link')).toHaveCount(0)
+  await expect(table.getByRole('link')).toHaveCount(2)
 })
 
 test('an_empty_answer_says_what_a_volume_is', async ({ page }) => {

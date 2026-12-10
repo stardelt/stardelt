@@ -726,6 +726,11 @@ export type PublishedNotebook = {
 /** One `Volume` as the caller sees it: its catalog, purpose and the caller's own verbs (#2768, #2862). */
 export type VolumeView = Schema<'VolumeView'>
 
+/** One page of a volume folder: the folders and files directly under the prefix, and the cursor of the next page (#92). */
+export type VolumeListing = Schema<'VolumeListing'>
+/** One file or folder; a folder's `path` ends with `/`. */
+export type VolumeEntry = Schema<'VolumeFile'>
+
 /** Where a published version came from, as the publisher reported it (#819). A claim: Nova
  * stores it and does not check it against a Git server. */
 export type NotebookSource = Schema<'NotebookSource'>
@@ -1301,6 +1306,20 @@ async function jdel(path: string): Promise<void> {
   }
 }
 
+/** A PUT of raw bytes (a file upload); the answer is not read, a failure carries the API's sentence. */
+async function putBytes(path: string, body: Blob): Promise<void> {
+  const r = await send(path, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/octet-stream' },
+    body,
+  })
+  checkAuth(path, r)
+  if (!r.ok) {
+    console.debug('api', path, r.status)
+    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+  }
+}
+
 /** A DELETE whose answer carries a body (a cancelled backfill answers `BackfillView`). */
 async function jdelete<T>(path: string): Promise<T> {
   const r = await send(path, { method: 'DELETE' })
@@ -1628,6 +1647,11 @@ export function runNotebookUrl(
   return download ? `${base}?download=true` : base
 }
 
+/** One volume file's URL: each path segment encoded, the `/` between them kept. */
+export function volumeFileUrl(volume: string, path: string): string {
+  return `/api/volumes/${seg(volume)}/files/${path.split('/').map(seg).join('/')}`
+}
+
 function queryLogUrl(p: QueryLogParams): string {
   const qs = new URLSearchParams({ scope: p.scope })
   if (p.state) qs.set('state', p.state)
@@ -1896,6 +1920,14 @@ export const api = {
   notebooks:    ()                            => jget<PublishedNotebook[]>('/api/notebooks'),
   /** The volumes the caller may use, sorted by name (#2768); no storage path. */
   volumes:      ()                            => jget<VolumeView[]>('/api/volumes'),
+  /** One page of one folder of a volume (#92); `prefix` is `''` for the root. */
+  volumeList: (name: string, prefix: string, cursor?: string) => {
+    const qs = new URLSearchParams({ prefix })
+    if (cursor) qs.set('cursor', cursor)
+    return jget<VolumeListing>(`/api/volumes/${seg(name)}/list?${qs.toString()}`)
+  },
+  /** Upload one file to `path` in the volume (#92); replaces a file that is there. */
+  volumeUpload: (name: string, path: string, file: Blob) => putBytes(volumeFileUrl(name, path), file),
   /** One notebook's published versions, newest first, at most 50. */
   notebookVersions: (group: string, name: string) =>
     jget<NotebookVersion[]>(`/api/notebooks/${seg(group)}/${seg(name)}/versions`),
