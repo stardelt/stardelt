@@ -35,6 +35,9 @@ SELECTOR = {"key": "app.kubernetes.io/name",
             "operator": "In",
             "values": ["pipeline-notebook", "pipeline-spark-pipeline"]}
 PUBLIC_EXCEPT = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.169.254/32"]
+# The private ranges: DNS (53) and HTTPS (443) only — the IdP's token endpoint when the cluster
+# resolves its public name in-cluster (#3103).
+PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
 
 def missing_subcharts():
@@ -85,9 +88,9 @@ class ManifestTest(unittest.TestCase):
                          {"matchExpressions": [SELECTOR]})
         self.assertEqual(policy["spec"]["policyTypes"], ["Egress"])
 
-    def test_six_rules_in_order(self):
+    def test_seven_rules_in_order(self):
         rules = policies(self.documents)[0]["spec"]["egress"]
-        self.assertEqual(len(rules), 6, f"expected six egress rules, got {len(rules)}")
+        self.assertEqual(len(rules), 7, f"expected seven egress rules, got {len(rules)}")
 
         dns = rules[0]
         peers = to_peers(dns)
@@ -132,6 +135,11 @@ class ManifestTest(unittest.TestCase):
         block = to_peers(public)[0]["ipBlock"]
         self.assertEqual(block["cidr"], "0.0.0.0/0")
         self.assertEqual(block["except"], PUBLIC_EXCEPT)
+
+        https = rules[6]
+        self.assertEqual(to_peers(https), [{"ipBlock": {"cidr": cidr}} for cidr in PRIVATE])
+        self.assertEqual([port_tuple(p) for p in https["ports"]], [("TCP", 443)],
+                         "a private address is reached on HTTPS only (#3103)")
 
     def test_no_rule_opens_every_namespace(self):
         for index, rule in enumerate(policies(self.documents)[0]["spec"]["egress"]):

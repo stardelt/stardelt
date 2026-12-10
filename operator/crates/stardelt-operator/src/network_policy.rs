@@ -492,7 +492,8 @@ pub fn seaweedfs_internal(namespace: &str) -> NetworkPolicy {
 
 /// Egress from a scheduled notebook pod or a `spark-pipeline` task pod (stardelt-platform#1100's
 /// "Then" item 3): it runs a person's code, so it reaches the query engine, the S3 gateway, DNS
-/// and the public internet — and no other private address. Mirrors
+/// and the public internet and HTTPS (443) on a private address — the identity provider
+/// when the cluster resolves it in-cluster (#3103) — and no other private port. Mirrors
 /// stardelt-platform/manifests/pipeline-notebook-egress.yaml (measured there before the
 /// ticket was written: without it, a pod with these labels reached nova-pg:5432 and
 /// openfga-pg:5432).
@@ -501,6 +502,9 @@ pub const PIPELINE_NOTEBOOK_POLICY: &str = "pipeline-notebook-egress";
 pub const PIPELINE_NOTEBOOK_LABEL: &str = "pipeline-notebook";
 /// The label the pipeline loader puts on a `spark-pipeline` task pod (#80 S2c-2).
 pub const PIPELINE_SPARK_PIPELINE_LABEL: &str = "pipeline-spark-pipeline";
+
+/// The private ranges a pipeline pod reaches only on DNS (53) and HTTPS (443).
+const PRIVATE_RANGES: [&str; 3] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
 
 pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
     // The compute namespace (stardelt/stardelt#1112 slice 2): the group Spark Connect
@@ -625,6 +629,25 @@ pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
                         ..NetworkPolicyPeer::default()
                     }]),
                     ports: None,
+                },
+                // HTTPS to a private address (#3103): the identity provider's token endpoint when
+                // the cluster resolves its public name in-cluster (a DNS rewrite to the ingress
+                // controller, split-horizon DNS) or when the IdP has a private address. Port 443
+                // only: no platform database, catalog or API port listens there.
+                NetworkPolicyEgressRule {
+                    to: Some(
+                        PRIVATE_RANGES
+                            .iter()
+                            .map(|cidr| NetworkPolicyPeer {
+                                ip_block: Some(IPBlock {
+                                    cidr: (*cidr).to_string(),
+                                    except: None,
+                                }),
+                                ..NetworkPolicyPeer::default()
+                            })
+                            .collect(),
+                    ),
+                    ports: Some(vec![port(443)]),
                 },
             ]),
         }),
@@ -1321,7 +1344,7 @@ mod tests {
         let policy = pipeline_notebook_egress("data");
         let spec = policy.spec.as_ref().unwrap();
         let rules = spec.egress.as_ref().unwrap();
-        assert_eq!(rules.len(), 5);
+        assert_eq!(rules.len(), 6);
 
         // Rule 1: DNS on TCP and UDP 53.
         let dns = rules[0].ports.as_ref().unwrap();
@@ -1476,6 +1499,50 @@ mod tests {
             ]
         );
         assert!(rules[0].ports.is_none());
+    }
+
+    #[test]
+    fn pipeline_notebook_egress_reaches_private_addresses_on_https_only() {
+        let policy = pipeline_notebook_egress("data");
+        let rules = policy.spec.unwrap().egress.unwrap();
+        let https = rules.last().unwrap();
+        assert_eq!(
+            https.ports.as_ref().unwrap(),
+            &vec![NetworkPolicyPort {
+                port: Some(IntOrString::Int(443)),
+                end_port: None,
+                protocol: Some("TCP".to_string()),
+            }]
+        );
+        let cidrs: Vec<(String, bool)> = https
+            .to
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|peer| {
+                let block = peer.ip_block.as_ref().unwrap();
+                (block.cidr.clone(), block.except.is_none())
+            })
+            .collect();
+        assert_eq!(
+            cidrs,
+            vec![
+                ("10.0.0.0/8".to_string(), true),
+                ("172.16.0.0/12".to_string(), true),
+                ("192.168.0.0/16".to_string(), true),
+            ]
+        );
+        // No other rule reaches a private address on a port other than DNS.
+        for rule in &rules[..rules.len() - 1] {
+            for peer in rule.to.as_ref().unwrap() {
+                if let Some(block) = &peer.ip_block
+                    && block.cidr != "0.0.0.0/0"
+                {
+                    let ports = rule.ports.as_ref().unwrap();
+                    assert!(ports.iter().all(|p| p.port == Some(IntOrString::Int(53))));
+                }
+            }
+        }
     }
 
     #[test]
