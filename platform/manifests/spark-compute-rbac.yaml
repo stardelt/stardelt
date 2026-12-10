@@ -1,0 +1,104 @@
+# The compute namespace's driver RBAC (#1112 slice 4): the same namespaced objects as
+# `spark-batch-rbac.yaml` and `spark-stream-rbac.yaml`, with `metadata.namespace:
+# stardelt-compute`. The platform namespace keeps its copies until #1112 slice 7 removes them.
+# Twin: `operator/crates/stardelt-operator/src/provision.rs::apply_driver_runtime` (called by
+# `ensure_spark`). Nothing runs here yet: #3083 and #3084 move the drivers. No
+# `ValidatingAdmissionPolicy*` in this file: the policies stay in `spark-batch-rbac.yaml` and
+# `spark-stream-rbac.yaml`, and the compute namespace's bindings are in `spark-compute-guards.yaml`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: airflow-spark-submitter
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+rules:
+  - apiGroups: ["sparkoperator.k8s.io"]
+    resources: ["sparkapplications"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: airflow-spark-submitter
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+subjects:
+  - kind: ServiceAccount
+    name: airflow-worker
+    namespace: stardelt
+roleRef:
+  kind: Role
+  name: airflow-spark-submitter
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spark-batch-driver
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spark-batch-driver
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spark-batch-driver
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+subjects:
+  - kind: ServiceAccount
+    name: spark-batch-driver
+    namespace: stardelt-compute
+roleRef:
+  kind: Role
+  name: spark-batch-driver
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spark-stream-driver
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spark-stream-driver
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spark-stream-driver
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+subjects:
+  - kind: ServiceAccount
+    name: spark-stream-driver
+    namespace: stardelt-compute
+roleRef:
+  kind: Role
+  name: spark-stream-driver
+  apiGroup: rbac.authorization.k8s.io

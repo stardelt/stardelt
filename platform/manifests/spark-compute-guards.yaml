@@ -1,0 +1,57 @@
+# The compute namespace's guard bindings (#1112 slice 4): the four batch and stream
+# guards bound in `stardelt-compute`. The policies stay in `spark-batch-rbac.yaml` and
+# `spark-stream-rbac.yaml`; their CEL builds the driver name from `request.namespace`, so the
+# policies need no change. The names follow the operator's `<policy>-<namespace>` shape
+# (`operator/crates/stardelt-operator/src/spark.rs`). ValidatingAdmissionPolicyBinding is
+# admissionregistration.k8s.io/v1, Kubernetes 1.30+.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: spark-batch-executor-pods-stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  policyName: spark-batch-executor-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: stardelt-compute
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: spark-batch-configmaps-stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  policyName: spark-batch-configmaps
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: stardelt-compute
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: spark-stream-executor-pods-stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  policyName: spark-stream-executor-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: stardelt-compute
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: spark-stream-configmaps-stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  policyName: spark-stream-configmaps
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: stardelt-compute

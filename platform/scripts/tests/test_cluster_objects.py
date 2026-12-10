@@ -48,6 +48,11 @@ class ClusterObjectsTest(unittest.TestCase):
         missing = []
         for path in sorted((REPO / "manifests").glob("spark-*.yaml")):
             for _kind, name in cluster_objects_in_manifest(path):
+                # A compute-namespace binding (#1112) is removed as "$p-$NAMESPACE-compute".
+                if name.endswith("-stardelt-compute"):
+                    policy = name.removesuffix("-stardelt-compute")
+                    if policy in self.script and '"$p-$NAMESPACE-compute"' in self.script:
+                        continue
                 if name not in self.script:
                     missing.append(name)
         self.assertEqual(missing, [], f"remove-cluster-objects.sh does not name {missing}")

@@ -776,6 +776,111 @@ fn kafka_ready(broker: &DynamicObject) -> bool {
         })
 }
 
+/// One namespace's Spark driver runtime (#1112 slice 4): the batch and stream driver identities
+/// with their Roles and RoleBindings, the ConfigMap janitor, and that namespace's bindings of the
+/// four batch and stream guards. [`ensure_spark`] applies it in the compute namespace; the platform
+/// namespace's copies stay inline there until #1112 slice 7 removes them. Twin:
+/// `platform/manifests/spark-compute-rbac.yaml`, `spark-compute-guards.yaml` and the janitor
+/// render in `make install-spark`.
+async fn apply_driver_runtime(
+    client: &kube::Client,
+    namespace: &str,
+    dry_run: bool,
+) -> Result<(), kube::Error> {
+    apply::<ServiceAccount>(
+        client,
+        namespace,
+        &spark::batch_driver_service_account(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<Role>(
+        client,
+        namespace,
+        &spark::batch_driver_role(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<RoleBinding>(
+        client,
+        namespace,
+        &spark::batch_driver_role_binding(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<ServiceAccount>(
+        client,
+        namespace,
+        &spark::stream_driver_service_account(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<Role>(
+        client,
+        namespace,
+        &spark::stream_driver_role(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<RoleBinding>(
+        client,
+        namespace,
+        &spark::stream_driver_role_binding(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<ServiceAccount>(
+        client,
+        namespace,
+        &spark::confmap_janitor_service_account(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<Role>(
+        client,
+        namespace,
+        &spark::confmap_janitor_role(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<RoleBinding>(
+        client,
+        namespace,
+        &spark::confmap_janitor_role_binding(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<ConfigMap>(
+        client,
+        namespace,
+        &spark::confmap_janitor_config_map(namespace),
+        dry_run,
+    )
+    .await?;
+    apply::<CronJob>(
+        client,
+        namespace,
+        &spark::confmap_janitor_cron_job(namespace),
+        dry_run,
+    )
+    .await?;
+    apply_cluster(client, &spark::stream_pod_guard_binding(namespace), dry_run).await?;
+    apply_cluster(
+        client,
+        &spark::stream_config_map_guard_binding(namespace),
+        dry_run,
+    )
+    .await?;
+    apply_cluster(client, &spark::batch_pod_guard_binding(namespace), dry_run).await?;
+    apply_cluster(
+        client,
+        &spark::batch_config_map_guard_binding(namespace),
+        dry_run,
+    )
+    .await?;
+    Ok(())
+}
+
 /// The Spark runtime a `SparkCluster` and the batch/stream pillars need (stardelt/stardelt#1829):
 /// the executor identity, the batch, stream and cluster driver identities and their RBAC, the
 /// executor and ConfigMap admission policies and the ConfigMap janitor. The shared
@@ -981,6 +1086,33 @@ pub async fn ensure_spark(
     if let Err(e) = apply_cluster(
         client,
         &spark::batch_config_map_guard_binding(namespace),
+        dry_run,
+    )
+    .await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    // The same driver runtime in the compute namespace (#1112 slice 4): nothing runs there yet;
+    // #3083 and #3084 move the drivers, #3085 removes the platform-namespace copies above.
+    if let Err(e) = apply_driver_runtime(client, &compute, dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    // The Airflow worker stays in the platform namespace and submits a batch SparkApplication in
+    // the compute namespace (its platform-namespace Role is `ensure_airflow_rbac`'s).
+    if let Err(e) = apply::<Role>(
+        client,
+        &compute,
+        &crate::airflow::spark_submitter_role(&compute),
+        dry_run,
+    )
+    .await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if let Err(e) = apply::<RoleBinding>(
+        client,
+        &compute,
+        &crate::airflow::spark_submitter_binding_in(&compute, namespace),
         dry_run,
     )
     .await
@@ -6862,6 +6994,24 @@ mod tests {
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-batch-configmaps",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-data",
+            // The compute namespace's copies (#1112 slice 4).
+            "/api/v1/namespaces/data-compute/serviceaccounts/spark-batch-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/roles/spark-batch-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/rolebindings/spark-batch-driver",
+            "/api/v1/namespaces/data-compute/serviceaccounts/spark-stream-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/roles/spark-stream-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/rolebindings/spark-stream-driver",
+            "/api/v1/namespaces/data-compute/serviceaccounts/spark-confmap-janitor",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/roles/spark-confmap-janitor",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/rolebindings/spark-confmap-janitor",
+            "/api/v1/namespaces/data-compute/configmaps/spark-confmap-janitor",
+            "/apis/batch/v1/namespaces/data-compute/cronjobs/spark-confmap-janitor",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-data-compute",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-data-compute",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-data-compute",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-data-compute",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/roles/airflow-spark-submitter",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/rolebindings/airflow-spark-submitter",
         ];
         assert_eq!(paths, expected);
         // The shared server's own objects and the front are not applied any more.

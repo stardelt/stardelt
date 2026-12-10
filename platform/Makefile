@@ -916,6 +916,7 @@ openfga: deps _context _helm-repos ## Install OpenFGA (catalog permission store;
 # ---------------------------------------------------------------------------
 install-spark: deps _context ## Install the Spark runtime catalogue and the pieces a group SparkCluster and a stream need
 	@kubectl apply -f manifests/spark-compute-namespace.yaml
+	@kubectl apply -f manifests/spark-compute-rbac.yaml
 	@jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"stardelt-spark-runtimes"},data:(with_entries(.value |= tojson))}' \
 	  chart/files/spark-runtimes.json | kubectl -n $(NAMESPACE) apply -f -
 	@kubectl apply -f manifests/spark-executor-serviceaccount.yaml
@@ -925,11 +926,14 @@ install-spark: deps _context ## Install the Spark runtime catalogue and the piec
 	@if kubectl api-resources --api-group=admissionregistration.k8s.io -o name 2>/dev/null \
 	    | grep -qx 'validatingadmissionpolicies.admissionregistration.k8s.io'; then \
 	  kubectl apply -f manifests/spark-stream-rbac.yaml; \
+	  kubectl apply -f manifests/spark-compute-guards.yaml; \
 	else \
 	  echo "› spark stream RBAC: skipped — ValidatingAdmissionPolicy needs Kubernetes 1.30+"; \
 	fi
 	@kubectl -n $(NAMESPACE) apply -f manifests/spark-confmap-janitor.yaml
 	@$(MAKE) spark-confmap-janitor-config
+	@sed -e 's/namespace: stardelt$$/namespace: stardelt-compute/' manifests/spark-confmap-janitor.yaml | kubectl apply -f -
+	@$(MAKE) spark-confmap-janitor-config NAMESPACE=stardelt-compute
 	@kubectl -n $(NAMESPACE) get configmap stardelt-spark-runtimes -o name
 	@echo "Spark runtime ready: a group SparkCluster serves sc://spc-<name>-server.$(NAMESPACE).svc.cluster.local:15002 (in-cluster only)"
 	@NS=$(NAMESPACE) bash scripts/verify-compute.sh

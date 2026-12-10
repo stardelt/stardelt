@@ -128,6 +128,15 @@ pub fn spark_submitter_binding(namespace: &str) -> RoleBinding {
     }
 }
 
+/// [`spark_submitter_binding`] in another namespace: the Spark compute namespace (#1112 slice 4),
+/// where the worker of `namespace` submits a batch `SparkApplication`.
+pub fn spark_submitter_binding_in(target: &str, namespace: &str) -> RoleBinding {
+    RoleBinding {
+        metadata: meta(SPARK_SUBMITTER_ROLE, target),
+        ..spark_submitter_binding(namespace)
+    }
+}
+
 /// Name of the ServiceAccount, ConfigMap, RoleBinding and CronJob that create the FAB roles.
 pub const GROUP_ROLES_JOB: &str = "airflow-group-roles";
 
@@ -614,6 +623,20 @@ mod tests {
         assert_eq!(verbs, &["create", "get", "list", "watch", "delete"]);
         assert!(!verbs.contains(&"update".to_string()));
         assert!(!verbs.contains(&"patch".to_string()));
+    }
+
+    #[test]
+    fn the_compute_namespace_submitter_binding_keeps_the_worker_in_its_namespace() {
+        let binding = spark_submitter_binding_in("stardelt-compute", "stardelt");
+        assert_eq!(
+            binding.metadata.namespace.as_deref(),
+            Some("stardelt-compute")
+        );
+        assert_eq!(binding.role_ref.name, SPARK_SUBMITTER_ROLE);
+        let subjects = binding.subjects.expect("subjects");
+        assert_eq!(subjects.len(), 1);
+        assert_eq!(subjects[0].name, SPARK_SUBMITTER);
+        assert_eq!(subjects[0].namespace.as_deref(), Some("stardelt"));
     }
 
     #[test]
