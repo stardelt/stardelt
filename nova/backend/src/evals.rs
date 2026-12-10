@@ -7,6 +7,7 @@
 //! and stores the verdict as one row of `eval_run`. The API never executes a stored eval and
 //! never sends the rows to a model: the expected answer is the owner's assertion, like a
 //! verified query's expected result.
+//! The in-Nova Agent never hands a model an eval's `expected` either (`ask_agent::without_expected`).
 //!
 //! `expected` is one of three shapes, and anything else is refused with a sentence:
 //!

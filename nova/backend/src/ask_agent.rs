@@ -304,6 +304,38 @@ pub(crate) fn without_log_text(result: &Value) -> Value {
     })
 }
 
+/// What the model hears instead of an `expected` field it may not read.
+const EXPECTED_WITHHELD: &str = "the expected answer is not sent to this model";
+
+/// A list of evals or verified queries without their `expected` field. An eval's expected
+/// answer is the key its run is compared with: a model that reads it can copy it into its
+/// answer, so the Agent never sees it. A verified query's expected rows are query results, so
+/// they reach a model only when its endpoint's `sendRows` is on. An error answer is kept, as
+/// it carries Nova's own sentence; anything else that is not a list (a result `mcp` cut and
+/// could not hand back as JSON) fails closed and becomes the note alone.
+pub(crate) fn without_expected(result: &Value) -> Value {
+    if result.get("error").is_some() {
+        return result.clone();
+    }
+    let Some(items) = result.as_array() else {
+        return json!({ "note": EXPECTED_WITHHELD });
+    };
+    Value::Array(
+        items
+            .iter()
+            .map(|item| {
+                let mut item = item.clone();
+                if let Some(object) = item.as_object_mut()
+                    && object.remove("expected").is_some()
+                {
+                    object.insert("expected".to_string(), json!(EXPECTED_WITHHELD));
+                }
+                item
+            })
+            .collect(),
+    )
+}
+
 /// One line for the step list. `sql_read` reports its row count; a write says `wrote: <tool>
 /// <target>` so the person sees what changed; a read tool names the table or the argument it
 /// looked at.
@@ -488,6 +520,8 @@ where
                         without_rows(&raw)
                     }
                     "pipeline_task_log" if !send_logs => without_log_text(&raw),
+                    "evals" => without_expected(&raw),
+                    "verified_queries" if !send_rows => without_expected(&raw),
                     _ => raw,
                 }
             };
@@ -1547,6 +1581,92 @@ mod tests {
             summary_of("sql_read", &json!({}), &json!({"row_count": 5})),
             "sql_read: 5 rows"
         );
+    }
+
+    #[test]
+    fn without_expected_drops_every_expected_and_keeps_an_error() {
+        let evals = json!([
+            {"id": 1, "question": "how many orders?", "expected": {"kind": "value", "value": 1284}},
+            {"id": 2, "question": "which tables?", "expected": {"kind": "uses", "tables": ["shop.orders"]}},
+        ]);
+        let kept = without_expected(&evals);
+        let text = kept.to_string();
+        assert!(!text.contains("1284"), "{text}");
+        assert!(!text.contains("shop.orders"), "{text}");
+        assert_eq!(kept[0]["question"], json!("how many orders?"));
+        assert_eq!(kept[1]["expected"], json!(EXPECTED_WITHHELD));
+        let failed = json!({"error": "you may not browse that catalog"});
+        assert_eq!(without_expected(&failed), failed);
+        let cut = json!({"text": "[{\"expected\": {\"kind\": \"value\", \"value\": 1284"});
+        assert!(!without_expected(&cut).to_string().contains("1284"));
+    }
+
+    /// The eval's answer key never reaches the model, whatever `sendRows` says; a verified
+    /// query's expected rows reach it only with `sendRows` on.
+    #[tokio::test]
+    async fn expected_answers_reach_the_model_only_as_the_rules_say() {
+        let mut tools = mcp_tools();
+        for name in ["evals", "verified_queries"] {
+            tools.as_array_mut().expect("a list").push(json!({
+                "name": name,
+                "description": "catalog context",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": true, "destructiveHint": false},
+                "_meta": {"stardelt.io/class": "read"},
+            }));
+        }
+        let offered = openai_tools(&tools, false, true);
+        let cases = [
+            ("evals", false, false),
+            ("evals", true, false),
+            ("verified_queries", false, false),
+            ("verified_queries", true, true),
+        ];
+        for (name, send_rows, leaks) in cases {
+            let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let mut answers = vec![tool_call(name, json!({})), words("Done.")].into_iter();
+            let model = {
+                let seen = Arc::clone(&seen);
+                move |messages: Value, _with_tools: bool| {
+                    seen.lock().expect("the log").push(messages);
+                    let answer = answers.next().expect("two prepared answers");
+                    async move { Ok(answer) }
+                }
+            };
+            let tool = |_name: String, _arguments: Value| async {
+                json!([{"id": 7, "question": "how many orders?", "expected": [["CANARY-1284"]]}])
+            };
+            outcome_of(
+                run(
+                    model,
+                    tool,
+                    refuse_proposals(),
+                    json!([{"role": "user", "content": "check the evals"}]),
+                    &offered,
+                    send_rows,
+                    true,
+                    false,
+                    MAX_TOOL_CALLS,
+                    |_| {},
+                )
+                .await,
+            );
+            let second = seen.lock().expect("the log")[1].clone();
+            let sent = second
+                .as_array()
+                .expect("a list")
+                .last()
+                .expect("a message")["content"]
+                .as_str()
+                .expect("a string")
+                .to_string();
+            assert_eq!(
+                sent.contains("CANARY-1284"),
+                leaks,
+                "{name} sendRows {send_rows}: {sent}"
+            );
+            assert!(sent.contains("how many orders?"), "{sent}");
+        }
     }
 
     /// #2678, #3100: with sendLogs off a task log reaches the model as its line count, never its text.
