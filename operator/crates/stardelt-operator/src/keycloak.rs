@@ -919,6 +919,50 @@ mod tests {
         );
     }
 
+    /// Nova exchanges a person's token for one Superset's request loader accepts (#3060): Keycloak's
+    /// standard token exchange grants only an audience the actor `nova` already issues, so `nova`
+    /// carries `aud-superset`. No other client gains it: the `superset` client's own mapper is the
+    /// browser sign-in's.
+    #[test]
+    fn the_nova_client_may_mint_the_superset_audience() {
+        let realm = realm_config_map(&spec(Some("data.example.com")))
+            .expect("a ConfigMap")
+            .data
+            .expect("data")
+            .remove("stardelt-realm.json")
+            .expect("the realm");
+        let parsed: serde_json::Value = serde_json::from_str(&realm).expect("the realm is JSON");
+        let clients = parsed["clients"].as_array().expect("clients");
+        let carriers: Vec<&str> = clients
+            .iter()
+            .filter(|c| {
+                c["protocolMappers"].as_array().is_some_and(|ms| {
+                    ms.iter()
+                        .any(|m| m["config"]["included.client.audience"] == "superset")
+                })
+            })
+            .filter_map(|c| c["clientId"].as_str())
+            .collect();
+        assert_eq!(carriers, vec!["nova", "superset"]);
+        let nova = clients
+            .iter()
+            .find(|c| c["clientId"] == "nova")
+            .expect("the realm has a nova client");
+        let mapper = nova["protocolMappers"]
+            .as_array()
+            .expect("mappers")
+            .iter()
+            .find(|m| m["name"] == "aud-superset")
+            .expect("nova has no aud-superset mapper");
+        assert_eq!(mapper["protocolMapper"], "oidc-audience-mapper");
+        assert_eq!(mapper["config"]["access.token.claim"], "true");
+        assert_eq!(mapper["config"]["id.token.claim"], "false");
+        assert_eq!(
+            nova["attributes"]["standard.token.exchange.enabled"],
+            "true"
+        );
+    }
+
     #[test]
     fn the_realm_follows_the_base_domain_and_needs_one() {
         let realm = realm_config_map(&spec(Some("lab.example.org")))
