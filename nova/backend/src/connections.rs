@@ -255,20 +255,22 @@ pub fn validate_new(req: &NewConnection) -> Result<(), String> {
 }
 
 /// `readableAsCatalog` is read-only and needs a database to read: a group postgresql
-/// connection whose `config.database` names it (stardelt#1895).
+/// connection whose `config.database` names it (stardelt#1895). The host, port and database
+/// must be plain names (`source_catalog_settings_ok`).
 fn validate_readable_as_catalog(req: &NewConnection) -> Result<(), String> {
+    if !req.readable_as_catalog {
+        return Ok(());
+    }
     let has_database = req
         .config
         .get("database")
         .is_some_and(|database| !database.trim().is_empty());
-    if req.readable_as_catalog
-        && !(req.scope == Scope::Group && req.kind == "postgresql" && has_database)
-    {
+    if !(req.scope == Scope::Group && req.kind == "postgresql" && has_database) {
         return Err(
             "readableAsCatalog needs a group postgresql connection with config.database".into(),
         );
     }
-    Ok(())
+    stardelt_crds::connection::source_catalog_settings_ok(&req.config)
 }
 
 /// Check a connection by reference (`secrets.mode: external`): a path and field names, and no
@@ -984,6 +986,48 @@ mod tests {
             validate_new(&with(json!({
                 "type": "postgresql",
                 "config": { "host": "db.example.com" },
+                "readableAsCatalog": false,
+            })))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn readable_as_catalog_settings_must_be_plain_names() {
+        let source = json!({
+            "type": "postgresql",
+            "config": { "host": "db.example.com", "database": "analytics" },
+            "readableAsCatalog": true,
+        });
+        let merged = |extra: Value| {
+            let mut v = source.clone();
+            for (k, val) in extra.as_object().unwrap() {
+                v[k] = val.clone();
+            }
+            v
+        };
+        assert!(validate_new(&with(merged(json!({})))).is_ok());
+
+        let sentence = stardelt_crds::connection::SOURCE_SETTINGS_SENTENCE;
+        for config in [
+            json!({ "host": "db.example.com/other", "database": "analytics" }),
+            json!({ "host": "-db", "database": "analytics" }),
+            json!({ "host": "db.example.com", "database": "analytics?x=1" }),
+            json!({ "host": "db.example.com", "database": "a b" }),
+            json!({ "host": "db.example.com", "database": "a$b" }),
+            json!({ "host": "db.example.com", "database": "analytics", "port": "0" }),
+            json!({ "host": "db.example.com", "database": "analytics", "port": "65536" }),
+            json!({ "host": "db.example.com", "database": "analytics", "port": "54 32" }),
+        ] {
+            let err = validate_new(&with(merged(json!({ "config": config })))).unwrap_err();
+            assert!(err.contains(sentence), "config must be refused: {err}");
+        }
+
+        // An ordinary connection is unchanged: the same unusual database without the flag validates.
+        assert!(
+            validate_new(&with(json!({
+                "type": "postgresql",
+                "config": { "host": "db.example.com", "database": "analytics?x=1" },
                 "readableAsCatalog": false,
             })))
             .is_ok()

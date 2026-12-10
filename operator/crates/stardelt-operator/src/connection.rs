@@ -593,6 +593,28 @@ mod tests {
     }
 
     #[test]
+    fn a_readable_connection_with_unsafe_settings_is_invalid() {
+        let s = spec(json!({ "type": "postgresql", "readableAsCatalog": true,
+            "config": { "host": "crm.example.com", "database": "analytics?x=1" } }));
+        let (reason, message) = invalid(plan(&s, "crm-db", "stardelt", "uid-1", SecretsMode::None));
+        assert_eq!(reason, "InvalidSpec");
+        assert!(message.contains("config.database"), "message: {message}");
+        let ok = spec(json!({ "type": "postgresql", "readableAsCatalog": true,
+            "config": { "host": "crm.example.com", "database": "analytics" } }));
+        applied(plan(&ok, "crm-db", "stardelt", "uid-1", SecretsMode::None));
+        let wrong_type = spec(json!({ "readableAsCatalog": true }));
+        let (reason, message) = invalid(plan(
+            &wrong_type,
+            "crm-db",
+            "stardelt",
+            "uid-1",
+            SecretsMode::None,
+        ));
+        assert_eq!(reason, "InvalidSpec");
+        assert!(message.contains("group postgresql"), "message: {message}");
+    }
+
+    #[test]
     fn the_sync_state_follows_the_ready_condition() {
         let ready = json!({ "status": {
             "refreshTime": "2026-10-19T17:00:00Z",

@@ -653,6 +653,12 @@ async fn source_catalogs(
             continue;
         }
         let name = connection.metadata.name.clone().unwrap_or_default();
+        // The same rules Nova and the Connection controller apply (#1895): a resource written by
+        // hand with settings that are not plain names is skipped, never rendered.
+        if let Err(message) = connection.spec.validate(&name) {
+            tracing::warn!(connection = %name, %message, "readableAsCatalog connection is not valid; skipped");
+            continue;
+        }
         let Some(group) = connection.spec.owner_group.clone() else {
             tracing::warn!(connection = %name, "readableAsCatalog without ownerGroup; skipped");
             continue;
@@ -5893,6 +5899,35 @@ metadata:
         let env = trino["env"].as_array().expect("env");
         assert!(!env.iter().any(|e| e["name"] == "CONN_CRM_DB_USER"));
         // rules string equals the identity file's (no readable connection)
+        let (client2, _) = mock_client_with("[]", "[]", "[]");
+        let ctx2 = Context::new(client2, helm_stub());
+        let trino2 = resolve_component_values(&ctx2, &overrides, "trino")
+            .await
+            .expect("values");
+        assert_eq!(
+            trino["accessControl"]["rules"]["rules.json"],
+            trino2["accessControl"]["rules"]["rules.json"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_readable_connection_with_unsafe_settings_renders_no_catalog() {
+        let mut conn = readable_connection("crm-db", "analytics");
+        conn["spec"]["config"]["database"] = serde_json::json!("analytics?x=1");
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalogs = trino["catalogs"].as_object().expect("catalogs");
+        assert!(!catalogs.contains_key("src_crm_db"));
+        let env = trino["env"].as_array().expect("env");
+        assert!(!env.iter().any(|e| e["name"] == "CONN_CRM_DB_USER"));
+        // rules string equals the one rendered with no connection
         let (client2, _) = mock_client_with("[]", "[]", "[]");
         let ctx2 = Context::new(client2, helm_stub());
         let trino2 = resolve_component_values(&ctx2, &overrides, "trino")
