@@ -1158,12 +1158,13 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                 stderr.write(f"stardelt: {err}\n")
                 return ERROR
             send_rows = agent.endpoint_send_rows(endpoint_rows, endpoint)
+            max_tools = agent.endpoint_max_tools(endpoint_rows, endpoint)
             tools_server = mcp.Server(nova)
             say = lambda line: stderr.write(line + "\n")  # noqa: E731
             if args.once is not None:
                 messages = [{"role": "user", "content": args.once}]
                 stdout.write(
-                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, send_rows=send_rows, say=say) + "\n"
+                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, max_tools=max_tools, send_rows=send_rows, say=say) + "\n"
                 )
                 return OK
             messages = []
@@ -1178,7 +1179,7 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                     return OK
                 messages.append({"role": "user", "content": question})
                 stdout.write(
-                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, send_rows=send_rows, say=say) + "\n"
+                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, max_tools=max_tools, send_rows=send_rows, say=say) + "\n"
                 )
         if args.command == "mcp":
             allowed = list(mcp.DEFAULT_TOOLS) + [n for n in args.allow if n not in mcp.DEFAULT_TOOLS]

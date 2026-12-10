@@ -1160,6 +1160,7 @@ impl AgentCall<'_> {
         };
         let send_rows = crate::model_endpoints::row(object).send_rows;
         let send_logs = crate::model_endpoints::row(object).send_logs;
+        let max_tool_calls = crate::model_endpoints::row(object).max_tool_calls;
         // #2877: a plan is checked step by step and stored; a refusal goes back to the model
         // as its tool result, so it can fix the steps.
         let proposing_state = Arc::clone(self.state);
@@ -1204,6 +1205,7 @@ impl AgentCall<'_> {
             self.offered,
             send_rows,
             send_logs,
+            max_tool_calls as usize,
             report,
         )
         .await

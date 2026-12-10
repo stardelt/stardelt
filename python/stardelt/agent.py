@@ -10,7 +10,8 @@ The agent runs on the person's own device and holds no key of its own:
 - its identity is the sign-in ``stardelt login`` already stored.
 
 The loop is bounded: a question costs at most ``max_steps`` model calls and ``max_tools`` tool calls, then
-the model is asked once more without tools to answer in words.
+the model is asked once more without tools to answer in words. The tool cap is the endpoint's
+``maxToolCalls`` (default 6).
 
 The loop withholds ``sql_read``'s rows unless the endpoint's ``sendRows`` is on, and the model then gets
 the columns and the row count.
@@ -127,6 +128,14 @@ def endpoint_send_rows(rows, name):
     return False
 
 
+def endpoint_max_tools(rows, name):
+    """This endpoint's tool-call cap (D5); the default when its row names none."""
+    for row in rows or []:
+        if row.get("name") == name and isinstance(row.get("maxToolCalls"), int):
+            return max(1, row["maxToolCalls"])
+    return MAX_TOOLS
+
+
 def without_rows(text):
     """A `sql_read` result with its rows replaced by its count, as Nova's Agent serves it (D4)."""
     try:
@@ -207,6 +216,8 @@ def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows
     body = {"messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages}
     message = _message_of(nova._request("POST", path, json=body).json())
     text = message.get("content") or ""
+    if text and used_tools >= max_tools:
+        text = f"{text}\n\nI stopped after {max_tools} tool calls, so this answer may be incomplete; ask a narrower follow-up to go on."
     messages.append({"role": "assistant", "content": text})
     return text
 

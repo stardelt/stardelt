@@ -119,12 +119,8 @@ def test_ask_runs_a_tool_and_returns_the_answer():
 
 def test_ask_stops_at_the_tool_cap_and_asks_for_words():
     nova = FakeNova(
-        answer(
-            tool_calls=[
-                tool_call("call_1", "catalog_search", {"q": "orders"}),
-                tool_call("call_2", "catalog_search", {"q": "customers"}),
-            ]
-        ),
+        answer(tool_calls=[tool_call("call_1", "catalog_search", {"q": "orders"})]),
+        answer(tool_calls=[tool_call("call_2", "catalog_search", {"q": "customers"})]),
         answer(content="I could not finish looking; here is what I know."),
     )
     server = mcp.Server(nova)
@@ -133,12 +129,29 @@ def test_ask_stops_at_the_tool_cap_and_asks_for_words():
 
     text = agent.ask(nova, server, "local", messages, max_tools=1, say=said.append)
 
-    assert text == "I could not finish looking; here is what I know."
-    assert len(nova.bodies) == 2
+    assert text == (
+        "I could not finish looking; here is what I know.\n\n"
+        "I stopped after 1 tool calls, so this answer may be incomplete; "
+        "ask a narrower follow-up to go on."
+    )
+    assert len(nova.bodies) == 3
     last = nova.bodies[-1]
     assert "tools" not in last
     assert last["messages"][-1] == {"role": "user", "content": agent.ANSWER_NOW}
-    assert said == []
+    assert said == ['· catalog_search {"q": "orders"}']
+
+
+def test_endpoint_max_tools_defaults_without_a_row_value():
+    rows = [
+        {"name": "capped", "maxToolCalls": 3},
+        {"name": "missing"},
+        {"name": "string", "maxToolCalls": "many"},
+    ]
+    assert agent.endpoint_max_tools(rows, "capped") == 3
+    assert agent.endpoint_max_tools(rows, "missing") is agent.MAX_TOOLS
+    assert agent.endpoint_max_tools(rows, "string") is agent.MAX_TOOLS
+    assert agent.endpoint_max_tools(rows, "unknown") is agent.MAX_TOOLS
+    assert agent.endpoint_max_tools([], "capped") is agent.MAX_TOOLS
 
 
 def test_the_thread_is_kept_between_questions():

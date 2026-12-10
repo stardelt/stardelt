@@ -40,6 +40,8 @@ pub struct ModelEndpointRow {
     pub send_logs: bool,
     /// May this model act in Agent mode; off by default.
     pub agent_writes: bool,
+    /// At most this many tool calls per question; the endpoint's cap (#3113).
+    pub max_tool_calls: u32,
     pub reachable: Option<bool>,
     pub tool_calling: Option<bool>,
     pub json_output: Option<bool>,
@@ -92,6 +94,7 @@ pub(crate) fn row(object: &ModelEndpoint) -> ModelEndpointRow {
         send_rows: object.spec.send_rows,
         send_logs: object.spec.send_logs,
         agent_writes: object.spec.agent_writes,
+        max_tool_calls: object.spec.max_tool_calls,
         reachable: status.and_then(|status| status.reachable),
         tool_calling: status.and_then(|status| status.tool_calling),
         json_output: status.and_then(|status| status.json_output),
@@ -116,7 +119,7 @@ fn rows(objects: &[ModelEndpoint]) -> Vec<ModelEndpointRow> {
     operation_id = "model_endpoints_list",
     path = "/api/model-endpoints",
     tag = "public",
-    description = "Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `[\"ask\",\"agents\"]`), `sendRows` (may query results be sent to this model; off by default), `sendLogs` (may pipeline task logs be sent to this model; on by default), `agentWrites` (may this model act in Agent mode; off by default), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as \"no model\". Answers `Cache-Control: no-store`.",
+    description = "Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `[\"ask\",\"agents\"]`), `sendRows` (may query results be sent to this model; off by default), `sendLogs` (may pipeline task logs be sent to this model; on by default), `agentWrites` (may this model act in Agent mode; off by default), `maxToolCalls` (at most this many tool calls per question; default 6), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as \"no model\". Answers `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "One row per endpoint, name order; empty when none is connected", body = [ModelEndpointRow]),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -242,6 +245,7 @@ mod tests {
                     "location": "cloud",
                     "sendRows": true,
                     "sendLogs": false,
+                    "maxToolCalls": 3,
                     "quota": {"perGroupMonthlyTokens": 2000000}
                 },
                 "status": {
@@ -271,6 +275,10 @@ mod tests {
             !a.agent_writes,
             "a model may not act until an administrator says so"
         );
+        assert_eq!(
+            a.max_tool_calls, 6,
+            "the tool cap defaults to today's bound (#3113)"
+        );
         assert_eq!(a.reachable, None);
         assert_eq!(a.tool_calling, None);
         assert_eq!(a.json_output, None);
@@ -286,6 +294,7 @@ mod tests {
         assert!(b.send_rows);
         assert!(!b.send_logs);
         assert!(!b.agent_writes, "agentWrites defaults to false");
+        assert_eq!(b.max_tool_calls, 3, "a set cap round-trips (#3113)");
         assert_eq!(b.reachable, Some(true));
         assert_eq!(b.tool_calling, Some(false));
         assert_eq!(b.json_output, Some(true));

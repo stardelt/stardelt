@@ -2374,7 +2374,7 @@ pub use stardelt_crds::connection_key_ref::ConnectionKeyRef;
 pub use stardelt_crds::deploy_stage::{DeployStage, DeployStageSpec};
 pub use stardelt_crds::model_endpoint::{
     ModelEndpoint, ModelEndpointSpec, ModelEndpointStatus, ModelLocation, ModelPurpose, ModelQuota,
-    default_model_purposes, default_send_logs,
+    default_max_tool_calls, default_model_purposes, default_send_logs,
 };
 pub(crate) use stardelt_crds::pipeline::group_name_ok;
 pub use stardelt_crds::pipeline::{
@@ -2489,6 +2489,10 @@ mod tests {
         assert!(
             spec.send_logs,
             "task logs reach the model unless an administrator turns them off (#3100)"
+        );
+        assert_eq!(
+            spec.max_tool_calls, 6,
+            "the tool cap defaults to today's bound (#3113)"
         );
         assert!(spec.key_ref.is_none());
     }

@@ -1762,7 +1762,7 @@ export interface paths {
         };
         /**
          * `GET /api/model-endpoints`: the models an administrator connected to the platform.
-         * @description Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `["ask","agents"]`), `sendRows` (may query results be sent to this model; off by default), `sendLogs` (may pipeline task logs be sent to this model; on by default), `agentWrites` (may this model act in Agent mode; off by default), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as "no model". Answers `Cache-Control: no-store`.
+         * @description Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `["ask","agents"]`), `sendRows` (may query results be sent to this model; off by default), `sendLogs` (may pipeline task logs be sent to this model; on by default), `agentWrites` (may this model act in Agent mode; off by default), `maxToolCalls` (at most this many tool calls per question; default 6), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as "no model". Answers `Cache-Control: no-store`.
          */
         get: operations["model_endpoints_list"];
         put?: never;
@@ -4972,6 +4972,11 @@ export interface components {
             jsonOutput?: boolean | null;
             /** @description `on-premise` | `cloud` (the CRD's default is `on-premise`). */
             location: string;
+            /**
+             * Format: int32
+             * @description At most this many tool calls per question; the endpoint's cap (#3113).
+             */
+            maxToolCalls: number;
             message?: string | null;
             model: string;
             name: string;

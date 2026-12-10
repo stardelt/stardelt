@@ -91,12 +91,19 @@ pub struct ModelEndpointSpec {
     /// May this model act in Agent mode (propose changes the person approves)? Off by default; Ask always works.
     #[serde(default, rename = "agentWrites")]
     pub agent_writes: bool,
+    /// At most this many tool calls per question in Ask and Agent mode. Default 6 (today's bound).
+    #[serde(default = "default_max_tool_calls", rename = "maxToolCalls")]
+    pub max_tool_calls: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<ModelQuota>,
 }
 
 pub fn default_model_purposes() -> Vec<ModelPurpose> {
     vec![ModelPurpose::Ask, ModelPurpose::Agents]
+}
+
+pub fn default_max_tool_calls() -> u32 {
+    6
 }
 
 pub fn default_send_logs() -> bool {
