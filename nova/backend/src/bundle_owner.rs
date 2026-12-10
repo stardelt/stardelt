@@ -33,19 +33,55 @@ pub async fn claim(
     owner_group: &str,
     actor: &str,
 ) -> Result<String, sqlx::Error> {
-    sqlx::query(
+    claim_new(pool, bundle, owner_group, actor)
+        .await
+        .map(|(owner, _)| owner)
+}
+
+/// [`claim`], plus whether this call wrote the row (`true`) or found an earlier claim.
+pub async fn claim_new(
+    pool: &sqlx::PgPool,
+    bundle: &str,
+    owner_group: &str,
+    actor: &str,
+) -> Result<(String, bool), sqlx::Error> {
+    let inserted: Option<String> = sqlx::query_scalar(
         "INSERT INTO bundle_owner (bundle, owner_group, claimed_by) VALUES ($1, $2, $3) \
-         ON CONFLICT (bundle) DO NOTHING",
+         ON CONFLICT (bundle) DO NOTHING RETURNING owner_group",
+    )
+    .bind(bundle.trim())
+    .bind(owner_group.trim())
+    .bind(actor)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(owner) = inserted {
+        return Ok((owner, true));
+    }
+    let owner = sqlx::query_scalar("SELECT owner_group FROM bundle_owner WHERE bundle = $1")
+        .bind(bundle.trim())
+        .fetch_one(pool)
+        .await?;
+    Ok((owner, false))
+}
+
+/// Give back a claim this actor made and did not use: the row goes only while it is still that
+/// group's and that actor's, and no deploy of the bundle was recorded. Answers whether a row went.
+pub async fn release(
+    pool: &sqlx::PgPool,
+    bundle: &str,
+    owner_group: &str,
+    actor: &str,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "DELETE FROM bundle_owner WHERE bundle = $1 AND owner_group = $2 AND claimed_by = $3 \
+         AND NOT EXISTS (SELECT 1 FROM deployment WHERE btrim(deployment.bundle) = $1)",
     )
     .bind(bundle.trim())
     .bind(owner_group.trim())
     .bind(actor)
     .execute(pool)
     .await?;
-    sqlx::query_scalar("SELECT owner_group FROM bundle_owner WHERE bundle = $1")
-        .bind(bundle.trim())
-        .fetch_one(pool)
-        .await
+    Ok(done.rows_affected() == 1)
 }
 
 #[cfg(test)]
@@ -82,6 +118,48 @@ mod tests {
         .execute(pool)
         .await
         .expect("insert a deployment");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn an_unused_fresh_claim_is_released_and_a_deployed_one_is_not() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        assert_eq!(
+            claim_new(&pool, "fresh", "visitors", "a")
+                .await
+                .expect("claim"),
+            ("visitors".to_string(), true)
+        );
+        assert_eq!(
+            claim_new(&pool, "fresh", "analytics", "b")
+                .await
+                .expect("claim"),
+            ("visitors".to_string(), false),
+            "the second call finds the first claim"
+        );
+        assert!(
+            !release(&pool, "fresh", "visitors", "b")
+                .await
+                .expect("release"),
+            "another actor"
+        );
+        assert!(
+            release(&pool, "fresh", "visitors", "a")
+                .await
+                .expect("release")
+        );
+        assert_eq!(owner_of(&pool, "fresh").await.expect("read"), None);
+
+        insert(&pool, "analytics", "kept", "prod", 0.0).await;
+        claim_new(&pool, "kept", "analytics", "a")
+            .await
+            .expect("claim");
+        assert!(
+            !release(&pool, "kept", "analytics", "a")
+                .await
+                .expect("release"),
+            "a recorded deploy keeps the name"
+        );
     }
 
     #[tokio::test]
