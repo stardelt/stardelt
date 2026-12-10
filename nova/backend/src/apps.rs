@@ -461,12 +461,19 @@ pub struct EmbedApp {
     pub embed: Embed,
 }
 
+/// The framing report as every signed-in person reads it: without `checked`, the in-cluster
+/// address Nova read the headers from. The administrator-only `GET /api/apps/{id}` keeps it.
+fn for_everyone(mut embed: Embed) -> Embed {
+    embed.checked = None;
+    embed
+}
+
 #[utoipa::path(
     get,
     operation_id = "apps_embeds",
     path = "/api/embeds",
     tag = "internal",
-    description = "The apps Nova frames in its own pages (dashboards, notebooks), for every signed-in user: `id`, `name`, the address a browser opens, the liveness `status` and an `embed` report saying whether the app's own headers allow framing (`allowed`, `blocked` or `unknown`, with the header that blocks it). No workloads, images or replica counts: those stay behind the administrator-only `GET /api/apps`. Field names are snake_case.",
+    description = "The apps Nova frames in its own pages (dashboards, notebooks), for every signed-in user: `id`, `name`, the address a browser opens, the liveness `status` and an `embed` report saying whether the app's own headers allow framing (`allowed`, `blocked` or `unknown`, with the header that blocks it). No workloads, images or replica counts, and no `embed.checked` (the in-cluster address the headers were read from): those stay behind the administrator-only `GET /api/apps` and `GET /api/apps/{id}`. Field names are snake_case.",
     responses(
         (status = 200, description = "One entry per app Nova can frame", body = [EmbedApp]),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -485,7 +492,7 @@ pub async fn embeds(State(s): State<Arc<AppState>>) -> Json<Vec<EmbedApp>> {
             name: spec.name.to_string(),
             external_url: public_url(&base, spec),
             status: resolve_status(probed, snapshot.state != "unreachable", has_workloads),
-            embed: embed_report(&s, spec, &base).await,
+            embed: for_everyone(embed_report(&s, spec, &base).await),
         });
     }
     Json(out)
@@ -947,6 +954,18 @@ fn resolve_status(probed: String, cluster_read: bool, has_workloads: bool) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_embed_report_for_everyone_has_no_in_cluster_address() {
+        let report = Embed::unknown(
+            "https://superset.example/superset/welcome/".into(),
+            Some("http://superset:8088/superset/welcome/".into()),
+        );
+        let shown = for_everyone(report);
+        assert_eq!(shown.checked, None);
+        assert_eq!(shown.url, "https://superset.example/superset/welcome/");
+        assert_eq!(shown.state, "unknown");
+    }
 
     fn test_targets<'a>() -> Targets<'a> {
         Targets {

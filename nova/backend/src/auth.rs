@@ -4267,6 +4267,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn me_tells_a_member_nothing_about_how_administrators_are_decided() {
+        let auth = test_auth();
+        let sid = session_with(
+            &auth,
+            json!({ "sub": "m-1", "groups": ["visitors"] }),
+            "a",
+            None,
+            Duration::from_secs(300),
+        );
+        let me = me_json(&me_app(auth.clone()), &cookie_header(&auth, &sid)).await;
+        assert_eq!(me["is_admin"], false);
+        assert_eq!(me["admin_group"], Value::Null);
+        assert_eq!(me["admin_by"], Value::Null);
+        assert_eq!(me["admin_console_url"], Value::Null);
+        assert_eq!(
+            me["groups"],
+            json!(["visitors"]),
+            "the member's own claims stay"
+        );
+    }
+
+    #[tokio::test]
     async fn me_in_oidc_mode_reports_the_admin_group_and_how_it_is_decided() {
         // A group decides it (the default configuration): the matched group is named.
         let auth = test_auth();
