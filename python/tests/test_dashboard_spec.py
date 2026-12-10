@@ -87,6 +87,26 @@ def test_a_chart_names_a_dataset_of_the_file():
     assert ("charts[0].dataset", "'nope' is not a dataset of this file") in dashboard_spec.validate(doc)
 
 
+def test_a_value_of_the_wrong_shape_is_a_problem_not_a_crash():
+    for key, value, where in (
+        ("dataset", ["daily_revenue"], "charts[0].dataset"),
+        ("dataset", {"name": "daily_revenue"}, "charts[0].dataset"),
+        ("type", ["line"], "charts[0].type"),
+        ("type", {"line": True}, "charts[0].type"),
+    ):
+        doc = good()
+        doc["charts"][0][key] = value
+        assert where in [w for w, _ in dashboard_spec.validate(doc)], (key, value)
+
+
+def test_the_command_names_a_list_where_a_name_belongs(tmp_path):
+    path = tmp_path / "dashboard.yaml"
+    path.write_text(GOOD.replace("type: line", "type: [line]"), encoding="utf-8")
+    code, out, err = run(["dashboards", "validate", str(path)])
+    assert (code, out) == (2, "")
+    assert f"stardelt: {path}: charts[0].type: must be one of line, bar, pie, table, big_number\n" in err
+
+
 def test_type_rules():
     doc = good()
     del doc["charts"][0]["x"]
