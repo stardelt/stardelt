@@ -85,6 +85,9 @@ pub struct ModelEndpointSpec {
     /// May query results (rows) be sent to this model? Off by default.
     #[serde(default, rename = "sendRows")]
     pub send_rows: bool,
+    /// May the log text of pipeline tasks be sent to this model? On by default: the Agent needs a failed run's log to say why it failed (stardelt/stardelt#3100). A task that prints rows puts them in its log; turn this off for a model that must never see any.
+    #[serde(default = "default_send_logs", rename = "sendLogs")]
+    pub send_logs: bool,
     /// May this model act in Agent mode (propose changes the person approves)? Off by default; Ask always works.
     #[serde(default, rename = "agentWrites")]
     pub agent_writes: bool,
@@ -94,6 +97,10 @@ pub struct ModelEndpointSpec {
 
 pub fn default_model_purposes() -> Vec<ModelPurpose> {
     vec![ModelPurpose::Ask, ModelPurpose::Agents]
+}
+
+pub fn default_send_logs() -> bool {
+    true
 }
 
 /// What Nova's probe found (slice c writes it).

@@ -21,8 +21,9 @@
 //!   per question, and every tool result is cut to [`MAX_TOOL_RESULT_CHARS`] characters
 //!   before it goes back to the model.
 //! - **Rows follow the endpoint.** When the endpoint's `sendRows` is off, a `sql_read`
-//!   result reaches the model as its columns and row count only ([`without_rows`]), and a
-//!   `pipeline_task_log` result as its line count only ([`without_log_text`]); the person
+//!   result reaches the model as its columns and row count only ([`without_rows`]), and when
+//!   the endpoint's `sendLogs` is off, a `pipeline_task_log` result as its line count only
+//!   ([`without_log_text`]); the person
 //!   still sees the rows in the step list.
 //!
 //! The loop is generic over the three calls it makes, so the tests drive it with closures and
@@ -256,8 +257,8 @@ pub(crate) fn without_rows(result: &Value) -> Value {
     })
 }
 
-/// A `pipeline_task_log` result without its text, for an endpoint whose `sendRows` is off
-/// (#2678): a task that prints a DataFrame puts row values into its log. The model learns how
+/// A `pipeline_task_log` result without its text, for an endpoint whose `sendLogs` is off
+/// (#2678, #3100): a task that prints a DataFrame puts row values into its log. The model learns how
 /// long the log is and how to read on; `pipeline_run` gives it the task's state. An error
 /// answer is kept, because it carries Nova's own sentence, not the log.
 pub(crate) fn without_log_text(result: &Value) -> Value {
@@ -268,7 +269,7 @@ pub(crate) fn without_log_text(result: &Value) -> Value {
         "lineCount": result.get("lines").and_then(Value::as_array).map(Vec::len),
         "nextToken": result.get("nextToken").cloned().unwrap_or(Value::Null),
         "truncated": result.get("truncated").cloned().unwrap_or(Value::Null),
-        "note": "the log text is not sent to this model (sendRows is off); pipeline_run names each task's state",
+        "note": "the log text is not sent to this model (sendLogs is off); pipeline_run names each task's state",
     })
 }
 
@@ -337,6 +338,8 @@ fn rows_of(result: &Value) -> Option<Value> {
 /// three are closures so the tests drive the loop without a network.
 /// `on_step` hears every step as it is pushed, before the model is asked again: the streaming
 /// route sends it on, and `/api/ask` passes a no-op (D2 of stardelt/stardelt#2418).
+// sendRows and sendLogs travel together; a params struct is later work if run() grows again (architect decision 2026-12-10 on #3187)
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run<M, T, P, MF, TF, PF>(
     mut model: M,
     mut tool: T,
@@ -344,6 +347,7 @@ pub(crate) async fn run<M, T, P, MF, TF, PF>(
     messages: Value,
     offered: &Value,
     send_rows: bool,
+    send_logs: bool,
     mut on_step: impl FnMut(&AskStep),
 ) -> Result<AgentOutcome, ChatError>
 where
@@ -448,7 +452,7 @@ where
                 on_step(&step);
                 match name.as_str() {
                     "sql_read" if !send_rows => without_rows(&raw),
-                    "pipeline_task_log" if !send_rows => without_log_text(&raw),
+                    "pipeline_task_log" if !send_logs => without_log_text(&raw),
                     _ => raw,
                 }
             };
@@ -775,6 +779,7 @@ mod tests {
             json!([{"role": "user", "content": "what is in trips?"}]),
             &offered,
             true,
+            true,
             |_| {},
         )
         .await;
@@ -836,6 +841,7 @@ mod tests {
                 json!([{"role": "user", "content": "what is in trips?"}]),
                 &offered,
                 true,
+                true,
                 |step: &AskStep| {
                     log.lock()
                         .expect("the log")
@@ -891,6 +897,7 @@ mod tests {
                 json!([{"role": "user", "content": "which countries?"}]),
                 &offered,
                 true,
+                true,
                 |_| {},
             )
             .await,
@@ -941,6 +948,7 @@ mod tests {
             refuse_proposals(),
             json!([{"role": "user", "content": "start the pipeline"}]),
             &offered,
+            true,
             true,
             |_| {},
         )
@@ -1016,6 +1024,7 @@ mod tests {
                 json!([{"role": "user", "content": "read the demo notebook"}]),
                 &offered,
                 true,
+                true,
                 |_| {},
             )
             .await,
@@ -1062,6 +1071,7 @@ mod tests {
                 json!([{"role": "user", "content": "what does bronze.customers mean"}]),
                 &offered,
                 true,
+                true,
                 |_| {},
             )
             .await,
@@ -1101,6 +1111,7 @@ mod tests {
                 refuse_proposals(),
                 json!([{"role": "user", "content": "what may I access"}]),
                 &offered,
+                true,
                 true,
                 |_| {},
             )
@@ -1163,6 +1174,7 @@ mod tests {
             json!([{"role": "user", "content": "find everything"}]),
             &offered,
             true,
+            true,
             |_| {},
         )
         .await;
@@ -1217,6 +1229,7 @@ mod tests {
             json!([{"role": "user", "content": "what is in t?"}]),
             &offered,
             false,
+            false,
             |_| {},
         )
         .await;
@@ -1264,6 +1277,7 @@ mod tests {
                 json!([{"role": "user", "content": "what is in t?"}]),
                 &offered,
                 true,
+                true,
                 |_| {},
             )
             .await,
@@ -1303,9 +1317,9 @@ mod tests {
         );
     }
 
-    /// #2678: with sendRows off a task log reaches the model as its line count, never its text.
+    /// #2678, #3100: with sendLogs off a task log reaches the model as its line count, never its text.
     #[tokio::test]
-    async fn a_task_log_does_not_reach_the_model_without_send_rows() {
+    async fn a_task_log_does_not_reach_the_model_without_send_logs() {
         let mut tools = mcp_tools();
         tools.as_array_mut().expect("a list").push(json!({
             "name": "pipeline_task_log",
@@ -1323,7 +1337,7 @@ mod tests {
             "nextToken": null,
             "truncated": false,
         });
-        for (send_rows, leaks) in [(false, false), (true, true)] {
+        for (send_logs, leaks) in [(false, false), (true, true)] {
             let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
             let mut answers = vec![
                 tool_call(
@@ -1353,7 +1367,8 @@ mod tests {
                     refuse_proposals(),
                     json!([{"role": "user", "content": "what did load print?"}]),
                     &offered,
-                    send_rows,
+                    send_logs,
+                    send_logs,
                     |_| {},
                 )
                 .await,
@@ -1370,13 +1385,74 @@ mod tests {
             assert_eq!(
                 sent.contains("alice@example.com"),
                 leaks,
-                "sendRows {send_rows}: {sent}"
+                "sendLogs {send_logs}: {sent}"
             );
-            if !send_rows {
+            if !send_logs {
                 assert!(sent.contains("\"lineCount\":2"), "{sent}");
-                assert!(sent.contains("sendRows is off"), "{sent}");
+                assert!(sent.contains("sendLogs is off"), "{sent}");
             }
         }
+    }
+
+    /// #3100: with sendRows off and sendLogs on (the default), the model reads the log text.
+    #[tokio::test]
+    async fn a_task_log_reaches_the_model_with_send_logs_although_send_rows_is_off() {
+        let mut tools = mcp_tools();
+        tools.as_array_mut().expect("a list").push(json!({
+            "name": "pipeline_task_log",
+            "description": "One page of a task's log",
+            "inputSchema": {"type": "object", "properties": {"pipeline": {"type": "string"}, "run_id": {"type": "string"}, "task_id": {"type": "string"}}, "required": ["pipeline", "run_id", "task_id"]},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false},
+            "_meta": {"stardelt.io/class": "read"},
+        }));
+        let offered = openai_tools(&tools, false, true);
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut answers = vec![
+            tool_call(
+                "pipeline_task_log",
+                json!({"pipeline": "stardelt/public-db-load", "run_id": "r1", "task_id": "run"}),
+            ),
+            words("The notebook has no active SQL connection."),
+        ]
+        .into_iter();
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = answers.next().expect("two prepared answers");
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async {
+            json!({
+                "lines": [{"timestamp": null, "level": "error", "text": "UsageError: No active connection."}],
+                "nextToken": null,
+                "truncated": false,
+            })
+        };
+        outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "why did it fail?"}]),
+                &offered,
+                false,
+                true,
+                |_| {},
+            )
+            .await,
+        );
+        let second = seen.lock().expect("the log")[1].clone();
+        let sent = second
+            .as_array()
+            .expect("a list")
+            .last()
+            .expect("a message")["content"]
+            .as_str()
+            .expect("a string")
+            .to_string();
+        assert!(sent.contains("No active connection"), "{sent}");
     }
 
     #[test]
@@ -1467,6 +1543,7 @@ mod tests {
                 json!([{"role": "user", "content": "insert one customer"}]),
                 &offered,
                 true,
+                true,
                 |_| {},
             )
             .await,
@@ -1528,6 +1605,7 @@ mod tests {
                 propose,
                 json!([{"role": "user", "content": "drop the customers table"}]),
                 &offered,
+                true,
                 true,
                 |_| {},
             )

@@ -86,6 +86,10 @@ spec:
                     nullable: true
                     type: integer
                 type: object
+              sendLogs:
+                default: true
+                description: 'May the log text of pipeline tasks be sent to this model? On by default: the Agent needs a failed run''s log to say why it failed (stardelt/stardelt#3100). A task that prints rows puts them in its log; turn this off for a model that must never see any.'
+                type: boolean
               sendRows:
                 default: false
                 description: May query results (rows) be sent to this model? Off by default.
