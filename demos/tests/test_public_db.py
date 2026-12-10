@@ -46,3 +46,16 @@ def test_the_notebook_is_nbformat_4_and_reads_the_connection_from_the_environmen
     assert 'os.environ["CONN_RNACENTRAL_USER"]' in code
     assert 'os.environ["CONN_RNACENTRAL_PASSWORD"]' in code
     assert "NWDMCE5xdipIjRrp" not in code, "the password belongs to the Connection's Secret, never to a file"
+
+
+def test_the_notebook_runs_no_magic_and_leaves_the_schema_to_its_task():
+    """The schema is the `schema` task's (#1676); a `%sql` line in a pipeline pod has failed
+    every run since 2026-12-04 (#3103), so the notebook carries plain Python only."""
+    notebook = json.loads((PUBLIC_DB / "notebooks" / "load_rnacentral.ipynb").read_text())
+    for cell in notebook["cells"]:
+        if cell["cell_type"] != "code":
+            continue
+        for line in "".join(cell["source"]).splitlines():
+            assert not line.lstrip().startswith("%"), f"a magic in the pipeline notebook: {line}"
+    code = "".join("".join(cell["source"]) for cell in notebook["cells"] if cell["cell_type"] == "code")
+    assert "create schema" not in code.lower()
