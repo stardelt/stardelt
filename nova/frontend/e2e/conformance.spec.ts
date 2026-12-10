@@ -299,7 +299,7 @@ test.describe('roles', () => {
     await page.context().close()
   })
 
-  test('Deployments sits under Admin: an admin finds it there, and the Build group reads in task order', async ({ browser }) => {
+  test('Admin is one sidebar row: it opens Platform, its pages carry the admin tabs, and the Build group reads in task order', async ({ browser }) => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage()
     await page.route('**/api/**', (r) => {
       const path = new URL(r.request().url()).pathname
@@ -309,11 +309,16 @@ test.describe('roles', () => {
     })
     await page.goto('/')
     const group = (label: string) => page.locator('#primary-nav nav > div', { has: page.getByText(label, { exact: true }) })
-    // Build: the order a data engineer works in, and no Deployments in it any more (#618).
-    // Destinations sits next to Connections, where a group's addresses are named (#789).
+    // Build: the order a data engineer works in (#618); Destinations next to Connections (#789).
     expect(await group('Build').getByRole('link').allTextContents()).toEqual(
       ['Notebooks', 'Pipelines', 'Runs', 'Proposals', 'Streams', 'Compute', 'Connections', 'Destinations', 'Load & transfer'])
-    await expect(group('Admin').getByRole('link', { name: 'Deployments' })).toBeVisible()
+    const sidebar = page.locator('#primary-nav nav')
+    await expect(sidebar.getByRole('link', { name: 'Deployments' })).toHaveCount(0)
+    const admin = sidebar.getByRole('link', { name: 'Admin', exact: true })
+    await admin.click()
+    await expect(page).toHaveURL(/\/platform$/)
+    await expect(admin).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByRole('navigation', { name: 'Admin pages' }).getByRole('link', { name: 'Deployments' })).toBeVisible()
     await page.context().close()
   })
 
@@ -6227,7 +6232,7 @@ test.describe('person menu', () => {
     const m2 = await openPersonMenu(browser, ME_ADMIN)
     await m2.button.click()
     await expect(m2.page.getByText('Administrator')).toBeVisible()
-    await expect(m2.page.getByRole('menuitem', { name: 'Platform settings' })).toBeVisible()
+    await expect(m2.page.getByRole('menuitem', { name: 'Platform settings' })).toHaveCount(0) // Settings is an Admin tab (#2880), not a menu item.
     await m2.context.close()
 
     // dev mode
@@ -6295,7 +6300,7 @@ test.describe('person menu', () => {
     await context.close()
   })
 
-  test('the sidebar shows the Admin group without scrolling at 1280 x 800', async ({ browser }) => {
+  test('the sidebar shows the Admin row without scrolling at 1280 x 800', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
     const page = await context.newPage()
     await page.route('**/api/**', (r) => {
@@ -6306,19 +6311,19 @@ test.describe('person menu', () => {
     })
     await page.goto('/')
     await page.waitForTimeout(500)
-    const settings = page.locator('nav').getByRole('link', { name: 'Settings' })
-    await settings.scrollIntoViewIfNeeded()
-    await expect(settings).toBeVisible()
-    const box = await settings.boundingBox()
+    const row = page.locator('#primary-nav nav').getByRole('link', { name: 'Admin', exact: true })
+    await row.scrollIntoViewIfNeeded()
+    await expect(row).toBeVisible()
+    const box = await row.boundingBox()
     expect(box).not.toBeNull()
-    const nav = page.locator('nav')
+    const nav = page.locator('#primary-nav nav')
     const navBox = await nav.boundingBox()
     expect(navBox).not.toBeNull()
     expect(box!.y + box!.height).toBeLessThanOrEqual(navBox!.y + navBox!.height + 5)
     await context.close()
   })
 
-  test('at 1440 x 900 the sidebar footer is on screen and the last admin link can be scrolled to', async ({ browser }) => {
+  test('at 1440 x 900 the sidebar footer is on screen and the Admin row can be scrolled to', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const page = await context.newPage()
     await page.route('**/api/**', (r) => {
@@ -6328,9 +6333,9 @@ test.describe('person menu', () => {
     })
     await page.goto('/')
     await expect(page.locator('#primary-nav footer')).toBeInViewport()
-    const settings = page.locator('nav').getByRole('link', { name: 'Settings' })
-    await settings.scrollIntoViewIfNeeded()
-    await expect(settings).toBeInViewport()
+    const row = page.locator('#primary-nav nav').getByRole('link', { name: 'Admin', exact: true })
+    await row.scrollIntoViewIfNeeded()
+    await expect(row).toBeInViewport()
     await context.close()
   })
 

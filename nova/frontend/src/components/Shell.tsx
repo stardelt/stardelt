@@ -1,6 +1,6 @@
 import { useMe, useMenuFirstItemFocus } from '../hooks'
 import { useEffect, useState } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { bindUser } from '../catalogCache'
@@ -312,6 +312,7 @@ export default function Shell() {
           {NAV_SECTIONS
             .filter(group => !group.admin || admin)
             .map((group, index) => (
+            group.legacyGroup ? (
             <div key={group.label} className={[
               'mb-3',
               collapsed && index > 0 ? 'md:border-t md:border-border md:pt-2' : '',
@@ -324,24 +325,21 @@ export default function Shell() {
                     <span className={collapsed ? 'md:sr-only' : ''}>{item.label}</span>
                   </NavLink>
                 ))}
-                {/* User management is the IdP's job, not a Nova screen: Keycloak owns
-                    the realm and its console does it properly. The backend computes the
-                    URL from the configured issuer; absent (dev mode, non-Keycloak issuer)
-                    means no link, and non-admins never see this group. */}
-                {group.admin && admin && me.data?.admin_console_url && (
-                  <a
-                    href={me.data.admin_console_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="Manage users in the platform identity provider"
-                    className={navClass({ isActive: false })}
-                  >
-                    <Icon name="users" className="w-4 h-4 shrink-0" />
-                    <span className={collapsed ? 'md:sr-only' : ''}>Users</span>
-                  </a>
-                )}
               </div>
             </div>
+            ) : (
+            <div key={group.label} className={['mb-3', collapsed && index > 0 ? 'md:border-t md:border-border md:pt-2' : ''].filter(Boolean).join(' ')}>
+              <Link
+                to={group.to}
+                aria-current={section === group ? 'page' : undefined}
+                className={navClass({ isActive: section === group })}
+                title={collapsed ? group.label : undefined}
+              >
+                <Icon name={group.icon} className="w-4 h-4 shrink-0" />
+                <span className={collapsed ? 'md:sr-only' : ''}>{group.label}</span>
+              </Link>
+            </div>
+            )
             ))}
         </nav>
 
@@ -456,7 +454,26 @@ export default function Shell() {
                 </p>
               </>
             )}
-            {sectionTabs && <SectionTabs section={sectionTabs} />}
+            {/* User management is the IdP's job, not a Nova screen: Keycloak owns
+                the realm and its console does it properly. The backend computes the
+                URL from the configured issuer; absent (dev mode, non-Keycloak issuer)
+                means no link, and non-admins never see this group. */}
+            {sectionTabs && (
+              <SectionTabs
+                section={sectionTabs}
+                trailing={sectionTabs.admin && me.data?.admin_console_url ? (
+                  <a
+                    href={me.data.admin_console_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="Manage users in the platform identity provider"
+                    className="px-3 py-1.5 rounded-[8px] text-sm border border-transparent text-text-dim hover:text-text hover:bg-bg-soft"
+                  >
+                    Users<span aria-hidden="true"> ↗</span>
+                  </a>
+                ) : undefined}
+              />
+            )}
             <ErrorBoundary key={location.pathname}>
               <Outlet />
             </ErrorBoundary>
