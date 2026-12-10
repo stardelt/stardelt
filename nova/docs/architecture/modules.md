@@ -7,7 +7,7 @@
 | `catalog_docs.rs` ⚠ | Catalog | 2781 | 2269 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2646 | 2657 | 8 | S3 (SeaweedFS) |
 | `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2329 | 2215 | 4 | Airflow REST, Superset, Trino |
-| `connection_routes.rs` ⚠ | Connections | 1943 | 2356 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
+| `connection_routes.rs` ⚠ | Connections | 1954 | 2400 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
 | `superset.rs` ⚠ | Pipelines & delivery | 1787 | 1612 | 5 | Superset |
 | `query_log_api.rs` ⚠ | SQL & query log | 1716 | 416 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
 | `main.rs` ⚠ | Core & identity | 1673 | 1712 | 3 | - |
@@ -30,7 +30,7 @@
 | `catalog_metrics.rs` | Catalog | 833 | 1187 | 2 | Lakekeeper (Iceberg REST) |
 | `statements.rs` | SQL & query log | 744 | 816 | 5 | Trino |
 | `secret_store.rs` | Connections | 699 | 363 | 0 | Secret store (OpenBao) |
-| `connections.rs` | Connections | 675 | 630 | 0 | Secret store (OpenBao) |
+| `connections.rs` | Connections | 683 | 689 | 0 | Secret store (OpenBao) |
 | `query_log_collector.rs` | SQL & query log | 656 | 633 | 3 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `destinations.rs` | Pipelines & delivery | 647 | 354 | 4 | PostgreSQL state store |
 | `model_probe.rs` | AI (Ask, MCP, models) | 599 | 495 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
@@ -83,4 +83,4 @@
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (82 files)** | | **64726** | **59960** | **207** | |
+| **total (82 files)** | | **64745** | **60063** | **207** | |
