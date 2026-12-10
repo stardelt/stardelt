@@ -4621,6 +4621,55 @@ async fn load_runnable(
     load_allowed(resources, who, namespace, name, visible).await
 }
 
+/// The refusal for a shared sign-in that stops or retries a run of a pipeline it only views.
+const SHARED_RUN_REFUSAL: &str = "this sign-in is shared by many people: it may stop or retry only runs of its own group's pipelines";
+
+/// A shared sign-in (`NOVA_SHARED_ACCOUNTS`, the public demo) is many people at once. As a
+/// pipeline's viewer it may start a run, but stopping or retrying a run of a pipeline its
+/// groups do not own would act on a run somebody else may have started: that needs the owner
+/// group's rights (`may_act`). `None` lets the route decide as for anybody else (a pipeline
+/// the caller cannot see stays 404 there).
+async fn shared_viewer_refusal(
+    resources: &PipelineResources,
+    who: &Identity,
+    namespace: &str,
+    name: &str,
+) -> Option<Fail> {
+    match load_actionable(resources, who, namespace, name).await {
+        Err(fail) if fail.status() == StatusCode::FORBIDDEN => {
+            Some(Fail::new(StatusCode::FORBIDDEN, SHARED_RUN_REFUSAL))
+        }
+        _ => None,
+    }
+}
+
+/// [`shared_viewer_refusal`] for a route: only a shared sign-in is asked, and the refusal is
+/// audited like every other attempt.
+async fn refuse_shared_viewer(
+    state: &AppState,
+    who: &Identity,
+    action: &str,
+    namespace: &str,
+    name: &str,
+    run_id: &str,
+) -> Option<Response> {
+    if !crate::shared_accounts::is_shared(&state.shared_accounts, &who.display_name) {
+        return None;
+    }
+    let resources = resources(state)?;
+    let fail = shared_viewer_refusal(&resources, who, namespace, name).await?;
+    audit::pipeline_event(
+        action,
+        who,
+        namespace,
+        name,
+        Some(run_id),
+        "forbidden",
+        None,
+    );
+    Some(fail.into_response())
+}
+
 /// A change: who may pause, resume, change or delete the pipeline (a viewer may not).
 async fn load_actionable(
     resources: &PipelineResources,
@@ -9637,7 +9686,7 @@ pub(crate) async fn resume(
     operation_id = "pipelines_run_stop",
     path = "/api/pipelines/{namespace}/{name}/runs/{run_id}/stop",
     tag = "public",
-    description = "Stop a run: mark it failed. A viewer (`spec.viewers`) may stop a run, as it may start one. This is **not a cancel** — work already in flight can finish and commit its side effects (stardelt-nova#255), so the answer promises only that the run is marked failed. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and is never patched. A run that is not `queued` or `running` answers 409 and is not patched. Answers the fresh `RunView` and `Cache-Control: no-store`. The attempt is audited, including a refusal.",
+    description = "Stop a run: mark it failed. A viewer (`spec.viewers`) may stop a run, as it may start one. This is **not a cancel** — work already in flight can finish and commit its side effects (stardelt-nova#255), so the answer promises only that the run is marked failed. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and is never patched. A run that is not `queued` or `running` answers 409 and is not patched. Answers the fresh `RunView` and `Cache-Control: no-store`. The attempt is audited, including a refusal. A shared sign-in (the public demo) may stop or retry only runs of its own group's pipelines; a pipeline it only views answers 403.",
     params(
         ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
         ("name" = String, Path, description = "Pipeline name"),
@@ -9646,6 +9695,7 @@ pub(crate) async fn resume(
     responses(
         (status = 200, description = "The run, now failed", body = RunView),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "A shared sign-in stops or retries a run of a pipeline it only views", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such pipeline for this caller, or no such run", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The run is not active", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The scheduler or the cluster did not answer", body = crate::openapi::ErrorResponse),
@@ -9656,6 +9706,18 @@ pub(crate) async fn stop(
     signed: SignedIn,
     Path((namespace, name, run_id)): Path<(String, String, String)>,
 ) -> Response {
+    if let Some(refused) = refuse_shared_viewer(
+        signed.state(),
+        signed.identity(),
+        "stop",
+        &namespace,
+        &name,
+        &run_id,
+    )
+    .await
+    {
+        return refused;
+    }
     answer(
         stop_run(
             resources(signed.state()).as_ref(),
@@ -9674,7 +9736,7 @@ pub(crate) async fn stop(
     operation_id = "pipelines_run_retry",
     path = "/api/pipelines/{namespace}/{name}/runs/{run_id}/retry",
     tag = "public",
-    description = "Retry the failed tasks of a run, **in the same run**: the run keeps its id, date and parameters, and the tasks that already succeeded are not repeated (Airflow's run-scoped clear). A viewer (`spec.viewers`) may retry, as it may run and stop. A paused pipeline, a run that is not `failed`, and a run with no failed tasks are refused with 409. The 409 for no failed tasks is answered only when the run is still failed after the clear; a clear that restarted the run answers the fresh `RunView`. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and nothing is cleared. Answers the fresh `RunView` and `Cache-Control: no-store`. Every attempt is audited, including a refusal.",
+    description = "Retry the failed tasks of a run, **in the same run**: the run keeps its id, date and parameters, and the tasks that already succeeded are not repeated (Airflow's run-scoped clear). A viewer (`spec.viewers`) may retry, as it may run and stop. A paused pipeline, a run that is not `failed`, and a run with no failed tasks are refused with 409. The 409 for no failed tasks is answered only when the run is still failed after the clear; a clear that restarted the run answers the fresh `RunView`. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and nothing is cleared. Answers the fresh `RunView` and `Cache-Control: no-store`. Every attempt is audited, including a refusal. A shared sign-in (the public demo) may stop or retry only runs of its own group's pipelines; a pipeline it only views answers 403.",
     params(
         ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
         ("name" = String, Path, description = "Pipeline name"),
@@ -9683,6 +9745,7 @@ pub(crate) async fn stop(
     responses(
         (status = 200, description = "The run, with its failed tasks cleared for another attempt", body = RunView),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "A shared sign-in stops or retries a run of a pipeline it only views", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such pipeline for this caller, or no such run", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The run is not failed, the pipeline is paused, or there is nothing to retry", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The scheduler or the cluster did not answer", body = crate::openapi::ErrorResponse),
@@ -9693,6 +9756,18 @@ pub(crate) async fn retry(
     signed: SignedIn,
     Path((namespace, name, run_id)): Path<(String, String, String)>,
 ) -> Response {
+    if let Some(refused) = refuse_shared_viewer(
+        signed.state(),
+        signed.identity(),
+        "retry",
+        &namespace,
+        &name,
+        &run_id,
+    )
+    .await
+    {
+        return refused;
+    }
     answer(
         retry_run(
             resources(signed.state()).as_ref(),
