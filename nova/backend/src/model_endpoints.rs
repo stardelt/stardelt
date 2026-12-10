@@ -305,13 +305,15 @@ mod tests {
         let mut stored_zero = objects[1].clone();
         stored_zero.spec.max_tool_calls = 0;
         assert_eq!(
-            row(&stored_zero).max_tool_calls, 1,
+            row(&stored_zero).max_tool_calls,
+            1,
             "a value stored before the 1-to-20 bound clamps to 1 (#3429)"
         );
         let mut stored_huge = objects[1].clone();
         stored_huge.spec.max_tool_calls = 4000000000u32;
         assert_eq!(
-            row(&stored_huge).max_tool_calls, 20,
+            row(&stored_huge).max_tool_calls,
+            20,
             "a value stored before the 1-to-20 bound clamps to 20 (#3429)"
         );
         assert_eq!(b.reachable, Some(true));
