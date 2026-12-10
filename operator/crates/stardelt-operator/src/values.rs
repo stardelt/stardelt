@@ -2313,6 +2313,15 @@ mod tests {
             })
             .expect("a rule for a group's Spark cluster");
         assert_eq!(group["ports"][0]["port"], serde_json::json!(15002));
+        // The same rule reaches the group's server in the compute namespace (#1112).
+        assert_eq!(
+            group["to"][1]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
+            serde_json::json!("data-compute")
+        );
+        assert_eq!(
+            group["to"][1]["podSelector"]["matchExpressions"][0]["key"],
+            serde_json::json!("sparkoperator.k8s.io/connect-name")
+        );
     }
 
     #[test]

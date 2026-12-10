@@ -205,8 +205,16 @@ singleuser:
       # A group's Spark Connect server (a SparkCluster, stardelt/stardelt#493): its own ingress
       # admits only the owner group's pods, so this rule can stay broad (stardelt/stardelt#2587).
       # The shared `spark-connect` server's rule went with the server (stardelt/stardelt#1829).
+      # The servers move to the compute namespace (stardelt/stardelt#1112), so the rule reaches connect pods in both namespaces.
       - to:
           - podSelector:
+              matchExpressions:
+                - key: sparkoperator.k8s.io/connect-name
+                  operator: Exists
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: __NAMESPACE__-compute
+            podSelector:
               matchExpressions:
                 - key: sparkoperator.k8s.io/connect-name
                   operator: Exists
