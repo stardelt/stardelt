@@ -400,6 +400,11 @@
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
+    "volume_files_list": {
+      "expires": "2027-03-31",
+      "reason": "a volume file MCP tool is a later #3100 read-gap ticket",
+      "ticket": "#3100"
+    },
     "warehouse_info": {
       "expires": "2027-03-31",
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
