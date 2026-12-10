@@ -35,11 +35,15 @@ flowchart LR
   agents([&quot;Agents and CLI: MCP, REST, SDK&quot;])
   subgraph FE[&quot;frontend/src (pages by nav group)&quot;]
     direction TB
-    fe_explore[&quot;Explore&lt;br/&gt;&lt;small&gt;Overview, Catalog, Volumes, Query, QueryLog, Evals, Accelerations, Lineage&lt;/small&gt;&quot;]
-    fe_build[&quot;Build&lt;br/&gt;&lt;small&gt;Notebooks, Pipelines, Runs, Proposals, Streams, Compute, Connections, Destinations, Data&lt;/small&gt;&quot;]
-    fe_share[&quot;Share&lt;br/&gt;&lt;small&gt;DataProducts, Dashboards&lt;/small&gt;&quot;]
+    fe_home[&quot;Home&lt;br/&gt;&lt;small&gt;Overview&lt;/small&gt;&quot;]
+    fe_data[&quot;Data&lt;br/&gt;&lt;small&gt;Catalog, Volumes, Lineage, DataProducts, Data&lt;/small&gt;&quot;]
+    fe_sql[&quot;SQL&lt;br/&gt;&lt;small&gt;Query, QueryLog, Accelerations&lt;/small&gt;&quot;]
+    fe_workflows[&quot;Workflows&lt;br/&gt;&lt;small&gt;Pipelines, Notebooks, Runs, Streams, Proposals&lt;/small&gt;&quot;]
+    fe_dashboards[&quot;Dashboards&lt;br/&gt;&lt;small&gt;Dashboards&lt;/small&gt;&quot;]
+    fe_agent[&quot;Agent&lt;br/&gt;&lt;small&gt;Agent, Evals&lt;/small&gt;&quot;]
+    fe_workspace[&quot;Workspace&lt;br/&gt;&lt;small&gt;Compute, Connections, Destinations&lt;/small&gt;&quot;]
     fe_admin[&quot;Admin&lt;br/&gt;&lt;small&gt;Platform, AdminCatalogs, Models, AgentCalls, Deployments, Settings&lt;/small&gt;&quot;]
-    fe_detail_pages[&quot;Detail pages&lt;br/&gt;&lt;small&gt;Agent, AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail, VolumeFiles&lt;/small&gt;&quot;]
+    fe_detail_pages[&quot;Detail pages&lt;br/&gt;&lt;small&gt;AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail, VolumeFiles&lt;/small&gt;&quot;]
   end
   subgraph BE[&quot;backend/src (axum): areas and modules, production lines&quot;]
     direction TB
@@ -75,30 +79,39 @@ flowchart LR
   fe_admin --&gt;|3| be_pipelines_delivery
   fe_admin --&gt;|4| be_platform_view
   fe_admin --&gt;|1| be_sql_query_log
-  fe_build --&gt;|4| be_ai_ask_mcp_models
-  fe_build --&gt;|4| be_catalog
-  fe_build --&gt;|4| be_connections
-  fe_build --&gt;|15| be_notebooks_compute
-  fe_build --&gt;|27| be_pipelines_delivery
-  fe_build --&gt;|1| be_platform_view
-  fe_build --&gt;|3| be_sql_query_log
-  fe_detail_pages --&gt;|11| be_ai_ask_mcp_models
-  fe_detail_pages --&gt;|4| be_catalog
+  fe_agent --&gt;|12| be_ai_ask_mcp_models
+  fe_agent --&gt;|6| be_catalog
+  fe_agent --&gt;|1| be_sql_query_log
+  fe_dashboards --&gt;|1| be_platform_view
+  fe_data --&gt;|19| be_catalog
+  fe_data --&gt;|4| be_lineage
+  fe_data --&gt;|1| be_pipelines_delivery
+  fe_data --&gt;|3| be_sql_query_log
+  fe_detail_pages --&gt;|3| be_catalog
   fe_detail_pages --&gt;|2| be_core_identity
   fe_detail_pages --&gt;|7| be_notebooks_compute
   fe_detail_pages --&gt;|39| be_pipelines_delivery
   fe_detail_pages --&gt;|2| be_platform_view
   fe_detail_pages --&gt;|2| be_sql_query_log
-  fe_explore --&gt;|1| be_ai_ask_mcp_models
-  fe_explore --&gt;|29| be_catalog
-  fe_explore --&gt;|3| be_core_identity
-  fe_explore --&gt;|5| be_lineage
-  fe_explore --&gt;|3| be_notebooks_compute
-  fe_explore --&gt;|8| be_pipelines_delivery
-  fe_explore --&gt;|1| be_platform_view
-  fe_explore --&gt;|15| be_sql_query_log
-  fe_share --&gt;|4| be_catalog
-  fe_share --&gt;|1| be_platform_view
+  fe_home --&gt;|4| be_catalog
+  fe_home --&gt;|3| be_core_identity
+  fe_home --&gt;|1| be_lineage
+  fe_home --&gt;|1| be_platform_view
+  fe_home --&gt;|1| be_sql_query_log
+  fe_sql --&gt;|6| be_catalog
+  fe_sql --&gt;|3| be_notebooks_compute
+  fe_sql --&gt;|7| be_pipelines_delivery
+  fe_sql --&gt;|12| be_sql_query_log
+  fe_workflows --&gt;|4| be_ai_ask_mcp_models
+  fe_workflows --&gt;|3| be_catalog
+  fe_workflows --&gt;|1| be_connections
+  fe_workflows --&gt;|9| be_notebooks_compute
+  fe_workflows --&gt;|23| be_pipelines_delivery
+  fe_workflows --&gt;|1| be_platform_view
+  fe_workspace --&gt;|3| be_connections
+  fe_workspace --&gt;|6| be_notebooks_compute
+  fe_workspace --&gt;|4| be_pipelines_delivery
+  fe_workspace --&gt;|1| be_sql_query_log
   be_ai_ask_mcp_models -.-&gt;|2| x_airflow
   be_ai_ask_mcp_models -.-&gt;|5| x_k8s
   be_ai_ask_mcp_models -.-&gt;|5| x_llm

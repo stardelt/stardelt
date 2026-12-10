@@ -43,12 +43,6 @@ test('a member sees no Admin tabs, also on the admin page a member may open', as
   await expect(page.getByRole('navigation', { name: 'Admin pages' })).toHaveCount(0)
 })
 
-test('a section that has not moved yet shows no strip', async ({ page }) => {
-  await stub(page, ADMIN)
-  await page.goto('/queries')
-  await expect(page.locator('main nav[aria-label$=" pages"]')).toHaveCount(0)
-})
-
 test('the Admin tabs end with the identity provider user console, in a new tab', async ({ page }) => {
   await stub(page, { ...ADMIN, admin_console_url: 'https://id.example.com/admin/stardelt/console/' })
   await page.goto('/platform')
@@ -56,4 +50,53 @@ test('the Admin tabs end with the identity provider user console, in a new tab',
   await expect(users).toHaveAttribute('href', 'https://id.example.com/admin/stardelt/console/')
   await expect(users).toHaveAttribute('target', '_blank')
   await expect(page.locator('#primary-nav').getByRole('link', { name: 'Users' })).toHaveCount(0)
+})
+
+test('a section with one page shows no strip', async ({ page }) => {
+  await stub(page, MEMBER)
+  for (const path of ['/', '/dashboards']) {
+    await page.goto(path)
+    await expect(page.locator('main nav[aria-label$=" pages"]')).toHaveCount(0)
+  }
+})
+
+test('the Data strip lists its five pages and marks the current one', async ({ page }) => {
+  await stub(page, MEMBER)
+  await page.goto('/volumes')
+  const tabs = page.getByRole('navigation', { name: 'Data pages' })
+  await expect(tabs.getByRole('link')).toHaveText(['Catalog', 'Volumes', 'Lineage', 'Data products', 'Load & transfer'])
+  await expect(tabs.getByRole('link', { name: 'Volumes' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.locator('#primary-nav').getByRole('link', { name: 'Data', exact: true })).toHaveAttribute('aria-current', 'page')
+})
+
+test('a page below a tab keeps its section row and its tab current', async ({ page }) => {
+  await stub(page, MEMBER)
+  await page.goto('/pipelines/stardelt/shop')
+  await expect(page.locator('#primary-nav').getByRole('link', { name: 'Workflows' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('navigation', { name: 'Workflows pages' }).getByRole('link', { name: 'Pipelines' }))
+    .toHaveAttribute('aria-current', 'page')
+})
+
+test('the Agent row opens /agent with the Chat and Evals tabs, and the page does not scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await stub(page, MEMBER)
+  await page.goto('/')
+  await page.locator('#primary-nav').getByRole('link', { name: 'Agent', exact: true }).click()
+  await expect(page).toHaveURL(/\/agent$/)
+  const tabs = page.getByRole('navigation', { name: 'Agent pages' })
+  await expect(tabs.getByRole('link')).toHaveText(['Chat', 'Evals'])
+  await expect(tabs.getByRole('link', { name: 'Chat' })).toHaveAttribute('aria-current', 'page')
+  const overflow = await page.locator('main').evaluate((el) => el.scrollHeight - el.clientHeight)
+  expect(overflow).toBeLessThanOrEqual(1)
+})
+
+test('the Workspace and Admin rows sit at the bottom of the sidebar', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await stub(page, ADMIN)
+  await page.goto('/')
+  const nav = page.locator('#primary-nav nav')
+  const agent = (await nav.getByRole('link', { name: 'Agent', exact: true }).boundingBox())!
+  const workspace = (await nav.getByRole('link', { name: 'Workspace' }).boundingBox())!
+  // The bottom block is pushed down to the footer, far below the last top row.
+  expect(workspace.y - (agent.y + agent.height)).toBeGreaterThan(100)
 })

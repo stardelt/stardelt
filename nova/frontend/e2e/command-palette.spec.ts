@@ -76,7 +76,7 @@ test('Escape returns focus to the control that opened the palette', async ({ pag
   await stubApi(page)
   await page.goto('/')
   await expect(page).toHaveTitle('Overview · stardelt Nova')
-  const opener = page.getByRole('link', { name: 'Catalog', exact: true }).first()
+  const opener = page.locator('#primary-nav').getByRole('link', { name: 'Data', exact: true })
   await opener.focus()
   await page.keyboard.press('Control+k')
   await expect(page.getByRole('dialog')).toBeVisible()
@@ -95,7 +95,7 @@ test('arrow_down_moves_the_selection', async ({ page }) => {
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
   // The palette starts on the first page row; two presses reach the third (NAV_SECTIONS:
-  // Overview, Catalog, Volumes), and Enter runs it.
+  // Home's Overview, then Data's Catalog and Volumes), and Enter runs it.
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')

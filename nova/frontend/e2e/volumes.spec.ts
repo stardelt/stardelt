@@ -38,7 +38,7 @@ test('the_list_shows_each_volume_and_the_callers_verbs', async ({ page }) => {
   await expect(page.getByText('models', { exact: true })).toBeVisible()
   await expect(page.getByText('scratch', { exact: true })).toBeVisible()
   await expect(page.getByText('Libraries', { exact: true })).toBeVisible()
-  await expect(page.getByText('Data', { exact: true })).toBeVisible()
+  await expect(table.getByText('Data', { exact: true })).toBeVisible()
 
   // One badge per verb: `read` for models, `read` and `write` for scratch.
   await expect(table.getByRole('row').filter({ hasText: 'models' }).locator('.badge')).toHaveCount(1)
