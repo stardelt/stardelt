@@ -490,6 +490,8 @@ pub struct AgentContext {
     pub conversation_id: Option<i64>,
     pub endpoint: String,
     pub mode: String,
+    /// The Agent plan (agent_action id) that authorised this call; set only when an approved plan runs a step (#2872 Q2).
+    pub approval_id: Option<String>,
 }
 
 fn claim_str(claims: &Value, key: &str) -> Option<String> {

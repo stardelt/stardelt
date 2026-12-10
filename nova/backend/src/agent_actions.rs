@@ -45,6 +45,14 @@ pub(crate) const ONLY_FIVE: &str =
 pub(crate) const ONE_STATEMENT: &str = "one statement only";
 /// What the model hears when a tool cannot be part of a plan yet (#2877).
 pub(crate) const NOT_PLANNABLE: &str = "this tool cannot be part of a plan yet";
+/// The MCP tools a plan step may name (#2555 D6): the pipeline start (class `data`) and the
+/// three metadata writes. `admin`, `destructive` and `execute` tools never are (#2872 Q3).
+pub(crate) const PLAN_TOOLS: &[&str] = &[
+    "pipeline_start",
+    "table_documentation_update",
+    "eval_create",
+    "notebook_save",
+];
 /// How long a proposal waits for its person (D3).
 pub(crate) const TTL_MINUTES: i64 = 15;
 /// What the person reads when the proposal waited too long (D4).
@@ -304,7 +312,7 @@ pub(crate) async fn create_plan(
     }
     let mut steps: Vec<PlanStep> = Vec::with_capacity(raw_steps.len());
     for raw in &raw_steps {
-        steps.push(check_step(state, principal, raw).await?);
+        steps.push(check_step(state, principal, raw, reason).await?);
     }
     let steps_json = serde_json::to_value(&steps).map_err(|e| {
         tracing::warn!(error = %e, "agent action: the plan could not be serialized");
@@ -346,6 +354,7 @@ async fn check_step(
     state: &Arc<AppState>,
     principal: &Principal,
     raw: &Value,
+    plan_reason: &str,
 ) -> Result<PlanStep, String> {
     if let Some(sql) = raw.get("sql").and_then(Value::as_str) {
         let sql = sql.trim().trim_end_matches(';').trim().to_string();
@@ -383,10 +392,14 @@ async fn check_step(
         });
     }
     if let Some(tool) = raw.get("tool").and_then(Value::as_str) {
-        if tool != "pipeline_start" {
+        if !PLAN_TOOLS.contains(&tool) {
             return Err(NOT_PLANNABLE.to_string());
         }
-        if crate::mcp::tool_class(tool) != "data" {
+        let class = crate::mcp::tool_class(tool);
+        if class == "metadata" {
+            return metadata_step(state, tool, raw, plan_reason);
+        }
+        if class != "data" {
             return Err(NOT_PLANNABLE.to_string());
         }
         let arguments = raw.get("arguments").cloned().unwrap_or(Value::Null);
@@ -428,6 +441,40 @@ async fn check_step(
         });
     }
     Err(NOT_PLANNABLE.to_string())
+}
+
+/// A metadata step (#2872 Q2): the arguments are stored as the model sent them, with the
+/// plan's reason when the step names none, and run through `mcp::call_tool` at approval.
+/// A production stage refuses it here, so the card never offers a step that cannot run.
+fn metadata_step(
+    state: &Arc<AppState>,
+    tool: &str,
+    raw: &Value,
+    plan_reason: &str,
+) -> Result<PlanStep, String> {
+    if state.stage_kind == "prod" {
+        return Err(format!(
+            "{tool} cannot be planned in production: a person makes this change"
+        ));
+    }
+    let mut arguments = raw.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let Some(object) = arguments.as_object_mut() else {
+        return Err(format!("{tool}: arguments must be an object"));
+    };
+    object
+        .entry("reason")
+        .or_insert_with(|| Value::String(plan_reason.trim().to_string()));
+    let target = crate::mcp::target_of(tool, &arguments);
+    let arguments_sha256 = sha256_hex(&serde_json::to_vec(&arguments).unwrap_or_default());
+    Ok(PlanStep {
+        kind: "tool".to_string(),
+        sql: None,
+        tool: Some(tool.to_string()),
+        arguments: Some(arguments),
+        class: "metadata".to_string(),
+        target,
+        arguments_sha256,
+    })
 }
 
 /// One `EXPLAIN` as the caller: the engine's sentence when it does not plan. Nothing is run.
@@ -629,9 +676,11 @@ pub(crate) async fn approve(
             continue;
         }
         let (status, detail, audit_tool, audit_status) =
-            run_step(&state, principal.clone(), step).await;
+            run_step(&state, principal.clone(), step, &id.to_string()).await;
         // Every step that ran writes one `mcp_call` row, with the approval id (#2877).
-        if let Some(pool) = state.db.as_ref() {
+        if step.class != "metadata"
+            && let Some(pool) = state.db.as_ref()
+        {
             let record = crate::mcp_audit::CallRecord {
                 sub: &sub,
                 client: None,
@@ -697,6 +746,9 @@ async fn approve_refusal(
     caller: Option<&Principal>,
     step: &PlanStep,
 ) -> Option<String> {
+    if step.kind == "tool" && step.class == "metadata" {
+        return None;
+    }
     if step.kind == "sql" {
         let sql = step.sql.as_deref().unwrap_or_default();
         match target_catalog(sql) {
@@ -757,6 +809,7 @@ async fn run_step(
     state: &Arc<AppState>,
     caller: Option<Principal>,
     step: &PlanStep,
+    approval_id: &str,
 ) -> (&'static str, Value, &'static str, &'static str) {
     if step.kind == "sql" {
         let sql = step.sql.as_deref().unwrap_or_default().to_string();
@@ -780,6 +833,9 @@ async fn run_step(
             ("failed", json!({"error": sentence}), "sql", "error")
         }
     } else {
+        if step.class == "metadata" {
+            return run_metadata(state, caller, step, approval_id).await;
+        }
         let pipeline = step
             .arguments
             .as_ref()
@@ -832,6 +888,50 @@ async fn run_pipeline(
             let detail = json!({"error": fail.message().to_string()});
             ("failed", detail, "pipeline_start", "error")
         }
+    }
+}
+
+/// Run one metadata step through the MCP tool, as the approver, with the write scope. The
+/// tool writes its own `mcp_call` row; the approval id travels in the agent context.
+async fn run_metadata(
+    state: &Arc<AppState>,
+    caller: Option<Principal>,
+    step: &PlanStep,
+    approval_id: &str,
+) -> (&'static str, Value, &'static str, &'static str) {
+    let tool = step.tool.clone().unwrap_or_default();
+    let Some(cfg) = state.mcp.as_ref() else {
+        let detail =
+            json!({"error": "Nova's MCP endpoint is off (mcpEnabled), so this step cannot run"});
+        return ("failed", detail, "metadata", "error");
+    };
+    let principal = crate::ask::tool_principal(caller.as_ref(), state);
+    let facts = crate::auth::BearerFacts {
+        scopes: vec![
+            crate::mcp::READ_SCOPE.to_string(),
+            crate::mcp::WRITE_SCOPE.to_string(),
+        ],
+        client_id: Some("nova-agent-plan".to_string()),
+        agent: Some(crate::auth::AgentContext {
+            mode: "agent".to_string(),
+            approval_id: Some(approval_id.to_string()),
+            ..Default::default()
+        }),
+    };
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": step.arguments.clone().unwrap_or(Value::Null)},
+    });
+    let response =
+        crate::mcp::call_tool(state, cfg, &principal, &facts, Some(json!(1)), &request).await;
+    let (_, body) = body_of(response).await;
+    let value = crate::ask::tool_value(&tool, &body);
+    if value.get("error").is_some() {
+        ("failed", value, "metadata", "error")
+    } else {
+        ("ran", value, "metadata", "ok")
     }
 }
 
@@ -1392,6 +1492,47 @@ mod tests {
                 .expect_err("must be refused");
             assert_eq!(err, NOT_PLANNABLE, "{raw}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_metadata_write_is_a_plan_step_with_the_plan_reason() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({"tool": "table_documentation_update", "arguments": {"catalog": "bronze", "namespace": "shop", "table": "customers", "description": "One row per customer"}});
+        let step = check_step(&state, &who, &raw, "document the table")
+            .await
+            .expect("a metadata step");
+        assert_eq!(step.class, "metadata");
+        assert_eq!(step.tool.as_deref(), Some("table_documentation_update"));
+        assert_eq!(
+            step.arguments.as_ref().unwrap()["reason"],
+            json!("document the table")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_admin_tool_is_still_not_plannable() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        for tool in ["sql_read", "notebook_read", "pipeline_delete"] {
+            let raw = json!({"tool": tool, "arguments": {}});
+            let err = check_step(&state, &who, &raw, "why")
+                .await
+                .expect_err("refused");
+            assert_eq!(err, NOT_PLANNABLE, "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_metadata_step_is_refused_in_production() {
+        let mut state = crate::router_tests::test_state_with_db(None);
+        Arc::get_mut(&mut state).expect("a fresh state").stage_kind = "prod";
+        let who = principal("alice");
+        let raw = json!({"tool": "table_documentation_update", "arguments": {"catalog": "bronze", "namespace": "shop", "table": "customers", "description": "One row per customer"}});
+        let err = check_step(&state, &who, &raw, "document the table")
+            .await
+            .expect_err("refused in prod");
+        assert!(err.contains("cannot be planned in production"), "{err}");
     }
 
     #[tokio::test]

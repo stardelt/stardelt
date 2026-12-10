@@ -1,19 +1,20 @@
 //! Ask's agent loop — slice 1 of stardelt/stardelt#2344 (stardelt/stardelt#2365).
 //!
 //! In agent mode Ask talks to the model over several turns, offering it the platform's
-//! **read** MCP tools, plus the metadata write tools outside production. Ask mode is a
-//! read-only agent: it offers the read tools only, and no proposal (`openai_tools`, #2874).
+//! **read** MCP tools (#3263: metadata writes are plan steps, never offered directly).
+//! Ask mode is a read-only agent: it offers the read tools only, and no proposal
+//! (`openai_tools`, #2874).
 //! The rules of this module:
 //!
 //! - **By class, as the person.** Only a tool whose `_meta["stardelt.io/class"]` is `read` is
-//!   offered; outside a production stage a `metadata` tool (a documentation, eval or notebook
-//!   write) is offered too. A `data`, `destructive` or `execute` tool — and a tool with no
-//!   class at all — is never offered directly: `pipeline_start` is `data`, and in Agent mode
-//!   the data and destructive tools are reached only as the steps of a plan (#2876). A call
+//!   offered; a `metadata` tool (a documentation, eval or notebook write) is never offered
+//!   directly either — it is a plan step (#3263). A `data`, `destructive` or `execute` tool —
+//!   and a tool with no class at all — is never offered directly: `pipeline_start` is `data`,
+//!   and in Agent mode the data and destructive tools are reached only as the steps of a plan
+//!   (#2876). A call
 //!   naming anything else is answered to the model with [`not_available`] and is never run. The
-//!   caller runs the tools with that person's own `Principal` and the read scope, plus the
-//!   write scope when it offered the writes; the loop here only decides *which* call is
-//!   allowed, never as whom it runs.
+//!   caller runs the tools with that person's own `Principal` and the read scope; the loop
+//!   here only decides *which* call is allowed, never as whom it runs.
 //! - **A write is visible.** A write call's step list line reads `wrote: <tool> <target>`, so
 //!   the person sees what changed and where.
 //! - **Bounded.** At most [`MAX_MODEL_CALLS`] model calls and [`MAX_TOOL_CALLS`] tool calls
@@ -57,7 +58,7 @@ pub(crate) fn not_available(name: &str) -> String {
             "{name} is a read tool (class read) offered in Ask mode and in Agent mode alike, but it is not in this conversation's tool list; this is a fault of the platform, not of the person's permissions: say so, and do not retry"
         ),
         "metadata" => format!(
-            "{name} writes documentation, an eval or a notebook (class metadata); it is offered only in Agent mode outside production, so in Ask mode and in production the person must make this change — switch to Agent mode outside production, or ask an administrator to allow it"
+            "{name} writes documentation, an eval or a notebook (class metadata); in Agent mode propose it as a step of propose_actions, in Ask mode the person makes this change"
         ),
         "data" => format!(
             "{name} changes data (class data); in Ask mode and in Agent mode alike this assistant cannot call it directly, the person starts it from the Pipelines page"
@@ -67,8 +68,8 @@ pub(crate) fn not_available(name: &str) -> String {
         ),
     }
 }
-/// How the model is told what `propose_actions` does (#2877).
-const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"} and pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
+/// How the model is told what `propose_actions` does (#2877, #3263).
+const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\", \"arguments\": {…}} with that tool's arguments. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
 /// The parameters of `propose_actions`.
 fn propose_parameters() -> Value {
     json!({
@@ -78,7 +79,7 @@ fn propose_parameters() -> Value {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 5,
-                "description": "The ordered steps. Each is {\"sql\": \"…\"} or {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}.",
+                "description": "The ordered steps. Each is {\"sql\": \"…\"}, {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} or a metadata write as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\", \"arguments\": {…}}.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -88,12 +89,12 @@ fn propose_parameters() -> Value {
                         },
                         "tool": {
                             "type": "string",
-                            "description": "The MCP tool for a tool step: only pipeline_start.",
-                            "enum": ["pipeline_start"],
+                            "description": "The MCP tool for a tool step: pipeline_start, table_documentation_update, eval_create or notebook_save.",
+                            "enum": ["pipeline_start", "table_documentation_update", "eval_create", "notebook_save"],
                         },
                         "arguments": {
                             "type": "object",
-                            "description": "The tool arguments, for example {\"pipeline\": \"demo/shop-1-bronze\"}.",
+                            "description": "The tool's own arguments, for example {\"pipeline\": \"demo/shop-1-bronze\"} or {\"catalog\": \"bronze\", \"namespace\": \"shop\", \"table\": \"customers\", \"description\": \"…\"}",
                             "properties": {
                                 "pipeline": {
                                     "type": "string",
@@ -145,8 +146,9 @@ pub(crate) struct AgentOutcome {
     pub pending: Option<PendingAction>,
 }
 
-/// The MCP tool list as an OpenAI `tools` array: the tools whose class (`_meta`) is `read`,
-/// plus — with `writes` — the `metadata` ones (documentation, evals and notebooks). `data`,
+/// The MCP tool list as an OpenAI `tools` array: the tools whose class (`_meta`) is `read`
+/// (`writes` stays for the callers that still pass it; metadata tools are plan steps since
+/// #3263 and are never offered directly). `data`,
 /// `destructive` and `execute` tools are never offered directly, and a tool with no class is
 /// refused: in Agent mode those are reached only as the steps of a plan (#2876). With
 /// `propose`, `propose_actions` is offered too, in every stage: it runs nothing, and the
@@ -953,7 +955,7 @@ mod tests {
     fn a_metadata_tool_outside_agent_mode_names_its_class() {
         let sentence = not_available("notebook_save");
         assert!(sentence.contains("class metadata"), "{sentence}");
-        assert!(sentence.contains("Agent mode"), "{sentence}");
+        assert!(sentence.contains("propose_actions"), "{sentence}");
     }
 
     #[test]
@@ -1113,7 +1115,7 @@ mod tests {
         let sentence = not_available("notebook_save");
         assert!(sentence.contains("notebook_save"), "{sentence}");
         assert!(sentence.contains("class metadata"), "{sentence}");
-        assert!(sentence.contains("switch to Agent mode"), "{sentence}");
+        assert!(sentence.contains("propose_actions"), "{sentence}");
     }
 
     #[tokio::test]
