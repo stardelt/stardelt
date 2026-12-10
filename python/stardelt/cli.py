@@ -352,6 +352,8 @@ def _parser():
     evals_run = evals_commands.add_parser("run", help="ask every eval, run its answer read-only and record pass or fail")
     evals_run.add_argument("--catalog", required=False, help="catalog to run; omitted, the default one")
     evals_run.add_argument("--only", type=int, help="run one eval by id")
+    evals_run.add_argument("--endpoint", help="the model endpoint to ask; omitted, Ask's auto choice")
+    evals_run.add_argument("--mode", choices=["ask", "agent", "sql"], help="the mode to ask in; omitted, Ask's default")
     query_log = commands.add_parser(
         "query-log", help="read Nova's query log: the administrator's export"
     )
@@ -860,9 +862,9 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                     [ev["id"], ev["question"], json.dumps(ev["expected"], ensure_ascii=False)] for ev in stored
                 ]))
                 return OK
-            results = evals.run(nova, args.catalog, only=args.only)
-            stdout.write(_table(["Q", "Verdict", "Reason"], [
-                [ev["question"], "PASS" if row.get("passed") else "FAIL", row.get("reason") or ""]
+            results = evals.run(nova, args.catalog, only=args.only, endpoint=args.endpoint, mode=args.mode)
+            stdout.write(_table(["Q", "Verdict", "Mode", "Reason"], [
+                [ev["question"], "PASS" if row.get("passed") else "FAIL", row.get("mode") or "", row.get("reason") or ""]
                 for ev, row in results
             ]))
             return 1 if any(not row.get("passed") for _, row in results) else OK
