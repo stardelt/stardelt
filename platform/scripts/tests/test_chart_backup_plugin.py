@@ -83,8 +83,8 @@ class ChartBackupPlugin(unittest.TestCase):
             pinned = re.findall(r"^\s+imageName:\s*(\S+)\s*$", manifest, re.M)
             self.assertEqual(len(pinned), 1, manifest_name)
             self.assertEqual(value, pinned[0], template_name)
-        # 17.7 stays on the catalog Cluster on purpose: 17 -> 18 is a dump/restore.
-        self.assertIn("17.7-system-trixie", values["postgres"]["image"])
+        # 17.x stays on the catalog Cluster on purpose: 17 -> 18 is a dump/restore.
+        self.assertIn("17.12-system-trixie", values["postgres"]["image"])
 
 
 if __name__ == "__main__":
