@@ -171,6 +171,7 @@ def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows
     tools = openai_tools(listed.get("tools") or [], propose=offer_propose)
     path = f"/api/models/{endpoint}/v1/chat/completions"
     used_tools = 0
+    hit_cap = False
     for _ in range(max(0, max_steps)):
         body = {"messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages}
         if tools:
@@ -182,6 +183,7 @@ def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows
             messages.append({"role": "assistant", "content": text})
             return text
         if used_tools + len(calls) > max_tools:
+            hit_cap = True
             break
         messages.append(message)
         for index, call in enumerate(calls):
@@ -216,7 +218,7 @@ def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows
     body = {"messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages}
     message = _message_of(nova._request("POST", path, json=body).json())
     text = message.get("content") or ""
-    if text and used_tools >= max_tools:
+    if text and (used_tools >= max_tools or hit_cap):
         text = f"{text}\n\nI stopped after {max_tools} tool calls, so this answer may be incomplete; ask a narrower follow-up to go on."
     messages.append({"role": "assistant", "content": text})
     return text

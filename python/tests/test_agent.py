@@ -141,6 +141,34 @@ def test_ask_stops_at_the_tool_cap_and_asks_for_words():
     assert said == ['· catalog_search {"q": "orders"}']
 
 
+def test_ask_notes_the_cap_when_one_answer_carries_too_many_calls():
+    nova = FakeNova(
+        answer(
+            tool_calls=[
+                tool_call("call_1", "catalog_search", {"q": "orders"}),
+                tool_call("call_2", "catalog_search", {"q": "customers"}),
+            ]
+        ),
+        answer(content="I could not finish looking; here is what I know."),
+    )
+    server = mcp.Server(nova)
+    messages = [{"role": "user", "content": "everything about shop"}]
+    said = []
+
+    text = agent.ask(nova, server, "local", messages, max_tools=1, say=said.append)
+
+    assert text == (
+        "I could not finish looking; here is what I know.\n\n"
+        "I stopped after 1 tool calls, so this answer may be incomplete; "
+        "ask a narrower follow-up to go on."
+    )
+    assert len(nova.bodies) == 2
+    last = nova.bodies[-1]
+    assert "tools" not in last
+    assert last["messages"][-1] == {"role": "user", "content": agent.ANSWER_NOW}
+    assert said == []
+
+
 def test_endpoint_max_tools_defaults_without_a_row_value():
     rows = [
         {"name": "capped", "maxToolCalls": 3},
