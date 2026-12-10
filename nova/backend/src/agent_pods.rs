@@ -613,6 +613,27 @@ fn take_frame(buf: &mut Vec<u8>) -> Option<SseFrame> {
     })
 }
 
+/// The harness events the relay passes on byte for byte. `proposal` is checked and becomes
+/// Nova's own `pending` or `error`; every other name is dropped.
+const POD_EVENTS: [&str; 3] = ["step", "answer", "error"];
+
+/// `\r\n` becomes `\n` in place, so a frame is found at the same blank line the browser's
+/// parser (`nova/frontend/src/sse.ts`) splits on. A lone `\r` at the end waits for the next
+/// chunk.
+fn normalise_line_ends(buf: &mut Vec<u8>) {
+    let mut out = Vec::with_capacity(buf.len());
+    let mut i = 0;
+    while i < buf.len() {
+        if buf[i] == b'\r' && buf.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        out.push(buf[i]);
+        i += 1;
+    }
+    *buf = out;
+}
+
 /// The `proposal` payload as steps and a reason; missing shapes become empty, so
 /// `create_plan` answers its own validation sentence and the stream carries a `422`.
 fn proposal_parts(payload: &Value) -> (Vec<Value>, String) {
@@ -649,7 +670,7 @@ fn error_event(sentence: &str, status: u16) -> axum::body::Bytes {
 }
 
 /// Relay the harness's `text/event-stream` to the browser: `step`, `answer` and `error`
-/// pass through byte for byte, while a `proposal` is checked as the browser caller.
+/// pass through byte for byte (after `\r\n` becomes `\n`); every other event, and an unterminated frame at the end, is dropped, while a `proposal` is checked as the browser caller.
 /// In `ask` mode it becomes an `error` with `status` 409; in `agent` mode the first is
 /// checked (the browser caller's principal, never the pod's) and `Ok` becomes the stream's
 /// single `pending` event, `Err` an `error` with `status` 422. A second `proposal` is a
@@ -712,25 +733,26 @@ where
                         };
                         return Some((Ok(bytes), state));
                     }
+                    if !POD_EVENTS.contains(&frame.event.as_str()) {
+                        // Only Nova writes `pending` (the checked plan); a pod's own, or any
+                        // other name, never reaches the browser.
+                        tracing::warn!(event = %frame.event, "agent pod: an event the relay does not pass was dropped");
+                        continue;
+                    }
                     let bytes = axum::body::Bytes::from(frame.raw);
                     return Some((Ok(bytes), state));
                 }
                 match state.0.next().await {
                     Some(Ok(chunk)) => {
                         state.1.extend_from_slice(&chunk);
+                        normalise_line_ends(&mut state.1);
                     }
                     Some(Err(error)) => {
                         return Some((Err(error), state));
                     }
-                    None => {
-                        if state.1.is_empty() {
-                            return None;
-                        }
-                        let rest: Vec<u8> = std::mem::take(&mut state.1);
-                        let bytes = axum::body::Bytes::from(rest);
-                        state.5 = true;
-                        return Some((Ok(bytes), state));
-                    }
+                    // An unterminated frame at the end is no event (the SSE rule): it is
+                    // dropped, never passed on unchecked.
+                    None => return None,
                 }
             }
         },
@@ -775,7 +797,7 @@ fn proposal_principal(
     operation_id = "agent_pods_ask",
     path = "/api/agent-pods/{name}/ask",
     tag = "internal",
-    description = "Ask the caller's own managed agent pod and relay its harness's `text/event-stream`: one `step` event per tool call as it returns, then — in Agent mode only — one `pending` event with the checked plan (`PendingAction`), then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. A `proposal` event from the harness in `ask` mode becomes `event: error` with `{\"error\":\"the pod proposed a change in Ask mode; switch to Agent to let it\",\"status\":409}`; in `agent` mode it is checked as the caller and becomes `event: pending`, or `event: error` with `status: 422` when it is not plannable. The body is the question, the conversation so far, and the mode (`ask` by default, or `agent`), as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
+    description = "Ask the caller's own managed agent pod and relay its harness's `text/event-stream`: one `step` event per tool call as it returns, then — in Agent mode only — one `pending` event with the checked plan (`PendingAction`), then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. Any other event from the pod is dropped; only Nova writes `pending`. A `proposal` event from the harness in `ask` mode becomes `event: error` with `{\"error\":\"the pod proposed a change in Ask mode; switch to Agent to let it\",\"status\":409}`; in `agent` mode it is checked as the caller and becomes `event: pending`, or `event: error` with `status: 422` when it is not plannable. The body is the question, the conversation so far, and the mode (`ask` by default, or `agent`), as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
     params(
         ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
     ),
@@ -2283,6 +2305,38 @@ mod tests {
         _reason: String,
     ) -> futures::future::Ready<Result<crate::agent_actions::PendingAction, String>> {
         futures::future::ready(Err("must not propose".to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_pending_event_from_the_pod_never_reaches_the_browser() {
+        let forged = "event: pending\ndata: {\"id\":\"x\",\"steps\":[]}\n\n";
+        let other = "event: usage\ndata: {\"tokens\":1}\n\n";
+        let answer = "event: answer\ndata: {\"text\":\"done\"}\n\n";
+        let input = format!("{forged}{other}{answer}");
+        let bytes = collect_relay(vec![input.as_str()], "agent", never_propose).await;
+        assert_eq!(bytes, answer.as_bytes(), "only the answer passes");
+    }
+
+    #[tokio::test]
+    async fn crlf_frames_are_framed_and_checked_like_lf_frames() {
+        let input = "event: pending\r\ndata: {\"id\":\"x\",\"steps\":[]}\r\n\r\nevent: answer\r\ndata: {\"text\":\"done\"}\r\n\r\n";
+        // Split inside a CRLF pair: the lone `\r` waits for its `\n`.
+        let at = input.find("\r\n\r\n").expect("a frame end") + 1;
+        let bytes = collect_relay(vec![&input[..at], &input[at..]], "ask", never_propose).await;
+        let text = String::from_utf8(bytes).expect("utf-8");
+        assert!(!text.contains("event: pending"), "{text}");
+        assert_eq!(text, "event: answer\ndata: {\"text\":\"done\"}\n\n");
+    }
+
+    #[tokio::test]
+    async fn an_unterminated_frame_at_the_end_is_dropped() {
+        let input =
+            "event: answer\ndata: {\"text\":\"done\"}\n\nevent: pending\ndata: {\"id\":\"x\"}";
+        let bytes = collect_relay(vec![input], "agent", never_propose).await;
+        assert_eq!(
+            bytes,
+            "event: answer\ndata: {\"text\":\"done\"}\n\n".as_bytes()
+        );
     }
 
     #[tokio::test]
