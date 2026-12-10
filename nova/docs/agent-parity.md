@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 22 |
 | excluded | 88 |
-| not exposed | 53 |
+| not exposed | 54 |
 | tool | 31 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -121,6 +121,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `nova_update_check` | `POST /api/update-check` | admin | no | updateCheck | — | no | not exposed | — |
 | `nova_version` | `GET /api/version` | read | yes | version | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `openapi_document` | `GET /api/openapi.json` | read | no | — | — | yes | not exposed | — |
+| `pipeline_files_delete` | `DELETE /api/pipeline-files/{group}/{name}` | destructive | no | — | — | yes | not exposed | — |
 | `pipeline_files_publish` | `POST /api/pipeline-files/{group}/{name}` | metadata | no | — | — | yes | not exposed | — |
 | `pipelines_backfill_cancel` | `DELETE /api/pipelines/{namespace}/{name}/backfills/{id}` | execute | yes | cancelBackfill | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_backfill_start` | `POST /api/pipelines/{namespace}/{name}/backfills` | data | yes | startBackfill | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |

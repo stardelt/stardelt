@@ -960,6 +960,15 @@ pub struct PublishedPipelineFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct DeletedPipelineFile {
+    pub name: String,
+    pub group: String,
+    /// How many object versions were removed.
+    pub deleted_versions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct DeletedNotebook {
     pub name: String,
     pub group: String,
@@ -1289,6 +1298,11 @@ fn no_such_notebook() -> Fail {
     Fail::new(StatusCode::NOT_FOUND, "no such notebook")
 }
 
+/// The archive has no version in the store: never published, or already deleted.
+fn no_such_pipeline_file() -> Fail {
+    Fail::new(StatusCode::NOT_FOUND, "no such dbt project archive")
+}
+
 /// The version the caller named is not in the store (#237): never published, or gone.
 fn no_such_version() -> Fail {
     Fail::new(StatusCode::NOT_FOUND, "no such notebook version")
@@ -1459,7 +1473,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/notebooks/{group}/{name}", put(publish).delete(remove))
         .route(
             "/pipeline-files/{group}/{name}",
-            post(publish_pipeline_file),
+            post(publish_pipeline_file).delete(remove_pipeline_file),
         )
         .route("/notebooks/{group}/{name}/versions", get(versions))
         .route("/notebooks/{group}/{name}/parameters", get(parameters))
@@ -2006,6 +2020,69 @@ pub(crate) async fn remove(
     crate::audit::notebook_delete_event(&principal.identity, &group, &name, deleted_versions);
 
     Json(DeletedNotebook {
+        name,
+        group,
+        deleted_versions,
+    })
+    .into_response()
+}
+
+/// `DELETE /api/pipeline-files/{group}/{name}`: the dbt project archive and every version
+/// of it (#3179, follow-up of #3126).
+#[utoipa::path(
+    delete,
+    operation_id = "pipeline_files_delete",
+    path = "/api/pipeline-files/{group}/{name}",
+    tag = "public",
+    description = "Delete a dbt project archive (`<project>.tar.gz`) and every version of it from the `notebooks` bucket; the bucket is versioned, so each version is removed by its id and the bytes are gone, not hidden. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). An archive with no version is 404 `no such dbt project archive`. The answer carries the number of versions removed. A pipeline that pins a deleted version is refused on its next create or update and fails its next run. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502 (a retry removes what is left). Each delete writes one audit line with group, name and the number of versions, never content. Answers `Cache-Control: no-store`.",
+    params(
+        ("group" = String, Path, description = "One of the caller's groups"),
+        ("name" = String, Path, description = "The dbt project archive name: `<project>.tar.gz`"),
+    ),
+    responses(
+        (status = 200, description = "The archive and the number of versions removed", body = DeletedPipelineFile),
+        (status = 400, description = "Bad name", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "Not a member of the group", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such dbt project archive", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The notebook store did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Notebook storage is not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn remove_pipeline_file(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path((group, name)): Path<(String, String)>,
+) -> Response {
+    let Some(store) = state.notebooks.as_ref() else {
+        return no_storage().into_response();
+    };
+    let Some(Extension(principal)) = principal else {
+        return sign_in_again().into_response();
+    };
+    if !principal.identity.groups.iter().any(|g| g == &group) {
+        return forbidden_group(&group).into_response();
+    }
+    if !valid_group(&group) {
+        return Fail::new(
+            StatusCode::BAD_REQUEST,
+            "the group name cannot be used as a notebook prefix",
+        )
+        .into_response();
+    }
+    if !valid_archive_name(&name) {
+        return bad_archive_name().into_response();
+    }
+
+    let deleted_versions = match store.remove_all_versions(&object_key(&group, &name)).await {
+        Ok(0) => return no_such_pipeline_file().into_response(),
+        Ok(count) => count,
+        Err(error) => return store_fail(error).into_response(),
+    };
+
+    crate::audit::pipeline_file_delete_event(&principal.identity, &group, &name, deleted_versions);
+
+    Json(DeletedPipelineFile {
         name,
         group,
         deleted_versions,
@@ -4523,6 +4600,134 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn delete_pipeline_file_removes_every_version() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let alice = app(state, Some(principal("alice", &["analytics"], false)));
+
+        let mut first_version = String::new();
+        for archive in [b"first archive".as_slice(), b"second archive".as_slice()] {
+            let (status, _, bytes) = send_raw(
+                &alice,
+                "POST",
+                "/pipeline-files/analytics/shop.tar.gz",
+                archive,
+                "application/gzip",
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            if first_version.is_empty() {
+                let answer: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+                first_version = answer["objectVersion"]
+                    .as_str()
+                    .expect("a version")
+                    .to_string();
+            }
+        }
+        s3.put_raw("analytics/a.ipynb", b"{}", "alice-name");
+
+        let (status, answer) = call(
+            &alice,
+            "DELETE",
+            "/pipeline-files/analytics/shop.tar.gz",
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer,
+            json!({"name": "shop.tar.gz", "group": "analytics", "deletedVersions": 2})
+        );
+
+        let store = notebook_store(&s3.base);
+        assert!(
+            head_pipeline_file(Some(&store), "analytics", "shop.tar.gz", &first_version)
+                .await
+                .expect("head")
+                .is_none(),
+            "the pinned version is gone from the store"
+        );
+        let mut left: Vec<String> = s3.objects().into_iter().map(|o| o.key).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["analytics/a.ipynb"],
+            "every version of shop.tar.gz is gone, the notebook is still there"
+        );
+
+        let (status, again) = call(
+            &alice,
+            "DELETE",
+            "/pipeline-files/analytics/shop.tar.gz",
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{again}");
+        assert_eq!(again["error"], "no such dbt project archive");
+    }
+
+    #[tokio::test]
+    async fn delete_pipeline_file_by_a_non_member_is_403() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let alice = app(
+            state.clone(),
+            Some(principal("alice", &["analytics"], false)),
+        );
+        let archive = b"shop archive".to_vec();
+        let (status, _, _) = send_raw(
+            &alice,
+            "POST",
+            "/pipeline-files/analytics/shop.tar.gz",
+            &archive,
+            "application/gzip",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let other = app(state, Some(principal("mallory", &["other"], false)));
+
+        let (status, answer) = call(
+            &other,
+            "DELETE",
+            "/pipeline-files/analytics/shop.tar.gz",
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(
+            s3.objects().len(),
+            1,
+            "a caller outside the group deletes nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_pipeline_file_refuses_a_notebook_name() {
+        let s3 = FakeS3::start().await;
+        s3.put_raw("analytics/a.ipynb", b"{}", "alice-name");
+        let state = state(Some(notebook_store(&s3.base)));
+        let alice = app(state, Some(principal("alice", &["analytics"], false)));
+
+        let (status, answer) = call(
+            &alice,
+            "DELETE",
+            "/pipeline-files/analytics/a.ipynb",
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(
+            answer["error"],
+            "a dbt project archive name is a project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) ending in .tar.gz"
+        );
+        assert_eq!(s3.objects().len(), 1, "the notebook stays");
     }
 
     #[tokio::test]

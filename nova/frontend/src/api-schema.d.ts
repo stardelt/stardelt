@@ -1995,7 +1995,12 @@ export interface paths {
          * @description Publish a dbt project archive (`<project>.tar.gz`, at most 20 MiB) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` is a dbt project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) plus `.tar.gz`. `sha256` is the SHA-256 of the stored bytes; a pipeline pins the archive by `objectVersion` and this `sha256`. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source`; Nova stores it and does not verify it against a Git server. An archive is never readable outside its group.
          */
         post: operations["pipeline_files_publish"];
-        delete?: never;
+        /**
+         * `DELETE /api/pipeline-files/{group}/{name}`: the dbt project archive and every version
+         *     of it (#3179, follow-up of #3126).
+         * @description Delete a dbt project archive (`<project>.tar.gz`) and every version of it from the `notebooks` bucket; the bucket is versioned, so each version is removed by its id and the bytes are gone, not hidden. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). An archive with no version is 404 `no such dbt project archive`. The answer carries the number of versions removed. A pipeline that pins a deleted version is refused on its next create or update and fails its next run. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502 (a retry removes what is left). Each delete writes one audit line with group, name and the number of versions, never content. Answers `Cache-Control: no-store`.
+         */
+        delete: operations["pipeline_files_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4329,6 +4334,12 @@ export interface components {
             runId: string;
         };
         DeletedNotebook: {
+            /** @description How many object versions were removed. */
+            deletedVersions: number;
+            group: string;
+            name: string;
+        };
+        DeletedPipelineFile: {
             /** @description How many object versions were removed. */
             deletedVersions: number;
             group: string;
@@ -14757,6 +14768,85 @@ export interface operations {
             };
             /** @description More than 60 publishes in an hour */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The notebook store did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Notebook storage is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    pipeline_files_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One of the caller's groups */
+                group: string;
+                /** @description The dbt project archive name: `<project>.tar.gz` */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The archive and the number of versions removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedPipelineFile"];
+                };
+            };
+            /** @description Bad name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not a member of the group */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such dbt project archive */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

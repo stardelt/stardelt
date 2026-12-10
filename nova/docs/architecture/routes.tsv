@@ -12,6 +12,7 @@ DELETE	/api/destinations/{id}	destinations	main	signed-in
 DELETE	/api/evals/{id}	evals	main	signed-in
 DELETE	/api/metrics/{id}	metric_definitions	main	signed-in
 DELETE	/api/notebooks/{group}/{name}	notebooks	notebooks	signed-in
+DELETE	/api/pipeline-files/{group}/{name}	notebooks	notebooks	signed-in
 DELETE	/api/pipelines/{namespace}/{name}	pipelines	pipelines	signed-in
 DELETE	/api/pipelines/{namespace}/{name}/backfills/{id}	pipelines	pipelines	signed-in
 DELETE	/api/saved-queries/{id}	saved_queries	main	signed-in

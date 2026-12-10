@@ -437,6 +437,10 @@
       "class": "metadata",
       "exposed": false
     },
+    "pipeline_files_delete": {
+      "class": "destructive",
+      "exposed": false
+    },
     "pipelines_backfill_cancel": {
       "class": "execute",
       "exposed": true
