@@ -216,6 +216,17 @@ pub(crate) fn asset_uri_of(dataset: &crate::lineage_event::LineageDataset) -> Op
     Some(format!("stardelt://{catalog}/{schema}/{}", dataset.name))
 }
 
+/// Whether Nova raises the table-update events of this lineage event (#66).
+///
+/// A pipeline task's write raises its event through the loader's outlet, once, when the task
+/// succeeds (`pipeline_loader.py`, `outlets`). Nova raising one more per finishing statement
+/// would start a downstream pipeline before the task has finished and run it again afterwards,
+/// so a query the loader tagged `pipeline=` (`job_of` → namespace `pipeline`) raises nothing
+/// here. Every other write (the SQL editor, a notebook, the Agent, a stream) is Nova's to raise.
+pub(crate) fn nova_raises_asset_events(event: &crate::lineage_event::LineageEvent) -> bool {
+    event.event_type == "COMPLETE" && event.job_namespace != "pipeline"
+}
+
 /// How long the uri → asset-id map is reused before it is read again.
 const ASSET_CACHE: Duration = Duration::from_secs(300);
 
@@ -258,10 +269,10 @@ impl AssetEvents {
         }
     }
 
-    /// One event per output, in order. A pipeline that waits for the table starts within a
+    /// One event per output of a write made outside a pipeline, in order. A pipeline that waits for the table starts within a
     /// second (measured: delay 0 s, stardelt/stardelt#2001).
     pub(crate) async fn raise(&self, event: &crate::lineage_event::LineageEvent) {
-        if event.event_type != "COMPLETE" {
+        if !nova_raises_asset_events(event) {
             return;
         }
         let Some(ids) = self.ids().await else {
@@ -539,7 +550,9 @@ pub async fn start(db: Option<sqlx::PgPool>, client: Option<kube::Client>) -> an
             {
                 warn!(error = %e, "could not store a lineage event");
             }
-            if let Some(assets) = &assets {
+            if let Some(assets) = &assets
+                && nova_raises_asset_events(&ev)
+            {
                 let assets = std::sync::Arc::clone(assets);
                 let ev = ev.clone();
                 tokio::spawn(async move { assets.raise(&ev).await });
@@ -1051,6 +1064,31 @@ mod tests {
         );
         assert_eq!(asset_uri_of(&dataset("orders", "orders")), None);
         assert_eq!(asset_uri_of(&dataset("a.b.c", "orders")), None);
+    }
+
+    #[test]
+    fn a_pipeline_write_raises_no_asset_event_from_nova() {
+        let mut pipeline = query_record("q20", "svc-pipeline");
+        pipeline.client_tags = ["pipeline=stardelt/shop-1-bronze", "task=load", "run=r1"]
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        pipeline.tables_written = vec!["bronze.shop.orders".to_string()];
+        let ev = lineage_from_query(&pipeline, serde_json::json!({})).unwrap();
+        assert_eq!(ev.job_namespace, "pipeline");
+        assert!(!nova_raises_asset_events(&ev), "the loader's outlet raises it");
+
+        let mut editor = query_record("q21", "alice");
+        editor.client_tags = vec!["nova".to_string()];
+        editor.tables_written = vec!["bronze.shop.orders".to_string()];
+        let ev = lineage_from_query(&editor, serde_json::json!({})).unwrap();
+        assert!(nova_raises_asset_events(&ev), "a SQL-editor write is Nova's to raise");
+
+        let mut notebook = query_record("q22", "alice");
+        notebook.source = Some("stardelt-notebook-helper".to_string());
+        notebook.tables_written = vec!["bronze.shop.orders".to_string()];
+        let ev = lineage_from_query(&notebook, serde_json::json!({})).unwrap();
+        assert!(nova_raises_asset_events(&ev), "a person's notebook write is Nova's to raise");
     }
 
     #[tokio::test]
