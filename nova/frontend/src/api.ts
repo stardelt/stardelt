@@ -1930,6 +1930,8 @@ export const api = {
   },
   /** Upload one file to `path` in the volume (#92); replaces a file that is there. */
   volumeUpload: (name: string, path: string, file: Blob) => putBytes(volumeFileUrl(name, path), file),
+  /** Delete one file of the volume (#92 slice c); `404` when it is not there. */
+  volumeDelete: (name: string, path: string) => jdel(volumeFileUrl(name, path)),
   /** One notebook's published versions, newest first, at most 50. */
   notebookVersions: (group: string, name: string) =>
     jget<NotebookVersion[]>(`/api/notebooks/${seg(group)}/${seg(name)}/versions`),

@@ -130,7 +130,7 @@ test('a_writer_uploads_into_the_open_folder', async ({ page }) => {
   await page.goto('/volumes/landing?prefix=raw%2F')
 
   await page
-    .getByLabel('Choose a file to upload')
+    .getByLabel('Choose files to upload')
     .setInputFiles({ name: 'new.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n') })
   await expect.poll(() => puts).toEqual(['/api/volumes/landing/files/raw/new.csv a,b\n'])
 })
