@@ -220,6 +220,15 @@ export default function Shell() {
       if (s.nav === 'collapsed' || s.nav === 'expanded') setCollapsed(s.nav === 'collapsed')
     }).catch(() => {})
   }, [])
+  // The public demo's note (#3111 S1): one line above the page until this browser dismisses it.
+  const DEMO_NOTE_KEY = 'stardelt-nova:demo-note'
+  const [demoNoteHidden, setDemoNoteHidden] = useState(() => {
+    try { return localStorage.getItem(DEMO_NOTE_KEY) === 'dismissed' } catch { return false }
+  })
+  function dismissDemoNote() {
+    setDemoNoteHidden(true)
+    try { localStorage.setItem(DEMO_NOTE_KEY, 'dismissed') } catch { /* no store: hidden until reload */ }
+  }
   function toggleNav() {
     const next = !collapsed
     setCollapsed(next)
@@ -354,6 +363,26 @@ export default function Shell() {
             >
               Source
             </a>
+            {me.data?.shared_account && (
+              <>
+                <a
+                  href="https://github.com/stardelt/stardelt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[11px] text-text-dim hover:text-text underline underline-offset-2 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  <span aria-hidden="true">★ </span>Star it on GitHub
+                </a>
+                <a
+                  href="https://stardelt.io/docs/getting-started/quickstart"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[11px] text-text-dim hover:text-text underline underline-offset-2 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  Install it yourself
+                </a>
+              </>
+            )}
           </div>
         </footer>
       </aside>
@@ -419,29 +448,16 @@ export default function Shell() {
           </Tooltip>
         </header>
 
+        {me.data?.shared_account && !demoNoteHidden && (
+          <div role="note" className="shrink-0 flex items-center gap-3 border-b border-warn/30 bg-warn/10 px-3 sm:px-6 py-1.5 text-sm text-warn">
+            <span className="min-w-0 flex-1">
+              Public demo: everyone signs in as this account and can see what you type and save. Everything is deleted every night at 03:00 UTC. Please do not enter personal data.
+            </span>
+            <Button type="button" variant="ghost" size="xs" onClick={dismissDemoNote}>Dismiss</Button>
+          </div>
+        )}
         <div className="flex flex-1 min-h-0">
           <main id="main" tabIndex={-1} className="flex-1 min-h-0 min-w-0 overflow-auto p-3 sm:p-6 outline-none">
-            {me.data?.shared_account && (
-              <>
-                <div role="note" className="mb-3 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-warn">
-                  Public demo: everyone signs in as this account and can see what you type and save. Everything is deleted every night at 03:00 UTC. Please do not enter personal data.
-                </div>
-                <p className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-dim">
-                  <span>Like what you see? stardelt is free and open source.</span>
-                  <a
-                    href="https://github.com/stardelt/stardelt"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-text hover:border-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-                  >
-                    <span aria-hidden="true">★</span> Star it on GitHub
-                  </a>
-                  <a href="https://stardelt.io/docs/getting-started/quickstart" target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
-                    Install it yourself →
-                  </a>
-                </p>
-              </>
-            )}
             {/* User management is the IdP's job, not a Nova screen: Keycloak owns
                 the realm and its console does it properly. The backend computes the
                 URL from the configured issuer; absent (dev mode, non-Keycloak issuer)
