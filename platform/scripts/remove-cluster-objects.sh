@@ -79,6 +79,8 @@ OTHERS="$(other_instances)"
 # Bindings first: a policy with a binding left behind is a dangling reference. This namespace's
 # bindings always go; a shared policy and its manifest-shaped binding stay while OTHERS uses them.
 for p in "${POLICIES[@]}"; do remove validatingadmissionpolicybinding "$p-$NAMESPACE"; done
+# The compute namespace's bindings (#1112 slice 4, manifests/spark-compute-guards.yaml).
+for p in "${POLICIES[@]}"; do remove validatingadmissionpolicybinding "$p-$NAMESPACE-compute"; done
 if [ -n "$OTHERS" ]; then
   for p in "${POLICIES[@]}"; do
     echo "kept validatingadmissionpolicy/$p (PlatformInstance in $OTHERS uses it)"
