@@ -6,9 +6,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 
 | Status | Operations |
 |---|---|
-| cli | 23 |
-| excluded | 87 |
-| not exposed | 52 |
+| cli | 22 |
+| excluded | 88 |
+| not exposed | 53 |
 | tool | 31 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -36,6 +36,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `apps_list` | `GET /api/apps` | read | yes | apps | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `ask_action_approve` | `POST /api/ask/actions/{id}/approve` | data | no | askActionApprove | — | yes | not exposed | — |
 | `ask_action_reject` | `POST /api/ask/actions/{id}/reject` | metadata | no | askActionReject | — | yes | not exposed | — |
+| `ask_actions_list` | `GET /api/ask/actions` | read | no | askActions | — | yes | not exposed | — |
 | `ask_answer` | `POST /api/ask` | execute | no | ask | — | yes | not exposed | — |
 | `ask_conversation` | `GET /api/ask/conversations/{id}` | read | yes | askConversation | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `ask_conversation_delete` | `DELETE /api/ask/conversations/{id}` | metadata | no | askConversationDelete | — | yes | not exposed | — |
@@ -193,7 +194,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `verified_queries_list` | `GET /api/catalog/tables/{ns}/{tbl}/verified-queries` | read | yes | verifiedQueries | verified_queries | yes | tool | — |
 | `volume_files_delete` | `DELETE /api/volumes/{name}/files/{path}` | destructive | yes | — | — | yes | cli | — |
 | `volume_files_download` | `GET /api/volumes/{name}/files/{path}` | read | yes | — | — | yes | cli | — |
-| `volume_files_list` | `GET /api/volumes/{name}/list` | read | yes | — | — | yes | cli | — |
+| `volume_files_list` | `GET /api/volumes/{name}/list` | read | yes | volumeList | — | yes | excluded | a volume file MCP tool is a later #3100 read-gap ticket (#3100, until 2027-03-31) |
 | `volume_files_presign` | `POST /api/volumes/{name}/presign` | data | no | — | — | yes | not exposed | — |
 | `volume_files_presigned_download` | `GET /api/volumes/{name}/presigned/{token}` | read | no | — | — | yes | not exposed | — |
 | `volume_files_presigned_upload` | `PUT /api/volumes/{name}/presigned/{token}` | data | no | — | — | yes | not exposed | — |
@@ -216,4 +217,5 @@ None.
 - `rotateConnection`
 - `deleteConnection`
 - `searchAllTables`
+- `volumeUpload`
 - `runNotebook`
