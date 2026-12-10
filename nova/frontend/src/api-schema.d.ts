@@ -2811,6 +2811,26 @@ export interface paths {
         patch: operations["streams_patch"];
         trace?: never;
     };
+    "/api/superset/dashboards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/superset/dashboards`: the dashboards Superset shows the caller, newest change first.
+         * @description The dashboards Superset shows you, as you: Nova exchanges your sign-in for a Superset token, so Superset's own roles decide what is listed (the dashboards you own, published ones on data you may read, and your groups'). Newest change first, at most 100. Each has Superset's id, title, slug, path, whether it is published, when it changed and its owners.
+         */
+        get: operations["superset_dashboards_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/transfer": {
         parameters: {
             query?: never;
@@ -5357,6 +5377,24 @@ export interface components {
             statement: string;
             /** @description The ordered steps, 1 to `MAX_STEPS`. */
             steps: components["schemas"]["PlanStep"][];
+        };
+        /** @description One dashboard Superset shows the caller. */
+        PersonDashboard: {
+            /** @description When it last changed, as Superset says (UTC, ISO 8601). */
+            changedOn?: string | null;
+            /**
+             * Format: int64
+             * @description Superset's numeric id.
+             */
+            id: number;
+            /** @description The owners' names: `first last`. */
+            owners: string[];
+            published: boolean;
+            /** @description The dashboard's slug, when it has one. */
+            slug?: string | null;
+            title: string;
+            /** @description Superset's path to open it, for example `/superset/dashboard/shop-revenue/`. */
+            url: string;
         };
         /** @description The pin body: `pinned` keeps the conversation, or lets it fall off. */
         PinRequest: {
@@ -18343,6 +18381,53 @@ export interface operations {
                 };
             };
             /** @description No cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    superset_dashboards_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The dashboards Superset shows the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonDashboard"][];
+                };
+            };
+            /** @description Not signed in, or Superset refused the caller's token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Superset or the identity provider answered an error, or could not be reached */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description This instance has no sign-in, or the identity provider is not reachable yet */
             503: {
                 headers: {
                     [name: string]: unknown;

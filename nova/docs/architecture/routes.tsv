@@ -108,6 +108,7 @@ GET	/api/statements	statements	statements	signed-in
 GET	/api/statements/{id}	statements	statements	signed-in
 GET	/api/statements/{id}/chunks/{n}	statements	statements	signed-in
 GET	/api/streams	streams	streams	signed-in
+GET	/api/superset/dashboards	superset_person	main	signed-in
 GET	/api/trino/cluster	main	main	admin
 GET	/api/version	version	main	signed-in
 GET	/api/volumes	volumes	main	signed-in
