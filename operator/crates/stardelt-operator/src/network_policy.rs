@@ -490,7 +490,7 @@ pub fn seaweedfs_internal(namespace: &str) -> NetworkPolicy {
     }
 }
 
-/// Egress from a scheduled notebook pod or a `spark-pipeline` task pod (stardelt-platform#1100's
+/// Egress from every task pod that runs a person's code — `notebook`, `spark-pipeline`, `python` and `dbt` (stardelt-platform#1100's
 /// "Then" item 3): it runs a person's code, so it reaches the query engine, the S3 gateway, DNS
 /// and the public internet and HTTPS (443) on a private address — the identity provider
 /// when the cluster resolves it in-cluster (#3103) — and no other private port. Mirrors
@@ -502,6 +502,10 @@ pub const PIPELINE_NOTEBOOK_POLICY: &str = "pipeline-notebook-egress";
 pub const PIPELINE_NOTEBOOK_LABEL: &str = "pipeline-notebook";
 /// The label the pipeline loader puts on a `spark-pipeline` task pod (#80 S2c-2).
 pub const PIPELINE_SPARK_PIPELINE_LABEL: &str = "pipeline-spark-pipeline";
+/// The label the pipeline loader puts on a `python` task pod (`PythonPodOperator`, #14).
+pub const PIPELINE_PYTHON_LABEL: &str = "pipeline-python";
+/// The label the pipeline loader puts on a `dbt` task pod (`DbtPodOperator`, #11, #1894).
+pub const PIPELINE_DBT_LABEL: &str = "pipeline-dbt";
 
 /// The private ranges a pipeline pod reaches only on DNS (53) and HTTPS (443).
 const PRIVATE_RANGES: [&str; 3] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
@@ -520,6 +524,8 @@ pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
                     values: Some(vec![
                         PIPELINE_NOTEBOOK_LABEL.to_string(),
                         PIPELINE_SPARK_PIPELINE_LABEL.to_string(),
+                        PIPELINE_PYTHON_LABEL.to_string(),
+                        PIPELINE_DBT_LABEL.to_string(),
                     ]),
                 }]),
                 match_labels: None,
@@ -1321,8 +1327,20 @@ mod tests {
             &vec![
                 PIPELINE_NOTEBOOK_LABEL.to_string(),
                 PIPELINE_SPARK_PIPELINE_LABEL.to_string(),
+                PIPELINE_PYTHON_LABEL.to_string(),
+                PIPELINE_DBT_LABEL.to_string(),
             ]
         );
+        for label in ["pipeline-python", "pipeline-dbt"] {
+            assert!(
+                expressions[0]
+                    .values
+                    .as_ref()
+                    .unwrap()
+                    .contains(&label.to_string()),
+                "{label}"
+            );
+        }
         assert!(
             expressions[0]
                 .values

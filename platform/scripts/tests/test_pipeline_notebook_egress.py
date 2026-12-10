@@ -30,10 +30,12 @@ HELM = shutil.which("helm")
 
 MANIFEST = REPO_ROOT / "manifests" / "pipeline-notebook-egress.yaml"
 NAME = "pipeline-notebook-egress"
-# The pod selector: a notebook task pod and a `spark-pipeline` task pod (#80 S2c-2).
+# The pod selector: every task pod that runs a person's code — notebook, `spark-pipeline`
+# (#80 S2c-2), `python` (#14) and `dbt` (#1894).
 SELECTOR = {"key": "app.kubernetes.io/name",
             "operator": "In",
-            "values": ["pipeline-notebook", "pipeline-spark-pipeline"]}
+            "values": ["pipeline-notebook", "pipeline-spark-pipeline", "pipeline-python",
+                       "pipeline-dbt"]}
 PUBLIC_EXCEPT = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.169.254/32"]
 # The private ranges: DNS (53) and HTTPS (443) only — the IdP's token endpoint when the cluster
 # resolves its public name in-cluster (#3103).
