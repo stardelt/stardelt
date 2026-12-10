@@ -4,7 +4,7 @@
 | `pipelines.rs` ⚠ | Pipelines & delivery | 9927 | 14095 | 28 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, S3 (SeaweedFS), Trino |
 | `ask.rs` ⚠ | AI (Ask, MCP, models) | 2995 | 2165 | 10 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `auth.rs` ⚠ | Core & identity | 2832 | 2693 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
-| `catalog_docs.rs` ⚠ | Catalog | 2780 | 2268 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
+| `catalog_docs.rs` ⚠ | Catalog | 2781 | 2268 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2646 | 2656 | 8 | S3 (SeaweedFS) |
 | `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2329 | 2215 | 4 | Airflow REST, Superset, Trino |
 | `connection_routes.rs` ⚠ | Connections | 1943 | 2355 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
@@ -47,7 +47,7 @@
 | `model_proxy.rs` | AI (Ask, MCP, models) | 390 | 83 | 2 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `saved_queries.rs` | SQL & query log | 384 | 62 | 5 | PostgreSQL state store |
 | `workspace.rs` | Notebooks & compute | 380 | 460 | 3 | JupyterHub |
-| `catalog_search.rs` | Catalog | 353 | 467 | 1 | Lakekeeper (Iceberg REST) |
+| `catalog_search.rs` | Catalog | 354 | 494 | 1 | Lakekeeper (Iceberg REST) |
 | `stages.rs` | Pipelines & delivery | 296 | 54 | 1 | - |
 | `catalog_token.rs` | Core & identity | 287 | 502 | 0 | OIDC provider |
 | `mcp_audit.rs` | AI (Ask, MCP, models) | 282 | 237 | 2 | PostgreSQL state store |
@@ -77,9 +77,9 @@
 | `seal.rs` | Core & identity | 93 | 69 | 0 | - |
 | `metrics.rs` | Core & identity | 90 | 32 | 1 | - |
 | `bundle_owner.rs` | Pipelines & delivery | 86 | 144 | 0 | PostgreSQL state store |
+| `api_json.rs` | Core & identity | 75 | 123 | 0 | - |
 | `catalog_products.rs` | Catalog | 75 | 92 | 1 | - |
-| `api_json.rs` | Core & identity | 60 | 90 | 0 | - |
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (81 files)** | | **64357** | **59550** | **206** | |
+| **total (81 files)** | | **64374** | **59610** | **206** | |

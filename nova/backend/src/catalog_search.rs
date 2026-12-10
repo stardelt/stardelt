@@ -38,7 +38,7 @@ const MAX_NAMESPACES: usize = 100;
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct SearchParams {
-    /// Words to look for in `namespace.table`, separated by spaces; every word must be there. 1 to 100 characters.
+    /// Words to look for in `namespace.table`, separated by spaces; every word must be there. 1 to 100 characters. May be left out when `tag`, `owner` or `domain` is given.
     pub q: Option<String>,
     /// Catalog to search (`warehouse`, `finance`, …). Omitted, the default catalog is used.
     pub catalog: Option<String>,
@@ -170,11 +170,11 @@ fn match_score(namespace: &str, table: &str, words: &[String]) -> usize {
     operation_id = "catalog_search",
     path = "/api/catalog/search",
     tag = "public",
-    description = "Find tables in one catalog. `q` is one or more words; a table matches when its `namespace.table` contains every word, in any case, or when one of its documented fields (the description, a tag, the owner, the domain) contains every word — a table found both ways appears once. `tag`, `owner` and `domain` narrow the answer to documented tables: a table without a documentation row has no tag, owner or domain, so it is not shown. Those three filters need the state store and answer 503 without it. The catalog's namespaces and tables are listed the way `namespaces_list` and `tables_list` list them, so the answer shows only what the caller may browse; only single-level namespaces are searched. `?catalog=` picks the catalog; omitted, the default one is used. At most 100 namespaces are read per request: `truncated` says when the answer is a prefix.",
+    description = "Find tables in one catalog. `q` is one or more words, and may be left out when `tag`, `owner` or `domain` is given (then every documented table that passes the filters matches); a table matches when its `namespace.table` contains every word, in any case, or when one of its documented fields (the description, a tag, the owner, the domain) contains every word — a table found both ways appears once. `tag`, `owner` and `domain` narrow the answer to documented tables: a table without a documentation row has no tag, owner or domain, so it is not shown. Those three filters need the state store and answer 503 without it. The catalog's namespaces and tables are listed the way `namespaces_list` and `tables_list` list them, so the answer shows only what the caller may browse; only single-level namespaces are searched. `?catalog=` picks the catalog; omitted, the default one is used. At most 100 namespaces are read per request: `truncated` says when the answer is a prefix.",
     params(SearchParams),
     responses(
         (status = 200, description = "The matching tables", body = SearchResult),
-        (status = 400, description = "`q` is missing or longer than 100 characters, a filter is blank or longer than 64 characters, or the catalog name is invalid", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "`q` is missing with no filter, or longer than 100 characters, a filter is blank or longer than 64 characters, or the catalog name is invalid", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The caller may not browse that catalog", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such catalog", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The catalog or the engine is not reachable", body = crate::openapi::ErrorResponse),
@@ -193,12 +193,6 @@ pub async fn search(
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS {
-        return sentence(
-            StatusCode::BAD_REQUEST,
-            "q is required: one or more words, 1 to 100 characters",
-        );
-    }
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let tag = match filter_value("tag", params.tag.as_deref()) {
@@ -214,6 +208,13 @@ pub async fn search(
         Err(response) => return response,
     };
     let filtering = tag.is_some() || owner.is_some() || domain.is_some();
+    // `q` may be left out when a filter names the tables (#3109): "every table tagged review".
+    if (query.is_empty() && !filtering) || query.chars().count() > MAX_QUERY_CHARS {
+        return sentence(
+            StatusCode::BAD_REQUEST,
+            "q is required unless tag, owner or domain is given: one or more words, 1 to 100 characters",
+        );
+    }
     if filtering && s.db.is_none() {
         return sentence(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -606,6 +607,33 @@ mod tests {
         let (status, body) = call(&app, "/api/catalog/search?q=trip").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["matches"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_filter_alone_needs_no_q() {
+        let (base, fake) = serve(LAYOUT, false).await;
+        let app = app(&base);
+        // Without a state store a filter is a 503, not the 400 for a missing `q`: the filter
+        // alone is a valid request (with a store it answers the documented tables, as
+        // `catalog_doc_store::row_matches` with no words does).
+        for uri in [
+            "/api/catalog/search?tag=review",
+            "/api/catalog/search?q=&owner=analytics",
+            "/api/catalog/search?q=%20&domain=sales",
+        ] {
+            assert_eq!(
+                call(&app, uri).await.0,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{uri}"
+            );
+        }
+        let (status, body) = call(&app, "/api/catalog/search").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["error"],
+            "q is required unless tag, owner or domain is given: one or more words, 1 to 100 characters"
+        );
+        assert!(fake.asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
