@@ -46,22 +46,21 @@ function firstWords(sql: string, n: number): string {
  * open the SQL editor with that SQL. Pipelines come from `GET /api/pipelines` and open the
  * pipeline's page; the API already hides a pipeline the person may not see. Recent queries
  * come from `GET /api/query-log?scope=mine`
- * and open the query log with that query expanded. The last group is the five actions a person
- * does from the palette: four of them navigate, and "Switch theme" runs the header's own toggle.
+ * and open the query log with that query expanded. Every page is listed once, under its
+ * section and with the sidebar's label (#3111 S2); the one action that is not a page tab is
+ * Preferences, and a typed question can go to the Agent.
  * Catalogs and schemas come from the same lists as the Catalog explorer; a schema opens its schema page.
  */
 export default function CommandPalette({
   open,
   onClose,
   admin,
-  onSwitchTheme,
   askReady,
   onAsk,
 }: {
   open: boolean
   onClose: () => void
   admin: boolean
-  onSwitchTheme: () => void
   /** Whether an endpoint can answer Ask; without one the Ask row never appears. */
   askReady: boolean
   /** Takes a question out of the palette and into the Ask panel. */
@@ -100,12 +99,9 @@ export default function CommandPalette({
     const out: Row[] = []
     for (const section of NAV_SECTIONS) {
       if (section.admin && !admin) continue
-      let shown = 0
       for (const item of section.tabs) {
         if (q && !item.label.toLowerCase().includes(q) && !item.to.toLowerCase().includes(q)) continue
-        if (shown >= 8) break
         out.push({ key: item.to, group: section.label, label: item.label, hint: item.to, icon: item.icon, to: item.to })
-        shown++
       }
     }
     return out
@@ -276,11 +272,8 @@ export default function CommandPalette({
   const actions = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase()
     const all: Row[] = [
-      { key: 'action:new-query',   group: 'Actions', label: 'New query',   hint: 'Open the SQL editor', icon: 'terminal', to: '/query' },
-      { key: 'action:load-data',   group: 'Actions', label: 'Load data',   hint: 'Files, uploads and loads', icon: 'upload', to: '/data' },
-      { key: 'action:query-log',   group: 'Actions', label: 'Query log',   hint: 'Recent queries', icon: 'clock', to: '/queries' },
+      // Preferences is in the account menu, not a section tab, so it has no page row.
       { key: 'action:preferences', group: 'Actions', label: 'Preferences', hint: 'Theme and navigation', icon: 'sliders', to: '/preferences' },
-      { key: 'action:theme',       group: 'Actions', label: 'Switch theme', hint: 'The paired theme', icon: 'sun', to: '', run: onSwitchTheme },
     ]
     const filtered = all.filter(a => !q || a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q))
     // The typed question is the palette's last row whenever an endpoint can answer it; an
@@ -297,7 +290,7 @@ export default function CommandPalette({
       })
     }
     return filtered
-  }, [query, onSwitchTheme, askReady, onAsk])
+  }, [query, askReady, onAsk])
 
   const rows = useMemo(
     () => [...pages, ...catalogRows, ...schemaRows, ...tableRows, ...pipelineRows, ...queryRows, ...savedRows, ...actions],

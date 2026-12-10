@@ -1,8 +1,8 @@
 import { test, expect, type Route } from '@playwright/test'
 
-// The ⌘K palette offers the five actions: four navigate, and "Switch theme" runs the
-// header's own toggle (stardelt-nova#615, slice c of #509). Every `/api/**` call is
-// stubbed, so the test needs no cluster.
+// The ⌘K palette lists each page once, with the sidebar's label, and keeps one action,
+// Preferences (#3111 S2; the actions came from stardelt-nova#615, slice c of #509). Every
+// `/api/**` call is stubbed, so the test needs no cluster.
 
 const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -61,34 +61,24 @@ async function stubApi(page: import('@playwright/test').Page) {
   })
 }
 
-test('an action opens the SQL editor', async ({ page }) => {
+test('each page is one row with its sidebar label, and no action repeats a page (#3111 S2)', async ({ page }) => {
   await stubApi(page)
   await page.goto('/')
   // The title is set by an effect once `/api/me` resolves: wait so the shell's own
   // keydown listener is attached before the first key press.
   await expect(page).toHaveTitle('Overview · stardelt Nova')
   await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog')
+  for (const gone of ['New query', 'Load data', 'Switch theme']) {
+    await expect(dialog.getByRole('option', { name: new RegExp(gone) })).toHaveCount(0)
+  }
+  await expect(dialog.getByRole('option', { name: /^Query log/ })).toHaveCount(1)
+  await expect(dialog.getByRole('option', { name: /^SQL editor/ })).toHaveCount(1)
+  await expect(dialog.getByRole('option', { name: /^Preferences/ })).toHaveCount(1)
   const input = page.getByRole('combobox', { name: 'Search pages, catalogs, schemas, tables and queries' })
-  await input.fill('new q')
-  const action = page.getByRole('dialog').getByRole('option', { name: /New query/ })
-  await expect(action).toBeVisible()
-  await action.click()
-  await expect(page).toHaveURL(/\/query/)
-})
-
-test('Switch theme flips the paired theme and closes the palette', async ({ page }) => {
-  await stubApi(page)
-  await page.goto('/')
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'graphite')
-  // The title is set by an effect once `/api/me` resolves: wait so the shell's own
-  // keydown listener is attached before the first key press.
-  await expect(page).toHaveTitle('Overview · stardelt Nova')
-  await page.keyboard.press('Control+k')
-  const input = page.getByRole('combobox', { name: 'Search pages, catalogs, schemas, tables and queries' })
-  await input.fill('switch')
-  await page.getByRole('dialog').getByRole('option', { name: /Switch theme/ }).click()
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'silver')
-  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await input.fill('sql editor')
+  await dialog.getByRole('option', { name: /^SQL editor/ }).click()
+  await expect(page).toHaveURL(/\/query$/)
 })
 
 test('a typed question is the last row, and Enter asks it in the panel', async ({ page }) => {
