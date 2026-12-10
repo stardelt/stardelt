@@ -71,7 +71,7 @@ rows=(
   "superset-postgresql|superset-postgresql|helm-values/superset.yaml|sts-tag:14.17.0-debian-12-r3:make step-superset"
   "superset-redis-master|superset-redis-master|helm-values/superset.yaml|sts-tag:7.0.10-debian-11-r4:make step-superset"
   "airflow-postgresql|airflow-postgresql|helm-values/airflow.yaml|sts-tag:16.1.0-debian-11-r15:make step-airflow"
-  "openbao|openbao|helm-values/openbao.yaml|sts-tag:2.7.2:make openbao"
+  "openbao|openbao|helm-values/openbao.yaml|sts-tag:2.7.3:make openbao"
   "user-placeholder|user-placeholder|helm-values/jupyterhub.yaml|sts-tag:3.10.1:make install-notebooks"
   "continuous-image-puller|continuous-image-puller|helm-values/jupyterhub.yaml|ds-tag:3.10.1:make install-notebooks"
   "hub-image|hub|helm-values/jupyterhub.yaml|name-tag:quay.io/jupyterhub/k8s-hub:make install-notebooks"
