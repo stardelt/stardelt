@@ -26,8 +26,11 @@ import { AgentComposer, agentRefusal, type AgentMode } from '../components/Agent
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
 import { AgentPodCard } from '../components/AgentPodCard'
+import { Icon } from '../components/Icon'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { useMe } from '../hooks'
+import { cn } from 'cn'
 
 const EMPTY =
   'Ask reads the tables you can see and answers, and it changes nothing. Switch to Agent to let it propose changes. Each one runs as you, only after you approve it.'
@@ -275,10 +278,22 @@ export default function Agent() {
       >
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
           <span className="text-sm font-medium">Agent</span>
+          {(turns.length > 0 || conversation !== null) && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button type="button" variant="ghost" size="icon-sm" className="ml-auto text-text-dim hover:text-text" aria-label="New question" onClick={newConversation} />
+                }
+              >
+                <Icon name="plus" className="w-4 h-4" />
+              </TooltipTrigger>
+              <TooltipContent>New question</TooltipContent>
+            </Tooltip>
+          )}
           <Button
             type="button"
             variant="raised"
-            className="ml-auto px-2 py-1 text-xs md:hidden"
+            className={cn('px-2 py-1 text-xs md:hidden', turns.length > 0 || conversation !== null ? '' : 'ml-auto')}
             aria-expanded={drawer}
             aria-controls="agent-history-drawer"
             onClick={() => setDrawer(value => !value)}
@@ -325,11 +340,6 @@ export default function Agent() {
                 />
               </div>
               <AgentPodCard modelEndpoint={selected} />
-              {(turns.length > 0 || conversation !== null) && (
-                <Button type="button" variant="raised" className="px-2 py-1 text-xs" onClick={newConversation}>
-                  New question
-                </Button>
-              )}
             </AgentComposer>
           </div>
         </div>

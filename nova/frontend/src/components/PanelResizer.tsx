@@ -4,14 +4,15 @@
  * The panel is a column on the right (stardelt-nova#1012, design nova#891 slice b); this is
  * the 6 px line on its left edge that a person drags to make it wider or narrower. Dragging
  * uses pointer events, so a capture keeps the handle even when the pointer runs over the
- * page behind it; ← and → move it 40 px, and a double click puts it back where it started.
- * The file draws the handle and reports one number: AskPanel holds the width and remembers it.
+ * page behind it; ← and → move it 40 px, and a double click puts it back to 420 px,
+ * or, at 420 px, makes it as wide as the window allows (it replaced the header's Wider
+ * button, #3111). The file draws the handle and reports one number: AskPanel holds the width and remembers it.
  */
 import { useEffect, useRef, useState } from 'react'
 
 /** The narrowest the panel may be drawn. */
 export const MIN_WIDTH = 360
-/** What the panel is wide when nothing was chosen, and what a double click restores. */
+/** What the panel is wide when nothing was chosen, and what a double click returns to. */
 export const DEFAULT_WIDTH = 420
 /** The widest the panel may be drawn on a wide window (60 % of it, when narrower). */
 export const MAX_WIDTH = 960
@@ -93,7 +94,11 @@ export function PanelResizer({ width, onWidth, min, max }: {
       onPointerUp={end}
       onPointerCancel={end}
       onKeyDown={key}
-      onDoubleClick={() => onWidth(clampWidth(DEFAULT_WIDTH, min, max))}
+      onDoubleClick={() => {
+        // At the usual width, as wide as this window allows; anywhere else, back to the usual width.
+        const usual = clampWidth(DEFAULT_WIDTH, min, max)
+        onWidth(width === usual ? clampWidth(max, min, max) : usual)
+      }}
     >
       {/* The line itself: invisible until the pointer or the keyboard finds the handle. */}
       <span

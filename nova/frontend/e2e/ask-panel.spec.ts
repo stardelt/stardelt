@@ -273,6 +273,23 @@ test('the Agent panel close control shows its tooltip on keyboard focus', async 
   await expect(tooltip).toHaveCount(0)
 })
 
+test('the panel header is four icon buttons with names, and no Wider button', async ({ page }) => {
+  await stub(page)
+  await view(page, 'dark', 1440, 900)
+  const header = page.getByTestId('ask-header')
+  await expect(header.getByRole('button', { name: 'Wider' })).toHaveCount(0)
+  await expect(header.getByRole('button', { name: 'New question' })).toHaveCount(0)
+  for (const name of ['Open full screen', 'History', 'Close Agent']) {
+    const button = header.getByRole('button', { name })
+    await expect(button).toBeVisible()
+    // An icon, not a word: the name is the aria-label and the tooltip.
+    await expect(button).toHaveText('')
+  }
+  await ask(page, 'How many orders came in this week?')
+  await expect(header.getByRole('button', { name: 'New question' })).toBeVisible()
+  await expect(page.locator('#ask-panel form').getByRole('button', { name: 'New question' })).toHaveCount(0)
+})
+
 test('the model picker opens and chooses with the keyboard alone', async ({ page }) => {
   const cloud = { ...ENDPOINT, name: 'cloud', model: 'frontier-1', location: 'cloud' }
   await stub(page, { endpoints: [ENDPOINT, cloud] })
@@ -731,8 +748,8 @@ test('history lists conversations and opening one restores every turn', async ({
   // The screenshots of #2466: History, then the restored conversation, at 1440 and 390 px.
   await view(page, 'dark', 1440, 900)
   const wide = page.locator('#ask-panel')
-  // As wide as the window allows, so a conversation's title reads whole (#2468).
-  await wide.getByRole('button', { name: 'Wider' }).click()
+  // As wide as the window allows (a double click at 420 px), so a conversation's title reads whole (#2468).
+  await wide.getByRole('separator', { name: 'Resize the Agent panel' }).dblclick()
   await wide.getByRole('button', { name: 'History' }).click()
   await expect(wide.locator('#ask-history [data-testid=history-open]')).toHaveCount(2)
   await docShot(page, '2466/history-1440-dark.png')
@@ -1141,7 +1158,7 @@ test('the page beside the panel keeps 600 px', async ({ page }) => {
   expect(room).toBeGreaterThanOrEqual(600)
 })
 
-test('double click resets to 420', async ({ page }) => {
+test('double click resets to 420, and at 420 widens as far as the window allows', async ({ page }) => {
   await stub(page)
   await view(page, 'dark', WIDE_WINDOW.width, WIDE_WINDOW.height)
   await dragHandle(page, -300)
@@ -1157,6 +1174,9 @@ test('double click resets to 420', async ({ page }) => {
 
   await handle.dblclick()
   expect(await panelWidth(page)).toBe(420)
+  // 1600 − 250 (navigation) − 600 (the page) = 750: the second double click widens (#3111).
+  await handle.dblclick()
+  expect(await panelWidth(page)).toBe(750)
 })
 
 /*

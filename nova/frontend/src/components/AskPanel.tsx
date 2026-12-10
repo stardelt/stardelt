@@ -27,6 +27,7 @@ import { AgentComposer, agentRefusal, type AgentMode } from './AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
+import { Icon, type IconName } from './Icon'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { useMe } from '../hooks'
@@ -75,6 +76,37 @@ function storedWidth(): number {
     // A browser that refuses storage gets the panel's own width; widening still works.
     return Math.min(DEFAULT_WIDTH, max)
   }
+}
+
+/** One control of the panel header: an icon, its name for a screen reader, and the same name as a tooltip. */
+function HeaderButton({ label, icon, onClick, expanded, controls }: {
+  label: string
+  icon: IconName
+  onClick: () => void
+  expanded?: boolean
+  controls?: string
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-text-dim hover:text-text"
+            aria-label={label}
+            aria-expanded={expanded}
+            aria-controls={controls}
+            onClick={onClick}
+          />
+        }
+      >
+        <Icon name={icon} className="w-4 h-4" />
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
 }
 
 export default function AskPanel({ endpoints, onClose, initialQuestion, onInitialQuestion }: {
@@ -211,6 +243,33 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     abort.current?.abort()
   }
 
+  /** Start over in the panel header: the turns so far are not the Agent's context any more. */
+  function newQuestion() {
+    setFollowUp(null)
+    // A new conversation: the turns so far are not the Agent's context any more,
+    // and the next question starts a conversation of its own (#2466) in Ask
+    // (#2875: a new question never starts in Agent mode).
+    setThreadStart(turns.length)
+    setConversation(null)
+    setMode('ask')
+  }
+
+  /** Open this conversation on the full page: the turns go on there (D6). */
+  function openFullScreen() {
+    // A question still running is stopped and carried as stopped (#2592, option b):
+    // the page then shows one conversation with every question answered or stopped.
+    const running = abort.current !== null
+    if (running) abort.current?.abort()
+    const carried = running
+      ? turns.map((turn, i) => (i === turns.length - 1 ? { ...turn, stopped: true } : turn))
+      : turns
+    // The turns and their conversation go on in the page (#2467, D6): the same
+    // answers, and the page continues the same conversation.
+    carryThread({ conversation, turns: carried, mode })
+    onClose()
+    navigate('/agent')
+  }
+
   // The panel's own keys: Escape closes it, and ⌘/Ctrl+Enter opens the last statement
   // in the editor — the question asked in words becomes the statement the person runs,
   // but only there. ↑ recall lives in the shared composer.
@@ -331,53 +390,17 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
       className="fixed inset-0 z-50 flex flex-col bg-bg border-border md:border-l xl:relative xl:z-auto xl:shrink-0"
     >
       <PanelResizer width={width} onWidth={changeWidth} min={MIN_WIDTH} max={maxWidth} />
-      <div className="h-14 shrink-0 border-b border-border px-4 flex items-center gap-2">
-        <span className="text-sm font-medium mr-auto">Agent</span>
-        <Button
-          type="button"
-          variant="raised"
-          className="hidden px-2 py-1 text-xs xl:block"
-          title={width >= maxWidth ? 'Back to the panel’s usual width' : 'Widen the panel as far as this window allows'}
-          onClick={() => changeWidth(width >= maxWidth ? DEFAULT_WIDTH : maxWidth)}
-        >{width >= maxWidth ? 'Narrower' : 'Wider'}</Button>
-        <Button
-          type="button"
-          variant="raised"
-          className="px-2 py-1 text-xs"
-          title="Open this conversation on the full page"
-          onClick={() => {
-            // A question still running is stopped and carried as stopped (#2592, option b):
-            // the page then shows one conversation with every question answered or stopped.
-            const running = abort.current !== null
-            if (running) abort.current?.abort()
-            const carried = running
-              ? turns.map((turn, i) => (i === turns.length - 1 ? { ...turn, stopped: true } : turn))
-              : turns
-            // The turns and their conversation go on in the page (#2467, D6): the same
-            // answers, and the page continues the same conversation.
-            carryThread({ conversation, turns: carried, mode })
-            onClose()
-            navigate('/agent')
-          }}
-        >Open full screen</Button>
-        <Button
-          type="button"
-          variant="raised"
-          className="px-2 py-1 text-xs"
-          aria-expanded={showHistory}
-          aria-controls="ask-history"
-          onClick={() => setShowHistory(v => !v)}
-        >History</Button>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button type="button" variant="raised" className="px-2.5 py-2" aria-label="Close Agent" onClick={onClose} />
-            }
-          >
-            ✕
-          </TooltipTrigger>
-          <TooltipContent>Close Agent</TooltipContent>
-        </Tooltip>
+      <div className="h-14 shrink-0 border-b border-border px-3 flex items-center gap-1" data-testid="ask-header">
+        <span className="mr-auto flex items-center gap-2 text-sm font-medium">
+          <Icon name="spark" className="w-4 h-4 text-text-mute" />
+          Agent
+        </span>
+        {(followUp !== null || conversation !== null) && (
+          <HeaderButton label="New question" icon="plus" onClick={newQuestion} />
+        )}
+        <HeaderButton label="Open full screen" icon="maximize" onClick={openFullScreen} />
+        <HeaderButton label="History" icon="clock" onClick={() => setShowHistory(v => !v)} expanded={showHistory} controls="ask-history" />
+        <HeaderButton label="Close Agent" icon="x" onClick={onClose} />
       </div>
 
       <div
@@ -451,22 +474,6 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
               id="ask-endpoint"
             />
           </div>
-          {(followUp !== null || conversation !== null) && (
-            <Button
-              type="button"
-              variant="raised"
-              className="px-2 py-1 text-xs"
-              onClick={() => {
-                setFollowUp(null)
-                // A new conversation: the turns so far are not the Agent's context any more,
-                // and the next question starts a conversation of its own (#2466) in Ask
-                // (#2875: a new question never starts in Agent mode).
-                setThreadStart(turns.length)
-                setConversation(null)
-                setMode('ask')
-              }}
-            >New question</Button>
-          )}
         </AgentComposer>
       </div>
     </aside>
