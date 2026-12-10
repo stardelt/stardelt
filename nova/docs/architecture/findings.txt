@@ -4,11 +4,11 @@ B1 file-size budget (1500 production lines): 10 backend files over
   auth.rs 2832
   catalog_docs.rs 2777
   notebooks.rs 2568
-  mcp.rs 2268
+  mcp.rs 2280
   connection_routes.rs 1943
   superset.rs 1734
   query_log_api.rs 1716
-  main.rs 1638
+  main.rs 1642
 F-size frontend files over 800 lines: 7
   api-schema.d.ts 19118
   api.ts 2120
