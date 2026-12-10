@@ -1796,7 +1796,7 @@ mod tests {
             .as_str()
             .expect("a digest");
         assert_eq!(
-            digest, "sha256:cfe68ad0050fc72ec1bd291bb5e359419e13a6d91063a328b6f85f9fd104052c",
+            digest, "sha256:4c05df749efd972aaa8b7d4d5ade772966dd24ab395070987871e67962cf36e8",
             "the golden Airflow image must be the Airflow 3.2.2 build (demos#77) with the loader's access_control (platform#493) and the PEGELONLINE demo DAGs (demos#46); and a notebook task's CONN_ variables (demos#64); and the refusal of a connection without a synced Secret (demos#65)"
         );
         let worker = values["env"]
