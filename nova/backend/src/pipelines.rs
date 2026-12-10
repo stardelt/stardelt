@@ -6894,13 +6894,31 @@ async fn retry_run_inner(
         Err(e) => return Err(ActionError::error(scheduler_fail(e))),
     };
     if cleared.is_empty() {
-        return Err(ActionError::refused(
-            "nothing-to-retry",
-            Fail::new(
-                StatusCode::CONFLICT,
-                "this run has no failed tasks to retry",
-            ),
-        ));
+        // The dry run selected nothing, but the clear may still have taken effect:
+        // Airflow can report an empty selection while re-queuing the tasks (#3104).
+        // Refetch before refusing: a run that is no longer `failed` was restarted.
+        match airflow.run(&dag_id, run_id).await {
+            Ok(fresh) if fresh.state.as_deref() != Some("failed") => {
+                return Ok(run_view(&fresh));
+            }
+            Ok(_) => {
+                return Err(ActionError::refused(
+                    "nothing-to-retry",
+                    Fail::new(
+                        StatusCode::CONFLICT,
+                        "this run has no failed tasks to retry",
+                    ),
+                ));
+            }
+            // Same answer as the refetch below: the run vanished between the clear
+            // and the refetch, an upstream failure, not the caller's 404.
+            Err(AirflowError::NotFound) => {
+                return Err(ActionError::error(scheduler_fail(
+                    AirflowError::Unavailable("the run vanished from the latest runs".into()),
+                )));
+            }
+            Err(e) => return Err(ActionError::error(scheduler_fail(e))),
+        }
     }
 
     // The clear re-queues the tasks; answer the run as Airflow now reports it.
@@ -9655,7 +9673,7 @@ pub(crate) async fn stop(
     operation_id = "pipelines_run_retry",
     path = "/api/pipelines/{namespace}/{name}/runs/{run_id}/retry",
     tag = "public",
-    description = "Retry the failed tasks of a run, **in the same run**: the run keeps its id, date and parameters, and the tasks that already succeeded are not repeated (Airflow's run-scoped clear). A viewer (`spec.viewers`) may retry, as it may run and stop. A paused pipeline, a run that is not `failed`, and a run with no failed tasks are refused with 409. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and nothing is cleared. Answers the fresh `RunView` and `Cache-Control: no-store`. Every attempt is audited, including a refusal.",
+    description = "Retry the failed tasks of a run, **in the same run**: the run keeps its id, date and parameters, and the tasks that already succeeded are not repeated (Airflow's run-scoped clear). A viewer (`spec.viewers`) may retry, as it may run and stop. A paused pipeline, a run that is not `failed`, and a run with no failed tasks are refused with 409. The 409 for no failed tasks is answered only when the run is still failed after the clear; a clear that restarted the run answers the fresh `RunView`. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and nothing is cleared. Answers the fresh `RunView` and `Cache-Control: no-store`. Every attempt is audited, including a refusal.",
     params(
         ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
         ("name" = String, Path, description = "Pipeline name"),
