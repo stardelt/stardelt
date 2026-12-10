@@ -1701,7 +1701,7 @@ pub(crate) async fn call_tool(
             mode: agent
                 .map(|a| a.mode.as_str())
                 .filter(|mode| !mode.is_empty()),
-            approval_id: None,
+            approval_id: agent.and_then(|a| a.approval_id.as_deref()),
         };
         if let Err(e) = crate::mcp_audit::record(pool, record).await {
             tracing::warn!(error = %e, "could not store the mcp call");
@@ -1811,7 +1811,7 @@ pub(crate) fn annotations_for(class: &str) -> Value {
 /// What a call touched, in words: `bronze.shop.customers`, `pipeline demo/shop-1-bronze`,
 /// `notebook demo/report`, or `None` when the arguments name nothing (nova#2471, D3).
 /// Cut at [`TARGET_MAX_CHARS`].
-fn target_of(name: &str, arguments: &Value) -> Option<String> {
+pub(crate) fn target_of(name: &str, arguments: &Value) -> Option<String> {
     let field = |key: &str| {
         arguments
             .get(key)
@@ -2292,6 +2292,7 @@ mod tests {
             conversation_id: Some(42),
             endpoint: "shop-model".into(),
             mode: "agent".into(),
+            approval_id: None,
         };
         assert_eq!(
             client_tags("sql_read", Some("nova-agent"), Some(&agent)),
@@ -2302,6 +2303,7 @@ mod tests {
             conversation_id: None,
             endpoint: "shop-model".into(),
             mode: "agent".into(),
+            approval_id: None,
         };
         assert_eq!(
             client_tags("sql_read", None, Some(&no_conversation)),
@@ -2311,6 +2313,7 @@ mod tests {
             conversation_id: Some(7),
             endpoint: String::new(),
             mode: "agent".into(),
+            approval_id: None,
         };
         assert_eq!(
             client_tags("sql_read", None, Some(&no_endpoint)),
@@ -2324,6 +2327,7 @@ mod tests {
             conversation_id: Some(1),
             endpoint: "shop model,v2".into(),
             mode: "agent".into(),
+            approval_id: None,
         };
         assert_eq!(
             client_tags("sql_read", Some("a,b c=d"), Some(&agent)),
@@ -3598,6 +3602,7 @@ mod tests {
             conversation_id: Some(42),
             endpoint: "shop-model".into(),
             mode: "agent".into(),
+            approval_id: None,
         };
 
         // Forwarding on: refused, and the engine is never asked.
