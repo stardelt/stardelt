@@ -257,7 +257,7 @@ for rule in rules:
 print("yes" if found else "no")
 ' 2>/dev/null || true)"
 connects=no
-if kubectl -n "$COMPUTE" exec "$POD" -- timeout 10 bash -c '</dev/tcp/lakekeeper/8181' >/dev/null 2>&1; then
+if kubectl -n "$COMPUTE" exec "$POD" -- timeout 10 bash -c "</dev/tcp/lakekeeper.${NS}.svc.cluster.local/8181" >/dev/null 2>&1; then
   connects=yes
 fi
 if [ "$named" = yes ] && [ "$connects" = yes ]; then
