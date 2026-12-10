@@ -14,7 +14,8 @@ use axum::{
 };
 
 /// Same as `axum::Json<T>`, but a rejection is `{"error": "..."}` with the status axum
-/// chose (400 malformed, 415 wrong content-type, 413 too large, 422 wrong shape).
+/// chose (400 malformed, 415 wrong content-type, 413 too large), except that a body of the
+/// wrong shape answers 400 too, not axum's 422 (#3109).
 #[derive(axum::extract::FromRequest)]
 #[from_request(via(Json), rejection(ApiError))]
 pub struct ApiJson<T>(pub T);
@@ -27,8 +28,22 @@ pub struct ApiError {
     message: String,
 }
 
+/// The words axum puts before serde's own sentence when a body has the wrong shape.
+const SHAPE_PREFIX: &str = "Failed to deserialize the JSON body into the target type: ";
+
 impl From<JsonRejection> for ApiError {
     fn from(r: JsonRejection) -> Self {
+        // A body of the wrong shape (a missing field, a wrong type) is a bad request like a
+        // malformed one: Nova's routes document 400, never 422 (#3109). serde's sentence names
+        // the field and the position, and axum's prefix about "the target type" goes.
+        if r.status() == StatusCode::UNPROCESSABLE_ENTITY {
+            let text = r.body_text();
+            let detail = text.strip_prefix(SHAPE_PREFIX).unwrap_or(&text);
+            return Self {
+                status: StatusCode::BAD_REQUEST,
+                message: format!("the request body does not have the expected shape: {detail}"),
+            };
+        }
         Self {
             status: r.status(),
             message: r.body_text(),
@@ -47,7 +62,7 @@ impl IntoResponse for ApiError {
 }
 
 impl ApiError {
-    /// The status axum chose: 400 malformed, 415 wrong content-type, 413 too large, 422 wrong shape.
+    /// 400 malformed or of the wrong shape, 415 wrong content-type, 413 too large.
     pub fn status(&self) -> StatusCode {
         self.status
     }
@@ -146,5 +161,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code)]
+    struct Shaped {
+        owner_group: String,
+    }
+
+    async fn shaped(ApiJson(_): ApiJson<Shaped>) -> StatusCode {
+        StatusCode::NO_CONTENT
+    }
+
+    #[tokio::test]
+    async fn a_body_of_the_wrong_shape_is_400_with_serdes_sentence() {
+        let response = Router::new()
+            .route("/shaped", post(shaped))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/shaped")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, message) = error_body(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            message,
+            "the request body does not have the expected shape: missing field `ownerGroup` at line 1 column 2"
+        );
     }
 }

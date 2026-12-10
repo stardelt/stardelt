@@ -776,7 +776,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Find tables in one catalog. `q` is one or more words; a table matches when its `namespace.table` contains every word, in any case, or when one of its documented fields (the description, a tag, the owner, the domain) contains every word — a table found both ways appears once. `tag`, `owner` and `domain` narrow the answer to documented tables: a table without a documentation row has no tag, owner or domain, so it is not shown. Those three filters need the state store and answer 503 without it. The catalog's namespaces and tables are listed the way `namespaces_list` and `tables_list` list them, so the answer shows only what the caller may browse; only single-level namespaces are searched. `?catalog=` picks the catalog; omitted, the default one is used. At most 100 namespaces are read per request: `truncated` says when the answer is a prefix. */
+        /** @description Find tables in one catalog. `q` is one or more words, and may be left out when `tag`, `owner` or `domain` is given (then every documented table that passes the filters matches); a table matches when its `namespace.table` contains every word, in any case, or when one of its documented fields (the description, a tag, the owner, the domain) contains every word — a table found both ways appears once. `tag`, `owner` and `domain` narrow the answer to documented tables: a table without a documentation row has no tag, owner or domain, so it is not shown. Those three filters need the state store and answer 503 without it. The catalog's namespaces and tables are listed the way `namespaces_list` and `tables_list` list them, so the answer shows only what the caller may browse; only single-level namespaces are searched. `?catalog=` picks the catalog; omitted, the default one is used. At most 100 namespaces are read per request: `truncated` says when the answer is a prefix. */
         get: operations["catalog_search"];
         put?: never;
         post?: never;
@@ -847,7 +847,7 @@ export interface paths {
         };
         /** @description Whether this table's data is as fresh as its owner promised. The promise is the Iceberg table property `stardelt.freshness`, a JSON object `{"by":"07:00","timezone":"Europe/Berlin","graceMinutes":60,"setAt":"2026-11-25T06:00:00Z"}`: a wall-clock deadline in an IANA zone, a grace period of 0 to 1440 minutes (default 60) and the moment the promise was set. `?catalog=` picks the catalog. `status` is `grey` when the table has no promise (or one that does not parse — never an error), `green` when the newest commit (else `setAt`) is at or after the most recent deadline, `amber` while `now` is still inside the grace after that deadline, and `red` once the grace has passed. `lastWrite` is the newest commit's time and `dueAt`/`nextDueAt` the most recent and the next deadline. A wall clock the zone skips at a DST jump is not a deadline. The interim rule is enforced by Nova: `canEdit` says whether this caller may set the promise, which needs write access to the catalog. `checks` names the verified queries whose last check failed (`null` when no state store is configured). `checkPipeline` is `<namespace>/<name>`; the read evaluates its newest completed run's failed `quality` checks (severity `error`) and `dbt` tests that name this table, and a failure answers `status: red` with `pipelineChecks.failed` naming them; the list route (`GET /api/catalog/health`) evaluates at most 20 promised tables per call, worst first, and a table beyond the cap answers its freshness verdict only. */
         get: operations["table_freshness_get"];
-        /** @description Set or remove a table's freshness promise, stored as the Iceberg property `stardelt.freshness` (`{"by":"07:00","timezone":"Europe/Berlin","graceMinutes":60,"setAt":"..."}`). `?catalog=` picks the catalog. `by` is required: a 24-hour clock time `HH:MM` names a deadline, `null` removes the promise. A deadline needs an IANA `timezone`; `graceMinutes` is 0 to 1440 and defaults to 60. Removing a promise takes only `by: null`. A write with nothing to change sends no commit and answers the current status. The promise travels with the table, so any engine can read it; Nova evaluates it when the status is read. The interim rule is enforced by Nova: the catalog does not enforce it yet, and anyone who reaches Lakekeeper or Trino directly can still change the property.. `checkPipeline` is `<namespace>/<name>`; the read evaluates its newest completed run's failed `quality` checks (severity `error`) and `dbt` tests that name this table, and a failure answers `status: red` with `pipelineChecks.failed` naming them; the list route (`GET /api/catalog/health`) evaluates at most 20 promised tables per call, worst first, and a table beyond the cap answers its freshness verdict only. */
+        /** @description Set or remove a table's freshness promise, stored as the Iceberg property `stardelt.freshness` (`{"by":"07:00","timezone":"Europe/Berlin","graceMinutes":60,"setAt":"..."}`). `?catalog=` picks the catalog. `by` is required: a 24-hour clock time `HH:MM` names a deadline, `null` removes the promise. A deadline needs an IANA `timezone`; `graceMinutes` is 0 to 1440 and defaults to 60. Removing a promise takes only `by: null`. Every write with a deadline replaces the whole promise: a field left out takes its default (`graceMinutes` 60, no `notify`, no `checkPipeline`), so a change of one field repeats the others. A write with nothing to change sends no commit and answers the current status. The promise travels with the table, so any engine can read it; Nova evaluates it when the status is read. The interim rule is enforced by Nova: the catalog does not enforce it yet, and anyone who reaches Lakekeeper or Trino directly can still change the property. `checkPipeline` is `<namespace>/<name>`; the read evaluates its newest completed run's failed `quality` checks (severity `error`) and `dbt` tests that name this table, and a failure answers `status: red` with `pipelineChecks.failed` naming them; the list route (`GET /api/catalog/health`) evaluates at most 20 promised tables per call, worst first, and a table beyond the cap answers its freshness verdict only. */
         put: operations["table_freshness_update"];
         post?: never;
         delete?: never;
@@ -4644,11 +4644,12 @@ export interface components {
         /**
          * @description `PUT /api/catalog/tables/{ns}/{tbl}/health` body.
          *
-         *     `by: null` removes the promise; an absent key changes nothing.
+         *     `by` is required: a deadline sets the whole promise (a field left out takes its default),
+         *     `null` removes it. There is no partial update: repeat the deadline to change the grace.
          */
         FreshnessUpdate: {
-            /** @description The deadline (`null` removes the promise). */
-            by?: string | null;
+            /** @description The deadline `HH:MM`; required, `null` removes the promise. */
+            by: string | null;
             /** @description The pipeline whose checks must pass; absent or empty removes it. */
             checkPipeline?: string | null;
             /**
@@ -9666,7 +9667,7 @@ export interface operations {
     catalog_search: {
         parameters: {
             query?: {
-                /** @description Words to look for in `namespace.table`, separated by spaces; every word must be there. 1 to 100 characters. */
+                /** @description Words to look for in `namespace.table`, separated by spaces; every word must be there. 1 to 100 characters. May be left out when `tag`, `owner` or `domain` is given. */
                 q?: string;
                 /** @description Catalog to search (`warehouse`, `finance`, …). Omitted, the default catalog is used. */
                 catalog?: string;
@@ -9694,7 +9695,7 @@ export interface operations {
                     "application/json": components["schemas"]["SearchResult"];
                 };
             };
-            /** @description `q` is missing or longer than 100 characters, a filter is blank or longer than 64 characters, or the catalog name is invalid */
+            /** @description `q` is missing with no filter, or longer than 100 characters, a filter is blank or longer than 64 characters, or the catalog name is invalid */
             400: {
                 headers: {
                     [name: string]: unknown;

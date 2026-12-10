@@ -2451,7 +2451,7 @@ mod router_tests {
         );
         let (status, body) =
             call(&app, "POST", "/api/saved-queries", Some(r#"{"title":"t"}"#)).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body["error"].is_string());
 
         let (status, _) = call(
