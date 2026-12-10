@@ -46,7 +46,14 @@ pub(crate) const MAX_TOOL_RESULT_CHARS: usize = 8_000;
 /// How many rows of a `sql_read` the answer keeps for the panel (D5).
 const STEP_ROWS: usize = 50;
 /// The last message the model gets when the tool cap is reached (D3).
-pub(crate) const ANSWER_NOW: &str = "Answer now with what you have, in words.";
+pub(crate) const ANSWER_NOW: &str = "You have used every tool call this question allows. Answer now in words with what you have. Name only checks you made with the tool calls above, and say plainly what you could not check.";
+/// The line the server adds to an answer the tool cap cut short (#3113): the person must
+/// know the answer may be incomplete, whatever the model wrote.
+pub(crate) fn stopped_at_cap() -> String {
+    format!(
+        "I stopped after {MAX_TOOL_CALLS} tool calls, so this answer may be incomplete; ask a narrower follow-up to go on."
+    )
+}
 /// What the model hears when it calls a tool that is not in its menu: the tool, its class,
 /// the mode, the rule and what would allow it (#3100 slice 2, #3215). `tool_class` is the
 /// class `mcp::tools()` publishes.
@@ -466,6 +473,10 @@ where
             asked_final = true;
             messages.push(json!({ "role": "user", "content": ANSWER_NOW }));
         }
+    }
+    // The cap cut the question short: say so after the model's words (#3113).
+    if asked_final {
+        text = text.map(|words| format!("{words}\n\n{}", stopped_at_cap()));
     }
     Ok(AgentOutcome {
         text,
@@ -1182,7 +1193,10 @@ mod tests {
 
         assert_eq!(*ran.lock().expect("the log"), MAX_TOOL_CALLS);
         assert_eq!(outcome.steps.len(), MAX_TOOL_CALLS);
-        assert_eq!(outcome.text.as_deref(), Some("That is all I found."));
+        assert_eq!(
+            outcome.text,
+            Some(format!("That is all I found.\n\n{}", stopped_at_cap()))
+        );
         let log = seen.lock().expect("the log");
         let (last_messages, with_tools) = log.last().expect("a last call").clone();
         assert!(!with_tools, "the last call must withdraw the tools");
@@ -1197,6 +1211,15 @@ mod tests {
         // Six tool calls, then the call that answers: seven model calls, within the cap.
         assert_eq!(log.len(), MAX_TOOL_CALLS + 1);
         assert!(log.len() <= MAX_MODEL_CALLS);
+    }
+
+    #[test]
+    fn the_cap_note_names_the_cap() {
+        assert!(
+            stopped_at_cap().starts_with("I stopped after 6 tool calls"),
+            "{}",
+            stopped_at_cap()
+        );
     }
 
     #[tokio::test]
