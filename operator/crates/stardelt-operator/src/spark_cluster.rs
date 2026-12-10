@@ -115,7 +115,9 @@ pub(crate) fn cluster_of_connect(connect: &DynamicObject) -> Option<ObjectRef<Sp
         .labels
         .as_ref()
         .and_then(|labels| {
-            labels.get(crate::spark::SPARK_CLUSTER_NAMESPACE_LABEL).cloned()
+            labels
+                .get(crate::spark::SPARK_CLUSTER_NAMESPACE_LABEL)
+                .cloned()
         })
         .or_else(|| connect.metadata.namespace.clone())?;
     Some(ObjectRef::new(&name).within(&namespace))
@@ -890,7 +892,10 @@ pub async fn reconcile_spark_cluster(
             &compute,
             &objects::spark_connect_resource(),
         );
-        match connects.delete(&format!("spc-{name}"), &Default::default()).await {
+        match connects
+            .delete(&format!("spc-{name}"), &Default::default())
+            .await
+        {
             Ok(_) => {}
             Err(e) if is_not_found(&e) => {}
             Err(e) => return Err(e),
@@ -998,14 +1003,7 @@ pub async fn reconcile_spark_cluster(
                 patch_status(
                     &clusters,
                     &name,
-                    status_value(
-                        phase,
-                        None,
-                        None,
-                        None,
-                        message.as_deref(),
-                        generation,
-                    ),
+                    status_value(phase, None, None, None, message.as_deref(), generation),
                 )
                 .await?;
                 tracing::info!(cluster = %name, %namespace, compute = %compute, "spark cluster moving to the compute namespace");
@@ -1049,7 +1047,13 @@ pub async fn reconcile_spark_cluster(
         .await
     {
         Ok(service) => {
-            if service.spec.as_ref().and_then(|spec| spec.type_.clone()).as_deref() != Some("ExternalName") {
+            if service
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.type_.clone())
+                .as_deref()
+                != Some("ExternalName")
+            {
                 match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
                     .delete(&format!("spc-{name}-server"), &Default::default())
                     .await
@@ -1264,8 +1268,7 @@ pub async fn reconcile_spark_cluster(
             Err(e) if is_not_found(&e) => {}
             Err(e) => return Err(e),
         }
-        let platform_bindings: Api<RoleBinding> =
-            Api::namespaced(ctx.client.clone(), &namespace);
+        let platform_bindings: Api<RoleBinding> = Api::namespaced(ctx.client.clone(), &namespace);
         match platform_bindings
             .delete(
                 &crate::spark::cluster_driver_for(group),
@@ -1421,13 +1424,7 @@ pub async fn reconcile_spark_cluster(
         }
     };
 
-    let desired = match spark_connect(
-        &name,
-        &namespace,
-        &compute,
-        spec,
-        &runtime,
-    ) {
+    let desired = match spark_connect(&name, &namespace, &compute, spec, &runtime) {
         Ok(object) => object,
         Err(message) => {
             patch_status(
@@ -1525,8 +1522,7 @@ pub async fn reconcile_spark_cluster(
         message = Some(sentence);
     }
 
-    let endpoint =
-        (phase == "Running").then(|| endpoint_for(None, &name, &namespace));
+    let endpoint = (phase == "Running").then(|| endpoint_for(None, &name, &namespace));
     let started_at = if phase == "Running" {
         previous
             .and_then(|s| s.started_at.clone())
@@ -1868,12 +1864,18 @@ mod tests {
     fn identity_response(method: &str, path: &str) -> Option<(u16, String)> {
         // Slice 5: the compute Namespace apply echoes a Namespace, so no per-test mock needs
         // a change (a typed server-side apply refuses a response of another kind).
-        if method == "PATCH" && path.starts_with("/api/v1/namespaces/") && !path.contains("/services/") && !path.contains("/serviceaccounts/") && !path.contains("/configmaps/") && !path.contains("/pods/") && !path.contains("/events/") {
+        if method == "PATCH"
+            && path.starts_with("/api/v1/namespaces/")
+            && !path.contains("/services/")
+            && !path.contains("/serviceaccounts/")
+            && !path.contains("/configmaps/")
+            && !path.contains("/pods/")
+            && !path.contains("/events/")
+        {
             let name = path.rsplit('/').next().unwrap_or("data-compute");
             return Some((
                 200,
-                json!({"apiVersion":"v1","kind":"Namespace","metadata":{"name":name}})
-                    .to_string(),
+                json!({"apiVersion":"v1","kind":"Namespace","metadata":{"name":name}}).to_string(),
             ));
         }
         if path.contains("/services/spc-") && path.contains("-server") {
@@ -2080,7 +2082,8 @@ mod tests {
 
     #[test]
     fn a_built_connect_carries_the_spark_operators_memory_unit() {
-        let object = spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         assert_eq!(
             object.data.pointer("/spec/server/memory"),
             Some(&json!("2g"))
@@ -2112,7 +2115,8 @@ mod tests {
             Some(&json!("ghcr.io/example/custom@sha256:abc"))
         );
 
-        let object = spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         assert_eq!(
             object.data.pointer("/spec/image"),
             Some(&json!("ghcr.io/example/spark@sha256:runtime"))
@@ -2175,7 +2179,8 @@ mod tests {
 
     #[test]
     fn the_driver_and_the_executors_have_different_identities() {
-        let object = spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         assert_eq!(
             object
                 .data
@@ -2198,7 +2203,8 @@ mod tests {
 
     #[test]
     fn the_driver_and_executor_templates_are_pod_security_restricted() {
-        let object = spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         for template in ["/spec/server/template/spec", "/spec/executor/template/spec"] {
             assert_eq!(
                 object
@@ -2241,7 +2247,8 @@ mod tests {
 
     #[test]
     fn labels_name_the_cluster_and_its_platform_without_an_owner_reference() {
-        let object = spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         assert_eq!(object.metadata.name.as_deref(), Some("spc-trial"));
         assert_eq!(object.metadata.namespace.as_deref(), Some("data-compute"));
         let labels = object.metadata.labels.expect("labels");
@@ -2251,7 +2258,11 @@ mod tests {
         // A cross-namespace owner reference is rejected, so the compute copy carries none
         // (stardelt/stardelt#3083 slice 5): the controller maps back through the labels.
         assert!(
-            object.metadata.owner_references.unwrap_or_default().is_empty(),
+            object
+                .metadata
+                .owner_references
+                .unwrap_or_default()
+                .is_empty(),
             "the compute SparkConnect carries no owner reference"
         );
     }
@@ -2330,8 +2341,14 @@ mod tests {
     /// #493 design question 1: the driver can read its own catalog token, the executors cannot.
     #[test]
     fn the_driver_reads_a_projected_catalog_token_and_an_executor_does_not() {
-        let connect =
-            spark_connect("analytics", "stardelt", "stardelt-compute", &spec(), &runtime()).expect("renders");
+        let connect = spark_connect(
+            "analytics",
+            "stardelt",
+            "stardelt-compute",
+            &spec(),
+            &runtime(),
+        )
+        .expect("renders");
         let server = &connect.data["spec"]["server"]["template"]["spec"];
         let volume = &server["volumes"][0];
         assert_eq!(volume["name"], json!("catalog-token"));
@@ -2985,9 +3002,7 @@ mod tests {
         // The alias Service is an ExternalName into the compute namespace, in the platform one.
         let alias = log
             .lines()
-            .find(|line| {
-                line.starts_with("PATCH") && line.contains("/services/spc-trial-server")
-            })
+            .find(|line| line.starts_with("PATCH") && line.contains("/services/spc-trial-server"))
             .expect("the alias Service is applied");
         assert!(alias.contains("/namespaces/data/"), "{alias}");
         assert!(alias.contains("ExternalName"), "{alias}");
@@ -3090,8 +3105,9 @@ mod tests {
         );
         assert!(log.contains("moving to data-compute"), "{log}");
         assert!(
-            !log.lines().any(|line| line.starts_with("PATCH")
-                && line.contains("/services/spc-trial-server")),
+            !log.lines().any(
+                |line| line.starts_with("PATCH") && line.contains("/services/spc-trial-server")
+            ),
             "the alias is not applied while the old Service exists: {log}"
         );
     }

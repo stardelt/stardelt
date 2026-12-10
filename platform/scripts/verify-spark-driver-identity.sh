@@ -163,7 +163,6 @@ while IFS='|' read -r name group driver workload; do
       fi
     else
       unverified "cannot read ServiceAccount $sa: $(tail -n 1 "$tmp/sa.err")"
-      continue
     fi
   fi
   pass "$name: ServiceAccount $sa exists in $sa_ns"

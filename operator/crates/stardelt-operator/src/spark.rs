@@ -18,8 +18,8 @@ use k8s_openapi::api::{
     core::v1::{
         Capabilities, ConfigMap, ConfigMapVolumeSource, Container, EnvVar, EnvVarSource,
         ObjectFieldSelector, PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements,
-        SeccompProfile, SecurityContext, Service, ServiceAccount, ServicePort, ServiceSpec,
-        Volume, VolumeMount,
+        SeccompProfile, SecurityContext, Service, ServiceAccount, ServicePort, ServiceSpec, Volume,
+        VolumeMount,
     },
     rbac::v1::{PolicyRule, Role, RoleBinding, RoleRef, Subject},
 };
@@ -174,9 +174,7 @@ pub fn connect_alias_service(name: &str, platform: &str, compute: &str) -> Servi
         },
         spec: Some(ServiceSpec {
             type_: Some("ExternalName".into()),
-            external_name: Some(format!(
-                "spc-{name}-server.{compute}.svc.cluster.local"
-            )),
+            external_name: Some(format!("spc-{name}-server.{compute}.svc.cluster.local")),
             ports: Some(vec![ServicePort {
                 name: Some("connect".into()),
                 port: crate::spark_auth::PORT,
