@@ -1652,11 +1652,19 @@ mod tests {
                 .await,
             );
             let second = seen.lock().expect("the log")[1].clone();
-            let sent = second.as_array().expect("a list").last().expect("a message")["content"]
+            let sent = second
+                .as_array()
+                .expect("a list")
+                .last()
+                .expect("a message")["content"]
                 .as_str()
                 .expect("a string")
                 .to_string();
-            assert_eq!(sent.contains("CANARY-1284"), leaks, "{name} sendRows {send_rows}: {sent}");
+            assert_eq!(
+                sent.contains("CANARY-1284"),
+                leaks,
+                "{name} sendRows {send_rows}: {sent}"
+            );
             assert!(sent.contains("how many orders?"), "{sent}");
         }
     }
