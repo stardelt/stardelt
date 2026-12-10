@@ -299,22 +299,27 @@ test.describe('roles', () => {
     await page.context().close()
   })
 
-  test('Admin is one sidebar row: it opens Platform, its pages carry the admin tabs, and the Build group reads in task order', async ({ browser }) => {
+  test('the sidebar is one row per section: seven for a member, Admin last for an administrator', async ({ browser }) => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage()
+    let me: unknown = { user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse', is_admin: false, groups: ['analysts'] }
     await page.route('**/api/**', (r) => {
       const path = new URL(r.request().url()).pathname
-      if (path === '/api/me') return json(r, { user: 'bob', auth_mode: 'oidc', demo: false, warehouse: 'warehouse', is_admin: true, groups: ['admins'] })
+      if (path === '/api/me') return json(r, me)
       if (path === '/api/pipelines') return json(r, { pipelines: [] })
       return json(r, [])
     })
     await page.goto('/')
-    const group = (label: string) => page.locator('#primary-nav nav > div', { has: page.getByText(label, { exact: true }) })
-    // Build: the order a data engineer works in (#618); Destinations next to Connections (#789).
-    expect(await group('Build').getByRole('link').allTextContents()).toEqual(
-      ['Notebooks', 'Pipelines', 'Runs', 'Proposals', 'Streams', 'Compute', 'Connections', 'Destinations', 'Load & transfer'])
-    const sidebar = page.locator('#primary-nav nav')
-    await expect(sidebar.getByRole('link', { name: 'Deployments' })).toHaveCount(0)
-    const admin = sidebar.getByRole('link', { name: 'Admin', exact: true })
+    const rows = page.locator('#primary-nav nav').getByRole('link')
+    await expect(rows).toHaveText(['Home', 'Data', 'SQL', 'Workflows', 'Dashboards', 'Agent', 'Workspace'])
+    me = { user: 'bob', auth_mode: 'oidc', demo: false, warehouse: 'warehouse', is_admin: true, groups: ['admins'] }
+    await page.reload()
+    await expect(rows).toHaveText(['Home', 'Data', 'SQL', 'Workflows', 'Dashboards', 'Agent', 'Workspace', 'Admin'])
+    // Workflows keeps its pages in the order a data engineer works in (#618).
+    await rows.filter({ hasText: 'Workflows' }).click()
+    await expect(page).toHaveURL(/\/pipelines$/)
+    await expect(page.getByRole('navigation', { name: 'Workflows pages' }).getByRole('link'))
+      .toHaveText(['Pipelines', 'Notebooks', 'Runs', 'Streams', 'Proposals'])
+    const admin = page.locator('#primary-nav nav').getByRole('link', { name: 'Admin', exact: true })
     await admin.click()
     await expect(page).toHaveURL(/\/platform$/)
     await expect(admin).toHaveAttribute('aria-current', 'page')

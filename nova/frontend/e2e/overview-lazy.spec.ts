@@ -83,9 +83,9 @@ test('coming back inside 30 s re-reads nothing', async ({ page }) => {
 
   // In-app navigation, never a second document load: `QueryClient` is created once
   // (`src/main.tsx`), and only its cache can answer inside the 30 s budget.
-  await page.getByRole('link', { name: 'Catalog', exact: true }).click()
+  await page.locator('#primary-nav').getByRole('link', { name: 'Data', exact: true }).click()
   await expect(page).toHaveURL(/\/catalog/)
-  await page.getByRole('link', { name: 'Overview', exact: true }).click()
+  await page.locator('#primary-nav').getByRole('link', { name: 'Home', exact: true }).click()
   await expect(page).toHaveURL(/\/$/)
   await expect(page.getByText('No catalogs to show.')).toBeVisible()
 

@@ -50,12 +50,11 @@ test('at 1280 px the navigation collapses to a 64 px rail and back, remembered a
   await page.goto('/')
 
   const nav = page.locator('#primary-nav')
-  const label = nav.getByText('SQL editor', { exact: true })
+  const label = nav.getByText('SQL', { exact: true })
 
-  // Expanded (today): 250 px, labels and group headings visible.
+  // Expanded (today): 250 px, labels visible.
   expect(await navWidth(page)).toBe(250)
   await expect(label).toBeVisible()
-  await expect(nav.getByText('Explore', { exact: true })).toBeVisible()
   await expect(nav.getByRole('button', { name: 'Collapse navigation' })).toBeVisible()
 
   // Collapsed: a 64 px rail. The label leaves the layout but stays the link's accessible
@@ -67,10 +66,8 @@ test('at 1280 px the navigation collapses to a 64 px rail and back, remembered a
   const clipped = await label.boundingBox()
   expect(clipped!.width).toBeLessThanOrEqual(1)
   expect(clipped!.height).toBeLessThanOrEqual(1)
-  const heading = await nav.getByText('Explore', { exact: true }).boundingBox()
-  expect(heading!.width).toBeLessThanOrEqual(1)
-  await expect(nav.getByRole('link', { name: 'SQL editor' })).toBeVisible()
-  await expect(nav.getByRole('link', { name: 'SQL editor' })).toHaveAttribute('title', 'SQL editor')
+  await expect(nav.getByRole('link', { name: 'SQL' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'SQL' })).toHaveAttribute('title', 'SQL')
   // The footer is gone; the version is in the toggle's tooltip.
   await expect(nav.locator('footer')).toBeHidden()
   await nav.getByRole('button', { name: 'Expand navigation' }).hover()
@@ -83,20 +80,20 @@ test('at 1280 px the navigation collapses to a 64 px rail and back, remembered a
   })
 
   // The link is still usable at rail width: it navigates.
-  await nav.getByRole('link', { name: 'SQL editor' }).click()
+  await nav.getByRole('link', { name: 'SQL' }).click()
   await expect(page).toHaveURL(/\/query$/)
 
   // The browser mirror survives a reload, so the first paint is already the rail.
   await page.reload()
   await expect(page.getByRole('button', { name: 'Expand navigation' })).toBeVisible()
   expect(await navWidth(page)).toBeLessThanOrEqual(65)
-  expect((await nav.getByText('SQL editor', { exact: true }).boundingBox())!.width).toBeLessThanOrEqual(1)
+  expect((await nav.getByText('SQL', { exact: true }).boundingBox())!.width).toBeLessThanOrEqual(1)
 
   // Back to 250 px and the labels.
   await nav.getByRole('button', { name: 'Expand navigation' }).click()
   await expect.poll(() => navWidth(page)).toBe(250)
-  await expect(nav.getByText('SQL editor', { exact: true })).toBeVisible()
-  expect((await nav.getByText('SQL editor', { exact: true }).boundingBox())!.width).toBeGreaterThan(10)
+  await expect(nav.getByText('SQL', { exact: true })).toBeVisible()
+  expect((await nav.getByText('SQL', { exact: true }).boundingBox())!.width).toBeGreaterThan(10)
   await expect(nav.locator('footer')).toBeVisible()
   await expect.poll(() => writes).toContainEqual({
     method: 'PUT', path: '/api/settings/nav', body: JSON.stringify('expanded'),
@@ -123,8 +120,7 @@ test('at 360 px the drawer never collapses and always shows labels', async ({ br
   await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'))
 
   await expect(nav).toHaveCSS('width', '250px')
-  await expect(nav.getByText('SQL editor', { exact: true })).toBeVisible()
-  await expect(nav.getByText('Explore', { exact: true })).toBeVisible()
+  await expect(nav.getByText('SQL', { exact: true })).toBeVisible()
   await expect(nav.locator('footer')).toBeVisible()
 
   await context.close()

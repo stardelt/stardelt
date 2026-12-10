@@ -16,9 +16,9 @@ test('the Compute page says there is no cluster in the no-cluster dev mode', asy
   await expect(page.getByRole('button', { name: 'Start' })).toHaveCount(0)
 })
 
-test('the sidebar links to Compute', async ({ page }) => {
+test('the sidebar row Workspace opens Compute', async ({ page }) => {
   await page.goto('/')
-  await page.locator('#primary-nav').getByRole('link', { name: 'Compute' }).click()
+  await page.locator('#primary-nav').getByRole('link', { name: 'Workspace' }).click()
   await expect(page.locator('main').getByRole('heading', { name: 'Compute' })).toBeVisible()
 })
 

@@ -1,13 +1,13 @@
 import { useMe, useMenuFirstItemFocus } from '../hooks'
 import { useEffect, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { bindUser } from '../catalogCache'
 import { Icon } from './Icon'
 import { applyTheme, counterpart, themeLabel, useTheme } from '../theme'
 import { isAdmin } from '../roles'
-import { NAV_SECTIONS, sectionOf } from '../nav'
+import { NAV_SECTIONS, sectionOf, type NavSection } from '../nav'
 import AskPanel from './AskPanel'
 import { askEndpointsOf } from './AgentModelPicker'
 import CommandPalette from './CommandPalette'
@@ -148,7 +148,21 @@ export default function Shell() {
   const title = titleFor(location.pathname)
   const admin = isAdmin(me.data)
   const section = sectionOf(location.pathname)
-  const sectionTabs = section && !section.legacyGroup && (!section.admin || admin) ? section : undefined
+  const sectionTabs = section && section.tabs.length > 1 && (!section.admin || admin) ? section : undefined
+  // The rows of the sidebar (#2880): one per section, the admin one only for an administrator.
+  const visibleSections = NAV_SECTIONS.filter((s) => !s.admin || admin)
+  const sectionRow = (s: NavSection) => (
+    <Link
+      key={s.label}
+      to={s.to}
+      aria-current={section === s ? 'page' : undefined}
+      className={navClass({ isActive: section === s })}
+      title={collapsed ? s.label : undefined}
+    >
+      <Icon name={s.icon} className="w-4 h-4 shrink-0" />
+      <span className={collapsed ? 'md:sr-only' : ''}>{s.label}</span>
+    </Link>
+  )
   const [navOpen, setNavOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   useEffect(() => { setNavOpen(false) }, [location.pathname])
@@ -308,39 +322,13 @@ export default function Shell() {
           <StageCard me={me.data} collapsed={collapsed} />
         </div>
 
-        <nav className="px-3 pb-4 flex-1 min-h-0 overflow-y-auto">
-          {NAV_SECTIONS
-            .filter(group => !group.admin || admin)
-            .map((group, index) => (
-            group.legacyGroup ? (
-            <div key={group.label} className={[
-              'mb-3',
-              collapsed && index > 0 ? 'md:border-t md:border-border md:pt-2' : '',
-            ].filter(Boolean).join(' ')}>
-              <div className={['label px-3 mb-1.5', collapsed && 'md:sr-only'].filter(Boolean).join(' ')}>{group.label}</div>
-              <div className="space-y-1">
-                {group.tabs.map(item => (
-                  <NavLink key={item.to} to={item.to} end={item.end} className={navClass} title={collapsed ? item.label : undefined}>
-                    <Icon name={item.icon} className="w-4 h-4 shrink-0" />
-                    <span className={collapsed ? 'md:sr-only' : ''}>{item.label}</span>
-                  </NavLink>
-                ))}
-              </div>
-            </div>
-            ) : (
-            <div key={group.label} className={['mb-3', collapsed && index > 0 ? 'md:border-t md:border-border md:pt-2' : ''].filter(Boolean).join(' ')}>
-              <Link
-                to={group.to}
-                aria-current={section === group ? 'page' : undefined}
-                className={navClass({ isActive: section === group })}
-                title={collapsed ? group.label : undefined}
-              >
-                <Icon name={group.icon} className="w-4 h-4 shrink-0" />
-                <span className={collapsed ? 'md:sr-only' : ''}>{group.label}</span>
-              </Link>
-            </div>
-            )
-            ))}
+        <nav aria-label="Sections" className="px-3 pb-4 flex-1 min-h-0 overflow-y-auto flex flex-col">
+          <div className="space-y-1">
+            {visibleSections.filter((s) => s.placement === 'top').map(sectionRow)}
+          </div>
+          <div className="mt-auto pt-2 border-t border-border space-y-1">
+            {visibleSections.filter((s) => s.placement === 'bottom').map(sectionRow)}
+          </div>
         </nav>
 
 

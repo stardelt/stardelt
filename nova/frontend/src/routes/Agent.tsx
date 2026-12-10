@@ -255,7 +255,8 @@ export default function Agent() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-6.5rem)] flex-col gap-3 md:flex-row md:gap-4">
+    <div className="flex h-[calc(100dvh-6.5rem-4rem)] flex-col gap-3 md:flex-row md:gap-4">
+      {/* 6.5 rem: the header and main's padding; 4 rem: the Agent section's tab strip (#2880). */}
       {/* History: a sidebar from md up, a drawer below it (D3). */}
       <aside
         className="card hidden min-h-0 w-[260px] shrink-0 flex-col md:flex"

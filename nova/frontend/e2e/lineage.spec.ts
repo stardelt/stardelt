@@ -325,16 +325,16 @@ test('the table header links to its lineage', async ({ page }) => {
 
   // With ?catalog= in the URL the link carries it...
   await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders')
-  // `main` excludes the sidebar, which also has a link named "Lineage".
-  const link = page.locator('main').getByRole('link', { name: 'Lineage' })
+  // The table page's own link; the Data tab strip in main also has a link named "Lineage".
+  const link = page.locator('main a[href^="/lineage?"]')
   await expect(link).toHaveAttribute('href', '/lineage?catalog=warehouse&schema=sales&table=orders')
 
   // ...and without it, the API's default catalog.
   await page.goto('/catalog?ns=sales&tbl=orders')
-  await expect(page.locator('main').getByRole('link', { name: 'Lineage' }))
+  await expect(page.locator('main a[href^="/lineage?"]'))
     .toHaveAttribute('href', '/lineage?catalog=warehouse&schema=sales&table=orders')
 
-  await page.locator('main').getByRole('link', { name: 'Lineage' }).click()
+  await page.locator('main a[href^="/lineage?"]').click()
   await expect(page).toHaveURL(/\/lineage\?catalog=warehouse&schema=sales&table=orders/)
   await expect.poll(() => lineageRequests.length).toBeGreaterThan(0)
 })

@@ -184,11 +184,13 @@ test('no audit branch anywhere shows the empty state and asks no direct pipeline
   expect(calls.checks.some((path) => path.includes('/direct-one/'))).toBe(false)
 })
 
-test('the sidebar links to Proposals and opens the page', async ({ page }) => {
+test('the Workflows section links to Proposals and opens the page', async ({ page }) => {
   await stub(page, () => ({ checks: [] }))
   await page.goto('/')
 
-  await page.getByRole('link', { name: 'Proposals', exact: true }).click()
+  await page.locator('#primary-nav').getByRole('link', { name: 'Workflows' }).click()
+  await expect(page).toHaveURL(/\/pipelines$/)
+  await page.getByRole('navigation', { name: 'Workflows pages' }).getByRole('link', { name: 'Proposals' }).click()
   await expect(page).toHaveURL(/\/proposals$/)
   await expect(page.getByRole('heading', { name: 'Proposals' })).toBeVisible()
 })
