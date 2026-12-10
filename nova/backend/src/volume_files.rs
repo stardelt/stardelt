@@ -13,11 +13,15 @@ use axum::{
     extract::{Path, Query, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, KeyInit as _, Mac as _};
 use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Sha256;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -31,6 +35,15 @@ const PRESIGN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const S3_REGION: &str = "us-east-1";
 pub(crate) const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
+/// Seconds since the Unix epoch from the standard library's clock: the workspace
+/// builds `chrono` without its `clock` feature, so `Utc::now()` does not exist.
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum VolumeStoreError {
@@ -43,6 +56,7 @@ pub struct VolumeStore {
     http: reqwest::Client,
     bucket: rusty_s3::Bucket,
     credentials: rusty_s3::Credentials,
+    link_key: [u8; 32],
 }
 
 impl VolumeStore {
@@ -54,11 +68,20 @@ impl VolumeStore {
             S3_REGION,
         )
         .map_err(|e| format!("the S3 endpoint or bucket is not usable: {e}"))?;
+        let mut link_key = [0u8; 32];
+        getrandom::fill(&mut link_key).map_err(|_| "no randomness for the link key".to_string())?;
         Ok(Self {
             http,
             bucket,
             credentials: rusty_s3::Credentials::new(config.access_key, config.secret_key.expose()),
+            link_key,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_link_key(mut self, key: [u8; 32]) -> Self {
+        self.link_key = key;
+        self
     }
 
     pub fn from_env(http: reqwest::Client) -> Result<Option<Self>, String> {
@@ -196,25 +219,16 @@ pub(crate) struct Target {
     pub purpose: String,
 }
 
+/// The volume half of [`authorize`]: the Volume and catalog reads with their
+/// 404/409/502/503 answers, without any grant check. A presigned link runs
+/// this at use time, never the grant check again.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn authorize(
-    state: &AppState,
-    identity: &Identity,
-    name: &str,
-    verb: &str,
-) -> Result<Target, Response> {
+pub(crate) async fn lookup(state: &AppState, name: &str) -> Result<Target, Response> {
     if !valid_volume_name(name) {
         return Err(refuse(
             StatusCode::NOT_FOUND,
             "volume_not_found",
             format!("no volume {name}"),
-        ));
-    }
-    if identity.groups_overage && !identity.is_admin {
-        return Err(refuse(
-            StatusCode::FORBIDDEN,
-            "groups_unknown",
-            "your sign-in does not carry your groups, so Nova cannot tell what you may do in this volume",
         ));
     }
     let Some(client) = state.kube.clone() else {
@@ -286,6 +300,81 @@ pub(crate) async fn authorize(
             ),
         ));
     }
+    let catalog_api = crate::admin_catalogs::catalogs_api(client);
+    if let Err(e) = catalog_api.get_opt(&catalog).await {
+        tracing::warn!(error = %e, "catalog lookup for volume owner failed");
+        return Err(refuse(
+            StatusCode::BAD_GATEWAY,
+            "cluster_unavailable",
+            "the cluster did not answer",
+        ));
+    }
+    Ok(Target {
+        name: volume_name.clone(),
+        prefix: format!("{catalog}/{volume_name}/"),
+        purpose,
+    })
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) async fn authorize(
+    state: &AppState,
+    identity: &Identity,
+    name: &str,
+    verb: &str,
+) -> Result<Target, Response> {
+    if !valid_volume_name(name) {
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "volume_not_found",
+            format!("no volume {name}"),
+        ));
+    }
+    if identity.groups_overage && !identity.is_admin {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "groups_unknown",
+            "your sign-in does not carry your groups, so Nova cannot tell what you may do in this volume",
+        ));
+    }
+    let target = lookup(state, name).await?;
+    let Some(client) = state.kube.clone() else {
+        return Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "cluster_unavailable",
+            "Nova has no cluster connection",
+        ));
+    };
+    let volume_api: Api<DynamicObject> = Api::namespaced_with(
+        client.clone(),
+        &crate::cluster::namespace(),
+        &ApiResource::from_gvk(&GroupVersionKind::gvk("stardelt.io", "v1alpha1", "Volume")),
+    );
+    let volume = match volume_api.get_opt(&target.name).await {
+        Ok(Some(obj)) => obj,
+        Ok(None) => {
+            return Err(refuse(
+                StatusCode::NOT_FOUND,
+                "volume_not_found",
+                format!("no volume {name}"),
+            ));
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "volume lookup failed");
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "cluster_unavailable",
+                "the cluster did not answer",
+            ));
+        }
+    };
+    let volume_value = serde_json::to_value(&volume).unwrap_or(Value::Null);
+    let spec = volume_value.get("spec").cloned().unwrap_or(Value::Null);
+    let catalog = spec
+        .get("catalog")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let grants = spec
         .get("grants")
         .and_then(Value::as_array)
@@ -325,11 +414,7 @@ pub(crate) async fn authorize(
             format!("your grant on volume {name} does not include {verb}"),
         ));
     }
-    Ok(Target {
-        name: volume_name.clone(),
-        prefix: format!("{catalog}/{volume_name}/"),
-        purpose,
-    })
+    Ok(target)
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -541,6 +626,166 @@ pub(crate) async fn list(
 }
 
 /// `GET /api/volumes/{name}/files/{*path}`
+async fn serve_file(
+    state: &AppState,
+    target: &Target,
+    path: &str,
+    download: bool,
+    who: &Identity,
+    action: &str,
+) -> Response {
+    let store = match state.volume_store.as_ref() {
+        Some(s) => s,
+        None => {
+            return refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_not_configured",
+                "volume storage is not configured",
+            );
+        }
+    };
+
+    let key = format!("{}{}", target.prefix, path);
+    let url = store
+        .bucket
+        .get_object(Some(&store.credentials), &key)
+        .sign(PRESIGN_TTL);
+    let response = match store.send(store.http.get(url)).await {
+        Ok(r) => r,
+        Err(VolumeStoreError::Refused(404)) => {
+            return refuse(
+                StatusCode::NOT_FOUND,
+                "file_not_found",
+                format!("no file {path} in volume {}", target.name),
+            );
+        }
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    };
+
+    let content_length = response.content_length();
+
+    let (content_type, inline_flag) = served_type(path);
+    let inline = inline_flag && !download;
+    let disposition = disposition(path, inline);
+
+    let body = axum::body::Body::from_stream(response.bytes_stream());
+
+    let mut resp = axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header("x-content-type-options", "nosniff")
+        .header("content-security-policy", "default-src 'none'; sandbox")
+        .header("cache-control", "no-store");
+    if let Some(len) = content_length {
+        resp = resp.header(axum::http::header::CONTENT_LENGTH, len);
+    }
+    let resp = resp.body(body).unwrap();
+
+    crate::audit::volume_file_event(who, action, &target.name, path, content_length);
+
+    resp
+}
+
+async fn store_file(
+    state: &AppState,
+    target: &Target,
+    path: &str,
+    overwrite: bool,
+    request: Request,
+    who: &Identity,
+    action: &str,
+) -> Response {
+    let store = match state.volume_store.as_ref() {
+        Some(s) => s,
+        None => {
+            return refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_not_configured",
+                "volume storage is not configured",
+            );
+        }
+    };
+
+    let body = match axum::body::to_bytes(request.into_body(), MAX_UPLOAD_BYTES + 1).await {
+        Ok(b) if b.len() <= MAX_UPLOAD_BYTES => b.to_vec(),
+        _ => {
+            return refuse(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "a file sent through Nova must be 25 MiB or smaller",
+            );
+        }
+    };
+    let n = body.len() as u64;
+
+    if !overwrite {
+        let key = format!("{}{}", target.prefix, path);
+        let action = store.bucket.head_object(Some(&store.credentials), &key);
+        let url = action.sign(PRESIGN_TTL);
+        match store.send(store.http.head(url)).await {
+            Ok(_) => {
+                return refuse(
+                    StatusCode::CONFLICT,
+                    "file_exists",
+                    format!(
+                        "volume {} already has {}; send overwrite=true to replace it",
+                        target.name, path
+                    ),
+                );
+            }
+            Err(VolumeStoreError::Refused(404)) => {}
+            Err(_) => {
+                return refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "store_unavailable",
+                    "the volume store did not answer",
+                );
+            }
+        }
+    }
+
+    let key = format!("{}{}", target.prefix, path);
+    let mut action_req = store.bucket.put_object(Some(&store.credentials), &key);
+    action_req
+        .headers_mut()
+        .insert("content-type", "application/octet-stream".to_string());
+    let url = action_req.sign(PRESIGN_TTL);
+    let request_builder = store
+        .http
+        .put(url)
+        .header("content-type", "application/octet-stream")
+        .body(body);
+    match store.send(request_builder).await {
+        Ok(_) => {}
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "store_unavailable",
+                "the volume store did not answer",
+            );
+        }
+    }
+
+    crate::audit::volume_file_event(who, action, &target.name, path, Some(n));
+
+    (
+        StatusCode::CREATED,
+        Json(UploadedFile {
+            path: path.to_string(),
+            size: n,
+        }),
+    )
+        .into_response()
+}
+
+/// `GET /api/volumes/{name}/files/{*path}`
 #[utoipa::path(
     get,
     operation_id = "volume_files_download",
@@ -584,63 +829,15 @@ pub(crate) async fn download(
         Err(resp) => return resp,
     };
 
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
-    };
-
-    let key = format!("{}{}", target.prefix, path);
-    let url = store
-        .bucket
-        .get_object(Some(&store.credentials), &key)
-        .sign(PRESIGN_TTL);
-    let response = match store.send(store.http.get(url)).await {
-        Ok(r) => r,
-        Err(VolumeStoreError::Refused(404)) => {
-            return refuse(
-                StatusCode::NOT_FOUND,
-                "file_not_found",
-                format!("no file {path} in volume {name}"),
-            );
-        }
-        Err(_) => {
-            return refuse(
-                StatusCode::BAD_GATEWAY,
-                "store_unavailable",
-                "the volume store did not answer",
-            );
-        }
-    };
-
-    let content_length = response.content_length();
-
-    let (content_type, inline_flag) = served_type(&path);
-    let inline = inline_flag && !params.download;
-    let disposition = disposition(&path, inline);
-
-    let body = axum::body::Body::from_stream(response.bytes_stream());
-
-    let mut resp = axum::response::Response::builder()
-        .status(StatusCode::OK)
-        .header(axum::http::header::CONTENT_TYPE, content_type)
-        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
-        .header("x-content-type-options", "nosniff")
-        .header("content-security-policy", "default-src 'none'; sandbox")
-        .header("cache-control", "no-store");
-    if let Some(len) = content_length {
-        resp = resp.header(axum::http::header::CONTENT_LENGTH, len);
-    }
-    let resp = resp.body(body).unwrap();
-
-    crate::audit::volume_file_event(&identity, "download", &target.name, &path, content_length);
-
-    resp
+    serve_file(
+        &state,
+        &target,
+        &path,
+        params.download,
+        &identity,
+        "download",
+    )
+    .await
 }
 
 /// `PUT /api/volumes/{name}/files/{*path}`
@@ -689,6 +886,141 @@ pub(crate) async fn upload(
         Err(resp) => return resp,
     };
 
+    store_file(
+        &state,
+        &target,
+        &path,
+        query.overwrite,
+        request,
+        &identity,
+        "upload",
+    )
+    .await
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+struct LinkClaims {
+    v: String,
+    p: String,
+    m: String,
+    e: i64,
+    s: String,
+    n: String,
+}
+
+fn sign_link(key: &[u8; 32], claims: &LinkClaims) -> String {
+    let json = serde_json::to_vec(claims).expect("link claims serialize");
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    mac.update(&json);
+    let tag = mac.finalize().into_bytes();
+    format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(&json),
+        URL_SAFE_NO_PAD.encode(tag)
+    )
+}
+
+fn open_link(key: &[u8; 32], token: &str, now: i64) -> Result<LinkClaims, &'static str> {
+    if token.len() > 2048 {
+        return Err("the link is too long");
+    }
+    let (body, sig) = token.split_once('.').ok_or("the link is malformed")?;
+    if sig.contains('.') {
+        return Err("the link is malformed");
+    }
+    let json = URL_SAFE_NO_PAD
+        .decode(body)
+        .map_err(|_| "the link is malformed")?;
+    let tag = URL_SAFE_NO_PAD
+        .decode(sig)
+        .map_err(|_| "the link is malformed")?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    mac.update(&json);
+    mac.verify_slice(&tag)
+        .map_err(|_| "the link signature does not match")?;
+    let claims: LinkClaims =
+        serde_json::from_slice(&json).map_err(|_| "the link claims do not parse")?;
+    if claims.e <= now {
+        return Err("the link has expired");
+    }
+    Ok(claims)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PresignRequest {
+    pub path: String,
+    pub method: String,
+    pub expires_in: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PresignAnswer {
+    pub url: String,
+    pub method: String,
+    pub expires_at: String,
+}
+
+/// `POST /api/volumes/{name}/presign`
+#[utoipa::path(
+    post,
+    operation_id = "volume_files_presign",
+    path = "/api/volumes/{name}/presign",
+    tag = "public",
+    params(
+        ("name" = String, Path, description = "Volume name"),
+    ),
+    request_body = PresignRequest,
+    description = "Issue a short-lived link for one file that works without a session, for a tool that cannot sign in. The link points at Nova, not at the object store, and carries no object-store credential; it lives 300 s by default and 900 s at most, and a restart ends every link.",
+    responses(
+        (status = 200, description = "The link, on Nova's own host", body = PresignAnswer),
+        (status = 400, description = "Bad path, method or expiry", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage or cluster not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn presign(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path(name): Path<String>,
+    Json(body): Json<PresignRequest>,
+) -> Response {
+    let identity = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
+
+    let path = match clean_path(&body.path, false) {
+        Ok(p) => p,
+        Err(msg) => return refuse(StatusCode::BAD_REQUEST, "bad_path", msg),
+    };
+    let verb = match body.method.as_str() {
+        "GET" => "read",
+        "PUT" => "write",
+        _ => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "bad_method",
+                "method must be GET or PUT",
+            );
+        }
+    };
+    let expires_in = body.expires_in.unwrap_or(300);
+    if !(1..=900).contains(&expires_in) {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "bad_expiry",
+            "expiresIn must be between 1 and 900 seconds",
+        );
+    }
+
+    let target = match authorize(&state, &identity, &name, verb).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
     let store = match state.volume_store.as_ref() {
         Some(s) => s,
         None => {
@@ -700,76 +1032,181 @@ pub(crate) async fn upload(
         }
     };
 
-    let body = match axum::body::to_bytes(request.into_body(), MAX_UPLOAD_BYTES + 1).await {
-        Ok(b) if b.len() <= MAX_UPLOAD_BYTES => b.to_vec(),
-        _ => {
-            return refuse(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "too_large",
-                "a file sent through Nova must be 25 MiB or smaller",
-            );
-        }
+    let now = now_secs();
+    let expiry = now + expires_in;
+    let claims = LinkClaims {
+        v: name.clone(),
+        p: path.clone(),
+        m: body.method.clone(),
+        e: expiry,
+        s: identity.sub.clone(),
+        n: identity.display_name.clone(),
     };
-    let n = body.len() as u64;
+    let token = sign_link(&store.link_key, &claims);
+    let expires_at = chrono::DateTime::from_timestamp(expiry, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default();
 
-    if !query.overwrite {
-        let key = format!("{}{}", target.prefix, path);
-        let action = store.bucket.head_object(Some(&store.credentials), &key);
-        let url = action.sign(PRESIGN_TTL);
-        match store.send(store.http.head(url)).await {
-            Ok(_) => {
-                return refuse(
-                    StatusCode::CONFLICT,
-                    "file_exists",
-                    format!(
-                        "volume {} already has {}; send overwrite=true to replace it",
-                        name, path
-                    ),
-                );
-            }
-            Err(VolumeStoreError::Refused(404)) => {}
-            Err(_) => {
-                return refuse(
-                    StatusCode::BAD_GATEWAY,
-                    "store_unavailable",
-                    "the volume store did not answer",
-                );
-            }
-        }
-    }
-
-    let key = format!("{}{}", target.prefix, path);
-    let mut action = store.bucket.put_object(Some(&store.credentials), &key);
-    action
-        .headers_mut()
-        .insert("content-type", "application/octet-stream".to_string());
-    let url = action.sign(PRESIGN_TTL);
-    let request_builder = store
-        .http
-        .put(url)
-        .header("content-type", "application/octet-stream")
-        .body(body);
-    match store.send(request_builder).await {
-        Ok(_) => {}
-        Err(_) => {
-            return refuse(
-                StatusCode::BAD_GATEWAY,
-                "store_unavailable",
-                "the volume store did not answer",
-            );
-        }
-    }
-
-    crate::audit::volume_file_event(&identity, "upload", &target.name, &path, Some(n));
+    crate::audit::volume_file_event(&identity, "presign", &target.name, &path, None);
 
     (
-        StatusCode::CREATED,
-        Json(UploadedFile {
-            path: path.clone(),
-            size: n,
+        StatusCode::OK,
+        Json(PresignAnswer {
+            url: format!("/api/volumes/{name}/presigned/{token}"),
+            method: body.method,
+            expires_at,
         }),
     )
         .into_response()
+}
+
+fn bad_link() -> Response {
+    refuse(
+        StatusCode::FORBIDDEN,
+        "bad_link",
+        "this link is not valid or has expired",
+    )
+}
+
+async fn presigned(
+    state: Arc<AppState>,
+    name: String,
+    token: String,
+    method: &str,
+    download: bool,
+    overwrite: bool,
+    request: Option<Request>,
+) -> Response {
+    let store_key = match state.volume_store.as_ref() {
+        Some(s) => s.link_key,
+        None => {
+            return refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_not_configured",
+                "volume storage is not configured",
+            );
+        }
+    };
+    let now = now_secs();
+    let claims = match open_link(&store_key, &token, now) {
+        Ok(c) => c,
+        Err(_) => return bad_link(),
+    };
+    if claims.v != name || claims.m != method {
+        return bad_link();
+    }
+    let target = match lookup(&state, &name).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+    let who = Identity {
+        sub: claims.s.clone(),
+        display_name: claims.n.clone(),
+        email: None,
+        name: None,
+        groups: Vec::new(),
+        roles: Vec::new(),
+        groups_overage: false,
+        is_admin: false,
+    };
+    if method == "GET" {
+        serve_file(
+            &state,
+            &target,
+            &claims.p,
+            download,
+            &who,
+            "presigned-download",
+        )
+        .await
+    } else {
+        let request = match request {
+            Some(r) => r,
+            None => return bad_link(),
+        };
+        store_file(
+            &state,
+            &target,
+            &claims.p,
+            overwrite,
+            request,
+            &who,
+            "presigned-upload",
+        )
+        .await
+    }
+}
+
+/// `GET /api/volumes/{name}/presigned/{token}`
+#[utoipa::path(
+    get,
+    operation_id = "volume_files_presigned_download",
+    path = "/api/volumes/{name}/presigned/{token}",
+    tag = "public",
+    params(
+        ("name" = String, Path, description = "Volume name"),
+        ("token" = String, Path, description = "The HMAC token the presign route issued"),
+        ("download" = Option<bool>, Query, description = "Force an attachment download"),
+    ),
+    description = "Download one file through a short-lived link that works without a session, for a tool that cannot sign in. The link points at Nova, not at the object store, and carries no object-store credential; it lives 900 s at most, and a restart ends every link.",
+    responses(
+        (status = 200, description = "The file bytes", content_type = "application/octet-stream"),
+        (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The link is not valid or has expired", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn presigned_get(
+    State(state): State<Arc<AppState>>,
+    Path((name, token)): Path<(String, String)>,
+    Query(params): Query<DownloadQuery>,
+) -> Response {
+    presigned(state, name, token, "GET", params.download, false, None).await
+}
+
+/// `PUT /api/volumes/{name}/presigned/{token}`
+#[utoipa::path(
+    put,
+    operation_id = "volume_files_presigned_upload",
+    path = "/api/volumes/{name}/presigned/{token}",
+    tag = "public",
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    params(
+        ("name" = String, Path, description = "Volume name"),
+        ("token" = String, Path, description = "The HMAC token the presign route issued"),
+        ("overwrite" = Option<bool>, Query, description = "Replace an existing file (default false)"),
+    ),
+    description = "Upload one file through a short-lived link that works without a session, for a tool that cannot sign in. The link points at Nova, not at the object store, and carries no object-store credential; it lives 900 s at most, and a restart ends every link.",
+    responses(
+        (status = 201, description = "The uploaded file", body = UploadedFile),
+        (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The link is not valid or has expired", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "File already exists, or external volume", body = crate::openapi::ErrorResponse),
+        (status = 413, description = "Larger than 25 MiB", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn presigned_put(
+    State(state): State<Arc<AppState>>,
+    Path((name, token)): Path<(String, String)>,
+    Query(query): Query<UploadQuery>,
+    request: Request,
+) -> Response {
+    presigned(
+        state,
+        name,
+        token,
+        "PUT",
+        false,
+        query.overwrite,
+        Some(request),
+    )
+    .await
 }
 
 /// `DELETE /api/volumes/{name}/files/{*path}`
@@ -865,9 +1302,19 @@ pub(crate) async fn remove(
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/volumes/{name}/list", get(list))
+        .route("/volumes/{name}/presign", post(presign))
         .route(
             "/volumes/{name}/files/{*path}",
             get(download).put(upload).delete(remove),
+        )
+        .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
+}
+
+pub(crate) fn public_router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route(
+            "/volumes/{name}/presigned/{token}",
+            get(presigned_get).put(presigned_put),
         )
         .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
 }
@@ -1255,7 +1702,7 @@ mod tests {
     }
 
     async fn make_state(kube: kube::Client, s3_base: &str) -> Arc<AppState> {
-        crate::router_tests::test_state_with_volumes(kube, s3_base)
+        crate::router_tests::test_state_with_volumes(kube, s3_base, Some([7u8; 32]))
     }
 
     async fn send_request(
@@ -1887,5 +2334,325 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("\"code\":\"bad_path\""), "{body}");
+    }
+
+    // --- presigned links (slice d) -------------------------------------
+
+    fn link_key() -> [u8; 32] {
+        [7u8; 32]
+    }
+
+    fn link_claims(method: &str) -> LinkClaims {
+        LinkClaims {
+            v: "landing".to_string(),
+            p: "qa/link.csv".to_string(),
+            m: method.to_string(),
+            e: now_secs() + 300,
+            s: "person".to_string(),
+            n: "person".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_signed_link_verifies_for_its_method() {
+        for method in ["GET", "PUT"] {
+            let token = sign_link(&link_key(), &link_claims(method));
+            assert!(token.len() <= 2048, "token too long");
+            let back = open_link(&link_key(), &token, now_secs()).unwrap();
+            assert_eq!(back.m, method);
+            assert_eq!(back.v, "landing");
+            assert_eq!(back.p, "qa/link.csv");
+        }
+    }
+
+    #[test]
+    fn a_forged_or_tampered_link_does_not_verify() {
+        let token = sign_link(&link_key(), &link_claims("GET"));
+        // Wrong key: the signature does not match.
+        assert!(open_link(&[9u8; 32], &token, now_secs()).is_err());
+        // Flipped body byte: the signature does not match.
+        let mut tampered = token.clone();
+        tampered.replace_range(0..1, if &token[0..1] == "A" { "B" } else { "A" });
+        assert!(open_link(&link_key(), &tampered, now_secs()).is_err());
+        // No dot, or two dots: malformed.
+        assert!(open_link(&link_key(), "nodot", now_secs()).is_err());
+        assert!(open_link(&link_key(), "a.b.c", now_secs()).is_err());
+    }
+
+    #[test]
+    fn an_expired_or_overlong_link_does_not_verify() {
+        let mut claims = link_claims("GET");
+        claims.e = now_secs() - 1;
+        let token = sign_link(&link_key(), &claims);
+        assert!(open_link(&link_key(), &token, now_secs()).is_err());
+        let long = format!("{}.{}", "A".repeat(2048), "B");
+        assert!(long.len() > 2048);
+        assert!(open_link(&link_key(), &long, now_secs()).is_err());
+    }
+
+    async fn send_json(
+        state: Arc<AppState>,
+        identity: Identity,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value, axum::http::HeaderMap) {
+        let app = router()
+            .layer(axum::middleware::from_fn(
+                move |mut req: axum::http::Request<Body>, next: axum::middleware::Next| {
+                    let id = identity.clone();
+                    async move {
+                        req.extensions_mut().insert(Principal {
+                            identity: id,
+                            via: "session",
+                            access_token: None,
+                            client_id: None,
+                        });
+                        next.run(req).await
+                    }
+                },
+            ))
+            .with_state(state);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        (status, value, headers)
+    }
+
+    async fn send_public(
+        state: Arc<AppState>,
+        method: &str,
+        uri: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, Vec<u8>, axum::http::HeaderMap) {
+        let app = public_router().with_state(state);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, bytes.to_vec(), headers)
+    }
+
+    fn token_of(url: &str) -> String {
+        url.rsplit('/').next().unwrap_or_default().to_string()
+    }
+
+    #[tokio::test]
+    async fn presign_defaults_to_300s_and_caps_at_900s() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["visitors"]);
+        let before = now_secs();
+        let (status, v, _) = send_json(
+            state.clone(),
+            id.clone(),
+            "/volumes/landing/presign",
+            serde_json::json!({"path": "qa/link.csv", "method": "GET"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v.get("method").unwrap().as_str().unwrap(), "GET");
+        let url = v.get("url").unwrap().as_str().unwrap();
+        assert!(url.starts_with("/api/volumes/landing/presigned/"), "{url}");
+        assert!(!url.contains("http"), "{url}");
+        let expiry: chrono::DateTime<chrono::Utc> = v
+            .get("expiresAt")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            (299..=302).contains(&(expiry.timestamp() - before)),
+            "{expiry:?}"
+        );
+        // 900 s is the most a caller may ask for; 901 s and 0 s are 400.
+        let (status, _, _) = send_json(
+            state.clone(),
+            id.clone(),
+            "/volumes/landing/presign",
+            serde_json::json!({"path": "qa/link.csv", "method": "GET", "expiresIn": 900}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for bad in [
+            serde_json::json!({"path": "qa/link.csv", "method": "GET", "expiresIn": 901}),
+            serde_json::json!({"path": "qa/link.csv", "method": "GET", "expiresIn": 0}),
+            serde_json::json!({"path": "qa/link.csv", "method": "POST"}),
+            serde_json::json!({"path": "../x", "method": "GET"}),
+        ] {
+            let (status, v, _) =
+                send_json(state.clone(), id.clone(), "/volumes/landing/presign", bad).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        }
+        // No grant, no link.
+        let (status, v, _) = send_json(
+            state,
+            person(&["sales"]),
+            "/volumes/landing/presign",
+            serde_json::json!({"path": "qa/link.csv", "method": "GET"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+        assert_eq!(v.get("code").unwrap().as_str().unwrap(), "no_grant");
+    }
+
+    #[tokio::test]
+    async fn a_presigned_download_needs_no_session_and_is_audited() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let mut id = person(&["visitors"]);
+        id.sub = "link-download".to_string();
+        id.display_name = "link-download".to_string();
+        let (status, v, _) = send_json(
+            state.clone(),
+            id,
+            "/volumes/landing/presign",
+            serde_json::json!({"path": "sample-orders.csv", "method": "GET"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let uri = v
+            .get("url")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .strip_prefix("/api")
+            .unwrap()
+            .to_string();
+        let (status, body, headers) = send_public(state, "GET", &uri, Vec::new()).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(body, b"order_id,amount_eur\n1001,129.90\n");
+        assert_eq!(
+            headers.get("cache-control").unwrap().to_str().unwrap(),
+            "no-store"
+        );
+        let recs = crate::audit::volume_test_sink::take_for("link-download");
+        assert!(recs.iter().any(|r| r.action == "presign"), "{recs:?}");
+        let got = recs
+            .iter()
+            .find(|r| r.action == "presigned-download")
+            .expect("a presigned-download record");
+        assert_eq!(got.volume, "landing");
+        assert_eq!(got.path, "sample-orders.csv");
+    }
+
+    #[tokio::test]
+    async fn a_presigned_upload_writes_and_a_wrong_method_link_is_403() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let mut id = person(&["visitors"]);
+        id.sub = "link-upload".to_string();
+        id.display_name = "link-upload".to_string();
+        let (status, v, _) = send_json(
+            state.clone(),
+            id,
+            "/volumes/landing/presign",
+            serde_json::json!({"path": "qa/via-link.txt", "method": "PUT"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let uri = v
+            .get("url")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .strip_prefix("/api")
+            .unwrap()
+            .to_string();
+        let (status, body, _) =
+            send_public(state.clone(), "PUT", &uri, b"through the link".to_vec()).await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        {
+            let st = s3_state.lock().unwrap();
+            assert!(st.bodies.contains_key("playground/landing/qa/via-link.txt"));
+        }
+        // The PUT link does not download.
+        let (status, body, _) = send_public(state.clone(), "GET", &uri, Vec::new()).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(String::from_utf8_lossy(&body).contains("\"code\":\"bad_link\""));
+        let recs = crate::audit::volume_test_sink::take_for("link-upload");
+        assert!(recs.iter().any(|r| r.action == "presign"), "{recs:?}");
+        assert!(
+            recs.iter().any(|r| r.action == "presigned-upload"),
+            "{recs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_link_for_another_volume_or_a_forgery_is_403() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, v, _) = send_json(
+            state.clone(),
+            person(&["visitors"]),
+            "/volumes/landing/presign",
+            serde_json::json!({"path": "sample-orders.csv", "method": "GET"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let token = token_of(v.get("url").unwrap().as_str().unwrap());
+        // Same token under another volume's name: the claims do not match.
+        let uri = format!("/volumes/reports/presigned/{token}");
+        let (status, body, _) = send_public(state.clone(), "GET", &uri, Vec::new()).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        // A forged token that was never signed: the signature does not match.
+        let uri = format!("/volumes/landing/presigned/{token}x");
+        let (status, body, _) = send_public(state.clone(), "GET", &uri, Vec::new()).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(String::from_utf8_lossy(&body).contains("\"code\":\"bad_link\""));
+        // An overlong token never reaches verification.
+        let uri = format!("/volumes/landing/presigned/{}", "A".repeat(2049));
+        let (status, body, _) = send_public(state, "GET", &uri, Vec::new()).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
     }
 }

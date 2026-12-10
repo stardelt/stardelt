@@ -2963,6 +2963,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/volumes/{name}/presign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/volumes/{name}/presign`
+         * @description Issue a short-lived link for one file that works without a session, for a tool that cannot sign in. The link points at Nova, not at the object store, and carries no object-store credential; it lives 300 s by default and 900 s at most, and a restart ends every link.
+         */
+        post: operations["volume_files_presign"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/volumes/{name}/presigned/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/volumes/{name}/presigned/{token}`
+         * @description Download one file through a short-lived link that works without a session, for a tool that cannot sign in. The link points at Nova, not at the object store, and carries no object-store credential; it lives 900 s at most, and a restart ends every link.
+         */
+        get: operations["volume_files_presigned_download"];
+        /**
+         * `PUT /api/volumes/{name}/presigned/{token}`
+         * @description Upload one file through a short-lived link that works without a session, for a tool that cannot sign in. The link points at Nova, not at the object store, and carries no object-store credential; it lives 900 s at most, and a restart ends every link.
+         */
+        put: operations["volume_files_presigned_upload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/warehouses": {
         parameters: {
             query?: never;
@@ -5567,6 +5611,17 @@ export interface components {
             name: string;
             /** @description up | unreachable | unknown | not-installed */
             status: string;
+        };
+        PresignAnswer: {
+            expiresAt: string;
+            method: string;
+            url: string;
+        };
+        PresignRequest: {
+            /** Format: int64 */
+            expiresIn?: number | null;
+            method: string;
+            path: string;
         };
         /** @description `POST /api/pipelines/preview-schedule`: the next fire times of a cron in its zone. */
         PreviewScheduleRequest: {
@@ -18811,6 +18866,273 @@ export interface operations {
                 };
             };
             /** @description Volume storage or cluster not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    volume_files_presign: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Volume name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PresignRequest"];
+            };
+        };
+        responses: {
+            /** @description The link, on Nova's own host */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresignAnswer"];
+                };
+            };
+            /** @description Bad path, method or expiry */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No grant or missing verb */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such volume */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description External volume */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store or cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Volume storage or cluster not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    volume_files_presigned_download: {
+        parameters: {
+            query?: {
+                /** @description Force an attachment download */
+                download?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Volume name */
+                name: string;
+                /** @description The HMAC token the presign route issued */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Bad path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The link is not valid or has expired */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such volume or file */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description External volume */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Volume storage not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    volume_files_presigned_upload: {
+        parameters: {
+            query?: {
+                /** @description Replace an existing file (default false) */
+                overwrite?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Volume name */
+                name: string;
+                /** @description The HMAC token the presign route issued */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description The uploaded file */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedFile"];
+                };
+            };
+            /** @description Bad path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The link is not valid or has expired */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such volume */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description File already exists, or external volume */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Larger than 25 MiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Volume storage not configured */
             503: {
                 headers: {
                     [name: string]: unknown;

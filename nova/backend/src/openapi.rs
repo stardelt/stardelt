@@ -51,7 +51,7 @@ pub struct ErrorResponse {
 #[openapi(
     info(
         title = "Nova API",
-        description = "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the three routes that answer without a credential (the document itself, health and the sign-in config) carry an empty `security`."
+        description = "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the five routes that answer without a credential (the document itself, health, the sign-in config, and the two presigned-link routes, whose HMAC token is the authorization) carry an empty `security`."
     ),
     paths(
         crate::me,
@@ -216,6 +216,9 @@ pub struct ErrorResponse {
         crate::volume_files::download,
         crate::volume_files::upload,
         crate::volume_files::remove,
+        crate::volume_files::presign,
+        crate::volume_files::presigned_get,
+        crate::volume_files::presigned_put,
         crate::notebooks::versions,
         crate::notebooks::parameters,
         crate::notebooks::content,
@@ -499,15 +502,22 @@ pub fn document() -> utoipa::openapi::OpenApi {
         SecurityRequirement::new("bearer", Vec::<String>::new()),
         SecurityRequirement::new("session", Vec::<String>::new()),
     ]);
-    // Three routes deliberately answer without a session or token (see their annotations).
+    // Five routes deliberately answer without a session or token (see their annotations).
     // OpenAPI's empty list overrides the document's global requirement, so a generated client
-    // does not attach a credential to them.
-    for id in ["openapi_document", "health", "auth_config"] {
+    // does not attach a credential to them. The two presigned-link routes carry their
+    // authorization in the HMAC token instead.
+    for id in [
+        "openapi_document",
+        "health",
+        "auth_config",
+        "volume_files_presigned_download",
+        "volume_files_presigned_upload",
+    ] {
         for item in doc.paths.paths.values_mut() {
-            if let Some(op) = item.get.as_mut()
-                && op.operation_id.as_deref() == Some(id)
-            {
-                op.security = Some(Vec::new());
+            for op in [&mut item.get, &mut item.put].into_iter().flatten() {
+                if op.operation_id.as_deref() == Some(id) {
+                    op.security = Some(Vec::new());
+                }
             }
         }
     }
@@ -1235,7 +1245,8 @@ mod tests {
 
     /// The document's `security` is global, so a route that answers without a
     /// credential says so with the empty list. Those are the document itself,
-    /// the readiness probe and the sign-in configuration; `me` inherits the
+    /// the readiness probe, the sign-in configuration, and the two presigned-link
+    /// routes (whose HMAC token is the authorization); `me` inherits the
     /// global bearer-or-session requirement and must not carry an empty one.
     #[test]
     fn the_credential_free_routes_say_so() {
@@ -1248,7 +1259,13 @@ mod tests {
                 }
             }
         }
-        for id in ["openapi_document", "health", "auth_config"] {
+        for id in [
+            "openapi_document",
+            "health",
+            "auth_config",
+            "volume_files_presigned_download",
+            "volume_files_presigned_upload",
+        ] {
             let op = ops.get(id).unwrap_or_else(|| panic!("{id} is documented"));
             assert_eq!(
                 op.get("security"),

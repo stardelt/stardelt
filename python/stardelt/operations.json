@@ -2084,6 +2084,51 @@
         "exposed": true
       }
     },
+    "volume_files_presign": {
+      "method": "POST",
+      "path": "/api/volumes/{name}/presign",
+      "path_params": [
+        "name"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": false
+      }
+    },
+    "volume_files_presigned_download": {
+      "method": "GET",
+      "path": "/api/volumes/{name}/presigned/{token}",
+      "path_params": [
+        "name",
+        "token"
+      ],
+      "query_params": [
+        "download"
+      ],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
+    "volume_files_presigned_upload": {
+      "method": "PUT",
+      "path": "/api/volumes/{name}/presigned/{token}",
+      "path_params": [
+        "name",
+        "token"
+      ],
+      "query_params": [
+        "overwrite"
+      ],
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": false
+      }
+    },
     "volume_files_upload": {
       "method": "PUT",
       "path": "/api/volumes/{name}/files/{path}",

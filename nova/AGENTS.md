@@ -57,7 +57,8 @@ make image       # docker build -t ghcr.io/stardelt/nova:dev
 - Auth: `NOVA_AUTH_MODE=dev` (default) must keep working unchanged — `/api/me` returns
   the exact pre-OIDC shape. `oidc` mode lives in `backend/src/auth.rs` (env vars in
   README "Sign-in"); protected routes go in the `protected` router in `main.rs`, and
-  only `/api/health` and `/api/auth/*` stay public. Sessions are in-memory (single
+  only `/api/health` and `/api/auth/*` stay public, and
+  `/api/volumes/{name}/presigned/{token}`, whose HMAC token is the authorization (#92 slice d). Sessions are in-memory (single
   replica). Never log, return or put in a URL any token; `Secret` redacts `Debug`.
   `backend/src/testdata/` holds a test-only RSA key — never use it elsewhere.
 

@@ -813,15 +813,17 @@ fn admin_console_url(issuer: &str) -> Option<String> {
     Some(url.to_string())
 }
 
-/// Routes that stay outside sign-in even in `oidc` mode: the kubelet probe and
-/// the API description. The document carries shapes, never data, so gating it
-/// would buy nothing and cost every unauthenticated client (editors, CI) a
-/// login. Everything else in `api_router` / `admin_router` requires a
-/// principal in `oidc` mode.
+/// Routes that stay outside sign-in even in `oidc` mode: the kubelet probe,
+/// the API description, and `/api/volumes/{name}/presigned/{token}`, whose
+/// HMAC token is the authorization. The document carries shapes, never data,
+/// so gating it would buy nothing and cost every unauthenticated client
+/// (editors, CI) a login. Everything else in `api_router` / `admin_router`
+/// requires a principal in `oidc` mode.
 fn public_router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/health", get(health))
         .route("/openapi.json", get(openapi::serve))
+        .merge(volume_files::public_router())
 }
 
 /// The API route table.
@@ -832,10 +834,12 @@ fn public_router() -> Router<Arc<AppState>> {
 /// change reached a published image and crash-looped the Deployment while CI stayed
 /// green — `api_router_builds` below now fails in CI instead.
 ///
-/// These are the routes that sit behind sign-in in oidc mode; `/health` and
-/// `/openapi.json` are added (unprotected) via `public_router()` in `main`,
-/// and `/auth/*` is nested after them. The operator surfaces live in
-/// `admin_router()` so they can carry an administrator check of their own.
+/// These are the routes that sit behind sign-in in oidc mode; `/health`,
+/// `/openapi.json` and `/api/volumes/{name}/presigned/{token}` are added
+/// (unprotected) via `public_router()` in `main` — the presigned route's HMAC
+/// token is its authorization — and `/auth/*` is nested after them. The
+/// operator surfaces live in `admin_router()` so they can carry an
+/// administrator check of their own.
 fn api_router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/me", get(me))
@@ -1696,22 +1700,29 @@ mod router_tests {
     }
 
     /// An `AppState` with a cluster client and a volume store pointed at `s3` (`volume_files.rs` tests).
-    pub(crate) fn test_state_with_volumes(kube: kube::Client, s3: &str) -> Arc<AppState> {
+    /// `link_key` fixes the presigned-link HMAC key; `None` generates a fresh random one.
+    pub(crate) fn test_state_with_volumes(
+        kube: kube::Client,
+        s3: &str,
+        link_key: Option<[u8; 32]>,
+    ) -> Arc<AppState> {
         let mut state = test_state_with_kube(kube);
+        let mut store = volume_files::VolumeStore::new(
+            reqwest::Client::new(),
+            notebooks::NotebookConfig {
+                endpoint: Url::parse(s3).expect("fake S3 URL"),
+                access_key: "test-access-key".into(),
+                secret_key: crate::auth::Secret::new("test-secret-key"),
+                bucket: "volumes".into(),
+            },
+        )
+        .expect("volume store");
+        if let Some(key) = link_key {
+            store = store.with_link_key(key);
+        }
         Arc::get_mut(&mut state)
             .expect("a fresh state")
-            .volume_store = Some(
-            volume_files::VolumeStore::new(
-                reqwest::Client::new(),
-                notebooks::NotebookConfig {
-                    endpoint: Url::parse(s3).expect("fake S3 URL"),
-                    access_key: "test-access-key".into(),
-                    secret_key: crate::auth::Secret::new("test-secret-key"),
-                    bucket: "volumes".into(),
-                },
-            )
-            .expect("volume store"),
-        );
+            .volume_store = Some(store);
         state
     }
 
@@ -2557,6 +2568,7 @@ mod router_tests {
     fn api_router_builds() {
         let _ = api_router();
         let _ = admin_router();
+        let _ = public_router();
     }
 
     /// A typo in an API path must not reach the SPA's `index.html`: a caller cannot tell
