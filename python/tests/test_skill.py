@@ -96,7 +96,7 @@ def test_the_skill_names_nova_mcp_tools_that_exist():
     repo = pathlib.Path(__file__).resolve().parents[2]
     source = (repo / "nova/backend/src/mcp.rs").read_text(encoding="utf-8")
     nova_tools = set(re.findall(r'^ {12}"name": "([a-z_]+)"', source, re.M))
-    assert len(nova_tools) == 32, "mcp.rs::tools no longer has 32 names"
+    assert len(nova_tools) == 33, "mcp.rs::tools no longer has 33 names"
 
     _, nova_text = skill.text().split("## Nova's own MCP server", 1)
     block = re.search(r"```text\n(.*?)```", nova_text, re.S).group(1)
