@@ -497,7 +497,11 @@ class FakeKubernetes:
         if method == "GET" and "/serviceaccounts/" in path:
             if self.serviceaccounts_status is not None:
                 return self.serviceaccounts_status, None
-            account = self.serviceaccounts.get(path.rsplit("/", 1)[-1])
+            name = path.rsplit("/", 1)[-1]
+            namespace = path.split("/namespaces/")[1].split("/")[0] if "/namespaces/" in path else ""
+            account = self.serviceaccounts.get(
+                namespace + "/" + name, self.serviceaccounts.get(name)
+            )
             if account is None:
                 return 404, None
             return 200, account
@@ -1776,6 +1780,36 @@ class MainTest(JobTestCase):
     def test_a_cluster_without_its_driver_service_account_is_skipped(self):
         self.use_sparkclusters({"spec": {"owner": {"group": "demo"}}}, serviceaccounts={})
         self.assertEqual(access_sync.driver_identities(), {})
+
+    def test_a_driver_in_the_compute_namespace_is_found(self):
+        self.use_sparkclusters(
+            {"spec": {"owner": {"group": "demo"}}},
+            serviceaccounts={"stardelt-compute/spark-cluster-driver-demo": {"metadata": {"uid": "uid-new"}}},
+        )
+        self.assertEqual(
+            access_sync.driver_identities(), {"demo": {"kubernetes~uid-new"}}
+        )
+
+    def test_a_driver_only_in_the_platform_namespace_keeps_its_grant(self):
+        self.use_sparkclusters(
+            {"spec": {"owner": {"group": "demo"}}},
+            serviceaccounts={"stardelt/spark-cluster-driver-demo": {"metadata": {"uid": "uid-old"}}},
+        )
+        self.assertEqual(
+            access_sync.driver_identities(), {"demo": {"kubernetes~uid-old"}}
+        )
+
+    def test_a_driver_in_both_namespaces_prefers_the_compute_one(self):
+        self.use_sparkclusters(
+            {"spec": {"owner": {"group": "demo"}}},
+            serviceaccounts={
+                "stardelt-compute/spark-cluster-driver-demo": {"metadata": {"uid": "uid-new"}},
+                "stardelt/spark-cluster-driver-demo": {"metadata": {"uid": "uid-old"}},
+            },
+        )
+        self.assertEqual(
+            access_sync.driver_identities(), {"demo": {"kubernetes~uid-new"}}
+        )
 
     def test_a_forbidden_sparkcluster_read_returns_none(self):
         self.use_sparkclusters(sparkclusters_forbidden=True)

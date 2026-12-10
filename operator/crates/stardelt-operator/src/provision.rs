@@ -2484,6 +2484,33 @@ pub async fn ensure_access_sync(
     {
         return Some(status(NAME, false, e.to_string()));
     }
+    let compute = spark::compute_namespace(namespace);
+    if let Err(e) = apply_owned::<Role>(
+        &ctx.client,
+        &compute,
+        owner,
+        &access_sync::role(&compute),
+        spec.dry_run,
+    )
+    .await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    // The twin binding lives in the compute namespace, but its subject is the
+    // platform-namespace ServiceAccount (it is not copied): `binding(&compute)`
+    // would stamp the compute namespace into the subject too, so re-point it.
+    let mut compute_binding = access_sync::binding(&compute);
+    if let Some(subjects) = compute_binding.subjects.as_mut() {
+        for subject in subjects.iter_mut() {
+            subject.namespace = Some(namespace.clone());
+        }
+    }
+    if let Err(e) =
+        apply_owned::<RoleBinding>(&ctx.client, &compute, owner, &compute_binding, spec.dry_run)
+            .await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
     if let Err(e) = apply_owned::<CronJob>(
         &ctx.client,
         namespace,
@@ -6417,7 +6444,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn access_sync_applies_its_five_objects_when_the_client_exists() {
+    async fn access_sync_applies_the_role_twins_and_the_cron_job() {
         let (client, store, requests) = identity_client(BTreeMap::new());
         {
             let mut s = store.lock().expect("store poisoned");
@@ -6433,18 +6460,40 @@ mod tests {
             .expect("a status");
         assert!(status.ready);
         let paths = applied_paths(&requests);
+        assert_eq!(paths.len(), 7);
+        for (p, suffix) in paths.iter().zip([
+            "/serviceaccounts/access-sync",
+            "/configmaps/access-sync",
+            "/roles/access-sync",
+            "/rolebindings/access-sync",
+            "/roles/access-sync",
+            "/rolebindings/access-sync",
+            "/cronjobs/access-sync",
+        ]) {
+            assert!(p.ends_with(suffix), "{p}");
+        }
+        assert!(paths[3].contains("/namespaces/stardelt/"), "{}", paths[3]);
         assert!(
-            paths[paths.len() - 5..]
-                .iter()
-                .zip([
-                    "/serviceaccounts/access-sync",
-                    "/configmaps/access-sync",
-                    "/roles/access-sync",
-                    "/rolebindings/access-sync",
-                    "/cronjobs/access-sync",
-                ])
-                .all(|(p, suffix)| p.ends_with(suffix))
+            paths[4].contains("/namespaces/stardelt-compute/"),
+            "{}",
+            paths[4]
         );
+        assert!(
+            paths[5].contains("/namespaces/stardelt-compute/"),
+            "{}",
+            paths[5]
+        );
+        // The compute twin's subject must stay the platform ServiceAccount.
+        let reqs = requests.lock().expect("requests poisoned");
+        let bindings: Vec<_> = reqs
+            .iter()
+            .filter(|(_, p, _)| p.contains("/rolebindings/access-sync"))
+            .cloned()
+            .collect();
+        assert_eq!(bindings.len(), 2);
+        let compute_body: serde_json::Value = serde_json::from_str(&bindings[1].2).expect("json");
+        assert_eq!(compute_body["metadata"]["namespace"], "stardelt-compute");
+        assert_eq!(compute_body["subjects"][0]["namespace"], "stardelt");
     }
 
     #[tokio::test]
