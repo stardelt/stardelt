@@ -20,7 +20,7 @@ test('an admin page shows the Admin tabs as links and marks the current one', as
   await stub(page, ADMIN)
   await page.goto('/admin/models')
   const tabs = page.getByRole('navigation', { name: 'Admin pages' })
-  await expect(tabs.getByRole('link')).toHaveText(['Agent calls', 'Models', 'Catalogs', 'Platform', 'Platform settings', 'Deployments'])
+  await expect(tabs.getByRole('link')).toHaveText(['Platform', 'Catalogs', 'Models', 'Agent calls', 'Deployments', 'Settings'])
   await expect(tabs.getByRole('link', { name: 'Models' })).toHaveAttribute('aria-current', 'page')
   await expect(tabs.getByRole('link', { name: 'Catalogs' })).not.toHaveAttribute('aria-current', 'page')
   // Links, not a tablist: the strip has no tab role.
@@ -47,4 +47,13 @@ test('a section that has not moved yet shows no strip', async ({ page }) => {
   await stub(page, ADMIN)
   await page.goto('/queries')
   await expect(page.locator('main nav[aria-label$=" pages"]')).toHaveCount(0)
+})
+
+test('the Admin tabs end with the identity provider user console, in a new tab', async ({ page }) => {
+  await stub(page, { ...ADMIN, admin_console_url: 'https://id.example.com/admin/stardelt/console/' })
+  await page.goto('/platform')
+  const users = page.getByRole('navigation', { name: 'Admin pages' }).getByRole('link', { name: 'Users' })
+  await expect(users).toHaveAttribute('href', 'https://id.example.com/admin/stardelt/console/')
+  await expect(users).toHaveAttribute('target', '_blank')
+  await expect(page.locator('#primary-nav').getByRole('link', { name: 'Users' })).toHaveCount(0)
 })

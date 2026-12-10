@@ -61,9 +61,6 @@ export default function UserMenu({ me }: { me?: Me }) {
         </DropdownMenuGroup>
         <DropdownMenuLinkItem closeOnClick render={<Link to="/profile" />}>Profile</DropdownMenuLinkItem>
         <DropdownMenuLinkItem closeOnClick render={<Link to="/preferences" />}>Preferences</DropdownMenuLinkItem>
-        {admin && (
-          <DropdownMenuLinkItem closeOnClick render={<Link to="/settings" />}>Platform settings</DropdownMenuLinkItem>
-        )}
         {authMode === 'oidc' && (
           <>
             <DropdownMenuSeparator />

@@ -82,14 +82,14 @@ export const NAV_SECTIONS: NavSection[] = [
     admin: true,
     placement: 'bottom',
     tabs: [
-      { to: '/admin/agent-calls', label: 'Agent calls', icon: 'eye' },
-      { to: '/admin/models', label: 'Models', icon: 'chip' },
-      { to: '/admin/catalogs', label: 'Catalogs', icon: 'database' },
       { to: '/platform', label: 'Platform', icon: 'grid' },
-      { to: '/settings', label: 'Platform settings', icon: 'sliders' },
+      { to: '/admin/catalogs', label: 'Catalogs', icon: 'database' },
+      { to: '/admin/models', label: 'Models', icon: 'chip' },
+      { to: '/admin/agent-calls', label: 'Agent calls', icon: 'eye' },
       // What `stardelt bundle deploy` published, by bundle and stage: an administrator's
       // overview, not the list of a data engineer (stardelt-nova#516, nova#618).
       { to: '/deployments', label: 'Deployments', icon: 'arrow' },
+      { to: '/settings', label: 'Settings', icon: 'sliders' },
     ],
   },
 ]
