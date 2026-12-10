@@ -1266,6 +1266,23 @@
                 "--only"
               ],
               "help": "run one eval by id"
+            },
+            {
+              "flags": [
+                "--endpoint"
+              ],
+              "help": "the model endpoint to ask; omitted, Ask's auto choice"
+            },
+            {
+              "flags": [
+                "--mode"
+              ],
+              "help": "the mode to ask in; omitted, Ask's default",
+              "choices": [
+                "ask",
+                "agent",
+                "sql"
+              ]
             }
           ],
           "commands": []
