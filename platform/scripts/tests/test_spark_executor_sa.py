@@ -54,6 +54,13 @@ class SparkExecutorServiceAccount(unittest.TestCase):
     def test_verify_compute_checks_it_and_parses(self):
         text = VERIFY.read_text()
         self.assertIn("get serviceaccount spark-executor", text)
+        # Slice 5: the server and its guards live in the compute namespace behind a
+        # platform alias (stardelt/stardelt#3083).
+        self.assertIn('COMPUTE="${NS}-compute"', text)
+        self.assertIn("spec.externalName", text)
+        self.assertIn('spc-$name-server.${COMPUTE}.svc.cluster.local', text)
+        self.assertIn('kubectl -n "$COMPUTE" get sparkconnects.sparkoperator.k8s.io', text)
+        self.assertIn('kubectl -n "$COMPUTE" get networkpolicy "spc-$name-ingress"', text)
         result = subprocess.run(
             ["bash", "-n", str(VERIFY)], capture_output=True, text=True,
         )

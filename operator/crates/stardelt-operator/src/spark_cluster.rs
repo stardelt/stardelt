@@ -307,6 +307,10 @@ fn is_not_found(err: &kube::Error) -> bool {
     matches!(err, kube::Error::Api(r) if r.code == 404)
 }
 
+fn is_invalid(err: &kube::Error) -> bool {
+    matches!(err, kube::Error::Api(r) if r.code == 422)
+}
+
 /// Remove a group's driver identity once nothing uses it (#493, #1112).
 ///
 /// `spark-cluster-driver-<group>` and its RoleBinding are applied per cluster and no object
@@ -878,7 +882,9 @@ pub async fn reconcile_spark_cluster(
         }
         // The per-cluster workload objects in the compute namespace carry no owner reference
         // (a namespaced owner in another namespace is rejected), so the finalizer removes
-        // them by name (stardelt/stardelt#3083 slice 5b). Not-found is the steady state.
+        // them by name (stardelt/stardelt#3083 slice 5b). The platform alias Service carries
+        // an owner reference to the `SparkCluster`, so the garbage collector removes it with
+        // the cluster: no explicit delete here. Not-found is the steady state.
         let connects: Api<DynamicObject> = Api::namespaced_with(
             ctx.client.clone(),
             &compute,
@@ -931,9 +937,10 @@ pub async fn reconcile_spark_cluster(
 
     // Upgrade from 0.0.6: the Spark operator's ClusterIP Service `spc-<c>-server` is still in
     // the platform namespace without the alias label (stardelt/stardelt#3083 slice 5b). Delete
-    // the old `SparkConnect` and ingress policy there, report the move, and requeue: the
-    // garbage collector removes the old Service with its owner, and the next reconcile applies
-    // the alias. A 404, or a Service carrying the alias label, means apply the alias below.
+    // the old `SparkConnect`, its ingress policy and its Service there, report the move, and
+    // requeue; the next reconcile applies the alias. The Service is deleted directly rather
+    // than waiting on the garbage collector (the old `SparkConnect` owned it). A 404, or a
+    // Service carrying the alias label, means apply the alias below.
     match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
         .get(&format!("spc-{name}-server"))
         .await
@@ -968,15 +975,35 @@ pub async fn reconcile_spark_cluster(
                     Err(e) if is_not_found(&e) => {}
                     Err(e) => return Err(e),
                 }
+                // The old ClusterIP Service was owned by the deleted `SparkConnect`; remove it
+                // directly so the alias apply below does not wait on the garbage collector.
+                match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+                    .delete(&format!("spc-{name}-server"), &Default::default())
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(e) if is_not_found(&e) => {}
+                    Err(e) => return Err(e),
+                }
+                // A `Stopped` cluster stays `Stopped` through the move; only a `Running`
+                // cluster reports `Starting` while its server relocates.
+                let (phase, message) = match spec.state {
+                    crate::crd::SparkClusterState::Stopped => {
+                        ("Stopped", Some(format!("moving to {compute}")))
+                    }
+                    crate::crd::SparkClusterState::Running => {
+                        ("Starting", Some(format!("moving to {compute}")))
+                    }
+                };
                 patch_status(
                     &clusters,
                     &name,
                     status_value(
-                        "Starting",
+                        phase,
                         None,
                         None,
                         None,
-                        Some(&format!("moving to {compute}")),
+                        message.as_deref(),
                         generation,
                     ),
                 )
@@ -1010,14 +1037,38 @@ pub async fn reconcile_spark_cluster(
     }
 
     // The stable address of the server (slice 5b decision 4): the alias Service in the platform
-    // namespace, applied before the front whose upstream resolves through it. Server-side apply
-    // cannot change the old ClusterIP Service to ExternalName in place, so a refused apply
-    // deletes the Service once and requeues instead of failing the reconcile.
+    // namespace, applied before the front whose upstream resolves through it. The platform
+    // Service is garbage-collected with the `SparkCluster` (it carries an owner reference),
+    // so the deletion branch below removes only the compute objects by name. Server-side
+    // apply cannot change a ClusterIP Service to ExternalName in place, so a Service whose
+    // type is not ExternalName is deleted once and the reconcile requeues instead of failing.
+    // The upgrade block above already removes the pre-move Service; this covers a Service
+    // somebody applied by hand (or a collector that has not run yet).
+    match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+        .get(&format!("spc-{name}-server"))
+        .await
+    {
+        Ok(service) => {
+            if service.spec.as_ref().and_then(|spec| spec.type_.clone()).as_deref() != Some("ExternalName") {
+                match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+                    .delete(&format!("spc-{name}-server"), &Default::default())
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(delete_err) if is_not_found(&delete_err) => {}
+                    Err(delete_err) => return Err(delete_err),
+                }
+                tracing::info!(cluster = %name, %namespace, "spark cluster alias type change; Service deleted for recreation");
+                return Ok(Action::requeue(Duration::from_secs(10)));
+            }
+        }
+        Err(e) if is_not_found(&e) => {}
+        Err(e) => return Err(e),
+    }
     let mut alias = crate::spark::connect_alias_service(&name, &namespace, &compute);
     crate::objects::own(&mut alias, &owner_reference(&cluster));
     if let Err(e) = objects::apply(&ctx.client, &namespace, &alias, false).await {
-        let message = e.to_string();
-        if message.contains("immutable") || message.contains("may not change") || message.contains("Invalid") {
+        if is_invalid(&e) {
             match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
                 .delete(&format!("spc-{name}-server"), &Default::default())
                 .await
@@ -1039,6 +1090,8 @@ pub async fn reconcile_spark_cluster(
         return Ok(action_after_failure(&e));
     }
 
+    // `Stopped` deletes only the compute `SparkConnect`: a pre-move platform `SparkConnect`
+    // of a `Stopped` cluster is already gone, because the upgrade block above runs first.
     match spec.state {
         crate::crd::SparkClusterState::Stopped => {
             match connects
@@ -1192,6 +1245,37 @@ pub async fn reconcile_spark_cluster(
             .await?;
             tracing::info!(cluster = %name, %namespace, error = %e, "spark cluster driver identity not applied");
             return Ok(action_after_failure(&e));
+        }
+        // The move (#3083 slice 5): the driver's identity now lives in the compute
+        // namespace. A pre-move platform ServiceAccount/RoleBinding of the same name would
+        // trip `verify-spark-driver-identity.sh` ("still lives in $NS"), so remove it once
+        // the compute identity applies. The shared `spark-cluster-driver` identity stays:
+        // every person-owned cluster still uses it. Not-found is the steady state.
+        let platform_accounts: Api<ServiceAccount> =
+            Api::namespaced(ctx.client.clone(), &namespace);
+        match platform_accounts
+            .delete(
+                &crate::spark::cluster_driver_for(group),
+                &Default::default(),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+        let platform_bindings: Api<RoleBinding> =
+            Api::namespaced(ctx.client.clone(), &namespace);
+        match platform_bindings
+            .delete(
+                &crate::spark::cluster_driver_for(group),
+                &Default::default(),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
         }
     }
 
@@ -2534,12 +2618,6 @@ mod tests {
             .map(str::to_string)
     }
 
-    /// Whether the reconcile deleted any object: the pod guard's policy bodies carry `DELETE`
-    /// among their allowed operations, so only a request line counts.
-    fn deletes_anything(log: &str) -> bool {
-        log.lines().any(|line| line.starts_with("DELETE"))
-    }
-
     /// The status patches the mock recorded, each body parsed. A request line is
     /// `METHOD path?query body`.
     fn status_patches(requests: &Arc<Mutex<Vec<String>>>) -> Vec<Value> {
@@ -2700,7 +2778,8 @@ mod tests {
     async fn a_shared_driver_identity_is_never_pruned() {
         let (client, requests) = prune_mock(cluster_list(vec![listed_cluster("trial", "new")]));
         // The shared driver belongs to every person-owned cluster: a cluster that becomes
-        // group-owned must not delete it.
+        // group-owned must not delete it. The move cleanup may still remove the group's own
+        // pre-move platform identity (stardelt/stardelt#3083 slice 5).
         let cluster = cluster_with_status(
             SparkClusterState::Running,
             Some("new"),
@@ -2710,7 +2789,16 @@ mod tests {
             .await
             .expect("reconcile");
         let log = requests.lock().expect("requests").join("\n");
-        assert!(!deletes_anything(&log), "nothing is deleted: {log}");
+        assert!(
+            !log.lines().any(|line| {
+                line.starts_with("DELETE")
+                    && (line.contains("/serviceaccounts/spark-cluster-driver ")
+                        || line.contains("/serviceaccounts/spark-cluster-driver?")
+                        || line.contains("/rolebindings/spark-cluster-driver ")
+                        || line.contains("/rolebindings/spark-cluster-driver?"))
+            }),
+            "the shared driver is never deleted: {log}"
+        );
         assert!(
             !lists_clusters(&log),
             "a shared driver needs no LIST: {log}"
@@ -2733,10 +2821,19 @@ mod tests {
             .expect("reconcile");
         let log = requests.lock().expect("requests").join("\n");
         assert!(lists_clusters(&log), "the guard lists the namespace: {log}");
-        assert!(
-            !deletes_anything(&log),
-            "another cluster of the group still runs as the identity: {log}"
-        );
+        // The old group's identity is kept while `other` still runs as it; the move
+        // cleanup may still remove the new group's own pre-move platform identity
+        // (stardelt/stardelt#3083 slice 5).
+        for path in [
+            "/serviceaccounts/spark-cluster-driver-old",
+            "/rolebindings/spark-cluster-driver-old",
+        ] {
+            assert!(
+                !log.lines()
+                    .any(|line| line.starts_with("DELETE") && line.contains(path)),
+                "{path} is kept while another cluster runs as it: {log}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2985,6 +3082,11 @@ mod tests {
                 && line.contains("/namespaces/data/")
                 && line.contains("/networkpolicies/spc-trial-ingress")),
             "the platform ingress policy is deleted: {log}"
+        );
+        assert!(
+            log.lines().any(|line| line.starts_with("DELETE")
+                && line.contains("/namespaces/data/services/spc-trial-server")),
+            "the platform Service is deleted directly, not left to the garbage collector: {log}"
         );
         assert!(log.contains("moving to data-compute"), "{log}");
         assert!(

@@ -322,7 +322,8 @@ The CRD path is the follow-up, not a reason to make this node heavier today.
 Spark Connect has no built-in authentication (upstream points at authenticating
 proxies), so each cluster is reached through two paths. In-cluster clients —
 notebook pods and the library — reach the driver directly through the cluster's
-own ClusterIP Service `spc-<cluster>-server`; there the gate is the NetworkPolicy,
+own alias Service `spc-<cluster>-server` (type `ExternalName`, pointing at the
+server in `stardelt-compute`); there the gate is the NetworkPolicy,
 not a token: anyone whose pod the policy admits can open a session and present any
 token they hold. The public route `spark-<cluster>.<baseDomain>` is a second,
 token-checked path: an Envoy front verifies the access token with `jwt_authn`
