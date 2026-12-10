@@ -272,7 +272,7 @@ export default function Shell() {
           onClick={() => setNavOpen(false)}
         />
       )}
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} admin={admin} onSwitchTheme={toggleTheme}
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} admin={admin}
         askReady={askReady}
         onAsk={(q) => { setAskQuestion(q); setAskOpen(true) }} />
       <aside
