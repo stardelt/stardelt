@@ -271,10 +271,19 @@ pub(crate) fn one_value(result: &Value) -> bool {
     if result.get("error").is_some() {
         return false;
     }
-    let columns = result.get("columns").and_then(Value::as_array).map(Vec::len);
+    let columns = result
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(Vec::len);
     let rows = result.get("rows").and_then(Value::as_array);
     matches!(
-        (columns, rows.map(Vec::len), rows.and_then(|r| r.first()).and_then(Value::as_array).map(Vec::len)),
+        (
+            columns,
+            rows.map(Vec::len),
+            rows.and_then(|r| r.first())
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        ),
         (Some(1), Some(1), Some(1))
     )
 }
@@ -475,7 +484,9 @@ where
                 steps.push(step.clone());
                 on_step(&step);
                 match name.as_str() {
-                    "sql_read" if !send_rows && !(send_aggregates && one_value(&raw)) => without_rows(&raw),
+                    "sql_read" if !send_rows && !(send_aggregates && one_value(&raw)) => {
+                        without_rows(&raw)
+                    }
                     "pipeline_task_log" if !send_logs => without_log_text(&raw),
                     _ => raw,
                 }
@@ -1427,9 +1438,15 @@ mod tests {
 
     #[test]
     fn one_value_is_one_row_of_one_column() {
-        assert!(one_value(&json!({"columns": [{"name": "n"}], "rows": [[42]]})));
-        assert!(!one_value(&json!({"columns": [{"name": "n"}], "rows": [[1], [2]]})));
-        assert!(!one_value(&json!({"columns": [{"name": "a"}, {"name": "b"}], "rows": [[1, 2]]})));
+        assert!(one_value(
+            &json!({"columns": [{"name": "n"}], "rows": [[42]]})
+        ));
+        assert!(!one_value(
+            &json!({"columns": [{"name": "n"}], "rows": [[1], [2]]})
+        ));
+        assert!(!one_value(
+            &json!({"columns": [{"name": "a"}, {"name": "b"}], "rows": [[1, 2]]})
+        ));
         assert!(!one_value(&json!({"columns": [], "rows": []})));
         assert!(!one_value(&json!({"error": "SYNTAX_ERROR"})));
     }
@@ -1443,10 +1460,18 @@ mod tests {
             "row_count": 1,
             "truncated": false,
         });
-        async fn sent_with(offered: &Value, raw: Value, send_rows: bool, send_aggregates: bool) -> String {
+        async fn sent_with(
+            offered: &Value,
+            raw: Value,
+            send_rows: bool,
+            send_aggregates: bool,
+        ) -> String {
             let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
             let mut answers = vec![
-                tool_call("sql_read", json!({"sql": "SELECT count(*) n FROM bronze.shop.customers"})),
+                tool_call(
+                    "sql_read",
+                    json!({"sql": "SELECT count(*) n FROM bronze.shop.customers"}),
+                ),
                 words("1284 customers."),
             ]
             .into_iter();
