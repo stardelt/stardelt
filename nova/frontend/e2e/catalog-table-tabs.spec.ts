@@ -55,8 +55,8 @@ test('the table views are one labelled tab strip', async ({ page }) => {
   const strip = page.getByRole('tablist', { name: 'Table views' })
   await expect(strip).toBeVisible()
 
-  // Six views, each a tab, and the open one is selected rather than pressed.
-  await expect(strip.getByRole('tab')).toHaveCount(6)
+  // Seven views, each a tab, and the open one is selected rather than pressed.
+  await expect(strip.getByRole('tab')).toHaveCount(7)
   const preview = page.getByRole('tab', { name: 'Preview' })
   await expect(preview).toHaveAttribute('aria-selected', 'true')
   expect(await preview.getAttribute('aria-pressed')).toBeNull()
@@ -72,8 +72,8 @@ test('on a 390 px screen the tabs wrap and every one is on the screen', async ({
   await page.setViewportSize({ width: 390, height: 800 })
   await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders')
 
-  // All six are there, including the last one the old single row pushed off the screen.
-  const names = ['Preview', 'Profile', 'Columns', 'Details', 'History', 'Lineage']
+  // All seven are there, including the last one the old single row pushed off the screen.
+  const names = ['Preview', 'Profile', 'Columns', 'Details', 'History', 'Lineage', 'Health']
   for (const name of names) {
     await expect(page.getByRole('tab', { name })).toBeVisible()
   }
@@ -92,7 +92,7 @@ test('on a 390 px screen the tabs wrap and every one is on the screen', async ({
 
   // They wrap: the last tab starts on a later row than the first one.
   const first = await page.getByRole('tab', { name: 'Preview' }).boundingBox()
-  const last = await page.getByRole('tab', { name: 'Lineage' }).boundingBox()
+  const last = await page.getByRole('tab', { name: 'Health' }).boundingBox()
   expect(last!.y).toBeGreaterThan(first!.y)
 })
 
