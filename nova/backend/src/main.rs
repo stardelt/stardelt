@@ -93,6 +93,10 @@
 //! the caller's workspace view (`workspace.rs`); unset, `/api/workspace` answers
 //! `{"state":"unavailable"}` with 200 so the Notebooks page still renders.
 
+// `mcp::tools()` is one `json!` literal of every MCP tool; past 30 tools it exceeds rustc's
+// default macro recursion limit of 128 (stardelt/stardelt#3161).
+#![recursion_limit = "256"]
+
 mod access_requests;
 mod admin_catalogs;
 mod agent_actions;
