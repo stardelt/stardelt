@@ -2494,10 +2494,12 @@ mod tests {
             spec.send_logs,
             "task logs reach the model unless an administrator turns them off (#3100)"
         );
-        assert_eq!(
-            spec.max_tool_calls, 6,
-            "the tool cap defaults to today's bound (#3113)"
-        );
+        assert_eq!(spec.max_tool_calls, 6, "the tool cap defaults to 6 (#3113)");
+        let crd = serde_json::to_value(ModelEndpoint::crd()).expect("crd");
+        let field = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+            ["properties"]["maxToolCalls"];
+        assert_eq!(field["minimum"], serde_json::json!(1.0), "{field}");
+        assert_eq!(field["maximum"], serde_json::json!(20.0), "{field}");
         assert!(spec.key_ref.is_none());
     }
 

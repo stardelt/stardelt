@@ -97,7 +97,8 @@ pub(crate) fn row(object: &ModelEndpoint) -> ModelEndpointRow {
         send_aggregates: object.spec.send_aggregates,
         send_logs: object.spec.send_logs,
         agent_writes: object.spec.agent_writes,
-        max_tool_calls: object.spec.max_tool_calls,
+        // An object stored before the CRD's 1-to-20 bound keeps its value; the row clamps it.
+        max_tool_calls: object.spec.max_tool_calls.clamp(1, 20),
         reachable: status.and_then(|status| status.reachable),
         tool_calling: status.and_then(|status| status.tool_calling),
         json_output: status.and_then(|status| status.json_output),
@@ -301,6 +302,20 @@ mod tests {
         assert!(!b.send_logs);
         assert!(!b.agent_writes, "agentWrites defaults to false");
         assert_eq!(b.max_tool_calls, 3, "a set cap round-trips (#3113)");
+        let mut stored_zero = objects[1].clone();
+        stored_zero.spec.max_tool_calls = 0;
+        assert_eq!(
+            row(&stored_zero).max_tool_calls,
+            1,
+            "a value stored before the 1-to-20 bound clamps to 1 (#3429)"
+        );
+        let mut stored_huge = objects[1].clone();
+        stored_huge.spec.max_tool_calls = 4000000000u32;
+        assert_eq!(
+            row(&stored_huge).max_tool_calls,
+            20,
+            "a value stored before the 1-to-20 bound clamps to 20 (#3429)"
+        );
         assert_eq!(b.reachable, Some(true));
         assert_eq!(b.tool_calling, Some(false));
         assert_eq!(b.json_output, Some(true));

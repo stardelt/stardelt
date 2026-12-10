@@ -57,7 +57,7 @@
 | `catalog_doc_store.rs` | Catalog | 242 | 209 | 0 | PostgreSQL state store |
 | `cluster.rs` | Platform view | 234 | 111 | 1 | Kubernetes API (CRDs) |
 | `volumes.rs` | Catalog | 228 | 301 | 1 | Kubernetes API (CRDs) |
-| `model_endpoints.rs` | AI (Ask, MCP, models) | 223 | 204 | 2 | Kubernetes API (CRDs) |
+| `model_endpoints.rs` | AI (Ask, MCP, models) | 224 | 218 | 2 | Kubernetes API (CRDs) |
 | `model_usage.rs` | AI (Ask, MCP, models) | 214 | 125 | 1 | PostgreSQL state store |
 | `update.rs` | Core & identity | 202 | 114 | 1 | - |
 | `query_log_store.rs` | SQL & query log | 191 | 182 | 0 | PostgreSQL state store |
@@ -84,4 +84,4 @@
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (83 files)** | | **65251** | **60270** | **208** | |
+| **total (83 files)** | | **65252** | **60284** | **208** | |

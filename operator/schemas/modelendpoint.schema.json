@@ -46,9 +46,10 @@
         },
         "maxToolCalls": {
           "default": 6,
-          "description": "At most this many tool calls per question in Ask and Agent mode. Default 6 (today's bound).",
+          "description": "At most this many tool calls per question in Ask and Agent mode, 1 to 20. Default 6.",
           "format": "uint32",
-          "minimum": 0.0,
+          "maximum": 20.0,
+          "minimum": 1.0,
           "type": "integer"
         },
         "model": {

@@ -153,10 +153,10 @@ def one_value(text):
 
 
 def endpoint_max_tools(rows, name):
-    """This endpoint's tool-call cap (D5); the default when its row names none."""
+    """This endpoint's tool-call cap (D5), 1 to 20 as the resource allows; the default when its row names none."""
     for row in rows or []:
         if row.get("name") == name and isinstance(row.get("maxToolCalls"), int):
-            return max(1, row["maxToolCalls"])
+            return min(20, max(1, row["maxToolCalls"]))
     return MAX_TOOLS
 
 

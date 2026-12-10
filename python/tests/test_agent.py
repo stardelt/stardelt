@@ -174,8 +174,12 @@ def test_endpoint_max_tools_defaults_without_a_row_value():
         {"name": "capped", "maxToolCalls": 3},
         {"name": "missing"},
         {"name": "string", "maxToolCalls": "many"},
+        {"name": "zero", "maxToolCalls": 0},
+        {"name": "huge", "maxToolCalls": 4000000000},
     ]
     assert agent.endpoint_max_tools(rows, "capped") == 3
+    assert agent.endpoint_max_tools(rows, "zero") == 1
+    assert agent.endpoint_max_tools(rows, "huge") == 20
     assert agent.endpoint_max_tools(rows, "missing") is agent.MAX_TOOLS
     assert agent.endpoint_max_tools(rows, "string") is agent.MAX_TOOLS
     assert agent.endpoint_max_tools(rows, "unknown") is agent.MAX_TOOLS
