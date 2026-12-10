@@ -1,5 +1,6 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 import { docShot } from './doc-shot'
+import { NO_VALUES_NOTE } from '../src/components/AgentComposer'
 
 // Ask — the panel (stardelt-nova#1012, design nova#891 slice b): a question in, the
 // checked SQL card out, with its sources and a vote. Every `/api/**` call is stubbed, so
@@ -523,6 +524,19 @@ test('Agent is disabled when no endpoint may act, and the switch says why', asyn
   await field.focus()
   await page.keyboard.press('Alt+m')
   await expect(agent).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('the panel says the model does not see values', async ({ page }) => {
+  // The fixture endpoint keeps `sendRows: false`: the note belongs before the question (#3112).
+  await stub(page)
+  await view(page, 'dark', 1440, 900)
+  await expect(page.locator('#ask-panel').getByTestId('agent-values-note')).toHaveText(NO_VALUES_NOTE)
+})
+
+test('the panel hides the note when the model sees rows', async ({ page }) => {
+  await stub(page, { endpoints: [{ ...ENDPOINT, sendRows: true }] })
+  await view(page, 'dark', 1440, 900)
+  await expect(page.locator('#ask-panel').getByTestId('agent-values-note')).toHaveCount(0)
 })
 
 /** One proposed data change, as `POST /api/ask` answers it (stardelt/stardelt#2417). */

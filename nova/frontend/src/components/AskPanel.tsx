@@ -23,7 +23,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPrevious, type ModelEndpoint } from '../api'
 import { carryThread, modeOfTurns, restoredTurns, turnsToThread } from '../agentThread'
 import { AgentThread, type ThreadTurn } from './AgentThread'
-import { AgentComposer, agentRefusal, type AgentMode } from './AgentComposer'
+import { AgentComposer, agentRefusal, valuesNote, type AgentMode } from './AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
@@ -157,6 +157,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   // Who may use Agent mode at all (#2879), and why the chosen model may not act.
   const me = useMe()
   const agentBlocked = agentRefusal(me.data, endpoints, selected)
+  const note = valuesNote(endpoints, selected)
 
   const examples = useQuery({ queryKey: ['ask', 'examples'], queryFn: () => api.readTables() })
   const exampleTables = (examples.data?.tables ?? []).slice(0, EXAMPLES)
@@ -462,6 +463,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           mode={mode}
           onMode={setMode}
           agentBlocked={agentBlocked}
+          valuesNote={note}
           inputRef={inputRef}
           recall={turns[turns.length - 1]?.question}
         >
