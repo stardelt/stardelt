@@ -826,21 +826,22 @@ pub(crate) async fn head_version(
     }
 }
 
-/// The newest `<project>.tar.gz` of a group: its sha256 and size, or `None` when it was never
-/// published. The dbt pin check asks for both (`#1894` A); the object version is not needed.
+/// The pinned version of `<project>.tar.gz` in a group: its sha256 and size, or
+/// `None` when that version does not exist. The dbt pin check asks for both (`#1894` A).
 pub(crate) async fn head_pipeline_file(
     store: Option<&NotebookStore>,
     group: &str,
     name: &str,
+    version: &str,
 ) -> Result<Option<(String, u64)>, Fail> {
     let store = store.ok_or_else(no_storage)?;
     // No such key can exist: a name the archive rule refuses was never written by a publish.
-    if !valid_group(group) || !valid_archive_name(name) {
+    if !valid_group(group) || !valid_archive_name(name) || !object_version_ok(version) {
         return Ok(None);
     }
-    match store.head(&object_key(group, name), None).await {
+    match store.head(&object_key(group, name), Some(version)).await {
         Ok(head) => Ok(Some((head.sha256, head.size))),
-        Err(StoreError::Refused(404)) => Ok(None),
+        Err(StoreError::Refused(400 | 404)) => Ok(None),
         Err(error) => Err(store_fail(error)),
     }
 }
@@ -3860,10 +3861,9 @@ mod tests {
         assert_eq!(object.content_type, "application/gzip");
         assert_eq!(object.sha256, sha256);
 
-        // The pipeline's pin check heads exactly these bytes: (sha256, size), and never
-        // the version, which the pin already carries.
+        // The pipeline's pin check heads exactly the pinned version: (sha256, size).
         let store = notebook_store(&s3.base);
-        let head = head_pipeline_file(Some(&store), "analytics", "shop.tar.gz")
+        let head = head_pipeline_file(Some(&store), "analytics", "shop.tar.gz", &version)
             .await
             .expect("head")
             .expect("a published archive");

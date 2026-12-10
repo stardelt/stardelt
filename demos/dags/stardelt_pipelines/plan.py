@@ -678,7 +678,7 @@ def _dbt_config(
             or any(char.isspace() for char in project_version)
         ):
             raise PlanError(DBT_PROJECT_PINS)
-        if not isinstance(project_sha256, str) or not _PINNED_SHA256.match(project_sha256):
+        if not isinstance(project_sha256, str) or not _PINNED_SHA256.fullmatch(project_sha256):
             raise PlanError(DBT_PROJECT_PINS)
     return project, selectors, threads, vars_text, project_version, project_sha256
 
