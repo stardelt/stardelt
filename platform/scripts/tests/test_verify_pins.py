@@ -66,8 +66,8 @@ ROWS = (
 CORE_ROWS = "lakekeeper,trino,seaweedfs-s3,openfga,airflow-statsd"
 
 LAKEKEEPER_PINNED = (
-    "quay.io/lakekeeper/catalog:v0.15.0"
-    "@sha256:b02a882df48042020c473a79b980a643fcc883a6f9c21b74c5b7cc8eabeec9fe"
+    "quay.io/lakekeeper/catalog:v0.15.1"
+    "@sha256:22dcb6044c106a962c242b70051bd226bd50c9134c763121d8713c37fe9a70ec"
 )
 TRINO_PINNED = (
     "trinodb/trino:484"

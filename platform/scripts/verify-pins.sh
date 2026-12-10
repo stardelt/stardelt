@@ -60,7 +60,7 @@ rows=(
   "openbao-group-policies|openbao-group-policies|manifests/openbao-group-policies.yaml|manifest-images"
   "spark-confmap-janitor|spark-confmap-janitor|manifests/spark-confmap-janitor.yaml|manifest-images"
   "keycloak|keycloak|manifests/keycloak.yaml|any-image"
-  "lakekeeper|lakekeeper|helm-values/lakekeeper.yaml|tag:v0.15.0:make step-lakekeeper"
+  "lakekeeper|lakekeeper|helm-values/lakekeeper.yaml|tag:v0.15.1:make step-lakekeeper"
   "trino|trino-coordinator|helm-values/trino.yaml|tag:484:make step-trino"
   "seaweedfs-s3|seaweedfs-s3|helm-values/seaweedfs.yaml|tag:4.55:make step-storage"
   "openfga|openfga|helm-values/openfga.yaml|tag:v1.22.1:make step-openfga"

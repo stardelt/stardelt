@@ -37,7 +37,7 @@ catalog:
   # chart; `catalog.image.tag` is the catalog image. The string is
   # stardelt-platform/helm-values/lakekeeper.yaml:426.
   image:
-    tag: "v0.15.0@sha256:b02a882df48042020c473a79b980a643fcc883a6f9c21b74c5b7cc8eabeec9fe"
+    tag: "v0.15.1@sha256:22dcb6044c106a962c242b70051bd226bd50c9134c763121d8713c37fe9a70ec"
   # Pod Security `restricted` (platform#1096 question 5, twin of platform#1196). Both keys are the
   # chart's camelCase catalog keys; each REPLACES the chart's block for the catalog Deployment, its
   # `check-db` init container and the `lakekeeper-db-migration-<revision>` Job. The chart keeps

@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(
             golden_values("lakekeeper")["catalog"]["image"]["tag"],
             serde_json::json!(
-                "v0.15.0@sha256:b02a882df48042020c473a79b980a643fcc883a6f9c21b74c5b7cc8eabeec9fe"
+                "v0.15.1@sha256:22dcb6044c106a962c242b70051bd226bd50c9134c763121d8713c37fe9a70ec"
             )
         );
         assert_eq!(
