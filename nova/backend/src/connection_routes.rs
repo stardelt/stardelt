@@ -606,6 +606,17 @@ async fn finish_break_glass(
 // The route logic. These take their inputs, so the tests call them directly.
 // ---------------------------------------------------------------------------
 
+/// A validation refusal answers 400, except the readable-catalog admin gate: a group member
+/// asking for `readableAsCatalog` is a well-formed request from the wrong role, so 403.
+fn validation_fail(message: String) -> Fail {
+    let status = if message == connections::READABLE_ADMIN_SENTENCE {
+        StatusCode::FORBIDDEN
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    Fail::new(status, message)
+}
+
 /// `POST /api/connections`: validate, authorize, write the value, create the resource, and answer
 /// the row. A resource failure undoes the store entry so a retry starts from a clean slate.
 async fn create_connection(
@@ -615,7 +626,7 @@ async fn create_connection(
     access: &Secret,
     req: NewConnection,
 ) -> Result<(StatusCode, ConnectionView), Fail> {
-    connections::validate_new(&req).map_err(|m| Fail::new(StatusCode::BAD_REQUEST, m))?;
+    connections::validate_new(&req, who).map_err(validation_fail)?;
     let scope = connections::authorize(who, req.scope, req.owner_group.as_deref(), Action::Create)
         .map_err(|d| Fail::new(StatusCode::FORBIDDEN, d.0))?;
 
@@ -700,7 +711,7 @@ async fn create_by_reference(
     who: &Identity,
     req: NewConnection,
 ) -> Result<(StatusCode, ConnectionView), Fail> {
-    connections::validate_reference(&req).map_err(|m| Fail::new(StatusCode::BAD_REQUEST, m))?;
+    connections::validate_reference(&req, who).map_err(validation_fail)?;
     let _scope = connections::authorize(who, req.scope, req.owner_group.as_deref(), Action::Create)
         .map_err(|d| Fail::new(StatusCode::FORBIDDEN, d.0))?;
     let Some(resources) = resources else {
@@ -2162,7 +2173,7 @@ mod tests {
     async fn create_a_readable_source_catalog_records_the_flag() {
         let (store, fake) = fake::start().await;
         let (resources, items) = memory();
-        let alice = who("sub-alice", &["analytics"], false);
+        let admin = who("sub-alice", &["analytics"], true);
         let req = body(json!({
             "type": "postgresql",
             "config": { "host": "crm.example.com", "database": "analytics" },
@@ -2171,7 +2182,7 @@ mod tests {
         }));
 
         let (status, view) =
-            create_connection(&store, Some(&resources), &alice, &Secret::new("good"), req)
+            create_connection(&store, Some(&resources), &admin, &Secret::new("good"), req)
                 .await
                 .expect("created");
 
@@ -2202,17 +2213,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_a_readable_source_catalog_refuses_a_non_administrator() {
+        let (store, fake) = fake::start().await;
+        let (resources, items) = memory();
+        let member = who("sub-alice", &["analytics"], false);
+        let admin = who("sub-alice", &["analytics"], true);
+        let readable = || {
+            body(json!({
+                "type": "postgresql",
+                "config": { "host": "crm.example.com", "database": "analytics" },
+                "readableAsCatalog": true,
+                "secret": { "user": "etl", "password": CANARY },
+            }))
+        };
+
+        let err = create_connection(
+            &store,
+            Some(&resources),
+            &member,
+            &Secret::new("good"),
+            readable(),
+        )
+        .await
+        .expect_err("only administrators may mark a connection readable");
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+        assert_eq!(err.message(), connections::READABLE_ADMIN_SENTENCE);
+        assert!(items.lock().unwrap().is_empty(), "no resource is written");
+        assert!(
+            stored(&fake, "connections/group/analytics/crm-db").is_none(),
+            "no store entry is written"
+        );
+
+        let (status, _) = create_connection(
+            &store,
+            Some(&resources),
+            &admin,
+            &Secret::new("good"),
+            readable(),
+        )
+        .await
+        .expect("an administrator creates the readable connection");
+        assert_eq!(status, StatusCode::CREATED);
+    }
+
+    #[tokio::test]
     async fn create_a_readable_source_catalog_without_a_database_is_400() {
         let (store, fake) = fake::start().await;
         let (resources, items) = memory();
-        let alice = who("sub-alice", &["analytics"], false);
+        let admin = who("sub-alice", &["analytics"], true);
         let req = body(json!({
             "type": "postgresql",
             "config": { "host": "crm.example.com" },
             "readableAsCatalog": true,
         }));
 
-        let err = create_connection(&store, Some(&resources), &alice, &Secret::new("good"), req)
+        let err = create_connection(&store, Some(&resources), &admin, &Secret::new("good"), req)
             .await
             .expect_err("no database to read");
 

@@ -1182,6 +1182,8 @@ export type NewConnectionRequest = {
   config: Record<string, string>
   secret: Record<string, string>
   refreshInterval?: string
+  /** Render this connection as a read-only catalog in the query engines (`src_<name>`). */
+  readableAsCatalog?: boolean
   /** `secrets.mode: external`: the path in the enterprise's store; `secret` must then be `{}`. */
   remoteRef?: string
   /** `secrets.mode: external`: the field names the store entry must carry. */

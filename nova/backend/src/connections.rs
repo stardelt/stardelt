@@ -170,7 +170,7 @@ fn refresh_ok(s: &str) -> bool {
 }
 
 /// Check a new connection. Returns the first problem as a sentence for the caller.
-pub fn validate_new(req: &NewConnection) -> Result<(), String> {
+pub fn validate_new(req: &NewConnection, who: &Identity) -> Result<(), String> {
     if !valid_connection_name(&req.name) {
         return Err(
             "name must be 1 to 40 lower-case letters, digits and dashes, starting with a letter"
@@ -251,15 +251,23 @@ pub fn validate_new(req: &NewConnection) -> Result<(), String> {
         &req.config,
         req.secret.keys().map(String::as_str).collect(),
     )?;
-    validate_readable_as_catalog(req)
+    validate_readable_as_catalog(req, who)
 }
+
+/// Only an administrator may mark a connection readable: making a connection readable
+/// restarts the shared query coordinator and ends everyone's running queries (#1895).
+pub const READABLE_ADMIN_SENTENCE: &str =
+    "only administrators may mark a connection readable from SQL";
 
 /// `readableAsCatalog` is read-only and needs a database to read: a group postgresql
 /// connection whose `config.database` names it (stardelt#1895). The host, port and database
 /// must be plain names (`source_catalog_settings_ok`).
-fn validate_readable_as_catalog(req: &NewConnection) -> Result<(), String> {
+fn validate_readable_as_catalog(req: &NewConnection, who: &Identity) -> Result<(), String> {
     if !req.readable_as_catalog {
         return Ok(());
+    }
+    if !who.is_admin {
+        return Err(READABLE_ADMIN_SENTENCE.into());
     }
     let has_database = req
         .config
@@ -275,7 +283,7 @@ fn validate_readable_as_catalog(req: &NewConnection) -> Result<(), String> {
 
 /// Check a connection by reference (`secrets.mode: external`): a path and field names, and no
 /// value anywhere. Personal and managed connections stay out of this form.
-pub fn validate_reference(req: &NewConnection) -> Result<(), String> {
+pub fn validate_reference(req: &NewConnection, who: &Identity) -> Result<(), String> {
     if req.scope != Scope::Group {
         return Err("a connection by reference is a group connection: a personal connection's values live in the platform's store, and a managed one is the administrator's".into());
     }
@@ -339,7 +347,7 @@ pub fn validate_reference(req: &NewConnection) -> Result<(), String> {
     {
         return Err("refreshInterval must be between 1m and 24h, for example 15m".into());
     }
-    validate_readable_as_catalog(req)
+    validate_readable_as_catalog(req, who)
 }
 
 /// What each type needs; the operator's admission rules, written once more.
@@ -690,6 +698,14 @@ mod tests {
         }
     }
 
+    fn member() -> Identity {
+        who("sub-alice", &["analytics"], false)
+    }
+
+    fn admin() -> Identity {
+        who("sub-alice", &["analytics"], true)
+    }
+
     fn crm() -> NewConnection {
         serde_json::from_value(json!({
             "name": "crm-db", "type": "sqlserver", "scope": "group", "ownerGroup": "analytics",
@@ -736,17 +752,23 @@ mod tests {
 
     #[test]
     fn the_three_scopes_validate() {
-        assert!(validate_new(&crm()).is_ok());
-        assert!(validate_new(&with(json!({ "scope": "personal", "ownerGroup": null }))).is_ok());
+        assert!(validate_new(&crm(), &member()).is_ok());
+        assert!(
+            validate_new(
+                &with(json!({ "scope": "personal", "ownerGroup": null })),
+                &member()
+            )
+            .is_ok()
+        );
         let managed = with(
             json!({ "scope": "managed", "ownerGroup": null, "usableBy": ["analytics", "finance"] }),
         );
-        assert!(validate_new(&managed).is_ok());
+        assert!(validate_new(&managed, &member()).is_ok());
     }
 
     #[test]
     fn scope_rules_are_enforced() {
-        let bad = |patch: Value| validate_new(&with(patch)).unwrap_err();
+        let bad = |patch: Value| validate_new(&with(patch), &member()).unwrap_err();
         assert!(bad(json!({ "ownerGroup": null })).contains("ownerGroup"));
         assert!(bad(json!({ "usableBy": ["finance"] })).contains("usableBy"));
         assert!(bad(json!({ "ownerGroup": "a/b" })).contains("ownerGroup"));
@@ -760,7 +782,7 @@ mod tests {
 
     #[test]
     fn names_types_and_limits_are_checked() {
-        let bad = |patch: Value| validate_new(&with(patch)).unwrap_err();
+        let bad = |patch: Value| validate_new(&with(patch), &member()).unwrap_err();
         assert!(bad(json!({ "name": "Crm" })).contains("name"));
         assert!(bad(json!({ "name": "a/b" })).contains("name"));
         assert!(bad(json!({ "type": "ftp" })).contains("type must be one of"));
@@ -811,14 +833,14 @@ mod tests {
             let mut config = serde_json::Map::new();
             config.insert("host".into(), json!("h"));
             config.insert(name.into(), json!("x"));
-            let err = validate_new(&with(json!({ "config": config }))).unwrap_err();
+            let err = validate_new(&with(json!({ "config": config })), &member()).unwrap_err();
             assert!(err.contains("looks like a secret"), "{name}: {err}");
         }
     }
 
     #[test]
     fn each_type_needs_its_settings_and_fields() {
-        let bad = |patch: Value| validate_new(&with(patch)).unwrap_err();
+        let bad = |patch: Value| validate_new(&with(patch), &member()).unwrap_err();
         assert!(bad(json!({ "config": { "port": "1" } })).contains("host"));
         assert!(bad(json!({ "secret": { "user": "u" } })).contains("user and password"));
         assert!(bad(json!({ "type": "rest-api", "config": { "baseUrl": "https://x" }, "secret": { "clientId": "a" } })).contains("rest-api"));
@@ -844,7 +866,7 @@ mod tests {
             json!({ "type": "kafka", "config": { "bootstrapServers": "b:9092" }, "secret": {} }),
             json!({ "type": "mlflow", "config": { "trackingUrl": "https://mlflow.example.com" }, "secret": {} }),
         ] {
-            assert!(validate_new(&with(ok)).is_ok());
+            assert!(validate_new(&with(ok), &member()).is_ok());
         }
     }
 
@@ -958,10 +980,10 @@ mod tests {
             }
             v
         };
-        assert!(validate_new(&with(merged(json!({})))).is_ok());
+        assert!(validate_new(&with(merged(json!({}))), &admin()).is_ok());
 
         let sentence = "readableAsCatalog needs a group postgresql connection with config.database";
-        let bad = |extra: Value| validate_new(&with(merged(extra))).unwrap_err();
+        let bad = |extra: Value| validate_new(&with(merged(extra)), &admin()).unwrap_err();
 
         assert!(
             bad(json!({ "scope": "personal", "ownerGroup": null })).contains(sentence),
@@ -983,13 +1005,42 @@ mod tests {
 
         // The flag off needs no database: an ordinary postgresql connection still validates.
         assert!(
-            validate_new(&with(json!({
-                "type": "postgresql",
-                "config": { "host": "db.example.com" },
-                "readableAsCatalog": false,
-            })))
+            validate_new(
+                &with(json!({
+                    "type": "postgresql",
+                    "config": { "host": "db.example.com" },
+                    "readableAsCatalog": false,
+                })),
+                &member()
+            )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn readable_as_catalog_needs_an_administrator() {
+        let req = with(json!({
+            "type": "postgresql",
+            "config": { "host": "db.example.com", "database": "analytics" },
+            "readableAsCatalog": true,
+        }));
+        assert!(validate_new(&req, &admin()).is_ok());
+
+        // The flag off needs no administrator: an ordinary connection validates for a member.
+        let mut plain = req.clone();
+        plain.readable_as_catalog = false;
+        assert!(validate_new(&plain, &member()).is_ok());
+    }
+
+    #[test]
+    fn readable_as_catalog_refuses_a_non_administrator() {
+        let req = with(json!({
+            "type": "postgresql",
+            "config": { "host": "db.example.com", "database": "analytics" },
+            "readableAsCatalog": true,
+        }));
+        let err = validate_new(&req, &member()).unwrap_err();
+        assert_eq!(err, READABLE_ADMIN_SENTENCE);
     }
 
     #[test]
@@ -1006,7 +1057,7 @@ mod tests {
             }
             v
         };
-        assert!(validate_new(&with(merged(json!({})))).is_ok());
+        assert!(validate_new(&with(merged(json!({}))), &admin()).is_ok());
 
         let sentence = stardelt_crds::connection::SOURCE_SETTINGS_SENTENCE;
         for config in [
@@ -1019,17 +1070,21 @@ mod tests {
             json!({ "host": "db.example.com", "database": "analytics", "port": "65536" }),
             json!({ "host": "db.example.com", "database": "analytics", "port": "54 32" }),
         ] {
-            let err = validate_new(&with(merged(json!({ "config": config })))).unwrap_err();
+            let err =
+                validate_new(&with(merged(json!({ "config": config }))), &admin()).unwrap_err();
             assert!(err.contains(sentence), "config must be refused: {err}");
         }
 
         // An ordinary connection is unchanged: the same unusual database without the flag validates.
         assert!(
-            validate_new(&with(json!({
-                "type": "postgresql",
-                "config": { "host": "db.example.com", "database": "analytics?x=1" },
-                "readableAsCatalog": false,
-            })))
+            validate_new(
+                &with(json!({
+                    "type": "postgresql",
+                    "config": { "host": "db.example.com", "database": "analytics?x=1" },
+                    "readableAsCatalog": false,
+                })),
+                &member()
+            )
             .is_ok()
         );
     }
@@ -1243,24 +1298,36 @@ mod tests {
     fn a_reference_needs_a_path_and_keys() {
         let mut req = reference();
         req.remote_ref = None;
-        assert!(validate_reference(&req).unwrap_err().contains("remoteRef"));
+        assert!(
+            validate_reference(&req, &member())
+                .unwrap_err()
+                .contains("remoteRef")
+        );
 
         let mut req = reference();
         req.remote_ref = Some(String::new());
-        assert!(validate_reference(&req).unwrap_err().contains("1 to 200"));
+        assert!(
+            validate_reference(&req, &member())
+                .unwrap_err()
+                .contains("1 to 200")
+        );
 
         let mut req = reference();
         req.secret_keys.clear();
-        assert!(validate_reference(&req).unwrap_err().contains("secretKeys"));
+        assert!(
+            validate_reference(&req, &member())
+                .unwrap_err()
+                .contains("secretKeys")
+        );
 
-        assert!(validate_reference(&reference()).is_ok());
+        assert!(validate_reference(&reference(), &member()).is_ok());
     }
 
     #[test]
     fn a_reference_carries_no_values() {
         let mut req = reference();
         req.secret.insert("password".into(), "x".into());
-        let err = validate_reference(&req).unwrap_err();
+        let err = validate_reference(&req, &member()).unwrap_err();
         assert!(err.contains("carries no values"), "{err}");
     }
 
@@ -1269,7 +1336,7 @@ mod tests {
         for path in ["../other", "a//b", "/abs", "trail/"] {
             let mut req = reference();
             req.remote_ref = Some(path.into());
-            let err = validate_reference(&req).unwrap_err();
+            let err = validate_reference(&req, &member()).unwrap_err();
             assert!(err.contains("plain path"), "{path}: {err}");
         }
     }
@@ -1279,13 +1346,13 @@ mod tests {
         let mut req = reference();
         req.scope = Scope::Personal;
         req.owner_group = None;
-        let err = validate_reference(&req).unwrap_err();
+        let err = validate_reference(&req, &member()).unwrap_err();
         assert!(err.contains("group connection"), "{err}");
 
         let mut req = reference();
         req.scope = Scope::Managed;
         req.owner_group = None;
-        let err = validate_reference(&req).unwrap_err();
+        let err = validate_reference(&req, &member()).unwrap_err();
         assert!(err.contains("group connection"), "{err}");
     }
 

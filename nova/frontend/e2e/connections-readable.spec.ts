@@ -1,0 +1,84 @@
+import { test, expect, type Page, type Route } from '@playwright/test'
+
+// The readable-catalog gate (#3440, slice C of #1895): a group PostgreSQL connection is
+// marked readable from SQL only by an administrator. The dialog shows a `Readable from SQL`
+// box only to an admin on a group postgresql connection with a database, and sends
+// `readableAsCatalog: true` only then. Every `/api/**` call is stubbed, so the test
+// needs no cluster.
+
+const ADMIN = {
+  user: 'alice', auth_mode: 'dev', demo: false, warehouse: 'warehouse',
+  is_admin: true, groups: ['analytics'],
+}
+
+const MEMBER = {
+  user: 'bob', auth_mode: 'dev', demo: false, warehouse: 'warehouse',
+  is_admin: false, groups: ['analytics'],
+}
+
+const ROW = {
+  name: 'crm-db', type: 'postgresql', scope: 'group', ownerGroup: 'analytics',
+  config: { host: 'db.example.com', database: 'analytics' },
+  secretKeys: ['user', 'password'], lastRotated: null, version: 1, sync: null,
+  breakGlass: null, member: true, readableAsCatalog: true,
+}
+
+const json = (route: Route, body: unknown, status = 200) =>
+  route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+
+async function openGroupPostgresDialog(page: Page, me: unknown) {
+  await page.route('**/api/**', (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/api/me') return json(route, me)
+    if (path === '/api/connections' && request.method() === 'GET') {
+      return json(route, { connections: [], store: true })
+    }
+    if (path === '/api/connections' && request.method() === 'POST') {
+      return json(route, ROW, 201)
+    }
+    return json(route, {})
+  })
+
+  await page.goto('/connections')
+  await page.getByRole('button', { name: 'New connection' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('radio', { name: 'Group' }).check()
+  await dialog.getByLabel('Name', { exact: true }).fill('crm-db')
+  await dialog.getByLabel('Host', { exact: true }).fill('db.example.com')
+  await dialog.getByLabel('User', { exact: true }).fill('etl')
+  await dialog.getByLabel('Password', { exact: true }).fill('p1')
+  return dialog
+}
+
+test('an administrator ticks Readable from SQL and the flag is sent (#3440)', async ({ page }) => {
+  const dialog = await openGroupPostgresDialog(page, ADMIN)
+  await dialog.getByLabel('Database', { exact: true }).fill('analytics')
+
+  const box = dialog.getByLabel('Readable from SQL', { exact: true })
+  await expect(box).toBeVisible()
+  await box.check()
+
+  const posted = page.waitForRequest(
+    (request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/connections',
+  )
+  await dialog.getByRole('button', { name: 'Create connection' }).click()
+  const body = (await posted).postDataJSON() as Record<string, unknown>
+
+  expect(body.readableAsCatalog).toBe(true)
+  expect(body.scope).toBe('group')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('a group member sees no Readable from SQL box (#3440)', async ({ page }) => {
+  const dialog = await openGroupPostgresDialog(page, MEMBER)
+  await dialog.getByLabel('Database', { exact: true }).fill('analytics')
+
+  await expect(dialog.getByLabel('Readable from SQL', { exact: true })).toHaveCount(0)
+})
+
+test('an administrator without a database sees no Readable from SQL box (#3440)', async ({ page }) => {
+  const dialog = await openGroupPostgresDialog(page, ADMIN)
+
+  await expect(dialog.getByLabel('Readable from SQL', { exact: true })).toHaveCount(0)
+})

@@ -311,6 +311,7 @@ export function NewConnectionDialog({
   const [variantId, setVariantId] = useState(CONNECTION_TYPES.postgresql.variants[0].id)
   const [refresh, setRefresh] = useState('15m')
   const [refreshTouched, setRefreshTouched] = useState(false)
+  const [readable, setReadable] = useState(false)
   const [genericConfig, setGenericConfig] = useState<Row[]>([{ name: '', value: '' }])
   const [genericSecrets, setGenericSecrets] = useState<Row[]>([{ name: '', value: '' }])
   const [remoteRef, setRemoteRef] = useState('')
@@ -328,6 +329,14 @@ export function NewConnectionDialog({
   useEffect(() => {
     if (scope === 'group' && !ownerGroup && groups.length > 0) setOwnerGroup(groups[0])
   }, [scope, ownerGroup, groups])
+
+  // The readable-catalog box shows only for a group PostgreSQL connection with a database,
+  // and only to an administrator; leaving that shape unticks it so a hidden box sends nothing.
+  const showReadable =
+    scope === 'group' && type === 'postgresql' && (config.database ?? '').trim() !== '' && admin
+  useEffect(() => {
+    if (!showReadable) setReadable(false)
+  }, [showReadable])
 
   function changeType(next: string) {
     const nextSpec = CONNECTION_TYPES[next]
@@ -449,6 +458,7 @@ export function NewConnectionDialog({
           remoteRef: remoteRef.trim(),
           secretKeys: splitStoreKeys(secretKeysDraft),
           refreshInterval: refresh.trim(),
+          readableAsCatalog: readable || undefined,
         })
       } else {
         await api.createConnection({
@@ -460,6 +470,7 @@ export function NewConnectionDialog({
           config: configPayload,
           secret: secretPayload,
           ...(scope !== 'personal' ? { refreshInterval: refresh.trim() } : {}),
+          readableAsCatalog: readable || undefined,
         })
       }
       onCreated(name)
@@ -695,6 +706,20 @@ export function NewConnectionDialog({
               </fieldset>
             )}
           </>
+        )}
+
+        {showReadable && (
+          <div className="space-y-1">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={readable}
+                onChange={(event) => setReadable(event.target.checked)}
+              />
+              Readable from SQL
+            </label>
+            <p className="text-xs text-text-mute">Admins only: adds src_&lt;name&gt; for this group and restarts running queries</p>
+          </div>
         )}
 
         {external && (
