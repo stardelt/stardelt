@@ -186,7 +186,7 @@ pub struct UpdateEval {
 }
 
 /// The columns [`EvalRun`] reads; the timestamp as RFC 3339 in UTC.
-const RUN_COLUMNS: &str = "id, eval_id, passed, reason, sql, model, endpoint, tokens, created_by, \
+const RUN_COLUMNS: &str = "id, eval_id, passed, reason, sql, model, endpoint, mode, tokens, created_by, \
     to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at";
 
 /// One posted answer and its verdict, as the API returns it.
@@ -206,6 +206,8 @@ pub struct EvalRun {
     pub model: Option<String>,
     /// The model endpoint that answered, if the runner named it.
     pub endpoint: Option<String>,
+    /// The mode the answer was given in (`ask`, `agent` or `sql`), if the runner named it.
+    pub mode: Option<String>,
     /// The tokens the model call used, if the runner counted them.
     pub tokens: Option<i64>,
     /// The `sub` of the person who posted the run.
@@ -228,6 +230,8 @@ pub struct NewEvalRun {
     pub model: Option<String>,
     /// The model endpoint that answered, at most 200 characters.
     pub endpoint: Option<String>,
+    /// The mode the answer was given in: `ask`, `agent` or `sql`.
+    pub mode: Option<String>,
     /// The tokens the model call used; not negative.
     pub tokens: Option<i64>,
 }
@@ -330,6 +334,14 @@ fn validate_expected(value: &serde_json::Value) -> Result<(), String> {
             None => Err(BAD_SHAPE.into()),
         },
         _ => Err(BAD_SHAPE.into()),
+    }
+}
+
+/// The refusal when `mode` is none of the three, or `None` when it is fine.
+fn mode_problem(mode: Option<&str>) -> Option<&'static str> {
+    match mode {
+        None | Some("ask" | "agent" | "sql") => None,
+        Some(_) => Some("mode is ask, agent or sql"),
     }
 }
 
@@ -760,7 +772,7 @@ pub async fn update(
     operation_id = "eval_run_list",
     path = "/api/evals/{id}/runs",
     tag = "public",
-    description = "The runs of one eval — one posted answer and its verdict each — newest first. `?limit=` is 1 to 100, 20 by default. Reading a run is reading the eval's history, so the route needs a session like the rest of the API; it answers 404 for an id that is not an eval. Without a state store the route answers 503.",
+    description = "The runs of one eval — one posted answer and its verdict each, with the mode the answer was given in (`mode` is `ask`, `agent` or `sql`) — newest first. `?limit=` is 1 to 100, 20 by default. Reading a run is reading the eval's history, so the route needs a session like the rest of the API; it answers 404 for an id that is not an eval. Without a state store the route answers 503.",
     params(
         ("id" = i64, Path, description = "The eval's id"),
         ("limit" = Option<String>, Query, description = "How many runs, 1 to 100 (default 20)"),
@@ -915,7 +927,7 @@ pub(crate) async fn tell_group(
     operation_id = "eval_run_create",
     path = "/api/evals/{id}/runs",
     tag = "public",
-    description = "Post one answer to an eval — the SQL an agent wrote, the rows it returned, or the runner's own error — and store the verdict: Nova compares it with the eval's `expected` here, never sends the rows to a model. `value` passes for one row of one equal cell (numbers by value); `rows` passes when the two tables are equal as a multiset; `uses` passes when the SQL names every expected `namespace.table`; an `error` fails with its sentence. Only a member of the eval's owner group or an administrator may post one; the caller is recorded as `createdBy`. The reason sentences are the page's text.",
+    description = "Post one answer to an eval — the SQL an agent wrote, the rows it returned, or the runner's own error — and store the verdict: Nova compares it with the eval's `expected` here, never sends the rows to a model. `value` passes for one row of one equal cell (numbers by value); `rows` passes when the two tables are equal as a multiset; `uses` passes when the SQL names every expected `namespace.table`; an `error` fails with its sentence. `mode` names how the answer was given (`ask`, `agent` or `sql`) and is stored on the run. Only a member of the eval's owner group or an administrator may post one; the caller is recorded as `createdBy`. The reason sentences are the page's text.",
     params(("id" = i64, Path, description = "The eval's id")),
     request_body = NewEvalRun,
     responses(
@@ -999,6 +1011,9 @@ pub async fn create_run(
             "endpoint must be at most 200 characters",
         );
     }
+    if let Some(problem) = mode_problem(req.mode.as_deref()) {
+        return error(StatusCode::BAD_REQUEST, problem);
+    }
     if req.tokens.is_some_and(|tokens| tokens < 0) {
         return error(StatusCode::BAD_REQUEST, "tokens must not be negative");
     }
@@ -1009,8 +1024,8 @@ pub async fn create_run(
     let who = crate::catalog_docs::caller_identity(&s, caller);
     let sql = format!(
         "INSERT INTO eval_run \
-             (eval_id, passed, reason, sql, model, endpoint, tokens, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {RUN_COLUMNS}"
+             (eval_id, passed, reason, sql, model, endpoint, mode, tokens, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {RUN_COLUMNS}"
     );
     match sqlx::query_as::<_, EvalRun>(sqlx::AssertSqlSafe(sql))
         .bind(id)
@@ -1019,6 +1034,7 @@ pub async fn create_run(
         .bind(&req.sql)
         .bind(&req.model)
         .bind(&req.endpoint)
+        .bind(&req.mode)
         .bind(req.tokens)
         .bind(&who.sub)
         .fetch_one(pool)
@@ -1126,6 +1142,7 @@ mod tests {
             error: None,
             model: None,
             endpoint: None,
+            mode: None,
             tokens: None,
         }
     }
@@ -1302,6 +1319,18 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_other_than_the_three_is_refused() {
+        assert_eq!(mode_problem(None), None);
+        assert_eq!(mode_problem(Some("ask")), None);
+        assert_eq!(mode_problem(Some("agent")), None);
+        assert_eq!(mode_problem(Some("sql")), None);
+        assert_eq!(
+            mode_problem(Some("chat")),
+            Some("mode is ask, agent or sql")
+        );
+    }
+
+    #[test]
     fn a_non_member_may_not_run() {
         let sales = principal("ada", &["sales"], false);
         assert!(!member_of("analytics", Some(&sales)), "{NOT_YOURS_RUN}");
@@ -1323,6 +1352,7 @@ mod tests {
             sql: None,
             model: None,
             endpoint: None,
+            mode: None,
             tokens: None,
             created_by: "ada".into(),
             created_at: "2026-01-01T00:00:00.000Z".into(),
