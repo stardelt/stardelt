@@ -2037,6 +2037,20 @@
         "exposed": true
       }
     },
+    "volume_files_delete": {
+      "method": "DELETE",
+      "path": "/api/volumes/{name}/files/{path}",
+      "path_params": [
+        "name",
+        "path"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "destructive",
+        "exposed": true
+      }
+    },
     "volume_files_download": {
       "method": "GET",
       "path": "/api/volumes/{name}/files/{path}",
@@ -2067,6 +2081,22 @@
       "body": false,
       "agent": {
         "class": "read",
+        "exposed": true
+      }
+    },
+    "volume_files_upload": {
+      "method": "PUT",
+      "path": "/api/volumes/{name}/files/{path}",
+      "path_params": [
+        "name",
+        "path"
+      ],
+      "query_params": [
+        "overwrite"
+      ],
+      "body": true,
+      "agent": {
+        "class": "data",
         "exposed": true
       }
     },
