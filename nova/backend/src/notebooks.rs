@@ -80,6 +80,9 @@ use crate::error::Fail;
 const MAX_NOTEBOOK_BYTES: usize = 5 * 1024 * 1024;
 /// The largest dbt project archive a pipeline pins: the settled contract of #1894 is 20 MiB.
 pub(crate) const MAX_ARCHIVE_BYTES: usize = 20 * 1024 * 1024;
+/// Upload bodies (notebook, python file, dbt archive) Nova reads at the same time. Each is
+/// held in memory until it is stored; the rest are refused at once with 503.
+const MAX_CONCURRENT_UPLOADS: usize = 2;
 /// A `python` task's file is plain text, not a notebook: 1 MiB is far more than a task script.
 const MAX_PYTHON_BYTES: usize = 1024 * 1024;
 /// The largest executed run copy Nova answers: a run's copy carries outputs, so it is
@@ -213,6 +216,9 @@ pub struct NotebookStore {
     credentials: rusty_s3::Credentials,
     /// Per-person publish times inside the last hour.
     publishes: Mutex<HashMap<String, VecDeque<Instant>>>,
+    /// Upload bodies being read right now. At most [`MAX_CONCURRENT_UPLOADS`] are held
+    /// in memory at once; the rest are refused at once with 503.
+    uploads: tokio::sync::Semaphore,
 }
 
 impl NotebookStore {
@@ -229,6 +235,7 @@ impl NotebookStore {
             bucket,
             credentials: rusty_s3::Credentials::new(config.access_key, config.secret_key.expose()),
             publishes: Mutex::new(HashMap::new()),
+            uploads: tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS),
         })
     }
 
@@ -1293,6 +1300,23 @@ fn too_many_publishes() -> Fail {
     )
 }
 
+fn busy_uploading() -> Fail {
+    Fail::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Nova is receiving other uploads right now; try again in a few seconds",
+    )
+}
+
+/// `Content-Length` larger than `limit`: refused before a byte of the body is read.
+fn declared_too_large(request: &Request, limit: usize) -> bool {
+    request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > limit as u64)
+}
+
 /// The notebook has no version in the store: never published, or already deleted.
 fn no_such_notebook() -> Fail {
     Fail::new(StatusCode::NOT_FOUND, "no such notebook")
@@ -1495,7 +1519,7 @@ pub(crate) async fn no_store(request: Request, next: Next) -> Response {
     operation_id = "notebooks_publish",
     path = "/api/notebooks/{group}/{name}",
     tag = "public",
-    description = "Publish a notebook (`.ipynb`) or a python task's script (`.py`) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` must match `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\.(ipynb|py)$`; an `.ipynb` body must be an nbformat 4 notebook of at most 5 MiB. A `.py` body is its UTF-8 text; a JSON string body is accepted too, because the CLI sends JSON. A `.py` file is at most 1 MiB and has no parameters: the answer's list is empty. For a notebook, every code cell's `outputs` is emptied and its `execution_count` set to null, and the notebook's widget metadata is removed, before storing — no cell output reaches the object store. A cell of an nbformat 4.5 notebook without an `id` gets one (`cell-<position>`), so the stored notebook stays valid nbformat. `sha256` is of the stored (stripped) bytes. `parameters` are the `name = literal` lines of the first cell tagged `parameters`, at most 32; defaults are text and are never evaluated. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server. A version published with an `X-Stardelt-Viewers` header carries up to 8 group names that may read it without being members; the JSON is stored with the version.",
+    description = "Publish a notebook (`.ipynb`) or a python task's script (`.py`) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` must match `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\\.(ipynb|py)$`; an `.ipynb` body must be an nbformat 4 notebook of at most 5 MiB. A `.py` body is its UTF-8 text; a JSON string body is accepted too, because the CLI sends JSON. A `.py` file is at most 1 MiB and has no parameters: the answer's list is empty. For a notebook, every code cell's `outputs` is emptied and its `execution_count` set to null, and the notebook's widget metadata is removed, before storing — no cell output reaches the object store. A cell of an nbformat 4.5 notebook without an `id` gets one (`cell-<position>`), so the stored notebook stays valid nbformat. `sha256` is of the stored (stripped) bytes. `parameters` are the `name = literal` lines of the first cell tagged `parameters`, at most 32; defaults are text and are never evaluated. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source` (`repository`, `commit`, `path`, `clean`); Nova stores it and does not verify it against a Git server. A version published with an `X-Stardelt-Viewers` header carries up to 8 group names that may read it without being members; the JSON is stored with the version. At most two uploads are read at once; another answers 503 at once.",
     params(
         ("group" = String, Path, description = "One of the caller's groups"),
         ("name" = String, Path, description = "File name: a notebook ending in .ipynb, or a python task's script ending in .py"),
@@ -1510,7 +1534,7 @@ pub(crate) async fn no_store(request: Request, next: Next) -> Response {
         (status = 413, description = "Larger than 5 MiB, or larger than 1 MiB for a .py", body = crate::openapi::ErrorResponse),
         (status = 429, description = "More than 60 publishes in an hour", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The notebook store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Notebook storage is not configured", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Notebook storage is not configured, or Nova is receiving other uploads (try again)", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn publish(
@@ -1579,6 +1603,22 @@ pub(crate) async fn publish(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("application/json"));
+
+    // A declared body over the route's limit is refused before a byte is read. The
+    // notebook sentence covers every name here, exactly like `read_body`: a `.py` body
+    // may arrive JSON-encoded, and its own 1 MiB check after the read stays as it is.
+    if declared_too_large(&request, MAX_NOTEBOOK_BYTES) {
+        return Fail::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "a notebook must be 5 MiB or smaller",
+        )
+        .into_response();
+    }
+    // The permit lives until the handler returns, so it covers the read, the head and
+    // the put; another upload past the limit is refused at once with 503.
+    let Ok(_upload) = store.uploads.try_acquire() else {
+        return busy_uploading().into_response();
+    };
 
     let body = match read_body(request).await {
         Ok(body) => body,
@@ -1732,7 +1772,7 @@ pub(crate) async fn publish(
     operation_id = "pipeline_files_publish",
     path = "/api/pipeline-files/{group}/{name}",
     tag = "public",
-    description = "Publish a dbt project archive (`<project>.tar.gz`, at most 20 MiB) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` is a dbt project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) plus `.tar.gz`. `sha256` is the SHA-256 of the stored bytes; a pipeline pins the archive by `objectVersion` and this `sha256`. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source`; Nova stores it and does not verify it against a Git server. An archive is never readable outside its group.",
+    description = "Publish a dbt project archive (`<project>.tar.gz`, at most 20 MiB) as a new immutable object version in the `notebooks` bucket. Needs a signed-in person whose groups include `{group}` (403 `you are not a member of the group <g>`; administrators are not exempt). `{name}` is a dbt project name (1 to 39 lower-case letters, digits and dashes, starting with a letter) plus `.tar.gz`. `sha256` is the SHA-256 of the stored bytes; a pipeline pins the archive by `objectVersion` and this `sha256`. A 61st publish by one person in an hour is 429. Publishing bytes the newest version already holds stores nothing, uses no slot and writes no audit line: the answer names that version with `unchanged: true`. With `?dryRun=true` the same checks run and nothing is stored, no slot is used and no audit line is written: the answer says `unchanged: true` with the newest version, or `unchanged: false` with an empty `objectVersion` when a publish would store a new one. Unset `NOVA_S3_*` is 503 `notebook storage is not configured`; an S3 that is down or refuses is 502. Each publish that stores a version writes one audit line with group, name, version and size, never content. A version published with an `X-Stardelt-Source` header carries `source`; Nova stores it and does not verify it against a Git server. An archive is never readable outside its group. At most two uploads are read at once; another answers 503 at once.",
     params(
         ("group" = String, Path, description = "One of the caller's groups"),
         ("name" = String, Path, description = "The dbt project archive name: `<project>.tar.gz`"),
@@ -1747,7 +1787,7 @@ pub(crate) async fn publish(
         (status = 413, description = "Larger than 20 MiB", body = crate::openapi::ErrorResponse),
         (status = 429, description = "More than 60 publishes in an hour", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The notebook store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Notebook storage is not configured", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Notebook storage is not configured, or Nova is receiving other uploads (try again)", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn publish_pipeline_file(
@@ -1781,6 +1821,20 @@ pub(crate) async fn publish_pipeline_file(
     let source = match source_header(&request) {
         Ok(source) => source,
         Err(fail) => return fail.into_response(),
+    };
+
+    // A declared body over the route's limit is refused before a byte is read.
+    if declared_too_large(&request, MAX_ARCHIVE_BYTES) {
+        return Fail::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "a dbt project archive must be 20 MiB or smaller",
+        )
+        .into_response();
+    }
+    // The permit lives until the handler returns, so it covers the read, the head and
+    // the put; another upload past the limit is refused at once with 503.
+    let Ok(_upload) = store.uploads.try_acquire() else {
+        return busy_uploading().into_response();
     };
 
     let body = match read_archive_body(request).await {
@@ -2279,7 +2333,7 @@ fn caller_groups(identity: &Identity) -> Vec<String> {
 /// is too large.
 async fn read_body(request: Request) -> Result<Vec<u8>, Fail> {
     match axum::body::to_bytes(request.into_body(), MAX_NOTEBOOK_BYTES + 1).await {
-        Ok(body) if body.len() <= MAX_NOTEBOOK_BYTES => Ok(body.to_vec()),
+        Ok(body) if body.len() <= MAX_NOTEBOOK_BYTES => Ok(Vec::from(body)),
         _ => Err(Fail::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "a notebook must be 5 MiB or smaller",
@@ -2291,7 +2345,7 @@ async fn read_body(request: Request) -> Result<Vec<u8>, Fail> {
 /// large.
 async fn read_archive_body(request: Request) -> Result<Vec<u8>, Fail> {
     match axum::body::to_bytes(request.into_body(), MAX_ARCHIVE_BYTES + 1).await {
-        Ok(body) if body.len() <= MAX_ARCHIVE_BYTES => Ok(body.to_vec()),
+        Ok(body) if body.len() <= MAX_ARCHIVE_BYTES => Ok(Vec::from(body)),
         _ => Err(Fail::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "a dbt project archive must be 20 MiB or smaller",
@@ -4076,6 +4130,100 @@ mod tests {
         assert_eq!(
             error.message(),
             "a dbt project archive must be 20 MiB or smaller"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_declared_oversized_archive_is_refused_before_reading() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(state, Some(principal("alice", &["analytics"], false)));
+        // The declared length is over the limit while the body on the wire is 3 bytes:
+        // the 413 comes from the header, before a byte is read.
+        let request = HttpRequest::builder()
+            .method("POST")
+            .uri("/pipeline-files/analytics/shop.tar.gz")
+            .header("content-length", (MAX_ARCHIVE_BYTES + 1).to_string())
+            .header("content-type", "application/gzip")
+            .body(Body::from(vec![0u8; 3]))
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let answer: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+        assert_eq!(
+            answer["error"],
+            "a dbt project archive must be 20 MiB or smaller"
+        );
+        assert!(s3.is_empty(), "a refused publish stores nothing");
+    }
+
+    #[tokio::test]
+    async fn uploads_beyond_the_limit_are_refused_at_once() {
+        let s3 = FakeS3::start().await;
+        let state = state(Some(notebook_store(&s3.base)));
+        let app = app(
+            Arc::clone(&state),
+            Some(principal("alice", &["analytics"], false)),
+        );
+        // Both upload slots are held elsewhere: the next upload is refused at once.
+        let store = state.notebooks.as_ref().expect("notebook store");
+        let _held = store.uploads.try_acquire_many(2).expect("both permits");
+
+        let archive = b"tiny archive".to_vec();
+        let (status, _, bytes) = send_raw(
+            &app,
+            "POST",
+            "/pipeline-files/analytics/shop.tar.gz",
+            &archive,
+            "application/gzip",
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let answer: Value = serde_json::from_slice(&bytes).expect("answer JSON");
+        assert_eq!(
+            answer["error"],
+            "Nova is receiving other uploads right now; try again in a few seconds"
+        );
+
+        // The same 503 for a notebook publish: one call is enough.
+        let small = notebook(vec![code_cell(json!("x = 1"))]);
+        let (status, refused) = call(
+            &app,
+            "PUT",
+            "/notebooks/analytics/a.ipynb",
+            Some(&body(&small)),
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+        assert_eq!(
+            refused["error"],
+            "Nova is receiving other uploads right now; try again in a few seconds"
+        );
+        assert!(s3.is_empty(), "a refused publish stores nothing");
+
+        // The slots are free again: the same publish stores a version.
+        drop(_held);
+        let (status, _, bytes) = send_raw(
+            &app,
+            "POST",
+            "/pipeline-files/analytics/shop.tar.gz",
+            &archive,
+            "application/gzip",
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert!(
+            !s3.is_empty(),
+            "the publish stores a version once a slot is free"
         );
     }
 
