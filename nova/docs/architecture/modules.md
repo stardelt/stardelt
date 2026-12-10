@@ -8,7 +8,7 @@
 | `notebooks.rs` ⚠ | Notebooks & compute | 2646 | 2656 | 8 | S3 (SeaweedFS) |
 | `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2329 | 2215 | 4 | Airflow REST, Superset, Trino |
 | `connection_routes.rs` ⚠ | Connections | 1943 | 2355 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
-| `superset.rs` ⚠ | Pipelines & delivery | 1767 | 1575 | 5 | Superset |
+| `superset.rs` ⚠ | Pipelines & delivery | 1787 | 1612 | 5 | Superset |
 | `query_log_api.rs` ⚠ | SQL & query log | 1716 | 416 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
 | `main.rs` ⚠ | Core & identity | 1647 | 1691 | 3 | - |
 | `catalog.rs` | Catalog | 1425 | 1081 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
@@ -76,10 +76,10 @@
 | `session_store.rs` | Core & identity | 104 | 70 | 0 | PostgreSQL state store |
 | `seal.rs` | Core & identity | 93 | 69 | 0 | - |
 | `metrics.rs` | Core & identity | 90 | 32 | 1 | - |
+| `bundle_owner.rs` | Pipelines & delivery | 86 | 144 | 0 | PostgreSQL state store |
 | `catalog_products.rs` | Catalog | 75 | 92 | 1 | - |
 | `api_json.rs` | Core & identity | 60 | 90 | 0 | - |
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
-| `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (81 files)** | | **64162** | **59139** | **206** | |
+| **total (81 files)** | | **64218** | **59218** | **206** | |
