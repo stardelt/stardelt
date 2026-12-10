@@ -1648,6 +1648,48 @@
         }
       }
     },
+    "/api/ask/actions": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/ask/actions` (#123): the caller's own plans of the last 7 days, newest first.",
+        "description": "The caller's own Agent plans of the last 7 days, newest first, at most 50: each plan's steps and reason, its status (`pending`, `expired`, `approved`, `rejected` or `failed`), the decision's result and when it was proposed. Only the caller's rows, never another person's. A pending plan is decided with `/api/ask/actions/{id}/approve` or `/reject` in the person's own browser session. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+        "operationId": "ask_actions_list",
+        "responses": {
+          "200": {
+            "description": "The caller's plans",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPlans"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The state store is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ask/actions/{id}/approve": {
       "post": {
         "tags": [
@@ -16153,6 +16195,51 @@
               "null"
             ],
             "description": "`status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it."
+          }
+        }
+      },
+      "AgentPlan": {
+        "type": "object",
+        "description": "One of the caller's plans as the Proposals page lists it (#123): the plan, how it stands\nand, once decided, how it ended.",
+        "required": [
+          "action",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PendingAction",
+            "description": "The plan, as the card draws it."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "RFC 3339: when the Agent proposed it."
+          },
+          "result": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The decision's result, as `approve` answered it; `null` while pending and for a rejection."
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending`, `approved`, `rejected` or `failed`; a pending plan past `expiresAt` is `expired`."
+          }
+        }
+      },
+      "AgentPlans": {
+        "type": "object",
+        "description": "The answer of `GET /api/ask/actions`.",
+        "required": [
+          "plans"
+        ],
+        "properties": {
+          "plans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentPlan"
+            }
           }
         }
       },

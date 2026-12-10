@@ -93,6 +93,10 @@
       "class": "metadata",
       "exposed": false
     },
+    "ask_actions_list": {
+      "class": "read",
+      "exposed": false
+    },
     "ask_answer": {
       "class": "execute",
       "exposed": false

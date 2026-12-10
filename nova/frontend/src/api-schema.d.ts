@@ -378,6 +378,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ask/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/ask/actions` (#123): the caller's own plans of the last 7 days, newest first.
+         * @description The caller's own Agent plans of the last 7 days, newest first, at most 50: each plan's steps and reason, its status (`pending`, `expired`, `approved`, `rejected` or `failed`), the decision's result and when it was proposed. Only the caller's rows, never another person's. A pending plan is decided with `/api/ask/actions/{id}/approve` or `/reject` in the person's own browser session. Without a state store the answer is 503. Answers `Cache-Control: no-store`.
+         */
+        get: operations["ask_actions_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ask/actions/{id}/approve": {
         parameters: {
             query?: never;
@@ -3222,6 +3242,24 @@ export interface components {
             resourceVersion?: string | null;
             /** @description `status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it. */
             warehouseId?: string | null;
+        };
+        /**
+         * @description One of the caller's plans as the Proposals page lists it (#123): the plan, how it stands
+         *     and, once decided, how it ended.
+         */
+        AgentPlan: {
+            /** @description The plan, as the card draws it. */
+            action: components["schemas"]["PendingAction"];
+            /** @description RFC 3339: when the Agent proposed it. */
+            createdAt: string;
+            /** @description The decision's result, as `approve` answered it; `null` while pending and for a rejection. */
+            result?: Record<string, never> | null;
+            /** @description `pending`, `approved`, `rejected` or `failed`; a pending plan past `expiresAt` is `expired`. */
+            status: string;
+        };
+        /** @description The answer of `GET /api/ask/actions`. */
+        AgentPlans: {
+            plans: components["schemas"]["AgentPlan"][];
         };
         /**
          * @description `POST /api/agent-pods/{name}/ask` body: the question, the conversation so far, and
@@ -8236,6 +8274,44 @@ export interface operations {
                 };
             };
             /** @description No state store, no cluster connection, no HTTP client, or no ready `ask` endpoint */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_actions_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's plans */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPlans"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The state store is not configured */
             503: {
                 headers: {
                     [name: string]: unknown;

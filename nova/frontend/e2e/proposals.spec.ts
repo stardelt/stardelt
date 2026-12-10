@@ -92,6 +92,7 @@ async function stub(
       return json(route, checksFor(decodeURIComponent(checks[3])))
     }
     if (url.pathname === '/api/settings') return json(route, {})
+    if (url.pathname === '/api/ask/actions') return json(route, { plans: [] })
     if (url.pathname === '/api/model-endpoints') return json(route, [])
     if (url.pathname === '/api/catalog/metrics')
       return json(route, {
@@ -527,4 +528,93 @@ test('a decided proposal says so and offers no buttons', async ({ page }) => {
   expect(new Set(details)).toEqual(
     new Set([`/api/pipelines/stardelt/training/runs/${encodeURIComponent(DECIDED_RUN)}`]),
   )
+})
+
+/** The Agent's own plans of the last 7 days: one pending two-step plan, one approved. */
+const PENDING_PLAN_ID = '11111111-1111-4111-8111-111111111111'
+const APPROVED_PLAN_ID = '22222222-2222-4222-8222-222222222222'
+
+function planStep(sql: string, sha: string) {
+  return {
+    kind: 'sql',
+    sql,
+    class: 'data',
+    target: 'bronze',
+    argumentsSha256: sha,
+  }
+}
+
+const PENDING_PLAN = {
+  action: {
+    id: PENDING_PLAN_ID,
+    statement: '',
+    reason: 'one more customer, then another',
+    expiresAt: '2099-01-01T00:00:00Z',
+    steps: [
+      planStep('INSERT INTO bronze.shop.customers VALUES (1)', 'aa'),
+      planStep('INSERT INTO bronze.shop.customers VALUES (2)', 'bb'),
+    ],
+  },
+  status: 'pending',
+  result: null,
+  createdAt: '2026-12-09T10:00:00Z',
+}
+
+const APPROVED_PLAN = {
+  action: {
+    id: APPROVED_PLAN_ID,
+    statement: 'INSERT INTO bronze.shop.customers VALUES (3)',
+    reason: 'a third customer',
+    expiresAt: '2099-01-01T00:00:00Z',
+    steps: [planStep('INSERT INTO bronze.shop.customers VALUES (3)', 'cc')],
+  },
+  status: 'approved',
+  result: { steps: [{ status: 'ran', detail: { row_count: 1 } }] },
+  createdAt: '2026-12-08T10:00:00Z',
+}
+
+test("your Agent's plans are listed and decidable", async ({ page }) => {
+  await stub(page, () => ({ checks: [] }))
+  await page.route('**/api/ask/actions', (route) =>
+    json(route, { plans: [PENDING_PLAN, APPROVED_PLAN] }),
+  )
+
+  const approvals: string[] = []
+  await page.route('**/api/ask/actions/*/approve', (route) => {
+    approvals.push(new URL(route.request().url()).pathname)
+    return json(route, {
+      status: 'approved',
+      result: {
+        steps: [
+          { status: 'ran', detail: { row_count: 1 } },
+          { status: 'ran', detail: { row_count: 1 } },
+        ],
+      },
+    })
+  })
+  await page.goto('/proposals')
+
+  const section = page.getByTestId('agent-plans')
+  await expect(section.getByRole('heading', { name: "Your Agent's plans" })).toBeVisible()
+  // Both plans draw the Agent panel's card, newest first: the pending one, then the approved.
+  const cards = section.getByTestId('ask-proposal')
+  await expect(cards).toHaveCount(2)
+  await expect(cards.first().getByText('one more customer, then another')).toBeVisible()
+  await expect(cards.nth(1).getByText('a third customer')).toBeVisible()
+  await expect(cards.first().getByTestId('ask-proposal-step')).toHaveCount(2)
+
+  // Approve on the pending one posts to its approve endpoint, and the card keeps the outcome.
+  await cards.first().getByTestId('ask-proposal-approve').click()
+  expect(approvals).toHaveLength(1)
+  expect(approvals[0]).toBe(`/api/ask/actions/${PENDING_PLAN_ID}/approve`)
+  await expect(cards.first().getByText('Approved')).toBeVisible()
+})
+
+test("an empty week of Agent plans says so", async ({ page }) => {
+  await stub(page, () => ({ checks: [] }))
+  await page.goto('/proposals')
+
+  await expect(
+    page.getByTestId('agent-plans').getByText('Your Agent proposed no change in the last 7 days.'),
+  ).toBeVisible()
 })

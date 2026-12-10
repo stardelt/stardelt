@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, type RunsListRow } from '../api'
+import { api, type AskActionResult, type RunsListRow } from '../api'
+import { PendingCard } from '../components/AgentAnswer'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
 import { useMe } from '../hooks'
@@ -41,6 +42,7 @@ export default function Proposals() {
   const queryClient = useQueryClient()
   const me = useMe()
   const pipelines = useQuery({ queryKey: ['pipelines'], queryFn: api.pipelines })
+  const plans = useQuery({ queryKey: ['ask-actions'], queryFn: api.askActions })
   // Two queries, not a new API parameter: a proposal is a run in either branching mode — a
   // `wap` run that failed its checks, or a `proposal` run that stopped after them, which
   // Airflow records as `success` (#2822).
@@ -386,6 +388,23 @@ export default function Proposals() {
           </table>
         </div>
       )}
+
+      <section aria-labelledby="agent-plans" className="space-y-2" data-testid="agent-plans">
+        <h2 id="agent-plans" className="text-lg font-semibold">Your Agent's plans</h2>
+        {plans.isError && <ErrorBox error={plans.error} onRetry={() => void plans.refetch()} />}
+        {plans.data && plans.data.plans.length === 0 && (
+          <p className="text-sm text-text-mute">Your Agent proposed no change in the last 7 days.</p>
+        )}
+        {plans.data?.plans.map(plan => (
+          <PendingCard
+            key={plan.action.id}
+            action={plan.action}
+            initial={plan.status === 'pending' || plan.status === 'expired'
+              ? null
+              : { status: plan.status as AskActionResult['status'], result: plan.result as AskActionResult['result'] }}
+          />
+        ))}
+      </section>
     </div>
   )
 }
