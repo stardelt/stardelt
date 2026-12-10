@@ -88,6 +88,9 @@ pub struct ModelEndpointSpec {
     /// May the log text of pipeline tasks be sent to this model? On by default: the Agent needs a failed run's log to say why it failed (stardelt/stardelt#3100). A task that prints rows puts them in its log; turn this off for a model that must never see any.
     #[serde(default = "default_send_logs", rename = "sendLogs")]
     pub send_logs: bool,
+    /// May a query result of exactly one row and one column (a count, a sum, a maximum) be sent to this model when sendRows is off? Off by default: a single number can still be sensitive (stardelt/stardelt#3112).
+    #[serde(default, rename = "sendAggregates")]
+    pub send_aggregates: bool,
     /// May this model act in Agent mode (propose changes the person approves)? Off by default; Ask always works.
     #[serde(default, rename = "agentWrites")]
     pub agent_writes: bool,

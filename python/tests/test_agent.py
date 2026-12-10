@@ -236,6 +236,45 @@ def test_sql_read_rows_reach_the_model_only_when_send_rows_is_on():
     assert sent(True)["rows"] == [[1]]
 
 
+def test_endpoint_send_aggregates_is_off_unless_the_row_says_true():
+    rows = [
+        {"name": "off", "sendAggregates": False},
+        {"name": "on", "sendAggregates": True},
+        {"name": "missing"},
+        {"name": "string", "sendAggregates": "yes"},
+    ]
+    assert agent.endpoint_send_aggregates(rows, "on") is True
+    assert agent.endpoint_send_aggregates(rows, "off") is False
+    assert agent.endpoint_send_aggregates(rows, "missing") is False
+    assert agent.endpoint_send_aggregates(rows, "string") is False
+    assert agent.endpoint_send_aggregates(rows, "unknown") is False
+    assert agent.endpoint_send_aggregates([], "on") is False
+
+
+def test_a_single_value_reaches_the_model_with_send_aggregates():
+    def sent(send_rows, send_aggregates, operation=SQL_VIEW):
+        nova = FakeNova(
+            answer(tool_calls=[tool_call("call_1", "sql_read", {"sql": "select 1 as one"})]),
+            answer(content="one is 1"),
+            operation=operation,
+        )
+        messages = [{"role": "user", "content": "what is one?"}]
+        agent.ask(nova, mcp.Server(nova), "local", messages, send_rows=send_rows, send_aggregates=send_aggregates)
+        return nova.bodies[1]["messages"][-1]["content"]
+
+    assert json.loads(sent(False, True))["rows"] == [[1]]
+    withheld = json.loads(sent(False, False))
+    assert withheld == {
+        "columns": [{"name": "one", "type": "integer"}],
+        "rowCount": 1,
+        "note": agent.ROWS_WITHHELD,
+    }
+    two_rows = dict(SQL_VIEW, rows=[[1], [2]], rowCount=2)
+    withheld = json.loads(sent(False, True, operation=two_rows))
+    assert "rows" not in withheld
+    assert withheld["note"] == agent.ROWS_WITHHELD
+
+
 def test_without_rows_fails_closed_when_mcp_cut_the_result():
     secret = "SECRET-" + "x" * 190
     view = dict(

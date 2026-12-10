@@ -128,6 +128,30 @@ def endpoint_send_rows(rows, name):
     return False
 
 
+def endpoint_send_aggregates(rows, name):
+    """Whether that endpoint lets a one-row, one-column result reach the model (#3112); off unless its row says true."""
+    for row in rows or []:
+        if row.get("name") == name:
+            return row.get("sendAggregates") is True
+    return False
+
+
+def one_value(text):
+    """A `sql_read` result text holding one row of one column, and no error."""
+    try:
+        result = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(result, dict) or "error" in result:
+        return False
+    rows = result.get("rows")
+    columns = result.get("columns")
+    return (
+        isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], list) and len(rows[0]) == 1
+        and isinstance(columns, list) and len(columns) == 1
+    )
+
+
 def endpoint_max_tools(rows, name):
     """This endpoint's tool-call cap (D5); the default when its row names none."""
     for row in rows or []:
@@ -158,7 +182,7 @@ def without_rows(text):
     )
 
 
-def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows=False, say=lambda line: None, propose=None):
+def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows=False, send_aggregates=False, say=lambda line: None, propose=None):
     """Run the loop for the last user message in `messages`; return the answer text.
 
     `messages` is extended in place, so a REPL keeps the thread. When `propose` is a
@@ -210,7 +234,7 @@ def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows
             text = "".join(
                 part.get("text") or "" for part in result.get("content") or [] if isinstance(part, dict)
             )
-            if name == "sql_read" and not send_rows:
+            if name == "sql_read" and not send_rows and not (send_aggregates and one_value(text)):
                 text = without_rows(text)
             messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": text or "(no content)"})
             used_tools += 1
