@@ -445,3 +445,78 @@ def test_fresh_token_refuses_when_the_ci_token_is_gone(tmp_path):
     stored(tmp_path, expires_at=1, refresh_token=None, federated={"env": "STARDELT_CI_TOKEN"})
     with pytest.raises(login.LoginError, match="STARDELT_CI_TOKEN"):
         login.fresh_token({"HOME": str(tmp_path)}, FakeSession(), clock=lambda: 1000)
+
+
+SECRET_FORM = {
+    "grant_type": "client_credentials",
+    "client_id": "sp-nightly",
+    "client_secret": "sp-secret-1",
+    "scope": "openid",
+}
+
+
+def test_secret_login_posts_the_client_secret():
+    session = FakeSession(FakeResponse(200, META), FEDERATED_ANSWER)
+    creds = login.secret_login(session, ISSUER, "sp-nightly", "sp-secret-1", clock=lambda: 1000)
+    assert creds["access_token"] == CANARY and creds["refresh_token"] is None and creds["expires_at"] == 1300
+    assert session.calls[-1][2]["data"] == SECRET_FORM
+
+
+def test_secret_login_refused_names_the_client_not_the_secret():
+    session = FakeSession(FakeResponse(200, META), FakeResponse(401, {"error": "unauthorized_client"}))
+    with pytest.raises(login.LoginError) as refused:
+        login.secret_login(session, ISSUER, "sp-nightly", "sp-secret-1")
+    assert "sp-nightly" in str(refused.value) and "unauthorized_client" in str(refused.value)
+    assert "sp-secret-1" not in str(refused.value)
+
+
+def test_login_with_a_client_secret_stores_the_variable_not_the_secret(tmp_path):
+    environ = {"HOME": str(tmp_path), "STARDELT_CLIENT_SECRET": "sp-secret-1"}
+    session = FakeSession(FakeResponse(200, META), FEDERATED_ANSWER)
+    code, out, err = run(
+        ["login", "--issuer", ISSUER, "--client-id", "sp-nightly", "--client-secret-env", "STARDELT_CLIENT_SECRET"],
+        session,
+        environ,
+    )
+    assert code == 0 and "service principal" in err
+    kept = json.loads(login.credentials_path(environ).read_text())
+    assert kept["service"] == {"env": "STARDELT_CLIENT_SECRET"} and kept["refresh_token"] is None
+    assert "sp-secret-1" not in out and "sp-secret-1" not in err and "sp-secret-1" not in json.dumps(kept)
+
+
+def test_login_with_a_client_secret_needs_the_variable_and_the_client(tmp_path):
+    session = FakeSession()
+    code, _, err = run(
+        ["login", "--issuer", ISSUER, "--client-id", "sp-nightly", "--client-secret-env", "STARDELT_CLIENT_SECRET"],
+        session,
+        {"HOME": str(tmp_path)},
+    )
+    assert (code, session.calls) == (cli.USAGE, []) and "STARDELT_CLIENT_SECRET" in err
+    code, _, err = run(
+        ["login", "--issuer", ISSUER, "--client-secret-env", "STARDELT_CLIENT_SECRET"],
+        session,
+        {"HOME": str(tmp_path), "STARDELT_CLIENT_SECRET": "sp-secret-1"},
+    )
+    assert (code, session.calls) == (cli.USAGE, []) and "needs --client-id" in err
+    code, _, err = run(
+        ["login", "--issuer", ISSUER, "--client-id", "x", "--federated", "--client-secret-env", "S"],
+        session,
+        {"HOME": str(tmp_path), "S": "v", "STARDELT_CI_TOKEN": "t"},
+    )
+    assert code == cli.USAGE and "not both" in err
+
+
+def test_fresh_token_signs_a_service_principal_in_again(tmp_path):
+    stored(tmp_path, expires_at=1, refresh_token=None, service={"env": "STARDELT_CLIENT_SECRET"})
+    session = FakeSession(FakeResponse(200, META), FEDERATED_ANSWER)
+    environ = {"HOME": str(tmp_path), "STARDELT_CLIENT_SECRET": "sp-secret-2"}
+    assert login.fresh_token(environ, session, clock=lambda: 1000) == CANARY
+    assert login.load(environ)["service"] == {"env": "STARDELT_CLIENT_SECRET"}
+    assert session.calls[-1][2]["data"]["client_secret"] == "sp-secret-2"
+
+
+def test_fresh_token_refuses_when_the_client_secret_is_gone(tmp_path):
+    stored(tmp_path, expires_at=1, refresh_token=None, service={"env": "STARDELT_CLIENT_SECRET"})
+    with pytest.raises(login.LoginError) as gone:
+        login.fresh_token({"HOME": str(tmp_path)}, FakeSession(), clock=lambda: 1000)
+    assert "STARDELT_CLIENT_SECRET" in str(gone.value)
