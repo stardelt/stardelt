@@ -1118,6 +1118,20 @@
         "exposed": false
       }
     },
+    "pipeline_files_delete": {
+      "method": "DELETE",
+      "path": "/api/pipeline-files/{group}/{name}",
+      "path_params": [
+        "group",
+        "name"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "destructive",
+        "exposed": false
+      }
+    },
     "pipeline_files_publish": {
       "method": "POST",
       "path": "/api/pipeline-files/{group}/{name}",

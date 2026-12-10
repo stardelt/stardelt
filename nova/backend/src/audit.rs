@@ -465,6 +465,26 @@ pub fn notebook_delete_event(
     );
 }
 
+/// One audit line per dbt project archive delete (#3179): who removed which archive and
+/// how many versions went. Never content.
+pub fn pipeline_file_delete_event(
+    who: &crate::auth::Identity,
+    group: &str,
+    name: &str,
+    versions: usize,
+) {
+    tracing::info!(
+        target: "audit",
+        action = "delete-pipeline-file",
+        group = %group,
+        name = %name,
+        versions,
+        actor = %who.display_name,
+        sub = %who.sub,
+        "pipeline file deleted"
+    );
+}
+
 /// Test-only capture of [`notebook_publish_event`]'s records, with the same reasoning as
 /// [`test_sink`]: a scoped tracing subscriber is process-global and unreliable under the
 /// parallel test runner. A record has no field that could hold notebook content.
