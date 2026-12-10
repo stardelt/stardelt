@@ -7657,19 +7657,19 @@ async fn a_dbt_task_pins_its_archive() {
     let resources = analytics_ready();
     let s3 = FakeS3::start().await;
     let archive = b"a gzipped tar of the shop project".to_vec();
-    s3.put_raw("analytics/shop.tar.gz", &archive, "ada");
+    let version = s3.put_raw("analytics/shop.tar.gz", &archive, "ada");
     let sha256 = s3.object("analytics/shop.tar.gz").sha256;
     let store = notebook_store(&s3.base);
     let ada = who("sub-ada", &["analytics"], false);
     let limiter = create_limiter();
 
-    let pinned = |sha: &str| DbtRequest {
+    let pinned = |version: &str, sha: &str| DbtRequest {
         project: "shop".into(),
         select: Some("tag:load".into()),
         batches: None,
         threads: None,
         vars: None,
-        project_version: Some("v1".into()),
+        project_version: Some(version.into()),
         project_sha256: Some(sha.to_string()),
     };
     let create = |name: &str, dbt: DbtRequest| {
@@ -7685,21 +7685,37 @@ async fn a_dbt_task_pins_its_archive() {
         }
     };
 
-    // The pinned bytes are the newest `analytics/shop.tar.gz`: the config keeps both pins.
-    create("shop-pinned", pinned(&sha256))
+    // The pinned bytes are the pinned version of `analytics/shop.tar.gz`:
+    // the config keeps both pins.
+    create("shop-pinned", pinned(&version, &sha256))
         .await
         .expect("a pinned archive");
     let stored = stored_pipeline(&resources, "shop-pinned")
         .await
         .expect("written");
-    assert_eq!(stored["spec"]["tasks"][0]["config"]["projectVersion"], "v1");
+    assert_eq!(
+        stored["spec"]["tasks"][0]["config"]["projectVersion"],
+        version
+    );
     assert_eq!(
         stored["spec"]["tasks"][0]["config"]["projectSha256"],
         sha256
     );
 
-    // A pin of bytes that are not the newest archive is refused: the bundle changed.
-    let error = create("shop-stale", pinned(&"0".repeat(64)))
+    // A newer archive under the same project name leaves the older pin valid:
+    // the pin names its own version, and that version's bytes are immutable.
+    let newer_version = s3.put_raw("analytics/shop.tar.gz", b"newer bytes", "ada");
+    create("shop-older-pin", pinned(&version, &sha256))
+        .await
+        .expect("an older pin stays valid");
+    assert!(
+        stored_pipeline(&resources, "shop-older-pin")
+            .await
+            .is_some()
+    );
+
+    // A pin of the newer version with the older sha256 is refused: the bytes differ.
+    let error = create("shop-stale", pinned(&newer_version, &sha256))
         .await
         .expect_err("a changed archive");
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
@@ -7708,10 +7724,20 @@ async fn a_dbt_task_pins_its_archive() {
         format!("task `build`: {DBT_ARCHIVE_CHANGED}")
     );
 
+    // A pin of a version that was never published is refused.
+    let error = create("shop-unknown", pinned("no-such-version", &sha256))
+        .await
+        .expect_err("no such archive version");
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error.message(),
+        format!("task `build`: {}", no_such_dbt_archive_message("analytics"))
+    );
+
     // A pin of an archive that was never published is refused.
     let unpublished = DbtRequest {
         project: "other".into(),
-        ..pinned(&sha256)
+        ..pinned(&version, &sha256)
     };
     let error = create("shop-missing", unpublished)
         .await
@@ -7722,8 +7748,9 @@ async fn a_dbt_task_pins_its_archive() {
         format!("task `build`: {}", no_such_dbt_archive_message("analytics"))
     );
 
-    // Nothing was written by either refusal.
+    // Nothing was written by any refusal.
     assert!(stored_pipeline(&resources, "shop-stale").await.is_none());
+    assert!(stored_pipeline(&resources, "shop-unknown").await.is_none());
     assert!(stored_pipeline(&resources, "shop-missing").await.is_none());
 }
 
