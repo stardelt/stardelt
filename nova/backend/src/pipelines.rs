@@ -1086,7 +1086,7 @@ const DBT_PROJECT_PINS: &str = "dbt projectVersion and projectSha256 go together
 const DBT_ARCHIVE_CHANGED: &str = "the dbt project archive is not the pinned bytes (its \
     sha256 changed; deploy the bundle again)";
 fn no_such_dbt_archive_message(group: &str) -> String {
-    format!("that dbt project archive does not exist in group {group}")
+    format!("that dbt project archive version does not exist in group {group}")
 }
 /// At most this many selectors in one `batches` chain (the loader's `MAX_DBT_BATCHES`).
 const MAX_DBT_BATCHES: usize = 8;
@@ -1518,11 +1518,12 @@ async fn checked_statement(
     ) {
         (true, None, Some(dbt), None, None, None) => {
             let config = dbt_config(dbt).map_err(|message| refused("dbt", message))?;
-            if let (Some(_version), Some(sha256)) = (&dbt.project_version, &dbt.project_sha256) {
+            if let (Some(version), Some(sha256)) = (&dbt.project_version, &dbt.project_sha256) {
                 match notebooks::head_pipeline_file(
                     notebooks,
                     group,
                     &format!("{}.tar.gz", dbt.project),
+                    version,
                 )
                 .await
                 {

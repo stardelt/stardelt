@@ -145,6 +145,7 @@ def test_a_pinned_project_is_carried_and_refused_until_the_archive_is_fetched():
         {"projectVersion": "abc123", "projectSha256": "A" * 64},
         {"projectVersion": 123, "projectSha256": sha},
         {"projectVersion": "a b", "projectSha256": sha},
+        {"projectVersion": "abc123", "projectSha256": "a" * 64 + "\n"},
     ):
         with pytest.raises(PlanError) as error:
             planned(dbt(select="tag:load", **config))
