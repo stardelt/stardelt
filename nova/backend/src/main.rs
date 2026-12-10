@@ -173,6 +173,7 @@ mod streams;
 mod superset;
 #[allow(dead_code)] // called by the import route, #115 a/3b
 mod superset_archive;
+mod superset_person;
 mod trino;
 mod update;
 mod user_settings;
@@ -232,6 +233,10 @@ pub struct AppState {
     /// Nova's Superset service user (`superset.rs`, #115). `None` unless
     /// `NOVA_SUPERSET_PASSWORD` is set: the export route then answers 503 and says so.
     pub superset: Option<superset::ServiceUser>,
+    /// The caller's token exchanged for `aud: superset` (`superset_person.rs`, #3060/#3073):
+    /// the routes under `/api/superset/` call Superset as the person with it. `None` without
+    /// sign-in (dev mode); resolved on first use, like `exchange`.
+    pub superset_exchange: Option<token_exchange::LazyExchange>,
     pub jupyterhub_url: String,
     pub warehouse_name: String,
     pub stage_name: Option<String>,
@@ -1109,6 +1114,12 @@ fn api_router() -> Router<Arc<AppState>> {
         // The read the prune needs (#115 slice b): which dashboards this bundle imported, for
         // which target and at which commit. Owner-group members; a deploy principal sees its group.
         .route("/dashboards", get(superset::list_dashboards))
+        // Superset as the caller (#3060/#3073): what Superset shows this person, through their
+        // own exchanged token, never the service user.
+        .route(
+            "/superset/dashboards",
+            get(superset_person::list_dashboards),
+        )
         // A bundle author's export (#115 a/3c): owner-group members and deploy principals
         // confined to their own group; `databases/` is dropped server-side.
         .route(
@@ -1467,6 +1478,17 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
 
+    // Superset as the caller (#3060/#3073): the person's token exchanged for `aud: superset`,
+    // as Nova (the realm client `nova`, which carries the `aud-superset` mapper, #3272). Only
+    // with sign-in; MCP does not have to be on, the CLI uses it too.
+    let superset_exchange = auth.clone().map(|auth| {
+        token_exchange::LazyExchange::new(
+            auth,
+            token_exchange::TokenExchangeEnv::for_audience("superset"),
+            http.clone(),
+        )
+    });
+
     let superset_url =
         std::env::var("NOVA_SUPERSET_URL").unwrap_or_else(|_| "http://superset:8088".into());
     // The API base for dashboard bundles (#115) is the public https URL, the one a browser
@@ -1497,6 +1519,7 @@ async fn main() -> anyhow::Result<()> {
         superset_url,
         superset_api_url,
         superset: superset::service_user(),
+        superset_exchange,
         jupyterhub_url: std::env::var("NOVA_JUPYTERHUB_URL")
             .unwrap_or_else(|_| "http://proxy-public:80".into()),
         warehouse_name: std::env::var("NOVA_WAREHOUSE_NAME").unwrap_or_else(|_| "warehouse".into()),
@@ -1804,6 +1827,26 @@ mod router_tests {
         )
     }
 
+    /// An `AppState` for `superset_person.rs`: the caller's token is exchanged at the fake IdP
+    /// `exchange` points at, and Superset is the server at `superset_api_url`.
+    pub(crate) fn test_state_with_superset(
+        superset_api_url: &str,
+        exchange: token_exchange::TokenExchange,
+    ) -> Arc<AppState> {
+        let mut state = Arc::try_unwrap(build_test_state(
+            None,
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:1",
+            None,
+            None,
+        ))
+        .ok()
+        .expect("a state nobody else holds yet");
+        state.superset_api_url = superset_api_url.to_string();
+        state.superset_exchange = Some(token_exchange::LazyExchange::fixed(exchange));
+        Arc::new(state)
+    }
+
     fn build_test_state(
         db: Option<sqlx::PgPool>,
         trino_url: &str,
@@ -1861,6 +1904,7 @@ mod router_tests {
             superset_url: "http://127.0.0.1:1".into(),
             superset_api_url: "http://127.0.0.1:1".into(),
             superset: None,
+            superset_exchange: None,
             jupyterhub_url: "http://127.0.0.1:1".into(),
             warehouse_name: "warehouse".into(),
             stage_name,
