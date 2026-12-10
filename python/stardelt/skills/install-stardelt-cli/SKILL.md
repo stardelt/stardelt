@@ -8,7 +8,7 @@ when_to_use: The stardelt command is missing, too old for its Nova, or not signe
 
 ## Pick the release
 
-The release you install must match the Nova you talk to: the CLI prints a warning naming the other release when they differ. `stardelt --version` prints `stardelt <version>`. Use the newest release today, `v0.0.5`, or the release your Nova names.
+The release you install must match the Nova you talk to. `stardelt --version` prints the release you have; `stardelt doctor` prints Nova's (`nova: answers, release <version>`), and every command warns once when the two differ. Install the release Nova names.
 
 ## Install
 

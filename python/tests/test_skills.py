@@ -65,3 +65,10 @@ def test_both_cli_skills_ship_and_name_their_key_commands():
         assert command in use, command
     for text in (install, use):
         assert len(text.splitlines()) <= 130
+
+
+def test_no_shipped_skill_names_a_release_number():
+    # A file in the wheel cannot know the newest release; it names the commands that print it.
+    pages = sorted(SKILLS.rglob("*.md")) + [Path(stardelt.__file__).with_name("SKILL.md")]
+    for page in pages:
+        assert not re.search(r"\bv?0\.0\.\d+\b", page.read_text(encoding="utf-8")), page
