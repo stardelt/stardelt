@@ -27,7 +27,7 @@ import re
 
 from kubernetes.client import models as k8s
 
-from stardelt_pipelines import notebook
+from stardelt_pipelines import notebook, trino
 
 try:  # Airflow is in the loader image and on the cluster, not in the unit-test environment.
     from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
@@ -104,21 +104,27 @@ def archive_key(owner_group: str, project: str) -> str:
     return notebook.source_key(owner_group, f"{project}.tar.gz")
 
 
-def pod_env(*, principal_secret: str) -> list[k8s.V1EnvVar]:
+def pod_env(*, principal_secret: str, client_tags: tuple[str, ...] = ()) -> list[k8s.V1EnvVar]:
     """The environment of the dbt pod: the wrapper's contract, and no literal credential.
 
     `stardelt-dbt` requires the engine URL, the token endpoint and the principal's client
     credentials; the CA file is where the operator mounts the CA Secret. The two endpoints come
     from the loader's own environment, the credentials from the principal's Secret through
-    `secretKeyRef`.
+    `secretKeyRef`. `client_tags` become `DBT_TRINO_CLIENT_TAGS`, comma-joined
+    (`trino.lineage_tags` removes commas from each value).
     """
-    return [
+    env = [
         k8s.V1EnvVar(name="PIPELINE_TRINO_URL", value=_required("PIPELINE_TRINO_URL")),
         k8s.V1EnvVar(name="PIPELINE_TOKEN_URL", value=_required("PIPELINE_TOKEN_URL")),
         k8s.V1EnvVar(name="PIPELINE_TRINO_CA_FILE", value=TRINO_CA_FILE),
         _secret_env("PIPELINE_CLIENT_ID", principal_secret, "client-id"),
         _secret_env("PIPELINE_CLIENT_SECRET", principal_secret, "client-secret"),
     ]
+    if client_tags:
+        # The project's profile sends them as dbt-trino's `client_tags`, so Nova files the run's
+        # queries under the pipeline (`pipeline=`, `task=`, `run=`, as a `sql` task's, #66).
+        env.append(k8s.V1EnvVar(name="DBT_TRINO_CLIENT_TAGS", value=",".join(client_tags)))
+    return env
 
 
 def _secret_env(name: str, secret: str, key: str) -> k8s.V1EnvVar:
@@ -243,7 +249,11 @@ class DbtPodOperator(KubernetesPodOperator):
         self.volume_mounts = [
             k8s.V1VolumeMount(name="trino-ca", mount_path=TRINO_CA_MOUNT, read_only=True)
         ]
-        self.env_vars = list(self.env_vars) + pod_env(principal_secret=self.principal_secret)
+        dag_run = context["dag_run"]
+        self.env_vars = list(self.env_vars) + pod_env(
+            principal_secret=self.principal_secret,
+            client_tags=trino.lineage_tags(dag_run.dag_id, self.task_id, dag_run.run_id),
+        )
         if self.project_version is not None:
             # A bundle project (#1894 C): one signed GET of the pinned version and the pinned
             # sha256; the pod fetches, checks and unpacks it. The URL is a credential: not logged.
