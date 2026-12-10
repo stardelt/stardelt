@@ -28,9 +28,8 @@ PYTHON_DIGEST = "@sha256:73aa5faee130c60da030e105ec971ccf57473fbd22ce73bd6fc9ba9
 # image earlier and is deliberately not part of the count below.
 AWS_CLI_PINS = {
     "manifests/object-store-backup.yaml": 1,
-    "scripts/create-backup-bucket.sh": 1,
     "scripts/create-notebooks-bucket.sh": 1,
-    "scripts/create-volumes-bucket.sh": 1,
+    "scripts/create-plain-bucket.sh": 1,
     "scripts/seed-public-demo-volume.sh": 1,
     "scripts/verify-backups.sh": 1,
     "scripts/verify-backups-all.sh": 1,

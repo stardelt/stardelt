@@ -35,9 +35,8 @@ REWIRED = (
 # The bucket scripts write their pod as a heredoc, so they cannot use
 # `kubectl run --overrides`; test_bucket_pods_declare_the_floor pins their spec.
 BUCKETS = (
-    "scripts/create-backup-bucket.sh",
     "scripts/create-notebooks-bucket.sh",
-    "scripts/create-volumes-bucket.sh",
+    "scripts/create-plain-bucket.sh",
     "scripts/seed-public-demo-volume.sh",
 )
 
