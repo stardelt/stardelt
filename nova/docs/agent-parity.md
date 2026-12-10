@@ -219,4 +219,5 @@ None.
 - `deleteConnection`
 - `searchAllTables`
 - `volumeUpload`
+- `volumeDelete`
 - `runNotebook`
