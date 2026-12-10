@@ -1126,6 +1126,11 @@ fn api_router() -> Router<Arc<AppState>> {
             "/superset/dashboards/plan",
             post(superset_spec::plan_dashboard),
         )
+        // Create or update one dashboard from its file, as the caller (#3060).
+        .route(
+            "/superset/dashboards/apply",
+            post(superset_person::apply_dashboard),
+        )
         // A bundle author's export (#115 a/3c): owner-group members and deploy principals
         // confined to their own group; `databases/` is dropped server-side.
         .route(

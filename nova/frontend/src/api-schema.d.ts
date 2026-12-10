@@ -2831,6 +2831,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/superset/dashboards/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/superset/dashboards/apply`: create or update one dashboard from its file, as the
+         *     caller.
+         * @description Create or update one Superset dashboard from a dashboard file (`kind: Dashboard`, JSON; the format of `stardelt dashboards validate`), as you: Nova exchanges your sign-in for a Superset token, so you own what is created and Superset's roles decide what you may use. In order: each dataset (found by schema and table name in the catalog's `Trino <Catalog>` database, else created), the dashboard (found by its slug, else created unpublished), each chart (found by name on that dashboard, else created) and the layout. A second apply of the same file updates, it creates no copy. Nothing is deleted. At most 24 charts. A file with problems answers 422 with every problem.
+         */
+        post: operations["superset_dashboard_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/superset/dashboards/plan": {
         parameters: {
             query?: never;
@@ -3377,6 +3398,28 @@ export interface components {
             category: string;
             external_url: string;
             id: string;
+            name: string;
+        };
+        /** @description The answer of `POST /api/superset/dashboards/apply`. */
+        AppliedDashboard: {
+            charts: components["schemas"]["AppliedItem"][];
+            created: boolean;
+            datasets: components["schemas"]["AppliedItem"][];
+            /** Format: int64 */
+            id: number;
+            slug: string;
+            /** @description Superset's path to open it: `/superset/dashboard/<slug>/`. */
+            url: string;
+        };
+        /** @description What one apply did, for the answer. */
+        AppliedItem: {
+            /** @description `true` when this apply created it, `false` when it found and updated it. */
+            created: boolean;
+            /**
+             * Format: int64
+             * @description Superset's numeric id.
+             */
+            id: number;
             name: string;
         };
         ApplyAnswer: {
@@ -18466,6 +18509,85 @@ export interface operations {
             };
             /** @description Not signed in, or Superset refused the caller's token */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Superset or the identity provider answered an error, or could not be reached */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description This instance has no sign-in, or the identity provider is not reachable yet */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    superset_dashboard_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The dashboard file as JSON */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DashboardSpec"];
+            };
+        };
+        responses: {
+            /** @description The dashboard, its datasets and charts, each created or updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppliedDashboard"];
+                };
+            };
+            /** @description The body is not a dashboard file */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in, or Superset refused the caller's token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Superset refused the caller: no access to the catalog's database, or not an owner of the dashboard or chart */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The file has problems: `error` says how many, and `problems` lists each as `<where>: <message>` */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

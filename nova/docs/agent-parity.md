@@ -6,7 +6,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 
 | Status | Operations |
 |---|---|
-| cli | 24 |
+| cli | 25 |
 | excluded | 88 |
 | not exposed | 54 |
 | tool | 31 |
@@ -178,6 +178,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `streams_patch` | `PATCH /api/streams/{namespace}/{name}` | data | yes | setStreamState | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `streams_put` | `PUT /api/streams/{namespace}/{name}` | data | yes | saveStream | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `streams_validate` | `POST /api/streams/validate` | read | yes | validateStream | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `superset_dashboard_apply` | `POST /api/superset/dashboards/apply` | metadata | yes | — | — | yes | cli | — |
 | `superset_dashboard_plan` | `POST /api/superset/dashboards/plan` | read | yes | — | — | yes | cli | — |
 | `superset_dashboards_list` | `GET /api/superset/dashboards` | read | yes | — | — | yes | cli | — |
 | `table_documentation_get` | `GET /api/catalog/tables/{ns}/{tbl}/documentation` | read | yes | tableDocs | table_documentation | yes | tool | — |
