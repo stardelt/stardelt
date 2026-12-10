@@ -26,7 +26,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 NAMESPACE="${NAMESPACE:-stardelt}"
 BUCKET="${BUCKET:-}"
-if ! printf '%s' "$BUCKET" | grep -Eq '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'; then
+if [[ ! "$BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
   echo "create-plain-bucket: set BUCKET to a bucket name (lower-case letters, digits, . and -), for example BUCKET=volumes" >&2
   exit 2
 fi

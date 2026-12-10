@@ -92,7 +92,7 @@ class CreatePlainBucket(unittest.TestCase):
         self.assertIn("the S3 pod did not succeed", done.stderr)
 
     def test_a_missing_or_bad_bucket_name_stops_before_any_pod(self):
-        for bucket in ("", "Volumes", "a", "x/y"):
+        for bucket in ("", "Volumes", "a", "x/y", "volumes\nmalicious", 'volumes"; echo pwned; echo "'):
             with self.subTest(bucket=bucket):
                 if self.applied.exists():
                     self.applied.unlink()
