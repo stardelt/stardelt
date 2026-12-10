@@ -729,6 +729,18 @@
       "class": "read",
       "exposed": true
     },
+    "volume_files_presign": {
+      "class": "data",
+      "exposed": false
+    },
+    "volume_files_presigned_download": {
+      "class": "read",
+      "exposed": false
+    },
+    "volume_files_presigned_upload": {
+      "class": "data",
+      "exposed": false
+    },
     "volume_files_upload": {
       "class": "data",
       "exposed": true

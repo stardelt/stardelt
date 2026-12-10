@@ -111,6 +111,7 @@ GET	/api/version	version	main	signed-in
 GET	/api/volumes	volumes	main	signed-in
 GET	/api/volumes/{name}/files/{*path}	volume_files	volume_files	signed-in
 GET	/api/volumes/{name}/list	volume_files	volume_files	signed-in
+GET	/api/volumes/{name}/presigned/{token}	volume_files	volume_files	public
 GET	/api/warehouses	warehouses	main	signed-in
 GET	/api/workloads	cluster	main	admin
 GET	/api/workspace	workspace	main	signed-in
@@ -178,6 +179,7 @@ POST	/api/transfer	data	main	signed-in
 POST	/api/update-check	update	main	admin
 POST	/api/v1/lineage	query_log_collector	query_log_collector	internal listener
 POST	/api/verified-queries/{id}/check	verified_queries	main	signed-in
+POST	/api/volumes/{name}/presign	volume_files	volume_files	signed-in
 POST	/api/warehouses/{name}/start	warehouses	main	signed-in
 POST	/api/workspace/start	workspace	main	signed-in
 POST	/api/workspace/stop	workspace	main	signed-in
@@ -200,3 +202,4 @@ PUT	/api/pipelines/{namespace}/{name}	pipelines	pipelines	signed-in
 PUT	/api/settings/{key}	user_settings	main	signed-in
 PUT	/api/streams/{namespace}/{name}	streams	streams	signed-in
 PUT	/api/volumes/{name}/files/{*path}	volume_files	volume_files	signed-in
+PUT	/api/volumes/{name}/presigned/{token}	volume_files	volume_files	public
