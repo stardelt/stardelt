@@ -31,11 +31,23 @@ def result(rows, truncated=False):
 
 
 def test_an_answer_that_asks_well_is_posted_with_its_rows(monkeypatch):
-    nova = FakeNova([EVAL], [{"model": "m", "endpoint": "e", "sql": "select 3", "sentence": "three"}])
+    nova = FakeNova([EVAL], [{"model": "m", "endpoint": "e", "mode": "ask", "sql": "select 3", "sentence": "three"}])
     monkeypatch.setattr(evals.statements, "run", lambda client, sql: result([[3]]))
     body = evals.ask_and_run(nova, EVAL, "gold")
-    assert body == {"model": "m", "endpoint": "e", "sql": "select 3", "rows": [[3]]}
+    assert body == {"model": "m", "endpoint": "e", "mode": "ask", "sql": "select 3", "rows": [[3]]}
     assert nova.calls[0] == ("ask_answer", {"question": "how many orders?"}, None, {"catalog": "gold"})
+
+
+def test_the_endpoint_and_the_mode_are_asked_for_when_given(monkeypatch):
+    nova = FakeNova([EVAL], [{"model": "m", "endpoint": "nemotron", "mode": "sql", "sql": "select 3"}])
+    monkeypatch.setattr(evals.statements, "run", lambda client, sql: result([[3]]))
+    evals.ask_and_run(nova, EVAL, "gold", endpoint="nemotron", mode="sql")
+    assert nova.calls[0] == (
+        "ask_answer",
+        {"question": "how many orders?", "endpoint": "nemotron", "mode": "sql"},
+        None,
+        {"catalog": "gold"},
+    )
 
 
 def test_an_answer_without_sql_is_posted_as_an_error(monkeypatch):
@@ -93,3 +105,27 @@ def test_the_cli_exits_one_when_an_eval_fails(monkeypatch):
         "how many refunds?",
     ]
     assert session.calls[1][2]["params"] == {"catalog": "gold"}
+
+
+def test_the_cli_passes_endpoint_and_mode(monkeypatch):
+    done = {"statementId": "q1", "state": "SUCCEEDED", "columns": [{"name": "n", "type": "bigint"}], "rows": [[3]], "chunks": 1, "truncated": False}
+    session = _cli_session(
+        FakeResponse(200, [EVAL]),
+        FakeResponse(200, {"model": "m", "endpoint": "nemotron", "mode": "ask", "sql": "select 3", "sentence": "three"}),
+        FakeResponse(200, done),
+        FakeResponse(204, None),
+        FakeResponse(201, {"id": 1, "evalId": 7, "passed": True, "mode": "ask"}),
+    )
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["evals", "run", "--catalog", "gold", "--endpoint", "nemotron", "--mode", "ask"],
+        environ={"STARDELT_NOVA_URL": "https://nova.example", "STARDELT_TOKEN": "t"},
+        stdout=out,
+        stderr=err,
+        session=session,
+    )
+    assert code == 0, err.getvalue()
+    assert [call[2]["json"] for call in session.calls if call[1].endswith("/api/ask")] == [
+        {"question": "how many orders?", "endpoint": "nemotron", "mode": "ask"},
+    ]
+    assert "ask" in out.getvalue()

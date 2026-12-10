@@ -185,7 +185,7 @@ identity:
       instances: 1
       # Pinned: without `imageName` a Cluster tracks the operator's default image
       # and starts a major upgrade the next time the operator ships one.
-      image: ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie@sha256:0f29b435fb501ee534cd0c555d122a6b8e90de477de8e8381c82c5e10d9a9de4
+      image: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28
       storage:
         size: 1Gi
       resources:
@@ -225,7 +225,7 @@ postgres:
   instances: 1
   # Pinned: without `imageName` a Cluster tracks the operator's default image and
   # starts a major upgrade the next time the operator ships one.
-  image: ghcr.io/cloudnative-pg/postgresql:17.7-system-trixie@sha256:08775f8bdeb112878b8f2ef63578c47959ee332fc9e076d5d6735a710c4500e2
+  image: ghcr.io/cloudnative-pg/postgresql:17.12-system-trixie@sha256:2c450a191ca6ca0bf199b048dc17510aa22428560e1efe419bad040cc1105ad5
   storage:
     size: 2Gi
   # Continuous WAL archiving plus a daily base backup through the barman-cloud
@@ -810,7 +810,7 @@ nova:
     enabled: true
     # Pinned: without `imageName` a Cluster tracks the operator's default image
     # and starts a major upgrade the next time the operator ships one.
-    image: ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie@sha256:0f29b435fb501ee534cd0c555d122a6b8e90de477de8e8381c82c5e10d9a9de4
+    image: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28
     storage:
       size: 1Gi
     resources:
