@@ -1627,7 +1627,7 @@ pub struct DashboardImportQuery {
     operation_id = "dashboards_import",
     path = "/api/dashboards/import",
     tag = "public",
-    description = "Import one Superset dashboard archive for a bundle's target: every dataset is remapped onto the target's own `Trino <catalog>` database, the target's `databases/` file is added, every dashboard is stamped `certified_by: stardelt bundle <bundle>` / `certification_details: <target> @ <commit> #<sha256> by <ownerGroup>`, and Superset imports the result. The caller must be a member of the bundle's owner group; a deploy principal may only import to its own stage. An archive is refused when one of its dashboards already exists certified by another bundle or group. With `overwrite`, a dashboard the archive replaces that `stardelt-nova` is not an owner of is refused with 409, naming the owner and the two ways forward. The answer is Superset's own import result plus the database stems that were mapped. A bundle belongs to the group that first recorded a deploy of it or imported a dashboard for it; a call that names another group answers 403, an administrator's too.",
+    description = "Import one Superset dashboard archive for a bundle's target: every dataset is remapped onto the target's own `Trino <catalog>` database, the target's `databases/` file is added, every dashboard is stamped `certified_by: stardelt bundle <bundle>` / `certification_details: <target> @ <commit> #<sha256> by <ownerGroup>`, and Superset imports the result. The caller must be a member of the bundle's owner group; a deploy principal may only import to its own stage. An archive is refused when one of its dashboards already exists certified by another bundle or group. With `overwrite`, a dashboard the archive replaces that `stardelt-nova` is not an owner of is refused with 409, naming the owner and the two ways forward. The answer is Superset's own import result plus the database stems that were mapped. A bundle belongs to the group that first recorded a deploy of it or imported a dashboard for it; a request refused before or during the import does not claim the name; a call that names another group answers 403, an administrator's too.",
     params(
         ("bundle" = String, Query, description = "The bundle whose dashboards these are"),
         ("ownerGroup" = String, Query, description = "The bundle's owner group"),
@@ -1702,10 +1702,18 @@ pub async fn import_dashboard(
     ) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": sentence }))).into_response();
     }
+    // Everything that can refuse the request without Superset is decided before the bundle
+    // name is claimed: a request that cannot import leaves no claim behind.
+    if let Err(error) = superset_archive::dataset_databases(&body) {
+        return ImportError::from(error).into_response();
+    }
+    let Some(user) = state.superset.as_ref() else {
+        return SupersetError::NoServiceUser.into_response();
+    };
     let Some(pool) = state.db.as_ref() else {
         return crate::saved_queries::unavailable();
     };
-    let owner = match crate::bundle_owner::claim(
+    let (owner, fresh) = match crate::bundle_owner::claim_new(
         pool,
         &query.bundle,
         &query.owner_group,
@@ -1713,7 +1721,7 @@ pub async fn import_dashboard(
     )
     .await
     {
-        Ok(owner) => owner,
+        Ok(claimed) => claimed,
         Err(e) => {
             tracing::warn!(error = %e, "bundle owner claim failed");
             return (
@@ -1728,9 +1736,6 @@ pub async fn import_dashboard(
     {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": sentence }))).into_response();
     }
-    let Some(user) = state.superset.as_ref() else {
-        return SupersetError::NoServiceUser.into_response();
-    };
     let user = ServiceUser {
         username: user.username.clone(),
         password: Secret::new(user.password.expose().to_string()),
@@ -1757,7 +1762,22 @@ pub async fn import_dashboard(
             )
                 .into_response()
         }
-        Err(error) => error.into_response(),
+        Err(error) => {
+            // A name this request claimed and did not use goes back: only a dashboard that
+            // reached Superset (or a recorded deploy) keeps a bundle name.
+            if fresh
+                && let Err(e) = crate::bundle_owner::release(
+                    pool,
+                    &query.bundle,
+                    &query.owner_group,
+                    &caller.identity.sub,
+                )
+                .await
+            {
+                tracing::warn!(error = %e, "bundle owner release failed");
+            }
+            error.into_response()
+        }
     }
 }
 
@@ -2394,6 +2414,43 @@ mod tests {
     /// Serialises the tests that set/remove `NOVA_SUPERSET_*`: the environment is
     /// process-global. Tokio's mutex, because the guard is held across an await.
     static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn an_import_that_is_not_an_archive_is_refused_before_the_bundle_is_claimed() {
+        // No state store and no Superset user: a request that reached the claim would answer
+        // 503. A body that is no archive must answer 400 before either is asked.
+        let state = crate::router_tests::test_state();
+        let caller = crate::auth::Principal {
+            identity: crate::auth::Identity {
+                sub: "ada".into(),
+                display_name: "ada".into(),
+                email: None,
+                name: None,
+                groups: vec!["visitors".into()],
+                roles: vec![],
+                groups_overage: false,
+                is_admin: false,
+            },
+            via: "session",
+            access_token: None,
+            client_id: None,
+        };
+        let query = DashboardImportQuery {
+            bundle: "fresh-name".into(),
+            owner_group: "visitors".into(),
+            target: "dev".into(),
+            commit: String::new(),
+            overwrite: false,
+        };
+        let response = import_dashboard(
+            State(state),
+            Some(Extension(caller)),
+            Query(query),
+            Bytes::from_static(b"{}"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 
     #[tokio::test]
     async fn export_returns_the_archive_bytes() {
