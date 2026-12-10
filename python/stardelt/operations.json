@@ -88,6 +88,17 @@
         "exposed": false
       }
     },
+    "ask_actions_list": {
+      "method": "GET",
+      "path": "/api/ask/actions",
+      "path_params": [],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
     "ask_answer": {
       "method": "POST",
       "path": "/api/ask",

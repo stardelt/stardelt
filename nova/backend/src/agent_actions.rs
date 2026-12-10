@@ -533,6 +533,31 @@ pub(crate) struct ActionAnswer {
     pub result: Option<Value>,
 }
 
+/// The plan's steps as one stored row reads: the stored `steps`, or the one SQL
+/// step of a row from before the plan migration (or `create`'s single change).
+fn plan_steps_of(statement: Option<&str>, steps: Option<Value>) -> Vec<PlanStep> {
+    let mut out: Vec<PlanStep> = match steps {
+        Some(value) => serde_json::from_value(value).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if out.is_empty()
+        && let Some(sql) = statement
+    {
+        // A row from before the plan migration, or `create`'s single change: the one step.
+        let target = target_catalog(sql);
+        out.push(PlanStep {
+            kind: "sql".to_string(),
+            sql: Some(sql.to_string()),
+            tool: None,
+            arguments: None,
+            class: "data".to_string(),
+            target,
+            arguments_sha256: sha256_hex(sql.as_bytes()),
+        });
+    }
+    out
+}
+
 /// A refusable decision: the row, or the sentence and status that end the request.
 struct Refusal {
     status: StatusCode,
@@ -573,25 +598,7 @@ async fn pending_row(
             message: DECIDED,
         }));
     }
-    let mut steps: Vec<PlanStep> = match steps_json {
-        Some(value) => serde_json::from_value(value).unwrap_or_default(),
-        None => Vec::new(),
-    };
-    if steps.is_empty()
-        && let Some(ref sql) = statement
-    {
-        // A row from before the plan migration, or `create`'s single change: the one step.
-        let target = target_catalog(sql);
-        steps.push(PlanStep {
-            kind: "sql".to_string(),
-            sql: Some(sql.clone()),
-            tool: None,
-            arguments: None,
-            class: "data".to_string(),
-            target,
-            arguments_sha256: sha256_hex(sql.as_bytes()),
-        });
-    }
+    let steps: Vec<PlanStep> = plan_steps_of(statement.as_deref(), steps_json);
     Ok(Ok((statement, steps)))
 }
 
@@ -1008,6 +1015,104 @@ pub(crate) async fn reject(
     )
 }
 
+/// One of the caller's plans as the Proposals page lists it (#123): the plan, how it stands
+/// and, once decided, how it ended.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentPlan {
+    /// The plan, as the card draws it.
+    pub action: PendingAction,
+    /// `pending`, `approved`, `rejected` or `failed`; a pending plan past `expiresAt` is `expired`.
+    pub status: String,
+    /// The decision's result, as `approve` answered it; `null` while pending and for a rejection.
+    #[schema(value_type = Option<Object>)]
+    pub result: Option<Value>,
+    /// RFC 3339: when the Agent proposed it.
+    pub created_at: String,
+}
+
+/// The answer of `GET /api/ask/actions`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct AgentPlans {
+    pub plans: Vec<AgentPlan>,
+}
+
+/// One stored `agent_action` row as the list reads it: the id, statement, reason, steps,
+/// status, result, whether the window passed, and the two epochs.
+type AgentPlanRow = (
+    String,
+    Option<String>,
+    String,
+    Option<Value>,
+    String,
+    Option<Value>,
+    bool,
+    i64,
+    i64,
+);
+
+/// `GET /api/ask/actions` (#123): the caller's own plans of the last 7 days, newest first.
+#[utoipa::path(
+    get,
+    operation_id = "ask_actions_list",
+    path = "/api/ask/actions",
+    tag = "public",
+    description = "The caller's own Agent plans of the last 7 days, newest first, at most 50: each plan's steps and reason, its status (`pending`, `expired`, `approved`, `rejected` or `failed`), the decision's result and when it was proposed. Only the caller's rows, never another person's. A pending plan is decided with `/api/ask/actions/{id}/approve` or `/reject` in the person's own browser session. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+    responses(
+        (status = 200, description = "The caller's plans", body = AgentPlans),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "The state store is not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn list(
+    State(state): State<Arc<AppState>>,
+    caller: Option<Extension<Principal>>,
+) -> Response {
+    let Some(pool) = state.db.as_ref() else {
+        return unavailable();
+    };
+    let sub = sub_of(caller.as_ref().map(|c| &c.0), &state.dev_user);
+    let rows: Result<Vec<AgentPlanRow>, _> = sqlx::query_as(
+        "SELECT id::text, statement, reason, steps, status, result, (expires_at <= now()) AS expired, \
+                extract(epoch FROM expires_at)::bigint, extract(epoch FROM created_at)::bigint \
+         FROM agent_action WHERE sub = $1 AND created_at > now() - interval '7 days' \
+         ORDER BY created_at DESC LIMIT 50",
+    )
+    .bind(&sub)
+    .fetch_all(pool)
+    .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(e) => return store_failed(e),
+    };
+    let plans = rows
+        .into_iter()
+        .map(
+            |(id, statement, reason, steps, status, result, expired, expires, created)| {
+                let steps = plan_steps_of(statement.as_deref(), steps);
+                let status = if status == "pending" && expired {
+                    "expired".to_string()
+                } else {
+                    status
+                };
+                AgentPlan {
+                    action: PendingAction {
+                        id,
+                        statement: statement.unwrap_or_default(),
+                        reason,
+                        expires_at: crate::rfc3339::format_rfc3339(expires),
+                        steps,
+                    },
+                    status,
+                    result,
+                    created_at: crate::rfc3339::format_rfc3339(created),
+                }
+            },
+        )
+        .collect();
+    no_store((StatusCode::OK, Json(AgentPlans { plans })).into_response())
+}
+
 /// The `sub` a decision is made as: the caller's, or the static dev user without sign-in.
 fn sub_of(caller: Option<&Principal>, dev_user: &str) -> String {
     caller
@@ -1246,6 +1351,48 @@ mod tests {
             .layer(axum::Extension(who))
     }
 
+    /// The list route as one person sees it.
+    fn list_app(state: Arc<AppState>, sub: &str) -> axum::Router {
+        use axum::routing::get;
+
+        axum::Router::new()
+            .route("/api/ask/actions", get(list))
+            .with_state(state)
+            .layer(axum::Extension(principal(sub)))
+    }
+
+    /// One `GET /api/ask/actions`, its status and its body.
+    async fn list_call(app: &axum::Router) -> (StatusCode, Value) {
+        use tower::ServiceExt;
+
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/ask/actions")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let cache = response
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let mut body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if let Some(object) = body.as_object_mut() {
+            object.insert("cacheControl".to_string(), Value::String(cache));
+        }
+        (status, body)
+    }
+
     /// One `POST …/approve` or `…/reject`, its status and its body.
     async fn action_call(app: &axum::Router, decision: &str, id: &str) -> (StatusCode, Value) {
         use tower::ServiceExt;
@@ -1313,6 +1460,69 @@ mod tests {
             "target": format!("pipeline {pipeline}"),
             "argumentsSha256": sha256_hex(&serde_json::to_vec(&arguments).unwrap()),
         })
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn the_list_is_the_callers_own_newest_first() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM agent_action")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let steps = serde_json::to_value(vec![
+            serde_json::from_value::<PlanStep>(sql_step(
+                "INSERT INTO bronze.shop.customers VALUES (1)",
+            ))
+            .unwrap(),
+        ])
+        .unwrap();
+        let older = insert_plan(&pool, "alice", None, steps.clone(), "one row").await;
+        let newer = insert_plan(&pool, "alice", None, steps.clone(), "another row").await;
+        let _bobs = insert_plan(&pool, "bob", None, steps.clone(), "bob's row").await;
+        // Separate the two `created_at` values, so newest-first is not a coin toss, and
+        // let the older plan's window pass while it stays `pending`.
+        sqlx::query(
+            "UPDATE agent_action SET created_at = now() - interval '1 hour' \
+             WHERE id = $1::uuid",
+        )
+        .bind(&older)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE agent_action SET expires_at = now() - interval '1 minute' \
+             WHERE id = $1::uuid",
+        )
+        .bind(&older)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+
+        let (status, body) = list_call(&list_app(Arc::clone(&state), "alice")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["cacheControl"],
+            json!("no-store"),
+            "a person's decisions are never cached",
+        );
+        let plans = body["plans"].as_array().expect("plans");
+        assert_eq!(plans.len(), 2, "{body}");
+        // Newest first: the fresh plan, then the older one, now past its window.
+        assert_eq!(plans[0]["action"]["id"], json!(newer));
+        assert_eq!(plans[0]["status"], json!("pending"));
+        assert_eq!(plans[1]["action"]["id"], json!(older));
+        assert_eq!(plans[1]["status"], json!("expired"));
+        // No plan of bob's: the list is the caller's own.
+        assert!(
+            plans
+                .iter()
+                .all(|plan| plan["action"]["id"].as_str() != Some(_bobs.as_str())),
+            "{body}"
+        );
     }
 
     #[tokio::test]

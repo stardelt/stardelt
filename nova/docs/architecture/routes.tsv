@@ -35,6 +35,7 @@ GET	/api/agent-pods	agent_pods	main	signed-in
 GET	/api/apps	apps	main	admin
 GET	/api/apps/links	apps	main	signed-in
 GET	/api/apps/{id}	apps	main	admin
+GET	/api/ask/actions	agent_actions	main	signed-in
 GET	/api/ask/conversations	ask	main	signed-in
 GET	/api/ask/conversations/{id}	ask	main	signed-in
 GET	/api/ask/history	ask	main	signed-in

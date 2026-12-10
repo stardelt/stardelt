@@ -884,6 +884,7 @@ fn api_router() -> Router<Arc<AppState>> {
         .route("/ask/history/{id}", delete(ask::history_delete))
         // A data change the Agent proposed and the asking person decides on (#2417, D47): the
         // statement runs as the caller only after Approve, and another person's id is a 404.
+        .route("/ask/actions", get(agent_actions::list))
         .route("/ask/actions/{id}/approve", post(agent_actions::approve))
         .route("/ask/actions/{id}/reject", post(agent_actions::reject))
         // The person's managed agent pod (#2384 slice 3b): Nova writes the `AgentPod`, the operator

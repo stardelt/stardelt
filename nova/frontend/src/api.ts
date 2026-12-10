@@ -477,6 +477,9 @@ export type AskStepOutcome = {
 /** One plan the Agent proposed and only you can decide on (stardelt/stardelt#2877). */
 export type AskPendingAction = Schema<'PendingAction'>
 
+/** One of the caller's plans as the Proposals page lists it (stardelt/stardelt#123). */
+export type AgentPlan = Schema<'AgentPlan'>
+
 /**
  * How one proposal ended: `approved` with `{"steps": [...]}` (one entry per plan step,
  * in order), `failed` with the failing step and later steps as `not_run` (a `200`,
@@ -2027,6 +2030,8 @@ export const api = {
   /** Reject one data change the Agent proposed: nothing runs. */
   askActionReject: (id: string) =>
     jpost<AskActionResult>(`/api/ask/actions/${seg(id)}/reject`, {}),
+  /** The caller's own Agent plans of the last 7 days, newest first (stardelt/stardelt#123). */
+  askActions: () => jget<{ plans: AgentPlan[] }>('/api/ask/actions'),
   /** The caller's own conversations, pinned first, then by their last turn (stardelt/stardelt#2466). */
   askConversations: () => jget<AskConversationSummary[]>('/api/ask/conversations'),
   /** One conversation with every turn, oldest first; a foreign or missing id is a 404. */
