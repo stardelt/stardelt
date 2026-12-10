@@ -4,9 +4,9 @@ const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
 /**
- * The SQL editor's two side panes (stardelt-nova#586): the catalog tree on the left, the
- * history on the right, both collapsible and remembered, and a table click that inserts
- * `catalog.schema.table` at the cursor.
+ * The SQL editor's two side panes (stardelt-nova#586): the catalog tree on the left,
+ * saved queries and history on the right, both collapsible and remembered, and a table
+ * click that inserts `catalog.schema.table` at the cursor.
  */
 async function open(page: Page) {
   await page.route('**/api/**', (route) => {
@@ -156,9 +156,9 @@ test('a collapsed pane widens the editor and the choice survives a reload', asyn
   await expect(page.getByRole('button', { name: 'Collapse Tables' })).toHaveAttribute('aria-expanded', 'true')
   expect((await page.getByLabel('SQL query').boundingBox())!.width).toBeLessThan(collapsedWidth)
 
-  await page.getByRole('button', { name: 'Collapse History' }).click()
+  await page.getByRole('button', { name: 'Collapse Queries' }).click()
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Show History' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Show Queries' })).toBeVisible()
 })
 
 test('at 390 px both panes start collapsed and the page does not scroll sideways', async ({ page }) => {
@@ -167,9 +167,9 @@ test('at 390 px both panes start collapsed and the page does not scroll sideways
   await page.goto('/query')
 
   const tables = page.getByRole('button', { name: 'Show Tables' })
-  const history = page.getByRole('button', { name: 'Show History' })
+  const queries = page.getByRole('button', { name: 'Show Queries' })
   await expect(tables).toBeVisible()
-  await expect(history).toBeVisible()
+  await expect(queries).toBeVisible()
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(overflow).toBeLessThanOrEqual(1)
 
@@ -182,4 +182,19 @@ test('at 390 px both panes start collapsed and the page does not scroll sideways
   expect(paneBox.y).toBeLessThan(editorBox.y)
   const after = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(after).toBeLessThanOrEqual(1)
+})
+
+test('the right pane opens on Saved, and History is the second tab', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.goto('/query')
+  const tabs = page.getByRole('tablist', { name: 'Saved queries and history' })
+  await expect(tabs.getByRole('tab')).toHaveText(['Saved', 'History'])
+  await expect(tabs.getByRole('tab', { name: 'Saved' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('button', { name: 'Save query' })).toBeVisible()
+  await expect(page.getByText('No queries yet — run one above.')).toBeHidden()
+
+  await tabs.getByRole('tab', { name: 'History' }).click()
+  await expect(page.getByText('No queries yet — run one above.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save query' })).toBeHidden()
 })
