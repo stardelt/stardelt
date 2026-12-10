@@ -2486,6 +2486,7 @@ mod tests {
             "a new endpoint serves both Ask and the agent harness"
         );
         assert!(!spec.send_rows, "rows never leave the cluster by default");
+        assert!(!spec.send_aggregates, "a single value leaves the cluster only when an administrator allows it (#3112)");
         assert!(
             spec.send_logs,
             "task logs reach the model unless an administrator turns them off (#3100)"

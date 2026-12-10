@@ -36,6 +36,8 @@ pub struct ModelEndpointRow {
     pub purposes: Vec<String>,
     /// May query results be sent to this model? Off by default.
     pub send_rows: bool,
+    /// May a one-row, one-column result be sent to this model while sendRows is off? Off by default (#3112).
+    pub send_aggregates: bool,
     /// May pipeline task logs be sent to this model? On by default (#3100).
     pub send_logs: bool,
     /// May this model act in Agent mode; off by default.
@@ -92,6 +94,7 @@ pub(crate) fn row(object: &ModelEndpoint) -> ModelEndpointRow {
             .map(|purpose| purpose_name(*purpose).to_string())
             .collect(),
         send_rows: object.spec.send_rows,
+        send_aggregates: object.spec.send_aggregates,
         send_logs: object.spec.send_logs,
         agent_writes: object.spec.agent_writes,
         max_tool_calls: object.spec.max_tool_calls,
@@ -119,7 +122,7 @@ fn rows(objects: &[ModelEndpoint]) -> Vec<ModelEndpointRow> {
     operation_id = "model_endpoints_list",
     path = "/api/model-endpoints",
     tag = "public",
-    description = "Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `[\"ask\",\"agents\"]`), `sendRows` (may query results be sent to this model; off by default), `sendLogs` (may pipeline task logs be sent to this model; on by default), `agentWrites` (may this model act in Agent mode; off by default), `maxToolCalls` (at most this many tool calls per question; default 6), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as \"no model\". Answers `Cache-Control: no-store`.",
+    description = "Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `[\"ask\",\"agents\"]`), `sendRows` (may query results be sent to this model; off by default), `sendAggregates` (may a one-row, one-column result be sent to this model while `sendRows` is off; off by default), `sendLogs` (may pipeline task logs be sent to this model; on by default), `agentWrites` (may this model act in Agent mode; off by default), `maxToolCalls` (at most this many tool calls per question; default 6), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as \"no model\". Answers `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "One row per endpoint, name order; empty when none is connected", body = [ModelEndpointRow]),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -244,6 +247,7 @@ mod tests {
                     "keyRef": {"name": "llm-key", "key": "api-key"},
                     "location": "cloud",
                     "sendRows": true,
+                    "sendAggregates": true,
                     "sendLogs": false,
                     "maxToolCalls": 3,
                     "quota": {"perGroupMonthlyTokens": 2000000}
@@ -270,6 +274,7 @@ mod tests {
         assert_eq!(a.location, "on-premise");
         assert_eq!(a.purposes, vec!["ask".to_string(), "agents".to_string()]);
         assert!(!a.send_rows);
+        assert!(!a.send_aggregates);
         assert!(a.send_logs, "logs reach the model by default");
         assert!(
             !a.agent_writes,
@@ -292,6 +297,7 @@ mod tests {
         assert_eq!(b.name, "cloud");
         assert_eq!(b.location, "cloud");
         assert!(b.send_rows);
+        assert!(b.send_aggregates);
         assert!(!b.send_logs);
         assert!(!b.agent_writes, "agentWrites defaults to false");
         assert_eq!(b.max_tool_calls, 3, "a set cap round-trips (#3113)");

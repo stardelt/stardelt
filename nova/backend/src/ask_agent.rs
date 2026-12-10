@@ -23,7 +23,7 @@
 //! - **Rows follow the endpoint.** When the endpoint's `sendRows` is off, a `sql_read`
 //!   result reaches the model as its columns and row count only ([`without_rows`]), and when
 //!   the endpoint's `sendLogs` is off, a `pipeline_task_log` result as its line count only
-//!   ([`without_log_text`]); the person
+//!   ([`without_log_text`]); with `sendAggregates`, a one-row, one-column `sql_read` result reaches the model whole; the person
 //!   still sees the rows in the step list.
 //!
 //! The loop is generic over the three calls it makes, so the tests drive it with closures and
@@ -265,6 +265,20 @@ pub(crate) fn without_rows(result: &Value) -> Value {
     })
 }
 
+/// A `sql_read` result that holds one value: one column and one row of one cell, no error
+/// (#3112). Only such a result may reach a model whose `sendAggregates` is on.
+pub(crate) fn one_value(result: &Value) -> bool {
+    if result.get("error").is_some() {
+        return false;
+    }
+    let columns = result.get("columns").and_then(Value::as_array).map(Vec::len);
+    let rows = result.get("rows").and_then(Value::as_array);
+    matches!(
+        (columns, rows.map(Vec::len), rows.and_then(|r| r.first()).and_then(Value::as_array).map(Vec::len)),
+        (Some(1), Some(1), Some(1))
+    )
+}
+
 /// A `pipeline_task_log` result without its text, for an endpoint whose `sendLogs` is off
 /// (#2678, #3100): a task that prints a DataFrame puts row values into its log. The model learns how
 /// long the log is and how to read on; `pipeline_run` gives it the task's state. An error
@@ -356,6 +370,7 @@ pub(crate) async fn run<M, T, P, MF, TF, PF>(
     offered: &Value,
     send_rows: bool,
     send_logs: bool,
+    send_aggregates: bool,
     max_tool_calls: usize,
     mut on_step: impl FnMut(&AskStep),
 ) -> Result<AgentOutcome, ChatError>
@@ -460,7 +475,7 @@ where
                 steps.push(step.clone());
                 on_step(&step);
                 match name.as_str() {
-                    "sql_read" if !send_rows => without_rows(&raw),
+                    "sql_read" if !send_rows && !(send_aggregates && one_value(&raw)) => without_rows(&raw),
                     "pipeline_task_log" if !send_logs => without_log_text(&raw),
                     _ => raw,
                 }
@@ -793,6 +808,7 @@ mod tests {
             &offered,
             true,
             true,
+            false,
             MAX_TOOL_CALLS,
             |_| {},
         )
@@ -856,6 +872,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |step: &AskStep| {
                     log.lock()
@@ -913,6 +930,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |_| {},
             )
@@ -966,6 +984,7 @@ mod tests {
             &offered,
             true,
             true,
+            false,
             MAX_TOOL_CALLS,
             |_| {},
         )
@@ -1042,6 +1061,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |_| {},
             )
@@ -1090,6 +1110,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |_| {},
             )
@@ -1132,6 +1153,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |_| {},
             )
@@ -1195,6 +1217,7 @@ mod tests {
             &offered,
             true,
             true,
+            false,
             6,
             |_| {},
         )
@@ -1271,6 +1294,7 @@ mod tests {
             &offered,
             true,
             true,
+            false,
             2,
             |_| {},
         )
@@ -1330,6 +1354,7 @@ mod tests {
             &offered,
             false,
             false,
+            false,
             MAX_TOOL_CALLS,
             |_| {},
         )
@@ -1379,6 +1404,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |_| {},
             )
@@ -1397,6 +1423,85 @@ mod tests {
                 .contains("[[1,\"a\"],[2,\"b\"]]"),
             "{last}"
         );
+    }
+
+    #[test]
+    fn one_value_is_one_row_of_one_column() {
+        assert!(one_value(&json!({"columns": [{"name": "n"}], "rows": [[42]]})));
+        assert!(!one_value(&json!({"columns": [{"name": "n"}], "rows": [[1], [2]]})));
+        assert!(!one_value(&json!({"columns": [{"name": "a"}, {"name": "b"}], "rows": [[1, 2]]})));
+        assert!(!one_value(&json!({"columns": [], "rows": []})));
+        assert!(!one_value(&json!({"error": "SYNTAX_ERROR"})));
+    }
+
+    #[tokio::test]
+    async fn a_single_value_reaches_the_model_only_with_send_aggregates() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let single = json!({
+            "columns": [{"name": "n", "type": "bigint"}],
+            "rows": [[1284]],
+            "row_count": 1,
+            "truncated": false,
+        });
+        async fn sent_with(offered: &Value, raw: Value, send_rows: bool, send_aggregates: bool) -> String {
+            let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let mut answers = vec![
+                tool_call("sql_read", json!({"sql": "SELECT count(*) n FROM bronze.shop.customers"})),
+                words("1284 customers."),
+            ]
+            .into_iter();
+            let model = {
+                let seen = Arc::clone(&seen);
+                move |messages: Value, _with_tools: bool| {
+                    seen.lock().expect("the log").push(messages);
+                    let answer = answers.next().expect("two prepared answers");
+                    async move { Ok(answer) }
+                }
+            };
+            let tool = move |_name: String, _arguments: Value| {
+                let raw = raw.clone();
+                async move { raw }
+            };
+            outcome_of(
+                run(
+                    model,
+                    tool,
+                    refuse_proposals(),
+                    json!([{"role": "user", "content": "how many customers?"}]),
+                    offered,
+                    send_rows,
+                    false,
+                    send_aggregates,
+                    MAX_TOOL_CALLS,
+                    |_| {},
+                )
+                .await,
+            );
+            let second = seen.lock().expect("the log")[1].clone();
+            second
+                .as_array()
+                .expect("a list")
+                .last()
+                .expect("a message")["content"]
+                .as_str()
+                .expect("a string")
+                .to_string()
+        }
+
+        let sent = sent_with(&offered, single.clone(), false, true).await;
+        assert!(sent.contains("1284"), "{sent}");
+        let sent = sent_with(&offered, single.clone(), false, false).await;
+        assert!(!sent.contains("1284"), "{sent}");
+        assert!(sent.contains("sendRows is off"), "{sent}");
+        let two = json!({
+            "columns": [{"name": "n", "type": "bigint"}],
+            "rows": [[1], [2]],
+            "row_count": 2,
+            "truncated": false,
+        });
+        let sent = sent_with(&offered, two, false, true).await;
+        assert!(!sent.contains("[1]"), "{sent}");
+        assert!(sent.contains("sendRows is off"), "{sent}");
     }
 
     #[test]
@@ -1471,6 +1576,7 @@ mod tests {
                     &offered,
                     send_logs,
                     send_logs,
+                    false,
                     MAX_TOOL_CALLS,
                     |_| {},
                 )
@@ -1542,6 +1648,7 @@ mod tests {
                 &offered,
                 false,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |_| {},
             )
@@ -1648,6 +1755,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |_| {},
             )
@@ -1712,6 +1820,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                false,
                 MAX_TOOL_CALLS,
                 |_| {},
             )
