@@ -435,6 +435,9 @@ struct Catalog<'a> {
     authorization: Option<&'a str>,
     /// The catalog's name (`warehouse`, `finance`, …), for SQL and the edit lock.
     name: &'a str,
+    /// Whether the caller may write this catalog ([`may_write_table`]), resolved once by the
+    /// route. Seeing a table is not enough to change its metadata.
+    writable: bool,
 }
 
 impl Catalog<'_> {
@@ -912,6 +915,8 @@ pub(crate) async fn run_health_once(state: &AppState) -> Result<usize, String> {
             id: &id,
             authorization: authorization.as_deref(),
             name: &catalog,
+            // The health round runs as Nova itself, never for a caller.
+            writable: true,
         };
         // A table that no longer loads is forgotten; a catalog that cannot be reached is not:
         // it keeps its row and its status, so the next tick tries again.
@@ -1149,9 +1154,10 @@ async fn mark(db: &sqlx::PgPool, catalog: &str, ns: &str, tbl: &str, status: &st
 }
 
 /// The read answer for a loaded table: the promise, its status and what the caller may do.
-fn health_of(loaded: &Loaded, who: &Identity) -> TableFreshness {
+fn health_of(loaded: &Loaded, who: &Identity, writable: bool) -> TableFreshness {
     let can_edit = may_edit(
         who,
+        writable,
         property(&loaded.properties, "stardelt.owner").as_deref(),
     )
     .is_ok();
@@ -1219,11 +1225,12 @@ pub fn rollback_rule(identity: &Identity, catalog_owner: Option<&str>) -> String
 fn documentation(
     loaded: &Loaded,
     who: &Identity,
+    writable: bool,
     can_rollback: bool,
     rollback_rule: String,
 ) -> TableDocumentation {
     let owner = property(&loaded.properties, "stardelt.owner");
-    let can_edit = may_edit(who, owner.as_deref()).is_ok();
+    let can_edit = may_edit(who, writable, owner.as_deref()).is_ok();
     let classes = column_classes(&loaded.properties);
     TableDocumentation {
         description: property(&loaded.properties, "comment"),
@@ -1246,7 +1253,7 @@ fn documentation(
             })
             .collect(),
         can_edit,
-        edit_rule: edit_rule(who, owner.as_deref()),
+        edit_rule: edit_rule(who, writable, owner.as_deref()),
         can_rollback,
         rollback_rule,
     }
@@ -1260,6 +1267,25 @@ fn in_group(groups: &[String], wanted: &str) -> bool {
         .any(|g| g == wanted || g.strip_prefix('/') == Some(wanted))
 }
 
+/// The refusal when the caller's groups may only read the table's catalog.
+const READ_ONLY_CATALOG: &str = "you may only read this catalog: changing its tables' documentation, owner, freshness, metrics or verified queries needs write access to the catalog";
+
+/// The `editRule` sentence for the same case.
+const READ_ONLY_RULE: &str = "You can only read this catalog. Changing its tables needs write access to the catalog: ask its owner group or an administrator.";
+
+/// Whether `caller` may change the metadata of a table in `catalog` — its documentation,
+/// owner, freshness promise, column descriptions, metric definitions and verified queries:
+/// an administrator, or a member of a group the catalog's `Catalog` resource grants `write`,
+/// `create` or `manage`. Seeing the table (`browse`, `select`) is not enough. Without a
+/// principal (`dev` mode) the answer is `true`, as for every other catalog write.
+pub(crate) async fn may_write_table(
+    state: &AppState,
+    caller: Option<&Principal>,
+    catalog: &str,
+) -> bool {
+    crate::catalog::catalog_can_write(state, caller, catalog).await
+}
+
 /// The interim rule: who may edit this table's documentation.
 ///
 /// Enforced by Nova only — the catalog does not enforce it yet, so anyone who reaches
@@ -1267,9 +1293,16 @@ fn in_group(groups: &[String], wanted: &str) -> bool {
 /// edited by anybody, but the **write** must then set `owner` to one of the caller's own
 /// groups (see [`claim_allowed`]); this function only answers whether editing is allowed at
 /// all.
-pub fn may_edit(identity: &Identity, current_owner: Option<&str>) -> Result<(), String> {
+pub fn may_edit(
+    identity: &Identity,
+    catalog_writable: bool,
+    current_owner: Option<&str>,
+) -> Result<(), String> {
     if identity.is_admin {
         return Ok(());
+    }
+    if !catalog_writable {
+        return Err(READ_ONLY_CATALOG.into());
     }
     match current_owner {
         Some(owner) if in_group(&identity.groups, owner) => Ok(()),
@@ -1282,9 +1315,12 @@ pub fn may_edit(identity: &Identity, current_owner: Option<&str>) -> Result<(), 
 
 /// The sentence the read answer carries for `canEdit`. Success cases say why; a refusal
 /// repeats the rule in a sentence fit for a person.
-fn edit_rule(identity: &Identity, current_owner: Option<&str>) -> String {
+fn edit_rule(identity: &Identity, catalog_writable: bool, current_owner: Option<&str>) -> String {
     if identity.is_admin {
         return "You can edit because you are an administrator.".into();
+    }
+    if !catalog_writable {
+        return READ_ONLY_RULE.into();
     }
     match current_owner {
         Some(owner) if in_group(&identity.groups, owner) => {
@@ -1585,7 +1621,13 @@ async fn read_documentation(
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
     let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
     let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
-    Ok(documentation(&loaded, who, can_rollback_v, rollback_rule_v))
+    Ok(documentation(
+        &loaded,
+        who,
+        catalog.writable,
+        can_rollback_v,
+        rollback_rule_v,
+    ))
 }
 
 /// Why a table may not be published yet, from its verified queries' last checks (`#37`):
@@ -1627,8 +1669,15 @@ async fn write_documentation(
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
     let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
     let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
-    let current = documentation(&loaded, who, can_rollback_v, rollback_rule_v);
-    may_edit(who, current.owner.as_deref()).map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
+    let current = documentation(
+        &loaded,
+        who,
+        catalog.writable,
+        can_rollback_v,
+        rollback_rule_v,
+    );
+    may_edit(who, catalog.writable, current.owner.as_deref())
+        .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
     if !claim_allowed(who, current.owner.as_deref(), &requested.owner) {
         return Err(DocError::new(
             StatusCode::BAD_REQUEST,
@@ -1810,7 +1859,13 @@ async fn write_documentation(
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
     let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
     let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
-    let doc = documentation(&loaded, who, can_rollback_v, rollback_rule_v);
+    let doc = documentation(
+        &loaded,
+        who,
+        catalog.writable,
+        can_rollback_v,
+        rollback_rule_v,
+    );
     crate::catalog_doc_store::record(state.db.as_ref(), catalog.name, ns, tbl, &doc).await;
     Ok(doc)
 }
@@ -1885,7 +1940,7 @@ async fn freshness_for(
     tbl: &str,
 ) -> Result<TableFreshness, DocError> {
     let loaded = catalog.load(ns, tbl).await.map_err(catalog_fail)?;
-    let mut view = health_of(&loaded, who);
+    let mut view = health_of(&loaded, who, catalog.writable);
     view = with_pipeline_checks(state, who, catalog.name, ns, tbl, view).await;
     // A state-store hiccup must not turn a health read into an error: `null` already means
     // "no check information".
@@ -1976,7 +2031,7 @@ async fn health_list(
                 continue;
             };
             checked += 1;
-            let health = health_of(&loaded, who);
+            let health = health_of(&loaded, who, catalog.writable);
             if health.promise.is_none() {
                 continue;
             }
@@ -2053,7 +2108,8 @@ async fn write_freshness(
 
     let loaded = catalog.load(ns, tbl).await.map_err(catalog_fail)?;
     let owner = property(&loaded.properties, "stardelt.owner");
-    may_edit(who, owner.as_deref()).map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
+    may_edit(who, catalog.writable, owner.as_deref())
+        .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
 
     // A promise that names destinations is checked against the state store's `destination`
     // rows now, so a typo is a sentence here and not silence later (#402 point 3).
@@ -2281,8 +2337,15 @@ where
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
     let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
     let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
-    let current = documentation(&loaded, who, can_rollback_v, rollback_rule_v);
-    may_edit(who, current.owner.as_deref()).map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
+    let current = documentation(
+        &loaded,
+        who,
+        catalog.writable,
+        can_rollback_v,
+        rollback_rule_v,
+    );
+    may_edit(who, catalog.writable, current.owner.as_deref())
+        .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
 
     let Some(field) = loaded.columns.iter().find(|c| c.name == column) else {
         return Err(DocError::new(StatusCode::NOT_FOUND, "no such column"));
@@ -2305,7 +2368,13 @@ where
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
     let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
     let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
-    let doc = documentation(&loaded, who, can_rollback_v, rollback_rule_v);
+    let doc = documentation(
+        &loaded,
+        who,
+        catalog.writable,
+        can_rollback_v,
+        rollback_rule_v,
+    );
     crate::catalog_doc_store::record(state.db.as_ref(), catalog.name, ns, tbl, &doc).await;
     Ok(doc)
 }
@@ -2429,6 +2498,7 @@ pub(crate) async fn documentation_for(
         id: &id,
         authorization: authorization.as_deref(),
         name: &name,
+        writable: may_write_table(s, caller, &name).await,
     };
     match read_documentation(s, &client, &who, ns, tbl).await {
         Ok(doc) => Ok((name, doc)),
@@ -2441,7 +2511,7 @@ pub(crate) async fn documentation_for(
     operation_id = "table_documentation_update",
     path = "/api/catalog/tables/{ns}/{tbl}/documentation",
     tag = "public",
-    description = "Set or remove a table's description, tags, owner, domain and guide in one Lakekeeper commit. `?catalog=` picks the catalog. Every key is optional: absent changes nothing, `null` (or an empty tag list, or a blank description or guide) removes the property, and a write with nothing to change sends no commit. Description at most 4,000 characters; guide at most 16,000 characters and keeps its line breaks; at most 20 unique tags `^[a-z0-9][a-z0-9_-]{0,31}$`; owner a group name; domain `^[a-z0-9][a-z0-9_-]{0,39}$`. `lifecycle` is `draft`, `published` or `deprecated`; `replacedBy` is `catalog.schema.table` and only on a deprecated table. Publishing needs an owner, a description and a domain, and is refused with 409 while one of the table's verified queries failed its last check; a table with no verified query can publish. The check is only made when the lifecycle enters `published`, so a published table can still be edited. An ownerless table may be edited by anybody, but the request must then set `owner` to one of the caller's own groups. **The interim rule is enforced by Nova; the catalog does not enforce it yet** — anyone who reaches Lakekeeper or Trino directly can still change these properties. Edits of one table are serialised by Nova and a contended commit is retried; a catalog that stays busy answers 502 `the catalog is busy, try again`.",
+    description = "Set or remove a table's description, tags, owner, domain and guide in one Lakekeeper commit. `?catalog=` picks the catalog. Every key is optional: absent changes nothing, `null` (or an empty tag list, or a blank description or guide) removes the property, and a write with nothing to change sends no commit. Description at most 4,000 characters; guide at most 16,000 characters and keeps its line breaks; at most 20 unique tags `^[a-z0-9][a-z0-9_-]{0,31}$`; owner a group name; domain `^[a-z0-9][a-z0-9_-]{0,39}$`. `lifecycle` is `draft`, `published` or `deprecated`; `replacedBy` is `catalog.schema.table` and only on a deprecated table. Publishing needs an owner, a description and a domain, and is refused with 409 while one of the table's verified queries failed its last check; a table with no verified query can publish. The check is only made when the lifecycle enters `published`, so a published table can still be edited. Only a caller who may write the catalog (one of their groups holds `write`, `create` or `manage` on it, or an administrator) may change a table's metadata; reading the table is not enough. An ownerless table must then be claimed: the request sets `owner` to one of the caller's own groups. **The interim rule is enforced by Nova; the catalog does not enforce it yet** — anyone who reaches Lakekeeper or Trino directly can still change these properties. Edits of one table are serialised by Nova and a contended commit is retried; a catalog that stays busy answers 502 `the catalog is busy, try again`.",
     params(
         ("ns" = String, Path, description = "Namespace (schema) name"),
         ("tbl" = String, Path, description = "Table name"),
@@ -2481,6 +2551,7 @@ pub async fn update(
         id: &id,
         authorization: authorization.as_deref(),
         name: &name,
+        writable: may_write_table(&s, caller, &name).await,
     };
     match write_documentation(&s, &catalog, &who, &ns, &tbl, req).await {
         Ok(doc) => Json(doc).into_response(),
@@ -2493,7 +2564,7 @@ pub async fn update(
     operation_id = "table_freshness_get",
     path = "/api/catalog/tables/{ns}/{tbl}/health",
     tag = "public",
-    description = "Whether this table's data is as fresh as its owner promised. The promise is the Iceberg table property `stardelt.freshness`, a JSON object `{\"by\":\"07:00\",\"timezone\":\"Europe/Berlin\",\"graceMinutes\":60,\"setAt\":\"2026-11-25T06:00:00Z\"}`: a wall-clock deadline in an IANA zone, a grace period of 0 to 1440 minutes (default 60) and the moment the promise was set. `?catalog=` picks the catalog. `status` is `grey` when the table has no promise (or one that does not parse — never an error), `green` when the newest commit (else `setAt`) is at or after the most recent deadline, `amber` while `now` is still inside the grace after that deadline, and `red` once the grace has passed. `lastWrite` is the newest commit's time and `dueAt`/`nextDueAt` the most recent and the next deadline. A wall clock the zone skips at a DST jump is not a deadline. The interim rule is enforced by Nova: `canEdit` says whether this caller may set the promise. `checks` names the verified queries whose last check failed (`null` when no state store is configured). `checkPipeline` is `<namespace>/<name>`; the read evaluates its newest completed run's failed `quality` checks (severity `error`) and `dbt` tests that name this table, and a failure answers `status: red` with `pipelineChecks.failed` naming them; the list route (`GET /api/catalog/health`) evaluates at most 20 promised tables per call, worst first, and a table beyond the cap answers its freshness verdict only.",
+    description = "Whether this table's data is as fresh as its owner promised. The promise is the Iceberg table property `stardelt.freshness`, a JSON object `{\"by\":\"07:00\",\"timezone\":\"Europe/Berlin\",\"graceMinutes\":60,\"setAt\":\"2026-11-25T06:00:00Z\"}`: a wall-clock deadline in an IANA zone, a grace period of 0 to 1440 minutes (default 60) and the moment the promise was set. `?catalog=` picks the catalog. `status` is `grey` when the table has no promise (or one that does not parse — never an error), `green` when the newest commit (else `setAt`) is at or after the most recent deadline, `amber` while `now` is still inside the grace after that deadline, and `red` once the grace has passed. `lastWrite` is the newest commit's time and `dueAt`/`nextDueAt` the most recent and the next deadline. A wall clock the zone skips at a DST jump is not a deadline. The interim rule is enforced by Nova: `canEdit` says whether this caller may set the promise, which needs write access to the catalog. `checks` names the verified queries whose last check failed (`null` when no state store is configured). `checkPipeline` is `<namespace>/<name>`; the read evaluates its newest completed run's failed `quality` checks (severity `error`) and `dbt` tests that name this table, and a failure answers `status: red` with `pipelineChecks.failed` naming them; the list route (`GET /api/catalog/health`) evaluates at most 20 promised tables per call, worst first, and a table beyond the cap answers its freshness verdict only.",
     params(
         ("ns" = String, Path, description = "Namespace (schema) name"),
         ("tbl" = String, Path, description = "Table name"),
@@ -2530,6 +2601,7 @@ pub async fn health(
         id: &id,
         authorization: authorization.as_deref(),
         name: &name,
+        writable: may_write_table(&s, caller, &name).await,
     };
     match freshness_for(&s, &catalog, &who, &ns, &tbl).await {
         Ok(view) => Json(view).into_response(),
@@ -2574,6 +2646,7 @@ pub async fn list_health(
         id: &id,
         authorization: authorization.as_deref(),
         name: &name,
+        writable: may_write_table(&s, caller, &name).await,
     };
     match health_list(&s, &who, &catalog).await {
         Ok(answer) => Json(answer).into_response(),
@@ -2625,6 +2698,7 @@ pub async fn update_health(
         id: &id,
         authorization: authorization.as_deref(),
         name: &name,
+        writable: may_write_table(&s, caller, &name).await,
     };
     match write_freshness(&s, &catalog, &who, &ns, &tbl, req).await {
         Ok(view) => Json(view).into_response(),
@@ -2677,6 +2751,7 @@ pub async fn update_column(
         id: &id,
         authorization: authorization.as_deref(),
         name: &name,
+        writable: may_write_table(&s, caller, &name).await,
     };
     let trino_state = Arc::clone(&s);
     let result = write_column_description(
@@ -3043,6 +3118,7 @@ mod tests {
             id: "wh",
             authorization: None,
             name: "warehouse",
+            writable: true,
         }
     }
 
@@ -3701,21 +3777,22 @@ mod tests {
     #[tokio::test]
     async fn interim_rule_table() {
         let owner = Some("data-eng");
-        assert!(may_edit(&admin(), owner).is_ok(), "an administrator");
+        assert!(may_edit(&admin(), true, owner).is_ok(), "an administrator");
         assert!(
-            may_edit(&who("ada", &["data-eng"], false), owner).is_ok(),
+            may_edit(&who("ada", &["data-eng"], false), true, owner).is_ok(),
             "a member of the owner group"
         );
         assert!(
-            may_edit(&who("ada", &["/data-eng"], false), owner).is_ok(),
+            may_edit(&who("ada", &["/data-eng"], false), true, owner).is_ok(),
             "Keycloak's full group path matches"
         );
         assert_eq!(
-            may_edit(&who("bob", &["analytics"], false), owner).expect_err("not the owner group"),
+            may_edit(&who("bob", &["analytics"], false), true, owner)
+                .expect_err("not the owner group"),
             "only members of the owner group data-eng and administrators may edit this"
         );
         assert!(
-            may_edit(&who("bob", &[], false), None).is_ok(),
+            may_edit(&who("bob", &[], false), true, None).is_ok(),
             "anybody may edit an ownerless table"
         );
 
@@ -3825,10 +3902,10 @@ mod tests {
                         loaded.properties.remove("stardelt.owner");
                     }
                 }
-                let doc = documentation(&loaded, identity, false, "".to_string());
+                let doc = documentation(&loaded, identity, true, false, "".to_string());
                 assert_eq!(
                     doc.can_edit,
-                    may_edit(identity, owner).is_ok(),
+                    may_edit(identity, true, owner).is_ok(),
                     "canEdit must be the rule for {owner:?}"
                 );
                 assert!(!doc.edit_rule.is_empty());
@@ -4092,7 +4169,7 @@ mod tests {
         );
 
         let loaded = parse_loaded(&load_fixture().to_string()).expect("the fixture parses");
-        let view = health_of(&loaded, &admin());
+        let view = health_of(&loaded, &admin(), true);
         assert_eq!(view.status, "grey");
         assert_eq!(view.detail, NO_PROMISE);
         assert!(view.promise.is_none());
@@ -4438,7 +4515,7 @@ mod tests {
                 ),
             );
         let loaded = parse_loaded(&body.to_string()).expect("the fixture parses");
-        let view = health_of(&loaded, &admin());
+        let view = health_of(&loaded, &admin(), true);
         assert!(
             view.pipeline_checks.is_none(),
             "a promise without checkPipeline answers no checks"
@@ -4767,6 +4844,135 @@ mod tests {
             error.message(),
             "replacedBy must be a table name, catalog.schema.table"
         );
+        assert!(fake.snapshot().0.is_empty(), "nothing was committed");
+    }
+
+    /// The fixture table with no `stardelt.owner`: the case where the owner rule alone let
+    /// anybody edit.
+    fn ownerless() -> Value {
+        let mut load = load_fixture();
+        load["metadata"]["properties"]
+            .as_object_mut()
+            .expect("properties")
+            .remove("stardelt.owner");
+        load
+    }
+
+    #[test]
+    fn a_read_only_catalog_refuses_every_editor_but_an_administrator() {
+        let member = who("ada", &["data-eng"], false);
+        assert_eq!(
+            may_edit(&member, false, Some("data-eng")).expect_err("read-only catalog"),
+            READ_ONLY_CATALOG,
+            "even the owner group needs write access to the catalog"
+        );
+        assert_eq!(
+            may_edit(&member, false, None).expect_err("read-only catalog"),
+            READ_ONLY_CATALOG,
+            "an ownerless table is no exception"
+        );
+        assert!(may_edit(&admin(), false, None).is_ok(), "an administrator");
+        assert_eq!(edit_rule(&member, false, None), READ_ONLY_RULE);
+        assert_eq!(
+            edit_rule(&admin(), false, None),
+            "You can edit because you are an administrator."
+        );
+    }
+
+    #[tokio::test]
+    async fn may_write_table_is_true_in_dev_mode_and_false_without_a_grant() {
+        let state = test_state();
+        assert!(
+            may_write_table(&state, None, "warehouse").await,
+            "dev mode has one person, an administrator"
+        );
+        let person = Principal {
+            identity: who("ada", &["data-eng"], false),
+            via: "session",
+            access_token: None,
+            client_id: None,
+        };
+        assert!(
+            !may_write_table(&state, Some(&person), "warehouse").await,
+            "no Catalog resource can be read, so nobody but an administrator writes"
+        );
+        let root = Principal {
+            identity: admin(),
+            via: "session",
+            access_token: None,
+            client_id: None,
+        };
+        assert!(may_write_table(&state, Some(&root), "warehouse").await);
+    }
+
+    #[tokio::test]
+    async fn a_reader_of_the_catalog_sees_can_edit_false_on_an_ownerless_table() {
+        let (fake, addr) = fake_catalog().await;
+        fake.set_load(ownerless());
+        let state = test_state();
+        let catalog = Catalog {
+            writable: false,
+            ..catalog(&state, &addr)
+        };
+        let reader = who("bob", &["visitors"], false);
+        let doc = read_documentation(&state, &catalog, &reader, "sales", "orders")
+            .await
+            .expect("the table loads");
+        assert!(!doc.can_edit);
+        assert_eq!(doc.edit_rule, READ_ONLY_RULE);
+        let health = freshness_for(&state, &catalog, &reader, "sales", "orders")
+            .await
+            .expect("the table loads");
+        assert!(!health.can_edit);
+    }
+
+    #[tokio::test]
+    async fn a_reader_of_the_catalog_cannot_claim_or_document_a_table() {
+        let (fake, addr) = fake_catalog().await;
+        fake.set_load(ownerless());
+        let state = test_state();
+        let catalog = Catalog {
+            writable: false,
+            ..catalog(&state, &addr)
+        };
+        let reader = who("bob", &["visitors"], false);
+        let error = write_documentation(
+            &state,
+            &catalog,
+            &reader,
+            "sales",
+            "orders",
+            update_body(Some(Some("mine now")), None, Some(Some("visitors")), None),
+        )
+        .await
+        .expect_err("read access does not let anybody claim a table");
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+        assert_eq!(error.message(), READ_ONLY_CATALOG);
+        assert!(fake.snapshot().0.is_empty(), "nothing was committed");
+    }
+
+    #[tokio::test]
+    async fn a_reader_of_the_catalog_cannot_set_a_freshness_promise() {
+        let (fake, addr) = fake_catalog().await;
+        let state = test_state();
+        let catalog = Catalog {
+            writable: false,
+            ..catalog(&state, &addr)
+        };
+        // The owner group itself: membership is not enough without write access.
+        let member = who("ada", &["data-eng"], false);
+        let error = write_freshness(
+            &state,
+            &catalog,
+            &member,
+            "sales",
+            "orders",
+            freshness_body(),
+        )
+        .await
+        .expect_err("a read-only catalog");
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+        assert_eq!(error.message(), READ_ONLY_CATALOG);
         assert!(fake.snapshot().0.is_empty(), "nothing was committed");
     }
 }

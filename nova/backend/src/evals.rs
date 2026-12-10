@@ -76,6 +76,10 @@ const NOT_YOURS: &str = "only a member of the owner group or an administrator ma
 const BAD_ANSWER_ROWS: &str = "rows must hold 1 to 100 rows of 1 to 50 values, each a string of at most 500 characters, a number, a boolean or null";
 /// The refusal when the caller may not post a run.
 const NOT_YOURS_RUN: &str = "only a member of the owner group or an administrator may run an eval";
+/// The refusal for a caller whose groups may only read the catalog: an eval is catalog
+/// context, written by the people who may write the catalog.
+const READ_ONLY_CATALOG: &str =
+    "you may only read this catalog: adding an eval needs write access to the catalog";
 /// The verdict when two tables of rows are not the same rows.
 const ROWS_DIFFER: &str = "the answer's rows differ from the expected rows";
 /// The verdict when a `uses` answer carries no statement.
@@ -542,7 +546,7 @@ pub async fn list(
     responses(
         (status = 201, description = "The stored row", body = Eval),
         (status = 400, description = "The question, the owner group or the expected answer is not in the accepted shape, or the catalog name is invalid", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "The caller may not browse that catalog, or only a member of the owner group or an administrator may write an eval", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller may not browse that catalog, or only a member of the owner group or an administrator may write an eval, and only in a catalog the caller may write", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such catalog", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The catalog is not reachable or did not answer", body = crate::openapi::ErrorResponse),
         (status = 503, description = "The state store is not configured", body = crate::openapi::ErrorResponse),
@@ -581,6 +585,9 @@ pub async fn create(
         Ok(scope) => scope,
         Err(response) => return response,
     };
+    if !crate::catalog_docs::may_write_table(&s, caller, &catalog).await {
+        return error(StatusCode::FORBIDDEN, READ_ONLY_CATALOG);
+    }
     let who = crate::catalog_docs::caller_identity(&s, caller);
     let sql = format!(
         "INSERT INTO eval (catalog, owner_group, question, expected, created_by) \
