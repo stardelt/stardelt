@@ -19,8 +19,7 @@ dbt project and runs this image, and the sample project ships inside it (below).
 
 `/opt/dbt/projects/shop` is a copy of `demos/examples/shop`, so a `dbt` task of a `Pipeline`
 names it with `config.project: shop` and the demo needs no checkout. It is root-owned and
-read-only for the pod (dbt writes only `/tmp`). Customer projects from Git or a pinned archive
-are not part of this image; the image digest is the pin for the sample.
+read-only for the pod (dbt writes only `/tmp`). A team's own project comes from its bundle as a pinned archive (#1894): the loader passes `DBT_PROJECT_URL` (one signed GET of the pinned version) and `DBT_PROJECT_SHA256`; `stardelt-dbt` runs `/opt/dbt-fetch-project.py`, which checks the sha256, unpacks plain files only into `/tmp/dbt-project` (at most 20 MiB packed, 1000 entries, 200 MiB unpacked) and exits 2 with one sentence otherwise. The project brings its own `profiles.yml`, which reads `DBT_TRINO_JWT`, `DBT_TRINO_HOST` and `DBT_TRINO_CA`, like the sample's.
 
 ## The wrapper, and the four variables
 

@@ -12,28 +12,35 @@ Python), and the engine's CA Secret is mounted read-only at `/etc/stardelt/trino
 
 The sample project ships in the image at `/opt/dbt/projects/<name>`; a task names one with
 `config.project`. A bundle project instead pins the bytes of its archive in the group
-(`config.projectVersion` and `config.projectSha256`, stardelt/stardelt#1894 A); this slice
-carries the pin, and fetching and unpacking the archive comes in #1894 C.
+(`config.projectVersion` and `config.projectSha256`, stardelt/stardelt#1894 A); the loader
+signs one GET of that version and the pod fetches, checks and unpacks it
+(`demos/images/dbt/fetch_project.py`, #1894 C).
 
-The pure parts (`project_dir`, `dbt_arguments`, `pod_env`, `pinned_project_error`) import no
+The pure parts (`project_dir`, `dbt_arguments`, `pod_env`, `archive_key`) import no
 Airflow, so the tests that cover them run without the loader image.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 
 from kubernetes.client import models as k8s
+
+from stardelt_pipelines import notebook
 
 try:  # Airflow is in the loader image and on the cluster, not in the unit-test environment.
     from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 except ImportError:  # pragma: no cover - the operator tests importorskip the provider
     KubernetesPodOperator = object  # type: ignore[assignment,misc]
 
+log = logging.getLogger(__name__)
 IMAGE_ENV = "PIPELINE_DBT_IMAGE"
 TRINO_CA_SECRET_ENV = "PIPELINE_DBT_TRINO_CA_SECRET"
 DEFAULT_IMAGE = "ghcr.io/stardelt/dbt:demo"
 PROJECTS_DIR = "/opt/dbt/projects"
+# Where the pod unpacks a pinned bundle project (`demos/images/dbt/fetch_project.py`, #1894 C).
+BUNDLE_PROJECT_DIR = "/tmp/dbt-project"
 TRINO_CA_MOUNT = "/etc/stardelt/trino-ca"
 TRINO_CA_FILE = f"{TRINO_CA_MOUNT}/ca.crt"
 DEFAULT_TRINO_CA_SECRET = "trino-ca"
@@ -58,18 +65,25 @@ def project_dir(project: str) -> str:
 
 
 def dbt_arguments(
-    *, project: str, select: str, threads: str, vars_text: str | None
+    *, project: str, select: str, threads: str, vars_text: str | None, pinned: bool = False
 ) -> list[str]:
     """The arguments of one `dbt build`: a project, one selector, its threads, its vars.
 
+    An image project runs from `/opt/dbt/projects/<project>`; a `pinned` bundle project from
+    `BUNDLE_PROJECT_DIR`, where the pod unpacks its archive. Both use the project's own
+    `profiles.yml`.
+
     A list of arguments, never a command string: nothing here goes through a shell.
     """
+    directory = project_dir(project)
+    if pinned:
+        directory = BUNDLE_PROJECT_DIR
     arguments = [
         "build",
         "--project-dir",
-        project_dir(project),
+        directory,
         "--profiles-dir",
-        project_dir(project),
+        directory,
         "--select",
         select,
         "--threads",
@@ -80,18 +94,14 @@ def dbt_arguments(
     return arguments
 
 
-def pinned_project_error(project: str, project_version: str | None) -> str | None:
-    """Why a pinned project cannot run yet, or `None` for an image project (no pin).
+def archive_key(owner_group: str, project: str) -> str:
+    """`<ownerGroup>/<project>.tar.gz`: the pinned archive Nova stores for a bundle project.
 
-    Until #1894 C fetches and unpacks the pinned archive into the pod, a pinned project fails
-    with one sentence in the task log instead of silently running whatever the image holds.
+    `project_dir` checks the name first, and `notebook.source_key` refuses a group or name that
+    could leave the group's prefix.
     """
-    if project_version is None:
-        return None
-    return (
-        f"dbt project `{project}` is pinned to archive version {project_version}, but this pod "
-        "does not fetch bundle archives yet (stardelt/stardelt#1894 C)"
-    )
+    project_dir(project)
+    return notebook.source_key(owner_group, f"{project}.tar.gz")
 
 
 def pod_env(*, principal_secret: str) -> list[k8s.V1EnvVar]:
@@ -175,7 +185,7 @@ class DbtPodOperator(KubernetesPodOperator):
             image_pull_policy="Always",
             cmds=["/usr/local/bin/stardelt-dbt"],
             arguments=dbt_arguments(
-                project=project, select=select, threads=threads, vars_text=vars_text
+                project=project, select=select, threads=threads, vars_text=vars_text, pinned=project_version is not None
             ),
             labels={
                 "app.kubernetes.io/name": "pipeline-dbt",
@@ -219,9 +229,6 @@ class DbtPodOperator(KubernetesPodOperator):
 
     def execute(self, context):
         """Give the pod its image, its CA Secret and the principal's environment, then run it."""
-        # A pinned project's archive is not fetched yet (#1894 C): fail before building a pod.
-        if (error := pinned_project_error(self.project, self.project_version)) is not None:
-            raise RuntimeError(error)
         self.image = (os.environ.get(IMAGE_ENV) or "").strip() or DEFAULT_IMAGE
         ca_secret = _ca_secret()
         self.volumes = [
@@ -237,4 +244,18 @@ class DbtPodOperator(KubernetesPodOperator):
             k8s.V1VolumeMount(name="trino-ca", mount_path=TRINO_CA_MOUNT, read_only=True)
         ]
         self.env_vars = list(self.env_vars) + pod_env(principal_secret=self.principal_secret)
+        if self.project_version is not None:
+            # A bundle project (#1894 C): one signed GET of the pinned version and the pinned
+            # sha256; the pod fetches, checks and unpacks it. The URL is a credential: not logged.
+            key = archive_key(self.owner_group, self.project)
+            bucket = _required(notebook.BUCKET_ENV)
+            s3 = notebook._s3_client(
+                os.environ.get(notebook.S3_CONN_ENV, notebook.DEFAULT_S3_CONN)
+            )
+            get_url, _ = notebook._presigned(s3, bucket, key, self.project_version, None)
+            log.info("dbt project archive %s at object version %s", key, self.project_version)
+            self.env_vars += [
+                k8s.V1EnvVar(name="DBT_PROJECT_URL", value=get_url),
+                k8s.V1EnvVar(name="DBT_PROJECT_SHA256", value=self.project_sha256),
+            ]
         return super().execute(context)
