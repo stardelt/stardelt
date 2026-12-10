@@ -20,6 +20,7 @@ GET_KEY = "analytics/clean.py"
 
 
 class DagRun:
+    dag_id = "stardelt__pytest"
     run_id = RUN_ID
     run_after = RUN_AFTER
     conf = {}
