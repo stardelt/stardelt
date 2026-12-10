@@ -39,7 +39,7 @@ flowchart LR
     fe_build[&quot;Build&lt;br/&gt;&lt;small&gt;Notebooks, Pipelines, Runs, Proposals, Streams, Compute, Connections, Destinations, Data&lt;/small&gt;&quot;]
     fe_share[&quot;Share&lt;br/&gt;&lt;small&gt;DataProducts, Dashboards&lt;/small&gt;&quot;]
     fe_admin[&quot;Admin&lt;br/&gt;&lt;small&gt;AgentCalls, Models, AdminCatalogs, Platform, Settings, Deployments&lt;/small&gt;&quot;]
-    fe_detail_pages[&quot;Detail pages&lt;br/&gt;&lt;small&gt;Agent, AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail&lt;/small&gt;&quot;]
+    fe_detail_pages[&quot;Detail pages&lt;br/&gt;&lt;small&gt;Agent, AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail, VolumeFiles&lt;/small&gt;&quot;]
   end
   subgraph BE[&quot;backend/src (axum): areas and modules, production lines&quot;]
     direction TB
@@ -83,7 +83,7 @@ flowchart LR
   fe_build --&gt;|1| be_platform_view
   fe_build --&gt;|3| be_sql_query_log
   fe_detail_pages --&gt;|11| be_ai_ask_mcp_models
-  fe_detail_pages --&gt;|2| be_catalog
+  fe_detail_pages --&gt;|4| be_catalog
   fe_detail_pages --&gt;|2| be_core_identity
   fe_detail_pages --&gt;|7| be_notebooks_compute
   fe_detail_pages --&gt;|39| be_pipelines_delivery
@@ -197,7 +197,7 @@ sequenceDiagram
   main.rs 1647
 F-size frontend files over 800 lines: 7
   api-schema.d.ts 19518
-  api.ts 2125
+  api.ts 2157
   components/ScheduleDialog.tsx 1508
   routes/AdminCatalogs.tsx 1174
   components/ConnectionDialogs.tsx 1162
