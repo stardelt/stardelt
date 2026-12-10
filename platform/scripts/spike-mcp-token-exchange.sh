@@ -151,8 +151,9 @@ if isinstance(aud, list):
 groups = claims.get("groups")
 if isinstance(groups, list):
     groups = ",".join(str(g) for g in groups)
-print("aud=%s exp=%s scope=%s groups=%s" % (
-    aud, claims.get("exp"), claims.get("scope") or "-", groups or "-"))
+print("aud=%s exp=%s scope=%s groups=%s azp=%s typ=%s sub=%s" % (
+    aud, claims.get("exp"), claims.get("scope") or "-", groups or "-",
+    claims.get("azp") or "-", claims.get("typ") or "-", "set" if claims.get("sub") else "missing"))
 PY
 )"
 

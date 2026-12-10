@@ -21,6 +21,10 @@ NAMESPACE="${NAMESPACE:-stardelt}"
 REALM="${REALM:-stardelt}"
 STORE_AUDIENCE="${STORE_AUDIENCE:-openbao}"
 STORE_CLIENTS="${STORE_CLIENTS:-nova jupyterhub stardelt-dev}"
+# `included.custom.audience` for an audience no client is named after (openbao);
+# `included.client.audience` for a realm client, which Keycloak's token exchange can name as the
+# requested `audience` (superset, #3060: `make sync-superset-audience`).
+STORE_AUDIENCE_KEY="${STORE_AUDIENCE_KEY:-included.custom.audience}"
 MASTER_SECRET="${MASTER_SECRET:-keycloak-admin}"
 
 CURL=(curl --fail-with-body --silent --show-error --max-time 30)
@@ -43,6 +47,10 @@ fail() { echo "keycloak-sync-store-audience: $*" >&2; exit 1; }
 
 case "$STORE_AUDIENCE" in
   *[!a-z0-9-]*|"") fail "refusing an audience named '$STORE_AUDIENCE' (lower-case letters, digits and dashes only)" ;;
+esac
+case "$STORE_AUDIENCE_KEY" in
+  included.custom.audience|included.client.audience) ;;
+  *) fail "refusing STORE_AUDIENCE_KEY '$STORE_AUDIENCE_KEY' (included.custom.audience or included.client.audience)" ;;
 esac
 
 # 1. Reach the admin API on loopback, through the Service.
@@ -96,11 +104,11 @@ done
 
 # 3. The mapper, per client. By name: missing is added, a different audience or claim flag is restored.
 MAPPER="aud-$STORE_AUDIENCE"
-python3 - "$MAPPER" "$STORE_AUDIENCE" > "$tmp/mapper.json" <<'PY'
+python3 - "$MAPPER" "$STORE_AUDIENCE" "$STORE_AUDIENCE_KEY" > "$tmp/mapper.json" <<'PY'
 import json, sys
 json.dump({"name": sys.argv[1], "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
            "consentRequired": False,
-           "config": {"included.custom.audience": sys.argv[2], "id.token.claim": "false",
+           "config": {sys.argv[3]: sys.argv[2], "id.token.claim": "false",
                       "access.token.claim": "true", "introspection.token.claim": "true"}}, sys.stdout)
 PY
 
@@ -119,15 +127,16 @@ print(clients[0]["id"] if clients else "")')"
 import json, sys
 have = {m["name"]: m for m in json.load(open(sys.argv[1]))}
 want = json.load(open(sys.argv[2]))
+other = ({"included.custom.audience", "included.client.audience"} - set(want["config"])).pop()
 current = have.get(want["name"])
 if current is None:
     print("create")
 elif (current.get("protocolMapper") != want["protocolMapper"]
         or any((current.get("config") or {}).get(k) != v for k, v in want["config"].items())
-        or (current.get("config") or {}).get("included.client.audience")):
+        or (current.get("config") or {}).get(other)):
     # Keycloak adds keys of its own to a stored config, so only ours are compared. A stray
-    # `included.client.audience` next to the custom one makes Keycloak emit nothing: drop it.
-    config = {k: v for k, v in (current.get("config") or {}).items() if k != "included.client.audience"}
+    # audience of the other kind next to ours makes Keycloak emit nothing: drop it.
+    config = {k: v for k, v in (current.get("config") or {}).items() if k != other}
     config.update(want["config"])
     current["protocolMapper"] = want["protocolMapper"]
     current["config"] = config

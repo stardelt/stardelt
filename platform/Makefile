@@ -1572,6 +1572,13 @@ sync-github-idp: _context ## Converge the realm's GitHub Actions identity provid
 sync-store-audience: _context ## Converge the live realm so Nova, hub and dev-client tokens carry the secret store's audience (idempotent)
 	@NAMESPACE=$(NAMESPACE) bash scripts/keycloak-sync-store-audience.sh
 
+# The audience `superset` on Nova's tokens, so Nova may exchange a person's token for one that
+# Superset's request loader accepts (#3060): the CLI, MCP and the Agent write dashboards as the person.
+.PHONY: sync-superset-audience
+sync-superset-audience: _context ## Converge the live realm so Nova may exchange a person's token for the superset audience (idempotent)
+	@NAMESPACE=$(NAMESPACE) STORE_AUDIENCE=superset STORE_AUDIENCE_KEY=included.client.audience STORE_CLIENTS=nova \
+	  bash scripts/keycloak-sync-store-audience.sh
+
 # The audience `nova` on the notebook hub's and the developer client's tokens, so a notebook can
 # call Nova with the token it already has (platform#290, notebook publishing; spike platform#268 B2).
 .PHONY: sync-nova-audience
@@ -1712,6 +1719,8 @@ install-identity: deps _context ## Install the platform IdP (Keycloak) at id.$(B
 	@$(MAKE) --no-print-directory sync-github-idp
 	@echo "› [9/11] Sync the live realm's secret-store audience (platform#160)"
 	@$(MAKE) --no-print-directory sync-store-audience
+	@echo "› [9/11] Sync the live realm's Superset audience on Nova (dashboards as the person, #3060)"
+	@$(MAKE) --no-print-directory sync-superset-audience
 	@echo "› [10/11] guard: every client secret must authenticate at the token endpoint"
 	@$(MAKE) --no-print-directory verify-oidc-clients
 	@echo "› [10/11] Sync the live realm's Nova audience (notebook publishing, platform#290)"
