@@ -94,10 +94,11 @@ def _chart(item, where, datasets, problems):
     name = item.get("name")
     if not _text(name, 250):
         problems.append((f"{where}.name", "must be text of 1 to 250 characters"))
-    if item.get("dataset") not in datasets:
+    dataset = item.get("dataset")
+    if not isinstance(dataset, str) or dataset not in datasets:
         problems.append((f"{where}.dataset", f"{item.get('dataset')!r} is not a dataset of this file"))
     kind = item.get("type")
-    if kind not in VIZ_TYPES:
+    if not isinstance(kind, str) or kind not in VIZ_TYPES:
         problems.append((f"{where}.type", f"must be one of {', '.join(VIZ_TYPES)}"))
         return name if isinstance(name, str) else None
     metrics = item.get("metrics", [])
