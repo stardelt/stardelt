@@ -275,7 +275,7 @@ pub fn catalog_cluster(lakehouse: &str, namespace: &str, profile: Profile) -> Dy
         metadata: meta(CATALOG_CLUSTER, namespace, lakehouse, "lakekeeper"),
         data: json!({"spec": {
             "instances": 1,
-            "imageName": "ghcr.io/cloudnative-pg/postgresql:17.7-system-trixie@sha256:08775f8bdeb112878b8f2ef63578c47959ee332fc9e076d5d6735a710c4500e2",
+            "imageName": "ghcr.io/cloudnative-pg/postgresql:17.12-system-trixie@sha256:2c450a191ca6ca0bf199b048dc17510aa22428560e1efe419bad040cc1105ad5",
             "storage": {"size": size},
             "plugins": continuous_backup(CATALOG_CLUSTER),
             "bootstrap": {"initdb": {"database": "lakekeeper", "owner": "lakekeeper"}},
@@ -314,7 +314,7 @@ pub fn keycloak_pg_cluster(namespace: &str) -> DynamicObject {
         metadata: platform_meta("keycloak-pg", namespace, "keycloak-pg"),
         data: json!({"spec": {
             "instances": 1,
-            "imageName": "ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie@sha256:0f29b435fb501ee534cd0c555d122a6b8e90de477de8e8381c82c5e10d9a9de4",
+            "imageName": "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28",
             "storage": {"size": "1Gi"},
             "plugins": continuous_backup("keycloak-pg"),
             "bootstrap": {"initdb": {"database": "keycloak", "owner": "keycloak"}},
@@ -358,7 +358,7 @@ pub fn openfga_pg_cluster(namespace: &str) -> DynamicObject {
         metadata: platform_meta("openfga-pg", namespace, "openfga-pg"),
         data: json!({"spec": {
             "instances": 1,
-            "imageName": "ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie@sha256:0f29b435fb501ee534cd0c555d122a6b8e90de477de8e8381c82c5e10d9a9de4",
+            "imageName": "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28",
             "storage": {"size": "1Gi"},
             "plugins": continuous_backup("openfga-pg"),
             "bootstrap": {"initdb": {"database": "openfga", "owner": "openfga"}},
@@ -466,7 +466,7 @@ pub fn nova_pg_cluster(namespace: &str) -> DynamicObject {
         metadata: platform_meta(NOVA_CLUSTER, namespace, NOVA_CLUSTER),
         data: json!({"spec": {
             "instances": 1,
-            "imageName": "ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie@sha256:0f29b435fb501ee534cd0c555d122a6b8e90de477de8e8381c82c5e10d9a9de4",
+            "imageName": "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28",
             "storage": {"size": "1Gi"},
             "plugins": continuous_backup(NOVA_CLUSTER),
             "bootstrap": {"initdb": {"database": "nova", "owner": "nova"}},
@@ -1295,7 +1295,7 @@ mod tests {
         assert_eq!(spec["instances"], 1);
         assert_eq!(
             spec["imageName"],
-            "ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie@sha256:0f29b435fb501ee534cd0c555d122a6b8e90de477de8e8381c82c5e10d9a9de4"
+            "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28"
         );
         assert_eq!(spec["storage"]["size"], "1Gi");
         assert_eq!(spec["bootstrap"]["initdb"]["database"], "nova");
@@ -1898,7 +1898,7 @@ mod tests {
         let cluster = catalog_cluster("main", "data", Profile::Full);
         assert_eq!(
             cluster.data["spec"]["imageName"],
-            "ghcr.io/cloudnative-pg/postgresql:17.7-system-trixie@sha256:08775f8bdeb112878b8f2ef63578c47959ee332fc9e076d5d6735a710c4500e2"
+            "ghcr.io/cloudnative-pg/postgresql:17.12-system-trixie@sha256:2c450a191ca6ca0bf199b048dc17510aa22428560e1efe419bad040cc1105ad5"
         );
         assert_eq!(
             cluster.data["spec"]["plugins"][0]["parameters"]["barmanObjectName"],
@@ -1925,7 +1925,7 @@ mod tests {
         let cluster = keycloak_pg_cluster("stardelt");
         assert_eq!(
             cluster.data["spec"]["imageName"],
-            "ghcr.io/cloudnative-pg/postgresql:18.3-system-trixie@sha256:0f29b435fb501ee534cd0c555d122a6b8e90de477de8e8381c82c5e10d9a9de4"
+            "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28"
         );
         assert_eq!(
             cluster.data["spec"]["postgresql"]["parameters"]["max_connections"],
