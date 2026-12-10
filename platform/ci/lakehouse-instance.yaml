@@ -1,0 +1,46 @@
+# The lakehouse-only instance the CI run installs on a GitHub-hosted runner (#2883).
+# Derived from operator/examples/platform-minimal.yaml: the same identity mode (the platform's
+# own identity provider), no pillar beyond the lakehouse, no ingress. The base domain is never
+# resolved: every check reaches the Services through kubectl.
+apiVersion: stardelt.io/v1alpha1
+kind: PlatformInstance
+metadata:
+  name: cluster
+spec:
+  profile: starter
+  pillars:
+    pipelines: false
+    dashboards: false
+    notebooks: false
+  namespace: stardelt
+  dryRun: false
+  baseDomain: ci.stardelt.invalid
+  identity:
+    mode: platform
+  ingress:
+    enabled: false
+---
+apiVersion: stardelt.io/v1alpha1
+kind: Lakehouse
+metadata:
+  name: main
+  namespace: stardelt
+spec:
+  dryRun: false
+---
+apiVersion: stardelt.io/v1alpha1
+kind: SqlWarehouse
+metadata:
+  name: small
+  namespace: stardelt
+spec:
+  lakehouseRef: { name: main }
+  displayName: "Small"
+  size: small
+  autoStop: 15m
+  minWorkers: 0
+  maxWorkers: 1
+  default: true
+  grants:
+    - { group: stardelt-users }
+    - { group: stardelt-admins }
