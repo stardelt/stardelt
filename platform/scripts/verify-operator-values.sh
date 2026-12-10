@@ -246,7 +246,7 @@ done
 # operator image and a Deployment four merges behind kept printing PASS (platform#1641).
 shared_digests=(
   "trino|helm-values/trino.yaml|"
-  "lakekeeper|helm-values/lakekeeper.yaml|v0\\.15\\.0@sha256:"
+  "lakekeeper|helm-values/lakekeeper.yaml|v0\\.15\\.1@sha256:"
   "seaweedfs|helm-values/seaweedfs.yaml|"
   "openbao|helm-values/openbao.yaml|"
   "openfga|helm-values/openfga.yaml|"

@@ -1,5 +1,5 @@
 # Lakekeeper — Iceberg REST catalog.
-# Chart: lakekeeper/lakekeeper 0.14.0, appVersion 0.15.0.
+# Chart: lakekeeper/lakekeeper 0.14.0, appVersion 0.15.0; the image is pinned to 0.15.1 below.
 #
 # Decisions for the MVP:
 #   - bundled postgres OFF → use CNPG Cluster `lakekeeper-pg`
@@ -489,7 +489,7 @@ OPABridge:
 
 catalog:
   image:
-    tag: v0.15.0@sha256:b02a882df48042020c473a79b980a643fcc883a6f9c21b74c5b7cc8eabeec9fe
+    tag: v0.15.1@sha256:22dcb6044c106a962c242b70051bd226bd50c9134c763121d8713c37fe9a70ec
   replicas: 1
   resources:
     requests: { cpu: "50m",  memory: "256Mi" }

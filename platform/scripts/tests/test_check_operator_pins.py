@@ -74,7 +74,7 @@ SHARED_FILES = {
 
 # The operator's lakekeeper values run `authz.backend: allowall`, so only the catalog is pinned
 # there; the platform file's OPA bridge and IdP digests are not part of that row.
-LAKEKEEPER_TAG = re.compile(r'tag: "?(v0\.15\.0@sha256:[0-9a-f]{64})"?', re.M)
+LAKEKEEPER_TAG = re.compile(r'tag: "?(v0\.15\.1@sha256:[0-9a-f]{64})"?', re.M)
 
 
 def fake_operator(root):

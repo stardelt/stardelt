@@ -30,7 +30,7 @@ images=(
   "spark-operator|helm-values/spark-operator.yaml|crates/stardelt-operator/values/spark-operator.yaml"
   "strimzi|helm-values/strimzi.yaml|crates/stardelt-operator/values/kafka.yaml"
   "kafka-broker|manifests/kafka.yaml|crates/stardelt-operator/src/kafka.rs"
-  "lakekeeper|helm-values/lakekeeper.yaml|crates/stardelt-operator/values/lakekeeper.yaml|v0\\.15\\.0@sha256:"
+  "lakekeeper|helm-values/lakekeeper.yaml|crates/stardelt-operator/values/lakekeeper.yaml|v0\\.15\\.1@sha256:"
 )
 
 if [ ! -d "$OPERATOR_DIR" ]; then

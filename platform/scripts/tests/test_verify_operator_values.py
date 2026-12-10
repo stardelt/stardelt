@@ -89,7 +89,7 @@ STRIMZI = digest_of("helm-values/strimzi.yaml")
 # belongs to the platform install only, platform#1641).
 SHARED = [
     ("trino", "helm-values/trino.yaml", None),
-    ("lakekeeper", "helm-values/lakekeeper.yaml", r"v0\.15\.0@sha256:"),
+    ("lakekeeper", "helm-values/lakekeeper.yaml", r"v0\.15\.1@sha256:"),
     ("seaweedfs", "helm-values/seaweedfs.yaml", None),
     ("openbao", "helm-values/openbao.yaml", None),
     ("openfga", "helm-values/openfga.yaml", None),
