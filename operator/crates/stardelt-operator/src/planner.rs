@@ -216,7 +216,7 @@ pub fn chart_version(chart: &str) -> Option<&'static str> {
         "superset/superset" => Some("0.22.8"),
         "openfga/openfga" => Some("0.4.1"),
         "external-secrets/external-secrets" => Some("2.15.0"),
-        "openbao/openbao" => Some("0.30.7"),
+        "openbao/openbao" => Some("0.30.8"),
         "strimzi/strimzi-kafka-operator" => Some("1.3.1"),
         "spark-operator/spark-operator" => Some("2.5.2"),
         _ => None,
@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn openbao_is_pinned_at_the_platform_version_and_repo() {
-        assert_eq!(chart_version("openbao/openbao"), Some("0.30.7"));
+        assert_eq!(chart_version("openbao/openbao"), Some("0.30.8"));
         assert_eq!(
             chart_repo("openbao/openbao"),
             Some("https://openbao.github.io/openbao-helm")

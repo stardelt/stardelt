@@ -87,7 +87,7 @@ STATSD_PINNED = (
 )
 STATSD = "quay.io/prometheus/statsd-exporter:v0.30.0"
 
-OPENBAO_PINNED = "quay.io/openbao/openbao:2.7.2" "@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f"
+OPENBAO_PINNED = "quay.io/openbao/openbao:2.7.3" "@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9"
 SUPERSET_PG_PINNED = "docker.io/bitnamilegacy/postgresql:14.17.0-debian-12-r3" "@sha256:769d9d755a41e845d00c8eda9bd2c0945ee9c437d64cc215db7a4bd05cd17f17"
 SUPERSET_REDIS_PINNED = "docker.io/bitnamilegacy/redis:7.0.10-debian-11-r4" "@sha256:224a79826b42869bdc72a70933efd840c5a5f10a70caafca68e57be6901e36fb"
 AIRFLOW_PG_PINNED = "docker.io/bitnamilegacy/postgresql:16.1.0-debian-11-r15" "@sha256:29e3dd0e7e7a740eabdbae6f82673507d180701a719bbdb6d6308a58cf723e64"
@@ -499,7 +499,7 @@ class VerifyPins(unittest.TestCase):
             {},
             deploys={"hub": HUB_PINNED, "proxy": PROXY_PINNED, "user-scheduler": SCHEDULER_PINNED},
             statefulsets={
-                "openbao": "quay.io/openbao/openbao:2.7.2",
+                "openbao": "quay.io/openbao/openbao:2.7.3",
                 "superset-postgresql": SUPERSET_PG_PINNED,
                 "superset-redis-master": SUPERSET_REDIS_PINNED,
                 "airflow-postgresql": AIRFLOW_PG_PINNED,
