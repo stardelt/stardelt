@@ -57,6 +57,12 @@ jobs:
         working-directory: .
         run: cd nova && python3 scripts/arch_map.py --doc ARCHITECTURE.md --check
 
+      # The agent can do what the person can (stardelt/stardelt#3100): no UI operation without
+      # an MCP tool or a dated exclusion, and the generated matrix is current.
+      - name: Agent parity matrix
+        working-directory: .
+        run: cd nova && python3 -m unittest discover -s scripts -p 'test_*.py' && python3 scripts/agent_parity.py --check
+
       - name: fmt check
         run: cargo fmt --all -- --check
 

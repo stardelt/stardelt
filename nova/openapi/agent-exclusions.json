@@ -1,0 +1,440 @@
+{
+  "exclusions": {
+    "agent_pods_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "apps_detail": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "apps_embeds": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "apps_links": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "apps_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "ask_conversation": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "ask_conversations": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "ask_history": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "catalog_metrics_get": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "catalog_metrics_refresh": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "column_description_update": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "compute_ensure": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "compute_start": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "compute_stop": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "connections_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "deployments_get": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "deployments_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "deployments_rollback": {
+      "expires": "2027-03-31",
+      "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
+      "ticket": "#3100"
+    },
+    "destinations_test": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "eval_delete": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "eval_run_create": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "ingest_upload": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "jobs_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "lineage_columns": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "lineage_read_tables": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "me": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "metric_definitions_create": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "metric_definitions_delete": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "metric_definitions_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "model_endpoints_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "namespaces_create": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "namespaces_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "notebooks_parameters": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "notebooks_usage": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "notebooks_versions": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "nova_version": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_backfill_cancel": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "pipelines_backfill_start": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "pipelines_backfill_state": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_check": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_create": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "pipelines_delete": {
+      "expires": "2027-03-31",
+      "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
+      "ticket": "#3100"
+    },
+    "pipelines_get": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_pause": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "pipelines_preview_schedule": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_principals": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_resume": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "pipelines_run_checks": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_run_queries": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_run_retry": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "pipelines_run_stop": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "pipelines_spec": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "pipelines_update": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "pipelines_validate": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "query_log_detail": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "query_log_repeated": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "query_log_usage": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "samples_load": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "saved_queries_create": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "saved_queries_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "saved_queries_remove": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "saved_queries_share": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "saved_queries_unshare": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "service_principals_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "stages_compare": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "streams_delete": {
+      "expires": "2027-03-31",
+      "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
+      "ticket": "#3100"
+    },
+    "streams_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "streams_patch": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "streams_put": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "streams_validate": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "table_freshness_update": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "table_history": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "table_rollback": {
+      "expires": "2027-03-31",
+      "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
+      "ticket": "#3100"
+    },
+    "tables_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "tables_transfer": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "trino_cluster": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "verified_queries_check": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "verified_queries_check_all": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "verified_queries_create": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "verified_queries_delete": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "warehouse_info": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "warehouses_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "warehouses_start": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "workloads_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "workspace_get": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
+    "workspace_start": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "workspace_stop": {
+      "expires": "2027-03-31",
+      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    }
+  },
+  "version": 1
+}
