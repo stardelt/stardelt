@@ -957,7 +957,10 @@ mod tests {
         assert_eq!(mapper["protocolMapper"], "oidc-audience-mapper");
         assert_eq!(mapper["config"]["access.token.claim"], "true");
         assert_eq!(mapper["config"]["id.token.claim"], "false");
-        assert_eq!(nova["attributes"]["standard.token.exchange.enabled"], "true");
+        assert_eq!(
+            nova["attributes"]["standard.token.exchange.enabled"],
+            "true"
+        );
     }
 
     #[test]
