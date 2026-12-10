@@ -689,8 +689,7 @@ async fn source_catalogs(
 
 /// Add the source catalogs to Trino's effective values: the catalog properties, the two
 /// environment variables per connection and the file-access rules that close the catalog to
-/// everyone but its group. An error here fails the reconcile on purpose: the rules document's
-/// catch-all `{"allow": "all"}` must never be the first rule that mentions a source catalog.
+/// everyone but its group. Its two rules go first in `catalogs`, so no earlier rule (the administrators' `allow: all`) and not the catch-all opens the catalog; an error here fails the reconcile on purpose.
 fn add_source_catalogs(
     values: &mut serde_json::Value,
     catalogs: &[SourceCatalog],
@@ -750,7 +749,7 @@ fn add_source_catalogs(
         .get_mut("catalogs")
         .and_then(serde_json::Value::as_array_mut)
         .ok_or_else(|| "the Trino file access-control rules have no catalogs list".to_string())?;
-    let catch_all = entries
+    let _catch_all = entries
         .iter()
         .rposition(|rule| rule == &serde_json::json!({"allow": "all"}))
         .ok_or_else(|| {
@@ -758,8 +757,11 @@ fn add_source_catalogs(
              a source catalog it would open"
                 .to_string()
         })?;
+    // First, not before the catch-all: Trino takes the first catalog rule that matches, and the
+    // administrators' `allow: all` heads the list. A source catalog is read-only for its group
+    // and closed to everyone else, administrators included (#1895).
     for (offset, entry) in rule_entries.into_iter().enumerate() {
-        entries.insert(catch_all + offset, entry);
+        entries.insert(offset, entry);
     }
     values["accessControl"]["rules"]["rules.json"] = serde_json::json!(
         serde_json::to_string(&rules)
@@ -5872,12 +5874,13 @@ metadata:
             .iter()
             .rposition(|r| r == &serde_json::json!({"allow": "all"}))
             .expect("catch-all");
-        assert!(idx_ro < idx_none);
-        assert!(idx_none < idx_all);
+        assert_eq!(idx_ro, 0, "the group's read-only rule comes first");
+        assert_eq!(idx_none, 1, "then everyone else, administrators included");
         assert_eq!(
-            catalogs_rules[0],
+            catalogs_rules[2],
             serde_json::json!({"group": "stardelt-admins", "allow": "all"})
         );
+        assert_eq!(idx_all, catalogs_rules.len() - 1);
     }
 
     #[tokio::test]
@@ -6005,6 +6008,57 @@ metadata:
         let rules: serde_json::Value = serde_json::from_str(rules_text).unwrap();
         let arr = rules["catalogs"].as_array().unwrap();
         assert_eq!(arr.last().unwrap(), &serde_json::json!({"allow": "all"}));
+        assert_eq!(
+            arr[0],
+            serde_json::json!({"catalog": "src_crm_db", "group": "analytics", "allow": "read-only"})
+        );
+        assert_eq!(
+            arr[1],
+            serde_json::json!({"catalog": "src_crm_db", "allow": "none"})
+        );
+    }
+
+    #[test]
+    fn two_source_catalogs_keep_their_order_at_the_top() {
+        let catalogs = vec![
+            SourceCatalog {
+                name: "crm-db".to_string(),
+                group: "analytics".to_string(),
+                host: "h".to_string(),
+                port: "5432".to_string(),
+                database: "d".to_string(),
+            },
+            SourceCatalog {
+                name: "erp-db".to_string(),
+                group: "finance".to_string(),
+                host: "h".to_string(),
+                port: "5432".to_string(),
+                database: "d".to_string(),
+            },
+        ];
+        let rules = serde_json::json!({"catalogs": [{"group": "stardelt-admins", "allow": "all"}, {"allow": "all"}]});
+        let mut values = serde_json::json!({
+            "catalogs": {},
+            "env": [],
+            "accessControl": { "rules": { "rules.json": serde_json::to_string(&rules).unwrap() } }
+        });
+        add_source_catalogs(&mut values, &catalogs).expect("ok");
+        let rules_text = values["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .unwrap();
+        let rules: serde_json::Value = serde_json::from_str(rules_text).unwrap();
+        let arr = rules["catalogs"].as_array().unwrap();
+        assert_eq!(
+            arr,
+            &vec![
+                serde_json::json!({"catalog": "src_crm_db", "group": "analytics", "allow": "read-only"}),
+                serde_json::json!({"catalog": "src_crm_db", "allow": "none"}),
+                serde_json::json!({"catalog": "src_erp_db", "group": "finance", "allow": "read-only"}),
+                serde_json::json!({"catalog": "src_erp_db", "allow": "none"}),
+                serde_json::json!({"group": "stardelt-admins", "allow": "all"}),
+                serde_json::json!({"allow": "all"}),
+            ]
+        );
     }
 
     #[test]
