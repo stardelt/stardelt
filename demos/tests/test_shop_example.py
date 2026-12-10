@@ -54,6 +54,7 @@ def test_every_model_is_described_and_tested():
 def test_the_profile_reads_the_token_from_the_environment_and_holds_no_secret():
     text = (SHOP / "profiles.yml").read_text()
     assert "env_var('DBT_TRINO_JWT'" in text
+    assert "env_var('DBT_TRINO_CLIENT_TAGS', '')" in text
     assert "eyJ" not in text and "Bearer" not in text
 
 

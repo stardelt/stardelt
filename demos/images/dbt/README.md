@@ -32,10 +32,11 @@ The entrypoint is `/usr/local/bin/stardelt-dbt`. It requires, and never prints a
 | `PIPELINE_CLIENT_SECRET` | and its secret |
 | `PIPELINE_TRINO_URL` | the engine's base URL, e.g. `https://trino:8443` |
 
-A missing one prints its name to stderr and exits 2. The other two are optional or derived:
+A missing one prints its name to stderr and exits 2. The others are optional or derived:
 
 - `PIPELINE_TRINO_CA_FILE` — mounted CA bundle; it becomes `DBT_TRINO_CA`. Without it,
   `profiles.yml` keeps its default `/etc/stardelt/trino-ca/ca.crt`.
+- `DBT_TRINO_CLIENT_TAGS` — set by the loader to `pipeline=<ns>/<name>,task=<id>,run=<id>`; a profile that sends it as `client_tags` (the sample's last line) lets Nova file the run's queries under the pipeline.
 - `DBT_TRINO_JWT` and `DBT_TRINO_HOST` are set by the wrapper: a token is minted per
   invocation (client-credentials grant, the same contract as
   `dags/stardelt_pipelines/trino.py`), because a token lives five minutes; the host is

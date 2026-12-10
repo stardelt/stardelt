@@ -16,6 +16,13 @@ from stardelt_pipelines.dbt import (
 from stardelt_pipelines.plan import DBT_PROJECT_PINS, PlanError, plan
 
 
+class DagRun:
+    """The two attributes of Airflow's `DagRun` the operator reads."""
+
+    dag_id = "stardelt__shop-dbt"
+    run_id = "manual__2026-12-10T03:00:00+00:00"
+
+
 def resource(**spec):
     return {"metadata": {"name": "shop-dbt"}, "spec": spec}
 
@@ -264,7 +271,7 @@ def test_a_pinned_task_gets_one_signed_get_and_its_sha256(monkeypatch, caplog):
         project_sha256=sha,
         principal_secret="sp-pipeline-demo",
         namespace="stardelt",
-    ).execute({})
+    ).execute({"dag_run": DagRun()})
     assert calls == [
         ("get_object", {"Bucket": "notebooks", "Key": "demo/shop.tar.gz", "VersionId": "v7"}, 7200)
     ]
@@ -303,5 +310,48 @@ def test_an_image_project_signs_nothing(monkeypatch):
         project_sha256=None,
         principal_secret="sp-pipeline-demo",
         namespace="stardelt",
-    ).execute({})
+    ).execute({"dag_run": DagRun()})
     assert "DBT_PROJECT_URL" not in ran["env"] and "DBT_PROJECT_SHA256" not in ran["env"]
+
+
+def test_the_pod_environment_carries_the_runs_client_tags_only_when_given(monkeypatch):
+    monkeypatch.setenv("PIPELINE_TRINO_URL", "https://trino:8443")
+    monkeypatch.setenv("PIPELINE_TOKEN_URL", "https://id.example/realms/stardelt/token")
+    names = [item.name for item in pod_env(principal_secret="sp-pipeline-demo")]
+    assert "DBT_TRINO_CLIENT_TAGS" not in names
+    env = pod_env(
+        principal_secret="sp-pipeline-demo",
+        client_tags=("pipeline=stardelt/shop-dbt", "task=build", "run=r1"),
+    )
+    by_name = {item.name: item.value for item in env}
+    assert by_name["DBT_TRINO_CLIENT_TAGS"] == "pipeline=stardelt/shop-dbt,task=build,run=r1"
+
+
+def test_a_dbt_pod_names_its_pipeline_run(monkeypatch):
+    pytest.importorskip("airflow.providers.cncf.kubernetes")
+    from stardelt_pipelines import dbt as dbt_module
+
+    ran = {}
+    monkeypatch.setattr(
+        dbt_module.KubernetesPodOperator,
+        "execute",
+        lambda self, context: ran.update(env={i.name: i.value for i in self.env_vars}),
+    )
+    monkeypatch.setenv("PIPELINE_TRINO_URL", "https://trino:8443")
+    monkeypatch.setenv("PIPELINE_TOKEN_URL", "https://id.example/realms/stardelt/token")
+    dbt_module.DbtPodOperator(
+        task_id="build-2",
+        pipeline="shop-dbt",
+        owner_group="demo",
+        project="shop",
+        select="tag:staging",
+        threads="4",
+        vars_text=None,
+        project_version=None,
+        project_sha256=None,
+        principal_secret="sp-pipeline-demo",
+        namespace="stardelt",
+    ).execute({"dag_run": DagRun()})
+    assert ran["env"]["DBT_TRINO_CLIENT_TAGS"] == (
+        f"pipeline=stardelt/shop-dbt,task=build-2,run={DagRun.run_id}"
+    )

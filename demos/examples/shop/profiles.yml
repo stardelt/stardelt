@@ -16,3 +16,6 @@ shop:
       schema: shop
       threads: 4
       retries: 2
+      # A pipeline run sets DBT_TRINO_CLIENT_TAGS (`pipeline=…,task=…,run=…`): Nova files the
+      # queries under the run and the lineage names the pipeline (#66). Unset, no tag is sent.
+      client_tags: "{{ (env_var('DBT_TRINO_CLIENT_TAGS', '') | trim).split(',') | reject('equalto', '') | list }}"
