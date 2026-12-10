@@ -22,7 +22,7 @@ import {
 } from '../api'
 import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread } from '../agentThread'
 import { AgentThread, type ThreadTurn } from '../components/AgentThread'
-import { AgentComposer, agentRefusal, type AgentMode } from '../components/AgentComposer'
+import { AgentComposer, agentRefusal, valuesNote, type AgentMode } from '../components/AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
 import { AgentPodCard } from '../components/AgentPodCard'
@@ -47,6 +47,7 @@ export default function Agent() {
   // Who may use Agent mode at all (#2879), and why the chosen model may not act.
   const me = useMe()
   const agentBlocked = agentRefusal(me.data, endpoints, selected)
+  const note = valuesNote(endpoints, selected)
 
   // The person's managed pod (#2384 slice 4b-ii-b): while it is Running it answers, so a long
   // task runs in the cluster rather than in this tab. The card above the composer owns the same
@@ -328,6 +329,7 @@ export default function Agent() {
               mode={mode}
               onMode={setMode}
               agentBlocked={agentBlocked}
+              valuesNote={note}
               recall={turns[turns.length - 1]?.question}
             >
               <div className="min-w-0">

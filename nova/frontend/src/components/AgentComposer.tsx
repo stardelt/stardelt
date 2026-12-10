@@ -51,6 +51,21 @@ export function agentRefusal(
   return endpoint?.agentWrites !== true ? AGENT_WRITES_REFUSAL : undefined
 }
 
+/** What the chosen model sees of the person's data, said before the question (#3112). */
+export const NO_VALUES_NOTE = 'This model does not see your data’s values: it gets column names and row counts only.'
+export const ONE_VALUE_NOTE = 'This model sees single numbers (a count, a sum), never rows of your data.'
+
+/**
+ * The note beside the mode switch: `undefined` when the model receives rows (`sendRows`).
+ * On Auto the note shows when no endpoint receives rows, and names single numbers only
+ * when every endpoint allows them.
+ */
+export function valuesNote(endpoints: ModelEndpoint[], selected: string): string | undefined {
+  const pool = selected === 'auto' ? endpoints : endpoints.filter(e => e.name === selected)
+  if (pool.length === 0 || pool.some(e => e.sendRows === true)) return undefined
+  return pool.every(e => e.sendAggregates === true) ? ONE_VALUE_NOTE : NO_VALUES_NOTE
+}
+
 /** The mode a question runs in, as the switch offers it and its tooltip promises. */
 export const MODES = [
   { mode: 'ask', label: 'Ask', help: 'Reads only. It can explain and suggest, and it changes nothing.' },
@@ -60,7 +75,7 @@ export const MODES = [
 /** The mode the switch is on, and how to choose another (D1 of #2872). */
 export type AgentMode = (typeof MODES)[number]['mode']
 
-export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, agentBlocked, children, inputRef, recall }: {
+export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, agentBlocked, valuesNote: note, children, inputRef, recall }: {
   value: string
   onChange: (value: string) => void
   /** Send the question now. */
@@ -77,6 +92,8 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
    * the sentence on hover and refuses to choose Agent.
    */
   agentBlocked?: string
+  /** What the model sees of the data, beside the mode switch (#3112); hidden when undefined. */
+  valuesNote?: string
   /** The model picker and **New question**, beside the field. */
   children?: ReactNode
   /** The field itself, for a caller that focuses it (the panel's ArrowUp recall). */
@@ -188,6 +205,9 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
             )
           })}
         </div>
+        {note && (
+          <span className="text-xs text-text-mute" data-testid="agent-values-note">{note}</span>
+        )}
         {children}
       </div>
     </form>

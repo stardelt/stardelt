@@ -381,6 +381,8 @@ export type ModelEndpoint = {
   location: string
   purposes: string[]
   sendRows: boolean
+  /** `spec.sendAggregates`: may a one-row, one-column result reach this model while `sendRows` is off? Off by default (#3112). */
+  sendAggregates?: boolean
   /** `spec.agentWrites`: may this model act in Agent mode? Off by default (#2879). */
   agentWrites: boolean
   reachable?: boolean | null

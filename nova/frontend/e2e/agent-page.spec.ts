@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
 import { docShot } from './doc-shot'
+import { NO_VALUES_NOTE, ONE_VALUE_NOTE } from '../src/components/AgentComposer'
 import { sseEvents } from '../src/sse'
 
 // The Agent page (stardelt/stardelt#2418, stardelt/stardelt#2467): one conversation column
@@ -142,6 +143,8 @@ async function stub(page: Page, options: {
   podPending?: unknown
   /** What `GET /api/me` answers; `ME` (a member) by default. */
   me?: unknown
+  /** What `/api/model-endpoints` answers; one ready row by default. */
+  endpoints?: unknown[]
 } = {}) {
   let streamed = 0
   await page.route('**/api/**', async (route) => {
@@ -150,7 +153,7 @@ async function stub(page: Page, options: {
     if (pathname === '/api/settings') return json(route, {})
     if (pathname === '/api/apps/links') return json(route, [])
     if (pathname === '/api/catalog/metrics') return json(route, METRICS)
-    if (pathname === '/api/model-endpoints') return json(route, [ENDPOINT])
+    if (pathname === '/api/model-endpoints') return json(route, options.endpoints ?? [ENDPOINT])
     if (pathname === '/api/lineage/read-tables') return json(route, { tables: [] })
     if (pathname === '/api/ask/conversations') return json(route, options.conversations ?? CONVERSATIONS)
     if (/^\/api\/ask\/conversations\/\d+$/.test(pathname)) return json(route, options.conversation ?? CONVERSATION)
@@ -576,6 +579,19 @@ test('Agent is disabled outside the agent groups, and the switch says why', asyn
   await page.getByRole('textbox', { name: 'Ask the agent a question' }).focus()
   await page.keyboard.press('Alt+m')
   await expect(agent).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('the page says the model does not see values', async ({ page }) => {
+  // The fixture endpoint keeps `sendRows: false`: the same note as the panel (#3112).
+  await stub(page)
+  await page.goto('/agent')
+  await expect(page.getByTestId('agent-values-note')).toHaveText(NO_VALUES_NOTE)
+
+  // A one-row, one-column result still reaches the model: the note names single numbers.
+  await page.unrouteAll()
+  await stub(page, { endpoints: [{ ...ENDPOINT, sendAggregates: true }] })
+  await page.goto('/agent')
+  await expect(page.getByTestId('agent-values-note')).toHaveText(ONE_VALUE_NOTE)
 })
 
 test('an Ask answer never shows Approve', async ({ page }) => {
