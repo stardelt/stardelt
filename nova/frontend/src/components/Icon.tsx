@@ -13,7 +13,7 @@ export type IconName =
   | 'panel-left-close'
   | 'panel-left-open'
   | 'check' | 'chevron-down' | 'chevron-right' | 'chevron-up' | 'circle-check'
-  | 'info' | 'loader' | 'octagon-x' | 'triangle-alert' | 'x'
+  | 'info' | 'loader' | 'octagon-x' | 'triangle-alert' | 'x' | 'maximize'
 
 const paths: Record<IconName, ReactNode> = {
   grid: (
@@ -225,6 +225,14 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M18 6 6 18" />
       <path d="m6 6 12 12" />
+    </>
+  ),
+  maximize: (
+    <>
+      <path d="M15 3h6v6" />
+      <path d="M9 21H3v-6" />
+      <path d="m21 3-7 7" />
+      <path d="m3 21 7-7" />
     </>
   ),
 }
