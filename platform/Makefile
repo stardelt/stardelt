@@ -1993,13 +1993,13 @@ notebooks-bucket: _context ## Create the versioned `notebooks` bucket for publis
 # plain bucket, no versioning (the sync is append-only). Without it every run of the job fails.
 .PHONY: backup-bucket
 backup-bucket: _context ## Create the `lakehouse-backup` bucket, the archive's destination (idempotent)
-	@NAMESPACE=$(NAMESPACE) bash scripts/create-backup-bucket.sh
+	@NAMESPACE=$(NAMESPACE) BUCKET=lakehouse-backup bash scripts/create-plain-bucket.sh
 
 # The bucket of the volumes gateway (#92): the files of every `Volume` live under `<catalog>/<name>/`.
 # Plain bucket, no versioning.
 .PHONY: volumes-bucket
 volumes-bucket: _context ## Create the `volumes` bucket, where Volume files live (idempotent)
-	@NAMESPACE=$(NAMESPACE) bash scripts/create-volumes-bucket.sh
+	@NAMESPACE=$(NAMESPACE) BUCKET=volumes bash scripts/create-plain-bucket.sh
 
 # ---------------------------------------------------------------------------
 # Port-forwards

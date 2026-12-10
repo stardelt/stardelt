@@ -30,7 +30,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 NAMESPACE="${NS:-${NAMESPACE:-stardelt}}"   # `make` passes NS; NAMESPACE works for a direct call
-# The pin scripts/create-backup-bucket.sh uses (same image, same digest).
+# The pin scripts/create-plain-bucket.sh uses (same image, same digest).
 S3_CHECK_IMAGE="${S3_CHECK_IMAGE:-amazon/aws-cli:2.17.0@sha256:643507c10ada7964ca6157b3d799f030b90577643da9955d319a77399ed80d73}"
 pod="s3-sts-verify-$$"
 volume_pod="${S3_STS_VOLUME_POD:-seaweedfs-volume-0}"   # the StatefulSet the chart renders
