@@ -309,6 +309,15 @@ impl ConnectionSpec {
             )?,
             ConnectionType::Generic => {}
         }
+        if self.readable_as_catalog {
+            if self.scope != ConnectionScope::Group || self.type_ != ConnectionType::Postgresql {
+                return Err(
+                    "readableAsCatalog needs a group postgresql connection with config.database"
+                        .to_string(),
+                );
+            }
+            source_catalog_settings_ok(&self.config)?;
+        }
         let digits: String = self
             .refresh_interval
             .chars()
@@ -332,6 +341,43 @@ impl ConnectionSpec {
             (ConnectionScope::Group, Some(group)) => format!("connections/group/{group}/{name}"),
             _ => format!("connections/managed/{name}"),
         }
+    }
+}
+
+/// The sentence for a source catalog whose settings are not plain names (#1895).
+pub const SOURCE_SETTINGS_SENTENCE: &str = "readableAsCatalog needs config.host as a host name or IPv4 address, config.database of letters, digits, _ and - (at most 63), and config.port, when set, a number from 1 to 65535";
+
+/// The settings a read-only source catalog (`readableAsCatalog`) writes into the query
+/// engine's catalog file, checked before they get there (#1895): the host is a DNS name or an
+/// IPv4 address, the port (optional) a number from 1 to 65535, the database letters, digits,
+/// `_` and `-`. Nova and the operator both call it.
+pub fn source_catalog_settings_ok(config: &BTreeMap<String, String>) -> Result<(), String> {
+    let host_ok = config.get("host").is_some_and(|host| {
+        !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            && !host.starts_with(['.', '-'])
+            && !host.ends_with(['.', '-'])
+    });
+    let database_ok = config.get("database").is_some_and(|database| {
+        !database.is_empty()
+            && database.len() <= 63
+            && database
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    });
+    let port_ok = config.get("port").is_none_or(|port| {
+        !port.is_empty()
+            && port.len() <= 5
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u32>().is_ok_and(|n| (1..=65_535).contains(&n))
+    });
+    if host_ok && database_ok && port_ok {
+        Ok(())
+    } else {
+        Err(SOURCE_SETTINGS_SENTENCE.to_string())
     }
 }
 

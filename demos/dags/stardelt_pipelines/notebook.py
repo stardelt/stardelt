@@ -24,7 +24,7 @@ from collections.abc import Mapping
 
 from kubernetes.client import models as k8s
 
-from stardelt_pipelines import wap
+from stardelt_pipelines import trino, wap
 from stardelt_pipelines.expand import run_values
 
 try:  # Airflow is in the loader image and on the cluster, not in the unit-test environment.
@@ -111,6 +111,7 @@ def pod_env(
     connection_type: str | None = None,
     connection_config: tuple[tuple[str, str], ...] = (),
     wap_branch: str | None = None,
+    client_tags: tuple[str, ...] = (),
 ) -> list[k8s.V1EnvVar]:
     """The environment of the notebook pod: the wrapper's contract, and no storage credential.
 
@@ -131,6 +132,8 @@ def pod_env(
 
     The Secret is the engine's credential (Trino refuses the workload token, #1271 Q3/Q4); the
     catalog's is the kubelet's projected token at `STARDELT_CATALOG_TOKEN_FILE` (#492).
+
+    `client_tags` become `STARDELT_CLIENT_TAGS`, comma-joined: the library sends them with every Trino query of the pod, so Nova files the query under the pipeline run (`pipeline=`, `task=`, `run=`, the tags a `sql` task sends).
     """
     env = [
         k8s.V1EnvVar(name=f"{prefix}_PARAMS", value=json.dumps(dict(params), sort_keys=True)),
@@ -167,6 +170,10 @@ def pod_env(
         # The library sets `spark.wap.branch` from this: the task's Spark write targets the
         # run's audit branch instead of `main` (#828, #820 Q1f).
         env.append(k8s.V1EnvVar(name="STARDELT_WAP_BRANCH", value=wap_branch))
+    if client_tags:
+        # Trino splits client tags on commas; `trino.lineage_tags` already removed them from
+        # every value, so a comma here only ever separates two tags.
+        env.append(k8s.V1EnvVar(name="STARDELT_CLIENT_TAGS", value=",".join(client_tags)))
     return env
 
 
@@ -393,6 +400,7 @@ class NotebookPodOperator(KubernetesPodOperator):
             connection_type=self.connection_type,
             connection_config=self.connection_config,
             wap_branch=wap_branch,
+            client_tags=trino.lineage_tags(dag_run.dag_id, self.task_id, run_id),
         )
         self.env_vars += [
             k8s.V1EnvVar(name=f"{self.ENV_PREFIX}_GET_URL", value=get_url),

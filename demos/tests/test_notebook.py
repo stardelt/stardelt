@@ -25,6 +25,7 @@ PUT_KEY = f"_runs/analytics/nbtest/{RUN_ID}/report.ipynb"
 
 
 class DagRun:
+    dag_id = "stardelt__nbtest"
     run_id = RUN_ID
     run_after = RUN_AFTER
     # A `DagRun` built by Airflow carries `conf`, the run's parameters (a dict by default; the
@@ -208,6 +209,21 @@ def test_pod_env_carries_the_wap_branch_only_when_asked(monkeypatch):
     assert branches[0].value == "audit_ab"
 
 
+def test_pod_env_carries_the_client_tags_only_when_given(monkeypatch):
+    set_contract(monkeypatch)
+    env = pod_env(run_date="2026-10-21", run_id=RUN_ID, params={}, principal_secret="sp-pipeline-analytics")
+    assert "STARDELT_CLIENT_TAGS" not in [item.name for item in env]
+    env = pod_env(
+        run_date="2026-10-21",
+        run_id=RUN_ID,
+        params={},
+        principal_secret="sp-pipeline-analytics",
+        client_tags=("pipeline=stardelt/nbtest", "task=report", f"run={RUN_ID}"),
+    )
+    by_name = {item.name: item.value for item in env}
+    assert by_name["STARDELT_CLIENT_TAGS"] == f"pipeline=stardelt/nbtest,task=report,run={RUN_ID}"
+
+
 # --- the operator -------------------------------------------------------------------------------
 
 
@@ -246,6 +262,8 @@ def test_execute_adds_both_urls_and_never_logs_them(monkeypatch, caplog):
     assert {item.name: item.value for item in ran["pod"]}["NOTEBOOK_GET_URL"].startswith(
         "https://s3.example/"
     )
+    tags = {item.name: item.value for item in ran["pod"]}["STARDELT_CLIENT_TAGS"]
+    assert tags == f"pipeline=stardelt/nbtest,task=report,run={RUN_ID}"
     # A pre-signed URL is a credential; neither it nor its signature may reach the log.
     assert "X-Amz" not in caplog.text
     assert "s3.example" not in caplog.text
