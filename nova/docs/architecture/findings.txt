@@ -6,7 +6,7 @@ B1 file-size budget (1500 production lines): 10 backend files over
   notebooks.rs 2646
   mcp.rs 2329
   connection_routes.rs 1943
-  superset.rs 1734
+  superset.rs 1767
   query_log_api.rs 1716
   main.rs 1647
 F-size frontend files over 800 lines: 7
