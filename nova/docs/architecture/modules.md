@@ -36,7 +36,7 @@
 | `model_probe.rs` | AI (Ask, MCP, models) | 599 | 495 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `trino.rs` | SQL & query log | 562 | 433 | 1 | Trino |
 | `openapi.rs` | Core & identity | 556 | 762 | 1 | - |
-| `ask_agent.rs` | AI (Ask, MCP, models) | 550 | 1442 | 0 | Model endpoints (external) |
+| `ask_agent.rs` | AI (Ask, MCP, models) | 550 | 1450 | 0 | Model endpoints (external) |
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
 | `superset_archive.rs` | Pipelines & delivery | 519 | 611 | 0 | - |
 | `warehouses.rs` | SQL & query log | 474 | 562 | 2 | Kubernetes API (CRDs) |
@@ -82,4 +82,4 @@
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (81 files)** | | **64409** | **59688** | **206** | |
+| **total (81 files)** | | **64409** | **59696** | **206** | |
