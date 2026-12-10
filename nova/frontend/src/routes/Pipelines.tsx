@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { StatusBadge, type StatusTone } from '../components/StatusBadge'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, api, errorMessage, type DeploymentView, type PipelineDetail as PipelineDetailView, type PipelineView, type RunStart } from '../api'
@@ -51,13 +52,13 @@ export function deployedTitle(deployment: DeploymentView): string | undefined {
   return parts.length > 0 ? parts.join(' ') : undefined
 }
 
-type StateLook = { word: string; icon: string; cls: string }
+type StateLook = { word: string; icon: string; cls: StatusTone }
 
-const NEUTRAL = 'border-border bg-bg-soft text-text-dim'
-const GOOD = 'border-emerald-400/40 bg-emerald-400/10 text-ok'
-const BAD = 'border-red-400/40 bg-red-400/10 text-bad'
-const BUSY = 'border-sky-400/40 bg-sky-400/10 text-info'
-const WAIT = 'border-amber-400/40 bg-amber-400/10 text-warn'
+const NEUTRAL: StatusTone = 'neutral'
+const GOOD: StatusTone = 'ok'
+const BAD: StatusTone = 'bad'
+const BUSY: StatusTone = 'running'
+const WAIT: StatusTone = 'warn'
 
 /** The state words of `PipelineView.state`; the icon carries no meaning without the word. */
 const PIPELINE_STATES: Record<string, StateLook> = {
@@ -71,7 +72,7 @@ const PIPELINE_STATES: Record<string, StateLook> = {
 }
 
 /** The state words of a run or task instance. */
-const RUN_STATES: Record<string, { word: string; cls: string }> = {
+const RUN_STATES: Record<string, { word: string; cls: StatusTone }> = {
   queued: { word: 'Queued', cls: BUSY },
   scheduled: { word: 'Queued', cls: BUSY },
   running: { word: 'Running', cls: BUSY },
@@ -98,12 +99,7 @@ export const NOT_LOADED_NOTE =
 
 export function PipelineStateBadge({ state }: { state: string }) {
   const look = PIPELINE_STATES[state] ?? { word: state || 'Unknown', icon: '•', cls: NEUTRAL }
-  return (
-    <span className={`badge ${look.cls}`}>
-      <span aria-hidden>{look.icon}</span>
-      {look.word}
-    </span>
-  )
+  return <StatusBadge tone={look.cls} icon={look.icon} label={look.word} />
 }
 
 export function runStateWord(state: string): string {
@@ -132,7 +128,7 @@ export function runTypeWord(value: string | null | undefined): string {
 }
 
 export function RunStateBadge({ state }: { state: string }) {
-  return <span className={`badge ${RUN_STATES[state]?.cls ?? NEUTRAL}`}>{runStateWord(state)}</span>
+  return <StatusBadge tone={RUN_STATES[state]?.cls ?? NEUTRAL} label={runStateWord(state)} />
 }
 
 /**
