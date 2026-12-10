@@ -14572,6 +14572,99 @@
         }
       }
     },
+    "/api/superset/dashboards/apply": {
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`POST /api/superset/dashboards/apply`: create or update one dashboard from its file, as the\ncaller.",
+        "description": "Create or update one Superset dashboard from a dashboard file (`kind: Dashboard`, JSON; the format of `stardelt dashboards validate`), as you: Nova exchanges your sign-in for a Superset token, so you own what is created and Superset's roles decide what you may use. In order: each dataset (found by schema and table name in the catalog's `Trino <Catalog>` database, else created), the dashboard (found by its slug, else created unpublished), each chart (found by name on that dashboard, else created) and the layout. A second apply of the same file updates, it creates no copy. Nothing is deleted. At most 24 charts. A file with problems answers 422 with every problem.",
+        "operationId": "superset_dashboard_apply",
+        "requestBody": {
+          "description": "The dashboard file as JSON",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The dashboard, its datasets and charts, each created or updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppliedDashboard"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not a dashboard file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or Superset refused the caller's token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Superset refused the caller: no access to the catalog's database, or not an owner of the dashboard or chart",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The file has problems: `error` says how many, and `problems` lists each as `<where>: <message>`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Superset or the identity provider answered an error, or could not be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This instance has no sign-in, or the identity provider is not reachable yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/superset/dashboards/plan": {
       "post": {
         "tags": [
@@ -16653,6 +16746,69 @@
           },
           "id": {
             "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "AppliedDashboard": {
+        "type": "object",
+        "description": "The answer of `POST /api/superset/dashboards/apply`.",
+        "required": [
+          "id",
+          "slug",
+          "url",
+          "created",
+          "datasets",
+          "charts"
+        ],
+        "properties": {
+          "charts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppliedItem"
+            }
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "datasets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppliedItem"
+            }
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Superset's path to open it: `/superset/dashboard/<slug>/`."
+          }
+        }
+      },
+      "AppliedItem": {
+        "type": "object",
+        "description": "What one apply did, for the answer.",
+        "required": [
+          "name",
+          "id",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "boolean",
+            "description": "`true` when this apply created it, `false` when it found and updated it."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Superset's numeric id."
           },
           "name": {
             "type": "string"

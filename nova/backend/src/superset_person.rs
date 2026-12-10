@@ -81,6 +81,49 @@ impl PersonClient {
             .map_err(|_| SupersetError::Transport("Superset's answer is not JSON".into()))
     }
 
+    /// `GET /api/v1/security/csrf_token/` as the person: the token Superset's CSRF check wants on
+    /// every write, bound to the session cookie this client's cookie store now holds.
+    pub async fn csrf(&self) -> Result<String, SupersetError> {
+        let body = self.get("/api/v1/security/csrf_token/").await?;
+        body["result"].as_str().map(str::to_string).ok_or_else(|| {
+            SupersetError::Transport("Superset's CSRF answer carries no result".into())
+        })
+    }
+
+    /// A write as the person: `method <base><path>` with the JSON `body`, the bearer, `csrf`
+    /// (from [`Self::csrf`]) and the `Referer` Superset's CSRF check compares (spike #1210).
+    pub async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &Value,
+        csrf: &str,
+    ) -> Result<Value, SupersetError> {
+        let response = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(self.bearer.expose())
+            .header("X-CSRFToken", csrf)
+            .header(reqwest::header::REFERER, format!("{}/", self.base))
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| SupersetError::Transport(e.to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(match self.status_error(status, response).await {
+                SupersetError::Status(code, message) => {
+                    SupersetError::Status(code, message.replace(csrf, "[redacted]"))
+                }
+                other => other,
+            });
+        }
+        response
+            .json()
+            .await
+            .map_err(|_| SupersetError::Transport("Superset's answer is not JSON".into()))
+    }
+
     /// Superset's status and its JSON `message` (or `msg`), with the bearer removed, cut to
     /// [`MAX_DETAIL`] characters.
     async fn status_error(&self, status: StatusCode, response: reqwest::Response) -> SupersetError {
@@ -257,6 +300,289 @@ pub async fn list_dashboards(
             let (status, sentence) = superset_refusal(&error);
             (status, Json(json!({ "error": sentence }))).into_response()
         }
+    }
+}
+
+/// What one apply did, for the answer.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedItem {
+    pub name: String,
+    /// Superset's numeric id.
+    pub id: i64,
+    /// `true` when this apply created it, `false` when it found and updated it.
+    pub created: bool,
+}
+
+/// The answer of `POST /api/superset/dashboards/apply`.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedDashboard {
+    pub id: i64,
+    pub slug: String,
+    /// Superset's path to open it: `/superset/dashboard/<slug>/`.
+    pub url: String,
+    pub created: bool,
+    pub datasets: Vec<AppliedItem>,
+    pub charts: Vec<AppliedItem>,
+}
+
+/// A rison string value: `'…'` with `'` and `!` escaped by `!` (Superset's `q=` syntax).
+fn rison(value: &str) -> String {
+    format!("'{}'", value.replace('!', "!!").replace('\'', "!'"))
+}
+
+/// The id of the first row of a Superset list answer, if any.
+fn first_id(body: &Value) -> Option<i64> {
+    body["result"].as_array()?.first()?["id"].as_i64()
+}
+
+/// The id in a Superset create answer (`{"id": 12, "result": {…}}`).
+fn created_id(body: &Value) -> Result<i64, SupersetError> {
+    body["id"]
+        .as_i64()
+        .ok_or_else(|| SupersetError::Transport("Superset's create answer carries no id".into()))
+}
+
+/// The whole apply, as the person. Order: databases, datasets, the dashboard, its charts, then
+/// the dashboard's layout. A second apply of the same file finds everything by name (the slug,
+/// each dataset's schema and table name, each chart's name on that dashboard) and updates it.
+async fn apply(
+    client: &PersonClient,
+    spec: &crate::superset_spec::DashboardSpec,
+) -> Result<AppliedDashboard, (StatusCode, String)> {
+    use crate::superset_spec::{
+        chart_params, database_name, location, position_json, rows, slug_of, viz_type,
+    };
+    let refuse = |e: SupersetError| superset_refusal(&e);
+    let csrf = client.csrf().await.map_err(refuse)?;
+
+    // 1. Each dataset's database, found as the person: Superset lists only what they may use.
+    let mut dataset_ids = std::collections::BTreeMap::new();
+    let mut datasets = Vec::new();
+    for dataset in &spec.datasets {
+        let Some((catalog, schema, table)) = location(dataset) else {
+            continue; // `read` refused such a file already
+        };
+        let database = database_name(&catalog);
+        let found = client
+            .get(&format!(
+                "/api/v1/database/?q=(filters:!((col:database_name,opr:eq,value:{})))",
+                rison(&database)
+            ))
+            .await
+            .map_err(refuse)?;
+        let Some(database_id) = first_id(&found) else {
+            return Err((
+                StatusCode::FORBIDDEN,
+                format!(
+                    "Superset shows you no database {database}: you have no access to catalog {catalog} there"
+                ),
+            ));
+        };
+        // 2. The dataset: the table's name, or the dataset's name for a SQL dataset.
+        let table_name = table.unwrap_or_else(|| dataset.name.clone());
+        let existing = client
+            .get(&format!(
+                "/api/v1/dataset/?q=(filters:!((col:table_name,opr:eq,value:{}),(col:schema,opr:eq,value:{}),(col:database,opr:rel_o_m,value:{database_id})))",
+                rison(&table_name),
+                rison(&schema)
+            ))
+            .await
+            .map_err(refuse)?;
+        let (id, created) = match first_id(&existing) {
+            Some(id) => {
+                if let Some(sql) = &dataset.sql {
+                    client
+                        .send(
+                            reqwest::Method::PUT,
+                            &format!("/api/v1/dataset/{id}"),
+                            &json!({ "sql": sql }),
+                            &csrf,
+                        )
+                        .await
+                        .map_err(refuse)?;
+                }
+                (id, false)
+            }
+            None => {
+                let mut body =
+                    json!({ "database": database_id, "schema": schema, "table_name": table_name });
+                if let Some(sql) = &dataset.sql {
+                    body["sql"] = json!(sql);
+                }
+                let answer = client
+                    .send(reqwest::Method::POST, "/api/v1/dataset/", &body, &csrf)
+                    .await
+                    .map_err(refuse)?;
+                (created_id(&answer).map_err(refuse)?, true)
+            }
+        };
+        dataset_ids.insert(dataset.name.clone(), id);
+        datasets.push(AppliedItem {
+            name: dataset.name.clone(),
+            id,
+            created,
+        });
+    }
+
+    // 3. The dashboard, by slug.
+    let slug = slug_of(spec);
+    let (dashboard_id, dashboard_created) =
+        match client.get(&format!("/api/v1/dashboard/{slug}")).await {
+            Ok(body) => (
+                body["result"]["id"].as_i64().ok_or_else(|| {
+                    refuse(SupersetError::Transport(
+                        "Superset's dashboard answer carries no id".into(),
+                    ))
+                })?,
+                false,
+            ),
+            Err(SupersetError::Status(404, _)) => {
+                let answer = client
+                    .send(
+                        reqwest::Method::POST,
+                        "/api/v1/dashboard/",
+                        &json!({ "dashboard_title": spec.title, "slug": slug, "published": false }),
+                        &csrf,
+                    )
+                    .await
+                    .map_err(refuse)?;
+                (created_id(&answer).map_err(refuse)?, true)
+            }
+            Err(e) => return Err(refuse(e)),
+        };
+
+    // 4. The charts, by name on that dashboard.
+    let on_board = client
+        .get(&format!("/api/v1/dashboard/{dashboard_id}/charts"))
+        .await
+        .map_err(refuse)?;
+    let mut charts = Vec::new();
+    let mut chart_ids = std::collections::BTreeMap::new();
+    for chart in &spec.charts {
+        let datasource_id = dataset_ids.get(&chart.dataset).copied().unwrap_or_default();
+        let body = json!({
+            "slice_name": chart.name,
+            "viz_type": viz_type(&chart.kind),
+            "datasource_id": datasource_id,
+            "datasource_type": "table",
+            "params": chart_params(chart, datasource_id).to_string(),
+            "dashboards": [dashboard_id],
+        });
+        let existing = on_board["result"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["slice_name"].as_str() == Some(chart.name.as_str()))
+                .and_then(|row| row["id"].as_i64())
+        });
+        let (id, created) = match existing {
+            Some(id) => {
+                client
+                    .send(
+                        reqwest::Method::PUT,
+                        &format!("/api/v1/chart/{id}"),
+                        &body,
+                        &csrf,
+                    )
+                    .await
+                    .map_err(refuse)?;
+                (id, false)
+            }
+            None => {
+                let answer = client
+                    .send(reqwest::Method::POST, "/api/v1/chart/", &body, &csrf)
+                    .await
+                    .map_err(refuse)?;
+                (created_id(&answer).map_err(refuse)?, true)
+            }
+        };
+        chart_ids.insert(chart.name.clone(), id);
+        charts.push(AppliedItem {
+            name: chart.name.clone(),
+            id,
+            created,
+        });
+    }
+
+    // 5. The layout and the title.
+    let placed: Vec<Vec<(i64, String)>> = rows(spec)
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .filter_map(|name| chart_ids.get(&name).map(|id| (*id, name)))
+                .collect()
+        })
+        .collect();
+    client
+        .send(
+            reqwest::Method::PUT,
+            &format!("/api/v1/dashboard/{dashboard_id}"),
+            &json!({
+                "dashboard_title": spec.title,
+                "slug": slug,
+                "position_json": position_json(&spec.title, &placed).to_string(),
+            }),
+            &csrf,
+        )
+        .await
+        .map_err(refuse)?;
+    Ok(AppliedDashboard {
+        id: dashboard_id,
+        url: format!("/superset/dashboard/{slug}/"),
+        slug,
+        created: dashboard_created,
+        datasets,
+        charts,
+    })
+}
+
+/// `POST /api/superset/dashboards/apply`: create or update one dashboard from its file, as the
+/// caller.
+#[utoipa::path(
+    post,
+    path = "/api/superset/dashboards/apply",
+    tag = "public",
+    operation_id = "superset_dashboard_apply",
+    description = "Create or update one Superset dashboard from a dashboard file (`kind: Dashboard`, JSON; the format of `stardelt dashboards validate`), as you: Nova exchanges your sign-in for a Superset token, so you own what is created and Superset's roles decide what you may use. In order: each dataset (found by schema and table name in the catalog's `Trino <Catalog>` database, else created), the dashboard (found by its slug, else created unpublished), each chart (found by name on that dashboard, else created) and the layout. A second apply of the same file updates, it creates no copy. Nothing is deleted. At most 24 charts. A file with problems answers 422 with every problem.",
+    request_body(content = crate::superset_spec::DashboardSpec, description = "The dashboard file as JSON", content_type = "application/json"),
+    responses(
+        (status = 200, description = "The dashboard, its datasets and charts, each created or updated", body = AppliedDashboard),
+        (status = 400, description = "The body is not a dashboard file", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in, or Superset refused the caller's token", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "Superset refused the caller: no access to the catalog's database, or not an owner of the dashboard or chart", body = crate::openapi::ErrorResponse),
+        (status = 422, description = "The file has problems: `error` says how many, and `problems` lists each as `<where>: <message>`", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "Superset or the identity provider answered an error, or could not be reached", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "This instance has no sign-in, or the identity provider is not reachable yet", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub async fn apply_dashboard(
+    State(state): State<Arc<AppState>>,
+    caller: Option<Extension<Principal>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let spec = match crate::superset_spec::read(&body) {
+        Ok(spec) => spec,
+        Err((status, body)) => return (status, Json(body)).into_response(),
+    };
+    let client = match person_client(&state, caller.as_ref().map(|c| &c.0)).await {
+        Ok(client) => client,
+        Err((status, sentence)) => {
+            return (status, Json(json!({ "error": sentence }))).into_response();
+        }
+    };
+    match apply(&client, &spec).await {
+        Ok(applied) => {
+            tracing::info!(
+                target: "audit",
+                sub = %caller.as_ref().map(|c| c.0.identity.sub.as_str()).unwrap_or(""),
+                dashboard = applied.id,
+                created = applied.created,
+                charts = applied.charts.len(),
+                "superset dashboard applied as the person"
+            );
+            Json(applied).into_response()
+        }
+        Err((status, sentence)) => (status, Json(json!({ "error": sentence }))).into_response(),
     }
 }
 
@@ -464,5 +790,222 @@ mod tests {
             body["error"],
             "this instance has no sign-in, so Nova cannot act in Superset as you"
         );
+    }
+
+    /// What the fake Superset was sent: method, path with query, headers, JSON body.
+    type Seen = Arc<std::sync::Mutex<Vec<(String, String, HeaderMap, Value)>>>;
+
+    /// A Superset that answers the apply's calls. `second`: everything already exists (the
+    /// second apply of the same file); `no_database`: the person may use no `Trino Gold`.
+    async fn superset_for_apply(second: bool, no_database: bool) -> (String, Seen) {
+        let seen: Seen = Arc::default();
+        let next = Arc::new(std::sync::atomic::AtomicI64::new(21));
+        let next_dataset = Arc::new(std::sync::atomic::AtomicI64::new(11));
+        let log = seen.clone();
+        let app = Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| {
+                let log = log.clone();
+                let next = next.clone();
+                let next_dataset = next_dataset.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    let path = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+                    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    log.lock().expect("seen").push((method.to_string(), path.clone(), headers.clone(), body));
+                    let bearer = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default();
+                    if bearer != format!("Bearer {SUPERSET_TOKEN_CANARY}") {
+                        return (StatusCode::UNAUTHORIZED, axum::Json(json!({"msg": "Not authorized"}))).into_response();
+                    }
+                    let id = || next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let names = json!({"result": [
+                        {"id": 21, "slice_name": "Daily revenue"}, {"id": 22, "slice_name": "Revenue by category"},
+                        {"id": 23, "slice_name": "Top customers"}, {"id": 24, "slice_name": "Orders"}]});
+                    let answer = match (method.as_str(), uri.path()) {
+                        ("GET", "/api/v1/security/csrf_token/") => {
+                            return (
+                                [(axum::http::header::SET_COOKIE, "session=fake-session; Path=/")],
+                                axum::Json(json!({"result": "csrf-canary"})),
+                            )
+                                .into_response();
+                        }
+                        ("GET", "/api/v1/database/") if no_database => json!({"result": []}),
+                        ("GET", "/api/v1/database/") => json!({"result": [{"id": 3, "database_name": "Trino Gold"}]}),
+                        ("GET", "/api/v1/dataset/") if second => json!({"result": [{"id": 11}]}),
+                        ("GET", "/api/v1/dataset/") => json!({"result": []}),
+                        ("POST", "/api/v1/dataset/") => {
+                            json!({"id": next_dataset.fetch_add(1, std::sync::atomic::Ordering::SeqCst)})
+                        }
+                        ("GET", "/api/v1/dashboard/shop-revenue") if second => json!({"result": {"id": 7}}),
+                        ("GET", "/api/v1/dashboard/shop-revenue") => {
+                            return (StatusCode::NOT_FOUND, axum::Json(json!({"message": "Not found"}))).into_response();
+                        }
+                        ("POST", "/api/v1/dashboard/") => json!({"id": 7}),
+                        ("GET", "/api/v1/dashboard/7/charts") if second => names,
+                        ("GET", "/api/v1/dashboard/7/charts") => json!({"result": []}),
+                        ("POST", "/api/v1/chart/") => json!({"id": id()}),
+                        ("PUT", _) => json!({"result": {}}),
+                        _ => return (StatusCode::NOT_FOUND, axum::Json(json!({"message": "unexpected"}))).into_response(),
+                    };
+                    axum::Json(answer).into_response()
+                }
+            },
+        );
+        (serve(app).await, seen)
+    }
+
+    /// The file of `python/tests/test_dashboard_spec.py` (`GOOD`), as JSON.
+    fn shop_file() -> Value {
+        json!({
+            "kind": "Dashboard", "title": "Shop revenue", "slug": "shop-revenue",
+            "datasets": [
+                {"name": "daily_revenue", "table": "gold.shop.daily_revenue"},
+                {"name": "top_customers", "sql": "SELECT customer, SUM(amount) AS ltv FROM orders GROUP BY customer",
+                 "catalog": "gold", "schema": "shop"}
+            ],
+            "charts": [
+                {"name": "Daily revenue", "dataset": "daily_revenue", "type": "line", "x": "order_date", "metrics": ["SUM(revenue)"]},
+                {"name": "Revenue by category", "dataset": "daily_revenue", "type": "pie", "metrics": ["SUM(revenue)"], "groupby": ["category"]},
+                {"name": "Top customers", "dataset": "top_customers", "type": "table", "columns": ["customer", "ltv"]},
+                {"name": "Orders", "dataset": "daily_revenue", "type": "big_number", "metrics": ["COUNT(*)"]}
+            ],
+            "layout": [["Daily revenue"], ["Revenue by category", "Top customers", "Orders"]]
+        })
+    }
+
+    async fn apply(state: Arc<crate::AppState>, file: &Value) -> (StatusCode, Value) {
+        let app = Router::new()
+            .route(
+                "/api/superset/dashboards/apply",
+                post(super::apply_dashboard),
+            )
+            .with_state(state);
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/superset/dashboards/apply")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(file).expect("json")))
+            .expect("request");
+        request.extensions_mut().insert(demo(Some(SUBJECT_CANARY)));
+        let response = app.oneshot(request).await.expect("response");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        (status, serde_json::from_slice(&bytes).expect("json"))
+    }
+
+    fn writes(seen: &Seen) -> Vec<(String, String, HeaderMap, Value)> {
+        seen.lock()
+            .expect("seen")
+            .iter()
+            .filter(|(method, ..)| method != "GET")
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_first_apply_creates_everything_as_the_person_with_the_csrf_session() {
+        let (base, seen) = superset_for_apply(false, false).await;
+        let state = crate::router_tests::test_state_with_superset(&base, exchange(&idp().await));
+        let (status, body) = apply(state, &shop_file()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["id"], 7);
+        assert_eq!(body["created"], true);
+        assert_eq!(body["url"], "/superset/dashboard/shop-revenue/");
+        assert_eq!(body["datasets"].as_array().map(Vec::len), Some(2));
+        assert_eq!(body["charts"].as_array().map(Vec::len), Some(4));
+        let writes = writes(&seen);
+        // 2 datasets, the dashboard, 4 charts, the layout.
+        assert_eq!(writes.len(), 8, "{writes:?}");
+        for (method, path, headers, _) in &writes {
+            assert_eq!(
+                headers.get("x-csrftoken").and_then(|v| v.to_str().ok()),
+                Some("csrf-canary"),
+                "{method} {path}"
+            );
+            assert!(
+                headers
+                    .get("cookie")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .contains("session=fake-session"),
+                "{method} {path} carries no session cookie"
+            );
+            assert!(
+                headers.get("referer").is_some(),
+                "{method} {path} carries no Referer"
+            );
+        }
+        let virtual_dataset = &writes[1].3;
+        assert_eq!(virtual_dataset["table_name"], "top_customers");
+        assert_eq!(virtual_dataset["database"], 3);
+        let (_, layout_path, _, layout) = writes.last().expect("the layout");
+        assert_eq!(layout_path, "/api/v1/dashboard/7");
+        let position: Value =
+            serde_json::from_str(layout["position_json"].as_str().expect("a string"))
+                .expect("json");
+        assert_eq!(
+            position["ROW-1"]["children"],
+            json!(["CHART-22", "CHART-23", "CHART-24"])
+        );
+        let chart = &writes[3].3;
+        assert_eq!(chart["dashboards"], json!([7]));
+        let params: Value =
+            serde_json::from_str(chart["params"].as_str().expect("a string")).expect("json");
+        assert_eq!(
+            params["datasource"],
+            format!("{}__table", chart["datasource_id"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_apply_updates_and_creates_no_copy() {
+        let (base, seen) = superset_for_apply(true, false).await;
+        let state = crate::router_tests::test_state_with_superset(&base, exchange(&idp().await));
+        let (status, body) = apply(state, &shop_file()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["created"], false);
+        assert!(
+            body["charts"]
+                .as_array()
+                .expect("charts")
+                .iter()
+                .all(|c| c["created"] == false)
+        );
+        let writes = writes(&seen);
+        assert!(
+            writes.iter().all(|(method, ..)| method == "PUT"),
+            "{writes:?}"
+        );
+        // The SQL dataset's query, 4 charts, the layout.
+        assert_eq!(writes.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn a_catalog_the_person_may_not_use_is_403_and_nothing_is_written() {
+        let (base, seen) = superset_for_apply(false, true).await;
+        let state = crate::router_tests::test_state_with_superset(&base, exchange(&idp().await));
+        let (status, body) = apply(state, &shop_file()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body["error"],
+            "Superset shows you no database Trino Gold: you have no access to catalog gold there"
+        );
+        assert!(writes(&seen).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_file_with_problems_is_422_before_superset_is_asked() {
+        let (base, seen) = superset_for_apply(false, false).await;
+        let state = crate::router_tests::test_state_with_superset(&base, exchange(&idp().await));
+        let mut file = shop_file();
+        file["charts"][0]["type"] = json!("sankey");
+        let (status, body) = apply(state, &file).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body["problems"],
+            json!(["charts[0].type: must be one of line, bar, pie, table, big_number"])
+        );
+        assert!(seen.lock().expect("seen").is_empty());
     }
 }

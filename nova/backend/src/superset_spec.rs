@@ -410,6 +410,48 @@ pub fn rows(spec: &DashboardSpec) -> Vec<Vec<String>> {
     }
 }
 
+/// Superset's `position_json` for rows of `(chart id, chart name)`: one ROW per row, the 12
+/// columns of Superset's grid shared equally, each chart 50 units high.
+pub fn position_json(title: &str, rows: &[Vec<(i64, String)>]) -> Value {
+    let mut position = json!({
+        "DASHBOARD_VERSION_KEY": "v2",
+        "ROOT_ID": { "type": "ROOT", "id": "ROOT_ID", "children": ["GRID_ID"] },
+        "HEADER_ID": { "type": "HEADER", "id": "HEADER_ID", "meta": { "text": title } },
+    });
+    let mut row_ids = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        let row_id = format!("ROW-{r}");
+        let width = 12 / row.len().max(1);
+        let mut children = Vec::new();
+        for (id, name) in row {
+            let chart_id = format!("CHART-{id}");
+            position[&chart_id] = json!({
+                "type": "CHART",
+                "id": chart_id,
+                "children": [],
+                "parents": ["ROOT_ID", "GRID_ID", row_id],
+                "meta": { "chartId": id, "sliceName": name, "width": width, "height": 50 },
+            });
+            children.push(Value::String(chart_id));
+        }
+        position[&row_id] = json!({
+            "type": "ROW",
+            "id": row_id,
+            "children": children,
+            "parents": ["ROOT_ID", "GRID_ID"],
+            "meta": { "background": "BACKGROUND_TRANSPARENT" },
+        });
+        row_ids.push(Value::String(row_id));
+    }
+    position["GRID_ID"] = json!({
+        "type": "GRID",
+        "id": "GRID_ID",
+        "children": row_ids,
+        "parents": ["ROOT_ID"],
+    });
+    position
+}
+
 /// A file read from a request body: the spec, or `400` with serde's sentence, or `422` with
 /// every problem [`validate`] found.
 pub fn read(body: &[u8]) -> Result<DashboardSpec, (StatusCode, Value)> {
@@ -657,6 +699,26 @@ mod tests {
                 vec!["Top customers".to_string(), "Orders".to_string()],
             ]
         );
+    }
+
+    #[test]
+    fn the_layout_shares_the_twelve_columns_of_a_row() {
+        let position = position_json(
+            "Shop revenue",
+            &[
+                vec![(1, "Daily revenue".into())],
+                vec![(2, "A".into()), (3, "B".into()), (4, "C".into())],
+            ],
+        );
+        assert_eq!(position["GRID_ID"]["children"], json!(["ROW-0", "ROW-1"]));
+        assert_eq!(position["CHART-1"]["meta"]["width"], 12);
+        assert_eq!(position["CHART-4"]["meta"]["width"], 4);
+        assert_eq!(position["CHART-4"]["meta"]["chartId"], 4);
+        assert_eq!(
+            position["CHART-4"]["parents"],
+            json!(["ROOT_ID", "GRID_ID", "ROW-1"])
+        );
+        assert_eq!(position["HEADER_ID"]["meta"]["text"], "Shop revenue");
     }
 
     #[test]
