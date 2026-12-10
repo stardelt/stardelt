@@ -1133,7 +1133,7 @@ fn is_commit(value: &str) -> bool {
 
 /// Why `dashboard` may not be exported for `bundle` by `owner_group`, or `None`.
 /// A dashboard with a stamp from another bundle or group is refused; an unstamped one
-/// (the person built it in dev, decision 3 of #115) is the author's to export.
+/// (the person built it in dev, decision 3 of #115) is decided by `unstamped_export_refusal`.
 pub(crate) fn export_stamp_refusal(
     certified: &str,
     details: &str,
@@ -1153,6 +1153,31 @@ pub(crate) fn export_stamp_refusal(
         _ => Some(format!(
             "this dashboard was imported for another group, not {owner_group}"
         )),
+    }
+}
+
+/// Why an unstamped dashboard may not leave Superset for this caller, or `None`. Its charts
+/// and dataset queries describe the data it reads, so it is exported only for a caller who may
+/// browse every catalog its datasets read (`browsable`, the caller's catalogs); an archive with
+/// no dataset is refused too. The refusal is the same sentence as a dashboard Superset does
+/// not have, so a dashboard id says nothing about a dashboard the caller cannot export.
+pub(crate) fn unstamped_export_refusal(
+    archive: &[u8],
+    browsable: &std::collections::BTreeSet<String>,
+    id: i64,
+) -> Option<String> {
+    let refused = || Some(format!("Superset has no dashboard {id}"));
+    let Ok(stems) = superset_archive::dataset_databases(archive) else {
+        return refused();
+    };
+    let open: std::collections::BTreeSet<String> = browsable
+        .iter()
+        .map(|catalog| superset_archive::database_stem(catalog))
+        .collect();
+    if stems.iter().all(|stem| open.contains(stem)) {
+        None
+    } else {
+        refused()
     }
 }
 
@@ -1515,6 +1540,14 @@ pub(crate) async fn export_for_bundle(
         Ok(bytes) => bytes,
         Err(error) => return Err(error.status_and_sentence()),
     };
+    if certified.trim().is_empty() && !identity.is_admin {
+        let browsable = crate::catalog::allowed_catalogs(state, Some(caller))
+            .await
+            .map_err(|sentence| (StatusCode::BAD_GATEWAY, sentence))?;
+        if let Some(sentence) = unstamped_export_refusal(&bytes, &browsable, id) {
+            return Err((StatusCode::NOT_FOUND, sentence));
+        }
+    }
     superset_archive::without_databases(&bytes)
         .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))
 }
@@ -1524,7 +1557,7 @@ pub(crate) async fn export_for_bundle(
     path = "/api/dashboards/{id}/export",
     tag = "public",
     operation_id = "dashboards_export",
-    description = "The ZIP archive of one dashboard for a bundle's author: the caller must be a member of the bundle's owner group, and a deploy principal may only export its own group's dashboards. A dashboard whose stamp names another bundle or another group is refused; an unstamped one is the author's to export. The archive's `databases/` folder is dropped server-side, so a bundle never receives the target's connection URI. A bundle belongs to the group that first recorded a deploy of it or imported a dashboard for it; a call that names another group answers 403, an administrator's too.",
+    description = "The ZIP archive of one dashboard for a bundle's author: the caller must be a member of the bundle's owner group, and a deploy principal may only export its own group's dashboards. A dashboard whose stamp names another bundle or another group is refused; an unstamped one is exported only for a caller who may browse every catalog its datasets read (an administrator always), and is otherwise answered like a dashboard that does not exist (404). The archive's `databases/` folder is dropped server-side, so a bundle never receives the target's connection URI. A bundle belongs to the group that first recorded a deploy of it or imported a dashboard for it; a call that names another group answers 403, an administrator's too.",
     params(
         ("id" = i64, Path, description = "Superset's numeric dashboard id"),
         ("bundle" = String, Query, description = "The bundle that owns the dashboard"),
@@ -2488,6 +2521,24 @@ mod tests {
     #[test]
     fn an_unstamped_dashboard_is_exported_for_its_author() {
         assert_eq!(export_stamp_refusal("", "", "shop", "demo"), None);
+    }
+
+    #[test]
+    fn an_unstamped_dashboard_leaves_only_for_a_reader_of_every_catalog_it_reads() {
+        let archive = shop_archive();
+        let gold = std::collections::BTreeSet::from(["gold".to_string()]);
+        assert_eq!(unstamped_export_refusal(&archive, &gold, 7), None);
+        let other = std::collections::BTreeSet::from(["playground".to_string()]);
+        assert_eq!(
+            unstamped_export_refusal(&archive, &other, 7).as_deref(),
+            Some("Superset has no dashboard 7"),
+            "the refusal reads like a missing dashboard"
+        );
+        assert_eq!(
+            unstamped_export_refusal(b"not a zip", &gold, 7).as_deref(),
+            Some("Superset has no dashboard 7"),
+            "an archive Nova cannot read is refused"
+        );
     }
 
     #[test]
