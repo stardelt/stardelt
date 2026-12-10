@@ -1076,19 +1076,28 @@ mod tests {
         pipeline.tables_written = vec!["bronze.shop.orders".to_string()];
         let ev = lineage_from_query(&pipeline, serde_json::json!({})).unwrap();
         assert_eq!(ev.job_namespace, "pipeline");
-        assert!(!nova_raises_asset_events(&ev), "the loader's outlet raises it");
+        assert!(
+            !nova_raises_asset_events(&ev),
+            "the loader's outlet raises it"
+        );
 
         let mut editor = query_record("q21", "alice");
         editor.client_tags = vec!["nova".to_string()];
         editor.tables_written = vec!["bronze.shop.orders".to_string()];
         let ev = lineage_from_query(&editor, serde_json::json!({})).unwrap();
-        assert!(nova_raises_asset_events(&ev), "a SQL-editor write is Nova's to raise");
+        assert!(
+            nova_raises_asset_events(&ev),
+            "a SQL-editor write is Nova's to raise"
+        );
 
         let mut notebook = query_record("q22", "alice");
         notebook.source = Some("stardelt-notebook-helper".to_string());
         notebook.tables_written = vec!["bronze.shop.orders".to_string()];
         let ev = lineage_from_query(&notebook, serde_json::json!({})).unwrap();
-        assert!(nova_raises_asset_events(&ev), "a person's notebook write is Nova's to raise");
+        assert!(
+            nova_raises_asset_events(&ev),
+            "a person's notebook write is Nova's to raise"
+        );
     }
 
     #[tokio::test]
