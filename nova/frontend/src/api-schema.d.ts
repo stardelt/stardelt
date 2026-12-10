@@ -2367,6 +2367,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/proposals/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description How many proposals wait for the caller's decision: the Proposals page's "Needs my review" rule, counted on the server so the navigation can show it with one request. A proposal is a finished run (`failed` or `success`) of a `publish: wap` or `publish: proposal` pipeline the caller may act on (a member of its owner group, or an administrator) whose audit branch is still there and, for `proposal`, that no `__approve` or `__reject` run has decided. The newest 20 such runs are read; `capped` says when there are more, and `review` is then a lower bound. Quality checks are not read. A pipeline whose runs cannot be read is skipped. Answers `Cache-Control: no-store`. */
+        get: operations["proposals_count"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/query": {
         parameters: {
             query?: never;
@@ -5848,6 +5865,17 @@ export interface components {
         /** @description `GET /api/pipelines/principals`: every group of the caller. */
         PrincipalsResponse: {
             groups: components["schemas"]["PrincipalView"][];
+        };
+        /** @description `GET /api/proposals/count`: how many proposals wait for this caller's decision (#3093). */
+        ProposalCount: {
+            /** @description True when more finished runs exist than one count reads (20): `review` is then a lower bound. */
+            capped: boolean;
+            /**
+             * @description Proposals the caller may decide (a member of the pipeline's owner group, or an
+             *     administrator) that no `__approve` or `__reject` run has decided yet: the Proposals
+             *     page's "Needs my review" view.
+             */
+            review: number;
         };
         /**
          * @description Where a pipeline came from when `stardelt bundle deploy` published it. It names things and
@@ -16894,6 +16922,53 @@ export interface operations {
                 };
             };
             /** @description No cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    proposals_count: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The count */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalCount"];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The scheduler or the cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No cluster connection, or the scheduler is not configured */
             503: {
                 headers: {
                     [name: string]: unknown;

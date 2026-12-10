@@ -12442,6 +12442,57 @@
         }
       }
     },
+    "/api/proposals/count": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "description": "How many proposals wait for the caller's decision: the Proposals page's \"Needs my review\" rule, counted on the server so the navigation can show it with one request. A proposal is a finished run (`failed` or `success`) of a `publish: wap` or `publish: proposal` pipeline the caller may act on (a member of its owner group, or an administrator) whose audit branch is still there and, for `proposal`, that no `__approve` or `__reject` run has decided. The newest 20 such runs are read; `capped` says when there are more, and `review` is then a lower bound. Quality checks are not read. A pipeline whose runs cannot be read is skipped. Answers `Cache-Control: no-store`.",
+        "operationId": "proposals_count",
+        "responses": {
+          "200": {
+            "description": "The count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalCount"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token to sign in with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The scheduler or the cluster did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No cluster connection, or the scheduler is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/query": {
       "post": {
         "tags": [
@@ -23190,6 +23241,25 @@
             "items": {
               "$ref": "#/components/schemas/PrincipalView"
             }
+          }
+        }
+      },
+      "ProposalCount": {
+        "type": "object",
+        "description": "`GET /api/proposals/count`: how many proposals wait for this caller's decision (#3093).",
+        "required": [
+          "review",
+          "capped"
+        ],
+        "properties": {
+          "capped": {
+            "type": "boolean",
+            "description": "True when more finished runs exist than one count reads (20): `review` is then a lower bound."
+          },
+          "review": {
+            "type": "integer",
+            "description": "Proposals the caller may decide (a member of the pipeline's owner group, or an\nadministrator) that no `__approve` or `__reject` run has decided yet: the Proposals\npage's \"Needs my review\" view.",
+            "minimum": 0
           }
         }
       },

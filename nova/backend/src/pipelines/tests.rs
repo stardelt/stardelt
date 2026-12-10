@@ -14094,3 +14094,71 @@ async fn a_shared_sign_in_may_not_stop_or_retry_a_viewed_pipelines_run() {
         "an administrator"
     );
 }
+
+/// The navigation's proposal count (#3093) follows the Proposals page's "Needs my review": an
+/// undecided proposal of a pipeline the caller may act on counts, a decided one does not.
+#[tokio::test]
+async fn the_proposal_count_counts_only_undecided_proposals_the_caller_may_decide() {
+    let resources = memory(&[
+        ("smoke", proposal("smoke")),
+        ("plain", resource("plain", Some("analytics"))),
+    ]);
+    let (airflow, fake) = fake_airflow::start().await;
+    let open = "manual__2026-12-02T05:00:00+00:00";
+    let decided = "manual__approve__2026-12-02T06:00:00+00:00";
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.runs.insert(
+            "stardelt__smoke".into(),
+            vec![run(SMOKE_RUN, "success"), run(open, "failed")],
+        );
+        fake.tasks.insert(SMOKE_RUN.into(), proposal_tasks());
+        fake.tasks.insert(open.into(), proposal_tasks());
+        fake.runs.insert(
+            "stardelt__smoke__approve".into(),
+            vec![decided_run(decided, "approve", "stardelt__smoke", SMOKE_RUN)],
+        );
+        // A `direct` pipeline never waits for a person, whatever its runs say.
+        fake.runs
+            .insert("stardelt__plain".into(), vec![run("manual__plain", "failed")]);
+        fake.tasks.insert("manual__plain".into(), proposal_tasks());
+    }
+    let member = who("sub-ada", &["analytics"], false);
+    let count = review_count(Some(&resources), Some(&airflow), &member)
+        .await
+        .expect("the count answers");
+    assert_eq!(count.review, 1, "the open proposal, not the approved one");
+    assert!(!count.capped);
+
+    let outsider = who("sub-bob", &["marketing"], false);
+    let count = review_count(Some(&resources), Some(&airflow), &outsider)
+        .await
+        .expect("the count answers");
+    assert_eq!(count.review, 0, "another group's proposal is not the caller's to decide");
+}
+
+/// More finished runs than one count reads (two pipelines of 11 each; one DAG lists at most
+/// `LATEST_RUNS`): the answer says it is a lower bound.
+#[tokio::test]
+async fn the_proposal_count_reads_twenty_runs_and_says_when_there_are_more() {
+    let resources = memory(&[("smoke", proposal("smoke")), ("late", proposal("late"))]);
+    let (airflow, fake) = fake_airflow::start().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        for dag in ["smoke", "late"] {
+            let ids: Vec<String> = (0..11).map(|i| format!("manual__{dag}_{i:02}")).collect();
+            fake.runs.insert(
+                format!("stardelt__{dag}"),
+                ids.iter().map(|id| run(id, "failed")).collect(),
+            );
+            for id in &ids {
+                fake.tasks.insert(id.clone(), proposal_tasks());
+            }
+        }
+    }
+    let count = review_count(Some(&resources), Some(&airflow), &admin())
+        .await
+        .expect("the count answers");
+    assert_eq!(count.review, 20);
+    assert!(count.capped);
+}
