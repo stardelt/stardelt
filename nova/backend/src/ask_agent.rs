@@ -224,12 +224,35 @@ pub(crate) fn cut(result: Value, max_chars: usize) -> Value {
     json!({ "truncated": true, "text": kept })
 }
 
+/// The number of rows a `sql_read` result holds. `QueryResult` serializes `row_count`; a
+/// hand-built answer may say `rowCount`; a bare list of `rows` is counted. Never a silent `0`
+/// for an answer that has rows.
+fn row_count_of(result: &Value) -> u64 {
+    result
+        .get("row_count")
+        .and_then(Value::as_u64)
+        .or_else(|| result.get("rowCount").and_then(Value::as_u64))
+        .or_else(|| {
+            result
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(|rows| rows.len() as u64)
+        })
+        .unwrap_or(0)
+}
+
 /// A `sql_read` result without its rows, for an endpoint whose `sendRows` is off (D4).
 pub(crate) fn without_rows(result: &Value) -> Value {
+    // A failed statement carries Nova's own sentence, never rows: the model needs it to
+    // correct the statement (the same rule as `without_log_text`).
+    if result.get("error").is_some() {
+        return result.clone();
+    }
     json!({
         "columns": result.get("columns").cloned().unwrap_or_else(|| json!([])),
-        "rowCount": result.get("rowCount").cloned().unwrap_or_else(|| json!(0)),
-        "note": "rows are not sent to this model (sendRows is off)",
+        "rowCount": row_count_of(result),
+        "truncated": result.get("truncated").cloned().unwrap_or(Value::Null),
+        "note": "rows are not sent to this model (sendRows is off); rowCount is the number of rows the query returned",
     })
 }
 
@@ -254,16 +277,7 @@ pub(crate) fn without_log_text(result: &Value) -> Value {
 /// looked at.
 fn summary_of(name: &str, arguments: &Value, result: &Value) -> String {
     if name == "sql_read" {
-        let rows = result
-            .get("rowCount")
-            .and_then(Value::as_u64)
-            .or_else(|| {
-                result
-                    .get("rows")
-                    .and_then(Value::as_array)
-                    .map(|rows| rows.len() as u64)
-            })
-            .unwrap_or(0);
+        let rows = row_count_of(result);
         return format!("sql_read: {rows} rows");
     }
     let part = |key: &str| arguments.get(key).and_then(Value::as_str);
@@ -544,8 +558,8 @@ mod tests {
         json!({
             "columns": [{"name": "id", "type": "bigint"}, {"name": "name", "type": "varchar"}],
             "rows": [[1, "a"], [2, "b"]],
-            "rowCount": 2,
-            "queryId": "q-1",
+            "row_count": 2,
+            "query_id": "q-1",
             "stats": null,
             "truncated": false,
         })
@@ -866,7 +880,7 @@ mod tests {
             json!({
                 "columns": [{"name": "country", "type": "varchar"}, {"name": "n", "type": "bigint"}],
                 "rows": [["US", 412]],
-                "rowCount": 1,
+                "row_count": 1,
             })
         };
         let outcome = outcome_of(
@@ -1266,6 +1280,26 @@ mod tests {
                 .expect("a string")
                 .contains("[[1,\"a\"],[2,\"b\"]]"),
             "{last}"
+        );
+    }
+
+    #[test]
+    fn without_rows_keeps_the_true_count_and_a_failed_statements_error() {
+        let kept = without_rows(&sql_result());
+        assert_eq!(kept["rowCount"], json!(2), "{kept}");
+        assert_eq!(kept["truncated"], json!(false), "{kept}");
+        assert!(kept.get("rows").is_none(), "{kept}");
+        let failed = json!({"error": "SYNTAX_ERROR: line 1:6: mismatched input 'VOLUMES'"});
+        assert_eq!(without_rows(&failed), failed);
+        assert_eq!(row_count_of(&json!({"rows": [[1], [2], [3]]})), 3);
+        assert_eq!(row_count_of(&json!({"columns": []})), 0);
+    }
+
+    #[test]
+    fn the_step_summary_counts_the_real_row_count_key() {
+        assert_eq!(
+            summary_of("sql_read", &json!({}), &json!({"row_count": 5})),
+            "sql_read: 5 rows"
         );
     }
 
