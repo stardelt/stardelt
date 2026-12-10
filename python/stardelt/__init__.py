@@ -281,6 +281,7 @@ def _connect(live=False):
 
     The ``notebook`` client tag names the notebook a query came from: Nova's query-log
     collector reads it, so the lineage graph says "read by work/trips.ipynb", not by a person.
+    In a pipeline pod, the loader's `STARDELT_CLIENT_TAGS` are sent too.
     """
     url = os.environ.get("TRINO_URL", "").strip()
     if not url:
@@ -294,10 +295,14 @@ def _connect(live=False):
     # kernel or a laptop CLI does not set it. Trino splits the header on commas, hence the
     # replacement.
     notebook = os.environ.get("JPY_SESSION_NAME", "").strip().replace(",", "_")
+    tags = [f"notebook={notebook}"] if notebook else []
+    # A pipeline's notebook or python pod gets `STARDELT_CLIENT_TAGS` from the loader
+    # (`pipeline=…,task=…,run=…`), so Nova files its queries under the pipeline run (#66).
+    tags += [t.strip() for t in os.environ.get("STARDELT_CLIENT_TAGS", "").split(",") if t.strip()]
     kwargs = {}
-    if notebook:
+    if tags:
         # Omitted, not empty: an empty list would send an empty X-Trino-Client-Tags header.
-        kwargs["client_tags"] = [f"notebook={notebook}"]
+        kwargs["client_tags"] = tags
     return _trino_connect(
         host=parts.hostname,
         port=parts.port or (443 if parts.scheme == "https" else 8080),

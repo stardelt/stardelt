@@ -147,6 +147,25 @@ def test_connect_without_a_kernel_sends_no_tag(trino, monkeypatch):
     assert "client_tags" not in trino.instances[-1].kwargs
 
 
+def test_connect_sends_the_pipeline_tags_of_a_pipeline_pod(trino, monkeypatch):
+    # The loader's notebook pod names its run; Nova's collector files the query under it.
+    monkeypatch.delenv("JPY_SESSION_NAME", raising=False)
+    monkeypatch.setenv("STARDELT_CLIENT_TAGS", "pipeline=stardelt/public-db-load,task=run,run=r1")
+    stardelt.sql("SELECT 1")
+    assert trino.instances[-1].kwargs["client_tags"] == [
+        "pipeline=stardelt/public-db-load",
+        "task=run",
+        "run=r1",
+    ]
+
+
+def test_connect_ignores_an_empty_client_tags_variable(trino, monkeypatch):
+    monkeypatch.delenv("JPY_SESSION_NAME", raising=False)
+    monkeypatch.setenv("STARDELT_CLIENT_TAGS", " , ")
+    stardelt.sql("SELECT 1")
+    assert "client_tags" not in trino.instances[-1].kwargs
+
+
 def test_sql_passes_params_through(trino):
     stardelt.sql("SELECT * FROM t WHERE borough = ?", params=("Queens",))
     stmt, params = trino.instances[-1].statements[-1]
