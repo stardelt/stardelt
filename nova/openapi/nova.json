@@ -14572,6 +14572,69 @@
         }
       }
     },
+    "/api/superset/dashboards/plan": {
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`POST /api/superset/dashboards/plan`: check a dashboard file and answer what an apply would\nsend. Nothing reaches Superset.",
+        "description": "Check a dashboard file (`kind: Dashboard`, the format of `stardelt dashboards validate`; JSON) and answer what applying it would send to Superset: the slug the dashboard is found by, each dataset's Superset database (`Trino <Catalog>`), schema and table or SQL, each chart's Superset type and form data, and the layout rows. Nothing is created or changed. A file with problems answers 422 with every problem as `<where>: <message>`.",
+        "operationId": "superset_dashboard_plan",
+        "requestBody": {
+          "description": "The dashboard file as JSON",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What an apply would send",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not a dashboard file (unknown key, wrong type)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The file has problems: `error` says how many, and `problems` lists each as `<where>: <message>`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/transfer": {
       "post": {
         "tags": [
@@ -17948,6 +18011,55 @@
           }
         }
       },
+      "ChartSpec": {
+        "type": "object",
+        "description": "One chart on one dataset of the file.",
+        "required": [
+          "name",
+          "dataset",
+          "type"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The columns of a `table`."
+          },
+          "dataset": {
+            "type": "string"
+          },
+          "groupby": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`AGG(column)` or `COUNT(*)`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "`line`, `bar`, `pie`, `table` or `big_number`."
+          },
+          "x": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The x-axis column of `line` and `bar`."
+          }
+        },
+        "additionalProperties": false
+      },
       "CheckAllAnswer": {
         "type": "object",
         "description": "`POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` answer: every query of one\ntable checked, with the totals.",
@@ -19003,6 +19115,58 @@
           }
         }
       },
+      "DashboardSpec": {
+        "type": "object",
+        "description": "One dashboard file.",
+        "required": [
+          "kind",
+          "title",
+          "datasets",
+          "charts"
+        ],
+        "properties": {
+          "charts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChartSpec"
+            }
+          },
+          "datasets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatasetSpec"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "description": "Always `Dashboard`."
+          },
+          "layout": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "description": "Rows of chart names, 1 to 4 a row; two charts a row when absent."
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lowercase letters, digits and `-`; derived from the title when absent ([`slug_of`])."
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "DataProduct": {
         "type": "object",
         "description": "One row of a catalog's data products (#37): a documented table with a lifecycle.",
@@ -19072,6 +19236,43 @@
             }
           }
         }
+      },
+      "DatasetSpec": {
+        "type": "object",
+        "description": "One dataset: a table (`catalog.schema.table`), or a SQL query with its catalog and schema.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "catalog": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sql": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "table": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "DbStatus": {
         "type": "string",

@@ -617,6 +617,10 @@
       "class": "admin",
       "exposed": false
     },
+    "superset_dashboard_plan": {
+      "class": "read",
+      "exposed": true
+    },
     "superset_dashboards_list": {
       "class": "read",
       "exposed": true

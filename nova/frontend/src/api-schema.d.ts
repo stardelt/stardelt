@@ -2831,6 +2831,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/superset/dashboards/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/superset/dashboards/plan`: check a dashboard file and answer what an apply would
+         *     send. Nothing reaches Superset.
+         * @description Check a dashboard file (`kind: Dashboard`, the format of `stardelt dashboards validate`; JSON) and answer what applying it would send to Superset: the slug the dashboard is found by, each dataset's Superset database (`Trino <Catalog>`), schema and table or SQL, each chart's Superset type and form data, and the layout rows. Nothing is created or changed. A file with problems answers 422 with every problem as `<where>: <message>`.
+         */
+        post: operations["superset_dashboard_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/transfer": {
         parameters: {
             query?: never;
@@ -3927,6 +3948,20 @@ export interface components {
             /** @description The catalog a request without `?catalog=` works in. */
             default: string;
         };
+        /** @description One chart on one dataset of the file. */
+        ChartSpec: {
+            /** @description The columns of a `table`. */
+            columns?: string[];
+            dataset: string;
+            groupby?: string[];
+            /** @description `AGG(column)` or `COUNT(*)`. */
+            metrics?: string[];
+            name: string;
+            /** @description `line`, `bar`, `pie`, `table` or `big_number`. */
+            type: string;
+            /** @description The x-axis column of `line` and `bar`. */
+            x?: string | null;
+        };
         /**
          * @description `POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` answer: every query of one
          *     table checked, with the totals.
@@ -4296,6 +4331,18 @@ export interface components {
             /** @description The dashboard's title in Superset. */
             title: string;
         };
+        /** @description One dashboard file. */
+        DashboardSpec: {
+            charts: components["schemas"]["ChartSpec"][];
+            datasets: components["schemas"]["DatasetSpec"][];
+            /** @description Always `Dashboard`. */
+            kind: string;
+            /** @description Rows of chart names, 1 to 4 a row; two charts a row when absent. */
+            layout?: string[][] | null;
+            /** @description Lowercase letters, digits and `-`; derived from the title when absent ([`slug_of`]). */
+            slug?: string | null;
+            title: string;
+        };
         /** @description One row of a catalog's data products (#37): a documented table with a lifecycle. */
         DataProduct: {
             description?: string | null;
@@ -4316,6 +4363,14 @@ export interface components {
         DataProducts: {
             catalog: string;
             products: components["schemas"]["DataProduct"][];
+        };
+        /** @description One dataset: a table (`catalog.schema.table`), or a SQL query with its catalog and schema. */
+        DatasetSpec: {
+            catalog?: string | null;
+            name: string;
+            schema?: string | null;
+            sql?: string | null;
+            table?: string | null;
         };
         /**
          * @description What `/api/health` reports about the state store.
@@ -18429,6 +18484,58 @@ export interface operations {
             };
             /** @description This instance has no sign-in, or the identity provider is not reachable yet */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    superset_dashboard_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The dashboard file as JSON */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DashboardSpec"];
+            };
+        };
+        responses: {
+            /** @description What an apply would send */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The body is not a dashboard file (unknown key, wrong type) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The file has problems: `error` says how many, and `problems` lists each as `<where>: <message>` */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

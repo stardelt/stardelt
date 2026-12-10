@@ -174,6 +174,7 @@ mod superset;
 #[allow(dead_code)] // called by the import route, #115 a/3b
 mod superset_archive;
 mod superset_person;
+mod superset_spec;
 mod trino;
 mod update;
 mod user_settings;
@@ -1119,6 +1120,11 @@ fn api_router() -> Router<Arc<AppState>> {
         .route(
             "/superset/dashboards",
             get(superset_person::list_dashboards),
+        )
+        // The dashboard file checked and planned (#3060): nothing reaches Superset.
+        .route(
+            "/superset/dashboards/plan",
+            post(superset_spec::plan_dashboard),
         )
         // A bundle author's export (#115 a/3c): owner-group members and deploy principals
         // confined to their own group; `databases/` is dropped server-side.

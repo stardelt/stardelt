@@ -1861,6 +1861,17 @@
         "exposed": true
       }
     },
+    "superset_dashboard_plan": {
+      "method": "POST",
+      "path": "/api/superset/dashboards/plan",
+      "path_params": [],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
     "superset_dashboards_list": {
       "method": "GET",
       "path": "/api/superset/dashboards",

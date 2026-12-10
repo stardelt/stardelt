@@ -64,6 +64,7 @@ AREAS: dict[str, list[str]] = {
         "bundle_owner",
         "stages",
         "migrations", "destinations", "superset", "superset_archive", "superset_person",
+        "superset_spec",
     ],
     "Notebooks & compute": ["notebooks", "workspace", "compute"],
     "Connections": ["connections", "connection_routes", "secret_store"],

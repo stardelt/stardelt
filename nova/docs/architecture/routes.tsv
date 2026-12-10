@@ -178,6 +178,7 @@ POST	/api/saved-queries	saved_queries	main	signed-in
 POST	/api/saved-queries/{id}/share	saved_queries	main	signed-in
 POST	/api/statements	statements	statements	signed-in
 POST	/api/streams/validate	streams	streams	signed-in
+POST	/api/superset/dashboards/plan	superset_spec	main	signed-in
 POST	/api/transfer	data	main	signed-in
 POST	/api/update-check	update	main	admin
 POST	/api/v1/lineage	query_log_collector	query_log_collector	internal listener
