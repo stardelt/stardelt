@@ -3368,10 +3368,7 @@ mod tests {
     fn an_ask_mode_call_cannot_write() {
         // The scopes the loop hands `mcp::call_tool` are the read scope alone (#2874, #3263):
         // direct writes are gone, metadata writes run as approved plan steps.
-        assert_eq!(
-            scopes_for(false),
-            vec![crate::mcp::READ_SCOPE.to_string()]
-        );
+        assert_eq!(scopes_for(false), vec![crate::mcp::READ_SCOPE.to_string()]);
     }
 
     #[test]

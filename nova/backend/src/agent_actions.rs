@@ -679,7 +679,8 @@ pub(crate) async fn approve(
             run_step(&state, principal.clone(), step, &id.to_string()).await;
         // Every step that ran writes one `mcp_call` row, with the approval id (#2877).
         if step.class != "metadata"
-            && let Some(pool) = state.db.as_ref() {
+            && let Some(pool) = state.db.as_ref()
+        {
             let record = crate::mcp_audit::CallRecord {
                 sub: &sub,
                 client: None,
@@ -900,7 +901,8 @@ async fn run_metadata(
 ) -> (&'static str, Value, &'static str, &'static str) {
     let tool = step.tool.clone().unwrap_or_default();
     let Some(cfg) = state.mcp.as_ref() else {
-        let detail = json!({"error": "Nova's MCP endpoint is off (mcpEnabled), so this step cannot run"});
+        let detail =
+            json!({"error": "Nova's MCP endpoint is off (mcpEnabled), so this step cannot run"});
         return ("failed", detail, "metadata", "error");
     };
     let principal = crate::ask::tool_principal(caller.as_ref(), state);
@@ -922,7 +924,8 @@ async fn run_metadata(
         "method": "tools/call",
         "params": {"name": tool, "arguments": step.arguments.clone().unwrap_or(Value::Null)},
     });
-    let response = crate::mcp::call_tool(state, cfg, &principal, &facts, Some(json!(1)), &request).await;
+    let response =
+        crate::mcp::call_tool(state, cfg, &principal, &facts, Some(json!(1)), &request).await;
     let (_, body) = body_of(response).await;
     let value = crate::ask::tool_value(&tool, &body);
     if value.get("error").is_some() {
@@ -1496,10 +1499,15 @@ mod tests {
         let state = crate::router_tests::test_state_with_db(None);
         let who = principal("alice");
         let raw = json!({"tool": "table_documentation_update", "arguments": {"catalog": "bronze", "namespace": "shop", "table": "customers", "description": "One row per customer"}});
-        let step = check_step(&state, &who, &raw, "document the table").await.expect("a metadata step");
+        let step = check_step(&state, &who, &raw, "document the table")
+            .await
+            .expect("a metadata step");
         assert_eq!(step.class, "metadata");
         assert_eq!(step.tool.as_deref(), Some("table_documentation_update"));
-        assert_eq!(step.arguments.as_ref().unwrap()["reason"], json!("document the table"));
+        assert_eq!(
+            step.arguments.as_ref().unwrap()["reason"],
+            json!("document the table")
+        );
     }
 
     #[tokio::test]
@@ -1508,7 +1516,9 @@ mod tests {
         let who = principal("alice");
         for tool in ["sql_read", "notebook_read", "pipeline_delete"] {
             let raw = json!({"tool": tool, "arguments": {}});
-            let err = check_step(&state, &who, &raw, "why").await.expect_err("refused");
+            let err = check_step(&state, &who, &raw, "why")
+                .await
+                .expect_err("refused");
             assert_eq!(err, NOT_PLANNABLE, "{tool}");
         }
     }
@@ -1519,7 +1529,9 @@ mod tests {
         Arc::get_mut(&mut state).expect("a fresh state").stage_kind = "prod";
         let who = principal("alice");
         let raw = json!({"tool": "table_documentation_update", "arguments": {"catalog": "bronze", "namespace": "shop", "table": "customers", "description": "One row per customer"}});
-        let err = check_step(&state, &who, &raw, "document the table").await.expect_err("refused in prod");
+        let err = check_step(&state, &who, &raw, "document the table")
+            .await
+            .expect_err("refused in prod");
         assert!(err.contains("cannot be planned in production"), "{err}");
     }
 
