@@ -20,9 +20,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPrevious, type AskStep, type ModelEndpoint } from '../api'
-import { carryThread, modeOfTurns, restoredTurns, turnsToThread, type Turn } from '../agentThread'
-import { AgentAnswer } from './AgentAnswer'
+import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPrevious, type ModelEndpoint } from '../api'
+import { carryThread, modeOfTurns, restoredTurns, turnsToThread } from '../agentThread'
+import { AgentThread, type ThreadTurn } from './AgentThread'
 import { AgentComposer, agentRefusal, type AgentMode } from './AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
@@ -30,9 +30,6 @@ import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from '.
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { useMe } from '../hooks'
-
-/** What one question left in the panel: a shared [`Turn`], plus the steps it is taking. */
-type PanelTurn = Turn & { steps: AskStep[] }
 
 /** How many of the person's read tables become example questions. */
 const EXAMPLES = 3
@@ -93,7 +90,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   const [question, setQuestion] = useState('')
   // The mode this question runs in (#2875): Ask reads only, Agent may propose a change.
   const [mode, setMode] = useState<AgentMode>('ask')
-  const [turns, setTurns] = useState<PanelTurn[]>([])
+  const [turns, setTurns] = useState<ThreadTurn[]>([])
   // The answered turn the next question refines (nova#2341); `null` after "New question".
   const [followUp, setFollowUp] = useState<AskPrevious | null>(null)
   // Where the conversation the Agent reads begins in `turns`: 0, or after "New question".
@@ -142,7 +139,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
 
   const sqlOfLastTurn = turns.length > 0 ? turns[turns.length - 1].answer?.sql ?? null : null
 
-  function patchTurn(index: number, change: (turn: PanelTurn) => Partial<PanelTurn>) {
+  function patchTurn(index: number, change: (turn: ThreadTurn) => Partial<ThreadTurn>) {
     setTurns(current => current.map((turn, i) => (i === index ? { ...turn, ...change(turn) } : turn)))
   }
 
@@ -214,23 +211,14 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     abort.current?.abort()
   }
 
-  // The panel's own keys: Escape closes it, ArrowUp recalls the last question, and
-  // ⌘/Ctrl+Enter opens the last statement in the editor — the question asked in words
-  // becomes the statement the person runs, but only there.
+  // The panel's own keys: Escape closes it, and ⌘/Ctrl+Enter opens the last statement
+  // in the editor — the question asked in words becomes the statement the person runs,
+  // but only there. ↑ recall lives in the shared composer.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
         onClose()
-        return
-      }
-      const input = inputRef.current
-      if (e.key === 'ArrowUp' && input && document.activeElement === input && input.value === '') {
-        const previous = turns[turns.length - 1]?.question
-        if (previous) {
-          e.preventDefault()
-          setQuestion(previous)
-        }
         return
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && sqlOfLastTurn) {
@@ -240,7 +228,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [turns, sqlOfLastTurn, navigate, onClose])
+  }, [sqlOfLastTurn, navigate, onClose])
 
   // A question handed in by the ⌘K row: ask it once, then tell the shell it was taken.
   useEffect(() => {
@@ -411,45 +399,14 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           />
         ) : (
           <>
-            {turns.map((turn, i) => {
-              const running = busy && i === turns.length - 1 && !turn.answer && !turn.stopped && !turn.error
-              return (
-                <div
-                  key={i}
-                  className="space-y-2"
-                  ref={el => {
-                    if (el) turnRefs.current.set(i, el)
-                    else turnRefs.current.delete(i)
-                  }}
-                >
-                  <div className="w-fit ml-auto max-w-[85%] rounded-[12px] border border-accent/30 bg-accent/15 px-3 py-2 text-sm">
-                    {turn.question}
-                  </div>
-
-                  {turn.error && (
-                    turn.error.budget
-                      ? <div role="status" className="rounded-[10px] border border-border bg-bg-soft p-3 text-sm text-text-dim">{turn.error.message}</div>
-                      : <div role="alert" className="rounded-[10px] border border-red-400/40 bg-red-400/10 p-3 text-sm text-bad">{turn.error.message}</div>
-                  )}
-                  {turn.stopped && <p className="text-xs text-text-mute" data-testid="ask-stopped">Stopped</p>}
-
-                  {(turn.answer || running) && (
-                    <div
-                      ref={el => {
-                        if (el) answerRefs.current.set(i, el)
-                        else answerRefs.current.delete(i)
-                      }}
-                    >
-                      <AgentAnswer
-                        answer={turn.answer}
-                        question={turn.question}
-                        live={running ? turn.steps : undefined}
-                      />
-                    </div>
-                  )}
-                </div>
-              )
-            })}
+            <AgentThread
+              turns={turns}
+              busy={busy}
+              variant="panel"
+              onAskAgain={q => void send(q)}
+              turnRef={(i, el) => { if (el) turnRefs.current.set(i, el); else turnRefs.current.delete(i) }}
+              answerRef={(i, el) => { if (el) answerRefs.current.set(i, el); else answerRefs.current.delete(i) }}
+            />
 
             {turns.length === 0 && !busy && (
               <div className="space-y-3">
@@ -483,6 +440,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           onMode={setMode}
           agentBlocked={agentBlocked}
           inputRef={inputRef}
+          recall={turns[turns.length - 1]?.question}
         >
           <div className="min-w-0">
             <AgentModelPicker

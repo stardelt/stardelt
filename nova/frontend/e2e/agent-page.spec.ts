@@ -471,6 +471,35 @@ test('Open full screen stops a running question and offers to ask it again', asy
   await expect(page.getByTestId('agent-working')).toBeVisible()
 })
 
+test('the panel offers Ask again after Stop, like the page', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { sent, hang: true })
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await expect(panel).toBeVisible()
+  await ask(page, 'where is my shop data?')
+  await expect(panel.getByTestId('agent-working')).toBeVisible()
+  await panel.getByRole('button', { name: 'Stop' }).click()
+  await expect(panel.getByTestId('ask-stopped')).toHaveText('Stopped')
+  await panel.getByRole('button', { name: 'Ask again' }).click()
+  await expect.poll(() => sent.length).toBe(2)
+  expect(sent[1].question).toBe('where is my shop data?')
+  await expect(panel.getByTestId('agent-working')).toBeVisible()
+})
+
+test('on the page, ↑ in the empty field recalls the last question', async ({ page }) => {
+  await stub(page)
+  await page.goto('/agent')
+  await ask(page, 'where is my shop data?')
+  await expect(page.getByTestId('agent-answer')).toBeVisible()
+  await expect(page.getByTestId('agent-working')).toHaveCount(0)
+  const box = page.getByRole('textbox', { name: 'Ask the agent a question' })
+  await box.focus()
+  await expect(box).toHaveValue('')
+  await page.keyboard.press('ArrowUp')
+  await expect(box).toHaveValue('where is my shop data?')
+})
+
 test('New question empties the thread the model reads', async ({ page }) => {
   const sent: Array<Record<string, unknown>> = []
   await stub(page, { sent })

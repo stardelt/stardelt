@@ -19,19 +19,15 @@ import {
   type AskAnswer,
   type AskConversationSummary,
   type AskPendingAction,
-  type AskStep,
 } from '../api'
-import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread, type Turn } from '../agentThread'
-import { AgentAnswer } from '../components/AgentAnswer'
+import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread } from '../agentThread'
+import { AgentThread, type ThreadTurn } from '../components/AgentThread'
 import { AgentComposer, agentRefusal, type AgentMode } from '../components/AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
 import { AgentPodCard } from '../components/AgentPodCard'
 import { Button } from '@/components/ui/button'
 import { useMe } from '../hooks'
-
-/** One turn of the page: the shared turn, plus the steps the answer is taking. */
-type PageTurn = Turn & { steps: AskStep[] }
 
 const EMPTY =
   'Ask reads the tables you can see and answers, and it changes nothing. Switch to Agent to let it propose changes. Each one runs as you, only after you approve it.'
@@ -71,7 +67,7 @@ export default function Agent() {
   const carried = useRef<CarriedThread | null>(null)
   if (carried.current === null) carried.current = carriedThread()
   const start = carried.current
-  const [turns, setTurns] = useState<PageTurn[]>(
+  const [turns, setTurns] = useState<ThreadTurn[]>(
     () => start.turns.map(turn => ({ ...turn, steps: turn.answer?.steps ?? [] })),
   )
   const [conversation, setConversation] = useState<number | null>(start.conversation)
@@ -109,7 +105,7 @@ export default function Agent() {
   }, [turns.length, busy, answered])
 
   /** Change one turn in place, without touching the others. */
-  function patchTurn(index: number, change: (turn: PageTurn) => Partial<PageTurn>) {
+  function patchTurn(index: number, change: (turn: ThreadTurn) => Partial<ThreadTurn>) {
     setTurns(current => current.map((turn, i) => (i === index ? { ...turn, ...change(turn) } : turn)))
   }
 
@@ -296,47 +292,13 @@ export default function Agent() {
         >
           <div className="mx-auto w-full max-w-3xl space-y-5">
             {turns.length === 0 && !busy && <p className="text-sm text-text-dim">{EMPTY}</p>}
-            {turns.map((turn, index) => {
-              const running = busy && index === turns.length - 1 && !turn.answer && !turn.stopped && !turn.error
-              return (
-                <div
-                  key={index}
-                  className="space-y-2"
-                  data-testid="agent-turn"
-                  ref={el => {
-                    if (el) turnRefs.current.set(index, el)
-                    else turnRefs.current.delete(index)
-                  }}
-                >
-                  <div className="ml-auto w-fit max-w-[85%] rounded-[12px] border border-accent/30 bg-accent/15 px-3 py-2 text-sm">
-                    {turn.question}
-                  </div>
-                  {turn.error && (
-                    turn.error.budget
-                      ? <div role="status" className="rounded-[10px] border border-border bg-bg-soft p-3 text-sm text-text-dim">{turn.error.message}</div>
-                      : <div role="alert" className="rounded-[10px] border border-red-400/40 bg-red-400/10 p-3 text-sm text-bad">{turn.error.message}</div>
-                  )}
-                  {turn.stopped && (
-                    <div className="flex items-center gap-3">
-                      <p className="text-xs text-text-mute" data-testid="agent-stopped">Stopped</p>
-                      <Button
-                        type="button"
-                        variant="raised"
-                        className="px-2 py-1 text-xs"
-                        onClick={() => void send(turn.question)}
-                      >Ask again</Button>
-                    </div>
-                  )}
-                  {(turn.answer || running) && (
-                    <AgentAnswer
-                      answer={turn.answer}
-                      question={turn.question}
-                      live={running ? turn.steps : undefined}
-                    />
-                  )}
-                </div>
-              )
-            })}
+            <AgentThread
+              turns={turns}
+              busy={busy}
+              variant="page"
+              onAskAgain={q => void send(q)}
+              turnRef={(i, el) => { if (el) turnRefs.current.set(i, el); else turnRefs.current.delete(i) }}
+            />
           </div>
         </div>
 
@@ -351,6 +313,7 @@ export default function Agent() {
               mode={mode}
               onMode={setMode}
               agentBlocked={agentBlocked}
+              recall={turns[turns.length - 1]?.question}
             >
               <div className="min-w-0">
                 <AgentModelPicker

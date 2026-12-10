@@ -10,6 +10,7 @@
  * stardelt/stardelt#2872): Ask reads only, Agent may propose a change the person approves.
  * The person chooses it here, with a click or **Alt+M** from the field; **Shift+Tab** in the
  * field does not move focus, so the control is reachable without leaving the question.
+ * **↑** in the empty field recalls the last question.
  */
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import type { Me, ModelEndpoint } from '../api'
@@ -59,7 +60,7 @@ export const MODES = [
 /** The mode the switch is on, and how to choose another (D1 of #2872). */
 export type AgentMode = (typeof MODES)[number]['mode']
 
-export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, agentBlocked, children, inputRef }: {
+export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, agentBlocked, children, inputRef, recall }: {
   value: string
   onChange: (value: string) => void
   /** Send the question now. */
@@ -80,6 +81,8 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
   children?: ReactNode
   /** The field itself, for a caller that focuses it (the panel's ArrowUp recall). */
   inputRef?: RefObject<HTMLTextAreaElement | null>
+  /** The last question asked here: ↑ in the empty field puts it back (#3111 A1, both surfaces). */
+  recall?: string
 }) {
   const own = useRef<HTMLTextAreaElement>(null)
   const field = inputRef ?? own
@@ -126,6 +129,12 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
             // Shift+Tab stays in the field (#2875): the mode is chosen from here with Alt+M.
             if (e.key === 'Tab' && e.shiftKey) {
               e.preventDefault()
+              return
+            }
+            // ↑ in an empty field recalls the last question, to ask it again or change it.
+            if (e.key === 'ArrowUp' && value === '' && recall) {
+              e.preventDefault()
+              onChange(recall)
               return
             }
             // Alt+M toggles the mode without leaving the question. `code` catches a layout
