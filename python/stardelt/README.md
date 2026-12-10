@@ -169,6 +169,26 @@ The command line has the same three: `stardelt compute list|start|stop`.
 Nothing starts implicitly — a stopped cluster raises `ClusterStopped` and names the two ways
 to start it.
 
+## Files in a volume: stardelt.volume
+
+```python
+import stardelt
+
+landing = stardelt.volume("landing")
+landing.ls()                                       # the root: dicts with path (and size, lastModified for files)
+landing.ls("raw/")                                 # one folder; a folder's path ends with "/"
+data = landing.read("sample-orders.csv")           # bytes
+orders = landing.read_csv("sample-orders.csv")     # a pandas DataFrame
+landing.write("out/orders.csv", orders.to_csv(index=False), overwrite=True)
+with landing.open("out/notes.txt", "w") as f:
+    f.write("hello")
+```
+
+It acts as the signed-in person through Nova (no storage key): every call is a Nova request
+with the person's token, and Nova checks the Volume's grants. A refusal is `PermissionError`
+naming the volume and the verb, a missing file `FileNotFoundError`, an existing file without
+`overwrite=True` `FileExistsError`. Files above the gateway's upload limit are not supported yet.
+
 ## SQL in notebooks (JupySQL)
 
 `pip install "stardelt[jupyter] @ https://github.com/stardelt/stardelt/releases/download/v0.0.5/stardelt-0.0.5-py3-none-any.whl"`, then `%load_ext stardelt.sqlmagic` (the platform's notebook

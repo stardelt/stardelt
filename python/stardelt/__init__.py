@@ -71,6 +71,7 @@ __all__ = [
     "mlflow",
     "ConnectionUnavailable",
     "params",
+    "volume",
 ]
 
 PARAM_PREFIX = "PARAM_"
@@ -1122,3 +1123,9 @@ def spark(app_name="stardelt-notebook", cluster=None):
 # would be a cycle (the resolver imports it lazily too).
 from stardelt import compute  # noqa: E402
 from stardelt.compute import ClusterStopped  # noqa: E402
+from stardelt.volumes import Volume  # noqa: E402
+
+
+def volume(name, client=None):
+    """A Volume's files through Nova's gateway, as the signed-in person: ``stardelt.volume("landing").ls()``."""
+    return Volume(name, client=client)
