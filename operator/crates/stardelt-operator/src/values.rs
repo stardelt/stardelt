@@ -1580,6 +1580,9 @@ mod tests {
         assert!(oauth.contains("AUTH_TYPE = AUTH_OAUTH"));
         assert!(oauth.contains("_AuthRolesMapping"));
         assert!(oauth.contains("CUSTOM_SECURITY_MANAGER"));
+        // #3072: the person's exchanged `aud: superset` bearer, checked by the loader.
+        assert!(oauth.contains("def request_loader(self, request):"));
+        assert!(oauth.contains("_stardelt_token_clients"));
         assert!(oauth.contains("STARDELT_SUPERSET_CLIENT_SECRET"));
         assert!(oauth.contains("CACHE_IMPERSONATION"));
         assert!(oauth.contains("SQLALCHEMY_CUSTOM_PASSWORD_STORE = _stardelt_password_store"));

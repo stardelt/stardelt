@@ -167,6 +167,31 @@ configOverrides:
         )
         AUTH_ROLES_SYNC_AT_LOGIN = True
 
+        # --- the person's exchanged token on the REST API (#3060, #3072) ------
+        # Nova exchanges the caller's sign-in token for one whose audience is
+        # `superset` (RFC 8693, actor `nova`) and calls Superset's REST API with
+        # it as a bearer, so a dashboard the CLI, MCP or the Agent creates is the
+        # person's. `request_loader` below accepts that bearer only when every
+        # check holds: RS256, signed by a key of this realm, `iss` is this realm,
+        # `aud` holds `superset`, `exp` in the future, `typ` is `Bearer` (an
+        # access token, not an ID token), `azp` is one of
+        # STARDELT_SUPERSET_TOKEN_CLIENTS (default `nova`), plus `sub` and a
+        # `groups` list. The user is the row the browser sign-in finds or creates
+        # (`auth_user_oauth`), roles synced from `groups` on every call. Any other
+        # bearer (Superset's own HS256 token, which Nova's service user sends)
+        # goes to Superset's own check. Tokens are never logged.
+        import logging as _logging
+
+        import jwt as _jwt  # PyJWT 2.10.1 in the image (flask-jwt-extended's dependency)
+
+        _stardelt_bearer_log = _logging.getLogger("stardelt.superset.bearer")
+        _stardelt_token_clients = frozenset(
+            os.environ.get("STARDELT_SUPERSET_TOKEN_CLIENTS", "nova").replace(",", " ").split()
+        )
+        _stardelt_jwks = _jwt.PyJWKClient(
+            _issuer + "/protocol/openid-connect/certs", cache_keys=True, lifespan=300, timeout=5
+        )
+
         # --- the Superset username is the Keycloak subject (#310) -------------
         # The person who signs in here is the person Trino authorizes: the form
         # login name is not what the catalog knows. After the identity turn-on
@@ -228,6 +253,57 @@ configOverrides:
                         "role_keys": data.get("groups", []),
                     }
                 return super().get_oauth_user_info(provider, response)
+
+            def request_loader(self, request):
+                """The person behind an exchanged `aud: superset` bearer, else None (#3072)."""
+                scheme, _, token = (request.headers.get("Authorization") or "").partition(" ")
+                token = token.strip()
+                if scheme.lower() != "bearer" or not token:
+                    return super().request_loader(request)
+                try:
+                    alg = _jwt.get_unverified_header(token).get("alg")
+                except _jwt.PyJWTError:
+                    return super().request_loader(request)
+                if alg != "RS256":
+                    # Superset's own API token (HS256): Superset's JWT check answers it.
+                    return super().request_loader(request)
+                try:
+                    key = _stardelt_jwks.get_signing_key_from_jwt(token).key
+                    claims = _jwt.decode(
+                        token,
+                        key,
+                        algorithms=["RS256"],
+                        audience="superset",
+                        issuer=_issuer,
+                        options={"require": ["exp", "iss", "aud", "sub"]},
+                    )
+                except _jwt.PyJWTError as err:
+                    _stardelt_bearer_log.warning("bearer refused: %s", type(err).__name__)
+                    return None
+                groups = claims.get("groups")
+                if claims.get("typ") != "Bearer":
+                    reason = "typ is not Bearer"
+                elif claims.get("azp") not in _stardelt_token_clients:
+                    reason = "azp is not an allowed client"
+                elif not isinstance(claims["sub"], str) or not claims["sub"].strip():
+                    reason = "sub is empty"
+                elif not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+                    reason = "groups is not a list of names"
+                else:
+                    reason = None
+                if reason:
+                    _stardelt_bearer_log.warning("bearer refused: %s", reason)
+                    return None
+                self._rename_alias_row(claims["sub"], claims.get("email", ""))
+                return self.auth_user_oauth(
+                    {
+                        "username": claims["sub"],
+                        "first_name": claims.get("given_name", ""),
+                        "last_name": claims.get("family_name", ""),
+                        "email": claims.get("email", ""),
+                        "role_keys": groups,
+                    }
+                )
 
         CUSTOM_SECURITY_MANAGER = StardeltSecurityManager
     else:

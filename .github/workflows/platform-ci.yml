@@ -35,7 +35,9 @@ jobs:
 
       - name: Install yamllint + shellcheck
         run: |
-          pip install yamllint
+          # PyJWT is the Superset image's own version: test_superset_person_token signs and
+          # verifies with it, as the request loader in helm-values/superset.yaml does (#3072).
+          pip install yamllint 'PyJWT[crypto]==2.10.1'
           command -v shellcheck >/dev/null || sudo apt-get install -y --no-install-recommends shellcheck
 
       - name: Lint helm-values + umbrella chart values YAML
