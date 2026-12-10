@@ -14517,6 +14517,61 @@
         }
       }
     },
+    "/api/superset/dashboards": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/superset/dashboards`: the dashboards Superset shows the caller, newest change first.",
+        "description": "The dashboards Superset shows you, as you: Nova exchanges your sign-in for a Superset token, so Superset's own roles decide what is listed (the dashboards you own, published ones on data you may read, and your groups'). Newest change first, at most 100. Each has Superset's id, title, slug, path, whether it is published, when it changed and its owners.",
+        "operationId": "superset_dashboards_list",
+        "responses": {
+          "200": {
+            "description": "The dashboards Superset shows the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PersonDashboard"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or Superset refused the caller's token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Superset or the identity provider answered an error, or could not be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This instance has no sign-in, or the identity provider is not reachable yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/transfer": {
       "post": {
         "tags": [
@@ -21754,6 +21809,55 @@
               "$ref": "#/components/schemas/PlanStep"
             },
             "description": "The ordered steps, 1 to `MAX_STEPS`."
+          }
+        }
+      },
+      "PersonDashboard": {
+        "type": "object",
+        "description": "One dashboard Superset shows the caller.",
+        "required": [
+          "id",
+          "title",
+          "url",
+          "published",
+          "owners"
+        ],
+        "properties": {
+          "changedOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it last changed, as Superset says (UTC, ISO 8601)."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Superset's numeric id."
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The owners' names: `first last`."
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The dashboard's slug, when it has one."
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Superset's path to open it, for example `/superset/dashboard/shop-revenue/`."
           }
         }
       },

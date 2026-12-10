@@ -3072,6 +3072,7 @@ mod tests {
             superset_url: "http://127.0.0.1:1".into(),
             superset_api_url: "http://127.0.0.1:1".into(),
             superset: None,
+            superset_exchange: None,
             jupyterhub_url: "http://127.0.0.1:1".into(),
             warehouse_name: "warehouse".into(),
             stage_name: None,

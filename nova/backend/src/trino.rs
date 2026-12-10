@@ -733,6 +733,7 @@ mod tests {
             superset_url: "http://superset:8088".into(),
             superset_api_url: "http://superset:8088".into(),
             superset: None,
+            superset_exchange: None,
             jupyterhub_url: "http://proxy-public:80".into(),
             warehouse_name: "warehouse".into(),
             stage_name: None,

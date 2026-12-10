@@ -99,6 +99,14 @@ impl TokenExchangeEnv {
         Self::from_env_with(|k| std::env::var(k).ok())
     }
 
+    /// A fixed audience with no variable of its own: Superset's, for the routes that act in
+    /// Superset as the caller (`superset_person.rs`, stardelt/stardelt#3073).
+    pub fn for_audience(audience: &str) -> Self {
+        Self {
+            audience: audience.to_string(),
+        }
+    }
+
     /// The audience the minted token carries. Readable before the token endpoint is known,
     /// so startup can say what the exchange will ask for (`main.rs`).
     pub fn audience(&self) -> &str {
