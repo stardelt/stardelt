@@ -1,0 +1,93 @@
+name: "platform / Lakehouse e2e"
+# A lakehouse-only PlatformInstance installs on a GitHub-hosted runner and passes the fresh-node
+# readiness checks (#2883). Slice 1 runs on demand only and REPORTS the readiness result (the job
+# stays green when the install steps worked); slice 2 makes readiness the gate and adds push and
+# nightly runs, once a run has been green. No pull_request trigger: the `ci gate` waits for every
+# check, and a 40-minute install does not belong in review.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: platform
+env:
+  K3S_VERSION: v1.37.1+k3s1
+  CERT_MANAGER_VERSION: v1.21.3
+  NAMESPACE: stardelt
+  KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+
+jobs:
+  lakehouse:
+    name: A lakehouse-only instance installs and is ready
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: |
+          df -h / | tee "$RUNNER_TEMP/disk-before.txt"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tee "$RUNNER_TEMP/disk-after.txt"
+      - name: Install k3s
+        run: |
+          curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="$K3S_VERSION" \
+            sh -s - --disable traefik --write-kubeconfig-mode 644
+          for _ in $(seq 1 60); do
+            kubectl get nodes 2>/dev/null | grep -q ' Ready ' && break
+            sleep 5
+          done
+          kubectl get nodes -o wide
+      - name: Install cert-manager
+        run: |
+          helm repo add jetstack https://charts.jetstack.io --force-update
+          helm upgrade --install cert-manager jetstack/cert-manager --version "$CERT_MANAGER_VERSION" \
+            -n cert-manager --create-namespace --set crds.enabled=true --wait --timeout 5m
+      - name: Install the operator (the pinned image, as make install-operator does)
+        run: |
+          kubectl apply -f manifests/namespace.yaml
+          helm upgrade --install stardelt-operator ../operator/chart \
+            --namespace "$NAMESPACE" --wait --atomic --timeout 5m \
+            -f helm-values/operator.yaml
+          kubectl apply --server-side --force-conflicts -f ../operator/chart/crds/
+      - name: Apply the lakehouse-only instance
+        run: kubectl apply -f ci/lakehouse-instance.yaml
+      - name: Readiness (verify-fresh-node.sh)
+        id: verify
+        run: |
+          set +e
+          WAIT=25m bash scripts/verify-fresh-node.sh > "$RUNNER_TEMP/verify.txt" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/verify.txt"
+          {
+            echo "## Lakehouse e2e: verify-fresh-node.sh exit ${code} (report only, #2883 slice 1)"
+            echo '```'
+            cat "$RUNNER_TEMP/verify.txt"
+            echo '```'
+            echo "### Memory at the end"
+            echo '```'
+            free -m
+            echo '```'
+            echo "### Disk"
+            echo '```'
+            cat "$RUNNER_TEMP/disk-before.txt" "$RUNNER_TEMP/disk-after.txt"
+            df -h /
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+      - name: Collect diagnostics
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/diag"
+          kubectl get pods -A -o wide > "$RUNNER_TEMP/diag/pods.txt" 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > "$RUNNER_TEMP/diag/events.txt" 2>&1 || true
+          kubectl -n "$NAMESPACE" get platforminstance,lakehouse -o yaml > "$RUNNER_TEMP/diag/instance.yaml" 2>&1 || true
+          kubectl -n "$NAMESPACE" logs deploy/stardelt-operator --tail=2000 > "$RUNNER_TEMP/diag/operator.log" 2>&1 || true
+          free -m > "$RUNNER_TEMP/diag/free.txt"
+          cp "$RUNNER_TEMP/verify.txt" "$RUNNER_TEMP/diag/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lakehouse-e2e-diagnostics
+          path: ${{ runner.temp }}/diag

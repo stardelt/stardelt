@@ -81,6 +81,7 @@ case "$joined" in
     case "$joined" in
       *status.components*) cat "$FAKE_DIR/components"; exit 0 ;;
       *baseDomain*) if [ -f "$FAKE_DIR/base_domain" ]; then cat "$FAKE_DIR/base_domain"; fi; exit 0 ;;
+      *ingress.enabled*) if [ -f "$FAKE_DIR/ingress_enabled" ]; then cat "$FAKE_DIR/ingress_enabled"; fi; exit 0 ;;
     esac
     [ -f "$FAKE_DIR/instance_fail" ] && exit 1
     [ -f "$FAKE_DIR/instance_present" ] && exit 0
@@ -197,6 +198,8 @@ GOOD_FILES = {
     # the ingress certificate (stardelt#2190): the openssl stub answers `trusted` from a
     # transcript with `Verify return code: 0 (ok)` and an issuer line.
     "certificate": "trusted",
+    # `spec.ingress.enabled` of the instance: the certificate is only checked when it is true.
+    "ingress_enabled": "true",
     "cert_issuer": "issuer=C=US, O=Let's Encrypt, CN=YR1\n",
     # lifecycle fixtures (#1019): the instance exists until `delete` removes the marker, the
     # operator owns three Deployments and the data is two PVCs plus the two Secrets.
@@ -372,6 +375,23 @@ class FreshNodeTest(unittest.TestCase):
         self.assertIn("1. sign in at https://nova.<base domain> as the realm admin", out)
         # Without a domain there is nothing to ask the ingress for (#2190).
         self.assertIn('? certificate "no baseDomain to check"', out)
+
+    def test_an_instance_without_ingress_skips_the_certificate(self):
+        code, out = self.run_script(remove=["ingress_enabled"])
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            '? certificate "ingress is off (spec.ingress.enabled is not true): '
+            'no certificate to check"',
+            out,
+        )
+        self.assertNotIn("✗ certificate", out)
+
+    def test_an_instance_with_ingress_false_skips_the_certificate(self):
+        code, out = self.run_script(
+            overrides={"ingress_enabled": "false", "certificate": "untrusted"}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn('? certificate "ingress is off', out)
 
     # -- the ingress certificate (stardelt#2190): a Let's Encrypt refusal must be the failing
     # line, not three pod logs. The openssl stub answers from $FAKE_DIR/certificate.

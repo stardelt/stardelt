@@ -96,7 +96,7 @@ forward_result() { # <label> <service> <rc>
 # failed) or 3 (a check could not be made). `upgrade` and `delete` call this again after their
 # step, so there is one definition of "the platform is up".
 readiness() { # <soft>: return 3 on a doubt instead of exiting (the `product` phase keeps going)
-  local soft="${1:-0}" domain cert_msg cert_rc
+  local soft="${1:-0}" domain cert_msg cert_rc ingress_enabled
   status=0
 
   # 1. tools and context
@@ -298,7 +298,12 @@ readiness() { # <soft>: return 3 on a doubt instead of exiting (the `product` ph
     domain="$(kubectl -n "$NAMESPACE" get platforminstance "$PLATFORM_INSTANCE" \
       -o jsonpath='{.spec.baseDomain}' 2>/dev/null || true)"
   fi
-  if [ -z "$domain" ]; then
+  ingress_enabled="$(kubectl -n "$NAMESPACE" get platforminstance "$PLATFORM_INSTANCE" \
+    -o jsonpath='{.spec.ingress.enabled}' 2>/dev/null || true)"
+  if [ "$ingress_enabled" != "true" ]; then
+    # No Ingress is rendered, so no certificate is served: nothing to check (#2883, CI runs).
+    note certificate '"ingress is off (spec.ingress.enabled is not true): no certificate to check"'
+  elif [ -z "$domain" ]; then
     note certificate '"no baseDomain to check"'
   else
     cert_rc=0
