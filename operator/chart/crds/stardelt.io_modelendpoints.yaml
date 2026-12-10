@@ -51,6 +51,12 @@ spec:
                 - on-premise
                 - cloud
                 type: string
+              maxToolCalls:
+                default: 6
+                description: At most this many tool calls per question in Ask and Agent mode. Default 6 (today's bound).
+                format: uint32
+                minimum: 0.0
+                type: integer
               model:
                 description: The model id the endpoint serves.
                 maxLength: 200

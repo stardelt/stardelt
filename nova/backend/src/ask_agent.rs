@@ -17,9 +17,9 @@
 //!   here only decides *which* call is allowed, never as whom it runs.
 //! - **A write is visible.** A write call's step list line reads `wrote: <tool> <target>`, so
 //!   the person sees what changed and where.
-//! - **Bounded.** At most [`MAX_MODEL_CALLS`] model calls and [`MAX_TOOL_CALLS`] tool calls
-//!   per question, and every tool result is cut to [`MAX_TOOL_RESULT_CHARS`] characters
-//!   before it goes back to the model.
+//! - **Bounded.** At most [`MAX_MODEL_CALLS`] model calls per question and the endpoint's
+//!   `maxToolCalls` tool calls ([`MAX_TOOL_CALLS`] by default), and every tool result
+//!   is cut to [`MAX_TOOL_RESULT_CHARS`] characters before it goes back to the model.
 //! - **Rows follow the endpoint.** When the endpoint's `sendRows` is off, a `sql_read`
 //!   result reaches the model as its columns and row count only ([`without_rows`]), and when
 //!   the endpoint's `sendLogs` is off, a `pipeline_task_log` result as its line count only
@@ -39,7 +39,8 @@ use crate::model_chat::{Answer, ChatError};
 
 /// How many model calls one question may make (D3).
 pub(crate) const MAX_MODEL_CALLS: usize = 8;
-/// How many tool calls one question may make (D3).
+/// How many tool calls one question may make when the endpoint names no cap (D3).
+#[allow(dead_code)] // Production passes the endpoint's cap; only tests pass the constant directly.
 pub(crate) const MAX_TOOL_CALLS: usize = 6;
 /// The longest tool result that goes back to the model (D3).
 pub(crate) const MAX_TOOL_RESULT_CHARS: usize = 8_000;
@@ -49,9 +50,9 @@ const STEP_ROWS: usize = 50;
 pub(crate) const ANSWER_NOW: &str = "You have used every tool call this question allows. Answer now in words with what you have. Name only checks you made with the tool calls above, and say plainly what you could not check.";
 /// The line the server adds to an answer the tool cap cut short (#3113): the person must
 /// know the answer may be incomplete, whatever the model wrote.
-pub(crate) fn stopped_at_cap() -> String {
+pub(crate) fn stopped_at_cap(max_tool_calls: usize) -> String {
     format!(
-        "I stopped after {MAX_TOOL_CALLS} tool calls, so this answer may be incomplete; ask a narrower follow-up to go on."
+        "I stopped after {max_tool_calls} tool calls, so this answer may be incomplete; ask a narrower follow-up to go on."
     )
 }
 /// What the model hears when it calls a tool that is not in its menu: the tool, its class,
@@ -355,6 +356,7 @@ pub(crate) async fn run<M, T, P, MF, TF, PF>(
     offered: &Value,
     send_rows: bool,
     send_logs: bool,
+    max_tool_calls: usize,
     mut on_step: impl FnMut(&AskStep),
 ) -> Result<AgentOutcome, ChatError>
 where
@@ -375,7 +377,7 @@ where
     let mut text: Option<String> = None;
 
     'turn: while model_calls < MAX_MODEL_CALLS {
-        let with_tools = tool_calls < MAX_TOOL_CALLS;
+        let with_tools = tool_calls < max_tool_calls;
         let answer = model(Value::Array(messages.clone()), with_tools).await?;
         model_calls += 1;
         messages.push(answer.message.clone());
@@ -393,7 +395,7 @@ where
             break;
         }
         for call in calls {
-            if tool_calls >= MAX_TOOL_CALLS {
+            if tool_calls >= max_tool_calls {
                 break;
             }
             let name = call
@@ -469,14 +471,14 @@ where
                 "content": cut(result, MAX_TOOL_RESULT_CHARS).to_string(),
             }));
         }
-        if tool_calls >= MAX_TOOL_CALLS && !asked_final {
+        if tool_calls >= max_tool_calls && !asked_final {
             asked_final = true;
             messages.push(json!({ "role": "user", "content": ANSWER_NOW }));
         }
     }
     // The cap cut the question short: say so after the model's words (#3113).
     if asked_final {
-        text = text.map(|words| format!("{words}\n\n{}", stopped_at_cap()));
+        text = text.map(|words| format!("{words}\n\n{}", stopped_at_cap(max_tool_calls)));
     }
     Ok(AgentOutcome {
         text,
@@ -791,6 +793,7 @@ mod tests {
             &offered,
             true,
             true,
+            MAX_TOOL_CALLS,
             |_| {},
         )
         .await;
@@ -853,6 +856,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                MAX_TOOL_CALLS,
                 |step: &AskStep| {
                     log.lock()
                         .expect("the log")
@@ -909,6 +913,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                MAX_TOOL_CALLS,
                 |_| {},
             )
             .await,
@@ -961,6 +966,7 @@ mod tests {
             &offered,
             true,
             true,
+            MAX_TOOL_CALLS,
             |_| {},
         )
         .await;
@@ -1036,6 +1042,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                MAX_TOOL_CALLS,
                 |_| {},
             )
             .await,
@@ -1083,6 +1090,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                MAX_TOOL_CALLS,
                 |_| {},
             )
             .await,
@@ -1124,6 +1132,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                MAX_TOOL_CALLS,
                 |_| {},
             )
             .await,
@@ -1186,6 +1195,7 @@ mod tests {
             &offered,
             true,
             true,
+            6,
             |_| {},
         )
         .await;
@@ -1195,7 +1205,7 @@ mod tests {
         assert_eq!(outcome.steps.len(), MAX_TOOL_CALLS);
         assert_eq!(
             outcome.text,
-            Some(format!("That is all I found.\n\n{}", stopped_at_cap()))
+            Some(format!("That is all I found.\n\n{}", stopped_at_cap(6)))
         );
         let log = seen.lock().expect("the log");
         let (last_messages, with_tools) = log.last().expect("a last call").clone();
@@ -1216,10 +1226,77 @@ mod tests {
     #[test]
     fn the_cap_note_names_the_cap() {
         assert!(
-            stopped_at_cap().starts_with("I stopped after 6 tool calls"),
+            stopped_at_cap(6).starts_with("I stopped after 6 tool calls"),
             "{}",
-            stopped_at_cap()
+            stopped_at_cap(6)
         );
+        assert!(
+            stopped_at_cap(2).starts_with("I stopped after 2 tool calls"),
+            "{}",
+            stopped_at_cap(2)
+        );
+    }
+
+    /// #3113: the cap is the endpoint's `maxToolCalls`, not the compiled-in constant: with
+    /// `max_tool_calls = 2` the loop stops after 2 steps and the stopped note names 2.
+    #[tokio::test]
+    async fn the_endpoint_cap_replaces_the_constant() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let seen: Arc<Mutex<Vec<(Value, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, with_tools: bool| {
+                seen.lock().expect("the log").push((messages, with_tools));
+                let answer = if with_tools {
+                    tool_call("catalog_search", json!({"query": "more"}))
+                } else {
+                    words("That is all I found.")
+                };
+                async move { Ok(answer) }
+            }
+        };
+        let ran: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+        let tool = {
+            let ran = Arc::clone(&ran);
+            move |_name: String, _arguments: Value| {
+                *ran.lock().expect("the log") += 1;
+                async { json!({"matches": []}) }
+            }
+        };
+        let outcome = run(
+            model,
+            tool,
+            refuse_proposals(),
+            json!([{"role": "user", "content": "find everything"}]),
+            &offered,
+            true,
+            true,
+            2,
+            |_| {},
+        )
+        .await;
+        let outcome = outcome_of(outcome);
+
+        assert_eq!(*ran.lock().expect("the log"), 2);
+        assert_eq!(outcome.steps.len(), 2);
+        assert_eq!(
+            outcome.text,
+            Some(format!("That is all I found.\n\n{}", stopped_at_cap(2)))
+        );
+        let log = seen.lock().expect("the log");
+        let (last_messages, with_tools) = log.last().expect("a last call").clone();
+        assert!(!with_tools, "the last call must withdraw the tools");
+        let last = last_messages
+            .as_array()
+            .expect("a list")
+            .last()
+            .expect("a message")
+            .clone();
+        assert_eq!(last["role"], json!("user"));
+        assert_eq!(last["content"], json!(ANSWER_NOW));
+        // Two tool calls, then the call that answers: three model calls, within the cap.
+        assert_eq!(log.len(), 3);
+        assert!(log.len() <= MAX_MODEL_CALLS);
     }
 
     #[tokio::test]
@@ -1253,6 +1330,7 @@ mod tests {
             &offered,
             false,
             false,
+            MAX_TOOL_CALLS,
             |_| {},
         )
         .await;
@@ -1301,6 +1379,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                MAX_TOOL_CALLS,
                 |_| {},
             )
             .await,
@@ -1392,6 +1471,7 @@ mod tests {
                     &offered,
                     send_logs,
                     send_logs,
+                    MAX_TOOL_CALLS,
                     |_| {},
                 )
                 .await,
@@ -1462,6 +1542,7 @@ mod tests {
                 &offered,
                 false,
                 true,
+                MAX_TOOL_CALLS,
                 |_| {},
             )
             .await,
@@ -1567,6 +1648,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                MAX_TOOL_CALLS,
                 |_| {},
             )
             .await,
@@ -1630,6 +1712,7 @@ mod tests {
                 &offered,
                 true,
                 true,
+                MAX_TOOL_CALLS,
                 |_| {},
             )
             .await,
