@@ -2484,12 +2484,31 @@ pub async fn ensure_access_sync(
     {
         return Some(status(NAME, false, e.to_string()));
     }
+    // The compute namespace must exist before a Role can be written into it: `ensure_spark`
+    // creates it only for a Lakehouse with `compute.spark.enabled`, so a platform without Spark
+    // would otherwise never get its CronJob (the apply below would answer 404).
     let compute = spark::compute_namespace(namespace);
+    if compute.len() > 63 {
+        return Some(status(
+            NAME,
+            false,
+            format!("namespace {compute} is longer than 63 characters"),
+        ));
+    }
+    if let Err(e) = apply_cluster(
+        &ctx.client,
+        &spark::compute_namespace_object(namespace),
+        spec.dry_run,
+    )
+    .await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
     if let Err(e) = apply_owned::<Role>(
         &ctx.client,
         &compute,
         owner,
-        &access_sync::role(&compute),
+        &access_sync::compute_role(&compute),
         spec.dry_run,
     )
     .await
@@ -6460,12 +6479,13 @@ mod tests {
             .expect("a status");
         assert!(status.ready);
         let paths = applied_paths(&requests);
-        assert_eq!(paths.len(), 7);
+        assert_eq!(paths.len(), 8);
         for (p, suffix) in paths.iter().zip([
             "/serviceaccounts/access-sync",
             "/configmaps/access-sync",
             "/roles/access-sync",
             "/rolebindings/access-sync",
+            "/api/v1/namespaces/stardelt-compute",
             "/roles/access-sync",
             "/rolebindings/access-sync",
             "/cronjobs/access-sync",
@@ -6474,14 +6494,14 @@ mod tests {
         }
         assert!(paths[3].contains("/namespaces/stardelt/"), "{}", paths[3]);
         assert!(
-            paths[4].contains("/namespaces/stardelt-compute/"),
-            "{}",
-            paths[4]
-        );
-        assert!(
             paths[5].contains("/namespaces/stardelt-compute/"),
             "{}",
             paths[5]
+        );
+        assert!(
+            paths[6].contains("/namespaces/stardelt-compute/"),
+            "{}",
+            paths[6]
         );
         // The compute twin's subject must stay the platform ServiceAccount.
         let reqs = requests.lock().expect("requests poisoned");
@@ -6494,6 +6514,18 @@ mod tests {
         let compute_body: serde_json::Value = serde_json::from_str(&bindings[1].2).expect("json");
         assert_eq!(compute_body["metadata"]["namespace"], "stardelt-compute");
         assert_eq!(compute_body["subjects"][0]["namespace"], "stardelt");
+        // The compute Role reads ServiceAccounts and nothing else.
+        let (_, _, role) = reqs
+            .iter()
+            .find(|(m, p, _)| {
+                m == "PATCH" && p.contains("/namespaces/stardelt-compute/roles/access-sync")
+            })
+            .expect("the compute Role");
+        let role: serde_json::Value = serde_json::from_str(role).expect("json");
+        assert_eq!(
+            role["rules"],
+            json!([{"apiGroups": [""], "resources": ["serviceaccounts"], "verbs": ["get"]}])
+        );
     }
 
     #[tokio::test]

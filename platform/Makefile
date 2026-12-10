@@ -1300,6 +1300,7 @@ access-sync: _context ## Create/refresh the script ConfigMap and apply CronJob a
 	@$(MAKE) --no-print-directory trino-warehouse-configmaps
 	@kubectl -n $(NAMESPACE) create configmap access-sync-script --from-file=job.py=scripts/access-sync-job.py \
 	  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+	@kubectl apply -f manifests/spark-compute-namespace.yaml
 	@kubectl apply -f manifests/access-sync.yaml
 
 trino-warehouse-configmaps: _context ## Create ConfigMaps trino-warehouses/trino-group-file when missing (access-sync fills them)

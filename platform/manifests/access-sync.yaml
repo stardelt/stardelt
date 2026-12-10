@@ -131,7 +131,10 @@ roleRef:
   name: access-sync
   apiGroup: rbac.authorization.k8s.io
 ---
-# Slice 3 (#1112): the compute-namespace twin of this Role; the subject ServiceAccount stays in stardelt.
+# Slice 3 (#1112): the job reads a Spark driver ServiceAccount's uid in the compute namespace
+# too, and nothing else there; the subject ServiceAccount stays in stardelt. `make access-sync`
+# applies manifests/spark-compute-namespace.yaml first, so the namespace exists.
+# Twin: access_sync.rs `compute_role`.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -139,48 +142,9 @@ metadata:
   namespace: stardelt-compute
   labels: { app.kubernetes.io/part-of: stardelt }
 rules:
-  # The catalog's own client (for a Lakekeeper token), the platform bucket's key pair
-  # (for the create body) and the read-only Keycloak client (for group members) —
-  # read-only, these three Secrets only.
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["svc-catalog-operator", "stardelt-s3-creds", "stardelt-oidc-clients"]
-    verbs: ["get"]
-  # Read every Catalog, SqlWarehouse, ServicePrincipal and SparkCluster; the names are
-  # chosen by users, so no resourceNames here. The ServicePrincipal read gives a
-  # workload its owner group's role as `kubernetes~<uid>` (#492), and the SparkCluster
-  # read gives a group's driver its own (#493).
-  - apiGroups: ["stardelt.io"]
-    resources: ["catalogs", "sqlwarehouses", "serviceprincipals", "sparkclusters"]
-    verbs: ["get", "list"]
-  # The driver ServiceAccount's uid: a group's SparkCluster runs as
-  # `spark-cluster-driver-<group>` (#493, #1100).
   - apiGroups: [""]
     resources: ["serviceaccounts"]
     verbs: ["get"]
-  # Status only: the sync never edits a spec (a spec is a person's input). It owns
-  # the SqlWarehouse status (`phase`, `renderedGroup`, `engine`, `Rendered`) and the
-  # Catalog status.
-  - apiGroups: ["stardelt.io"]
-    resources: ["catalogs/status", "sqlwarehouses/status"]
-    verbs: ["patch"]
-  # The two files the warehouse half converges (platform#312): `trino-warehouses`
-  # (the resource groups the coordinator loads) and `trino-group-file` (the file
-  # group provider). Converge in place, never create — the Makefile creates both.
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    resourceNames: ["trino-warehouses", "trino-group-file"]
-    verbs: ["get", "update", "patch"]
-  # One engine, one replica count (platform#131 step A): read the worker Deployment and
-  # patch its `scale` subresource. `resourceNames` keeps this to the one Deployment.
-  - apiGroups: ["apps"]
-    resources: ["deployments"]
-    resourceNames: ["trino-worker"]
-    verbs: ["get"]
-  - apiGroups: ["apps"]
-    resources: ["deployments/scale"]
-    resourceNames: ["trino-worker"]
-    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
