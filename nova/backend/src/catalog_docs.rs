@@ -1336,19 +1336,22 @@ fn edit_rule(identity: &Identity, catalog_writable: bool, current_owner: Option<
     }
 }
 
-/// The no-owner clause: a non-administrator may only edit an ownerless table while claiming
-/// it for one of their own groups. Administrators may set any valid group name (or none).
+/// Who may set `owner`, and the no-owner clause. An administrator may set any valid group name
+/// or remove the owner. Anybody else may only name one of their own groups (or repeat the
+/// current owner), never remove it, and must claim an ownerless table for one of their groups
+/// with the first edit.
 fn claim_allowed(
     who: &Identity,
     current_owner: Option<&str>,
     requested_owner: &Option<Option<String>>,
 ) -> bool {
-    if current_owner.is_some() || who.is_admin {
+    if who.is_admin {
         return true;
     }
     match requested_owner {
-        Some(Some(group)) => in_group(&who.groups, group),
-        _ => false,
+        None => current_owner.is_some(),
+        Some(Some(group)) => in_group(&who.groups, group) || current_owner == Some(group.as_str()),
+        Some(None) => false,
     }
 }
 
@@ -2511,7 +2514,7 @@ pub(crate) async fn documentation_for(
     operation_id = "table_documentation_update",
     path = "/api/catalog/tables/{ns}/{tbl}/documentation",
     tag = "public",
-    description = "Set or remove a table's description, tags, owner, domain and guide in one Lakekeeper commit. `?catalog=` picks the catalog. Every key is optional: absent changes nothing, `null` (or an empty tag list, or a blank description or guide) removes the property, and a write with nothing to change sends no commit. Description at most 4,000 characters; guide at most 16,000 characters and keeps its line breaks; at most 20 unique tags `^[a-z0-9][a-z0-9_-]{0,31}$`; owner a group name; domain `^[a-z0-9][a-z0-9_-]{0,39}$`. `lifecycle` is `draft`, `published` or `deprecated`; `replacedBy` is `catalog.schema.table` and only on a deprecated table. Publishing needs an owner, a description and a domain, and is refused with 409 while one of the table's verified queries failed its last check; a table with no verified query can publish. The check is only made when the lifecycle enters `published`, so a published table can still be edited. Only a caller who may write the catalog (one of their groups holds `write`, `create` or `manage` on it, or an administrator) may change a table's metadata; reading the table is not enough. An ownerless table must then be claimed: the request sets `owner` to one of the caller's own groups. **The interim rule is enforced by Nova; the catalog does not enforce it yet** — anyone who reaches Lakekeeper or Trino directly can still change these properties. Edits of one table are serialised by Nova and a contended commit is retried; a catalog that stays busy answers 502 `the catalog is busy, try again`.",
+    description = "Set or remove a table's description, tags, owner, domain and guide in one Lakekeeper commit. `?catalog=` picks the catalog. Every key is optional: absent changes nothing, `null` (or an empty tag list, or a blank description or guide) removes the property, and a write with nothing to change sends no commit. Description at most 4,000 characters; guide at most 16,000 characters and keeps its line breaks; at most 20 unique tags `^[a-z0-9][a-z0-9_-]{0,31}$`; owner a group name; domain `^[a-z0-9][a-z0-9_-]{0,39}$`. `lifecycle` is `draft`, `published` or `deprecated`; `replacedBy` is `catalog.schema.table` and only on a deprecated table. Publishing needs an owner, a description and a domain, and is refused with 409 while one of the table's verified queries failed its last check; a table with no verified query can publish. The check is only made when the lifecycle enters `published`, so a published table can still be edited. Only a caller who may write the catalog (one of their groups holds `write`, `create` or `manage` on it, or an administrator) may change a table's metadata; reading the table is not enough. An ownerless table must then be claimed: the request sets `owner` to one of the caller's own groups. A non-administrator may set `owner` only to one of their own groups and may not remove it; an administrator may set any group or `null`. **The interim rule is enforced by Nova; the catalog does not enforce it yet** — anyone who reaches Lakekeeper or Trino directly can still change these properties. Edits of one table are serialised by Nova and a contended commit is retried; a catalog that stays busy answers 502 `the catalog is busy, try again`.",
     params(
         ("ns" = String, Path, description = "Namespace (schema) name"),
         ("tbl" = String, Path, description = "Table name"),
@@ -2520,7 +2523,7 @@ pub(crate) async fn documentation_for(
     request_body = DocumentationUpdate,
     responses(
         (status = 200, description = "The documentation after the change, freshly loaded", body = TableDocumentation),
-        (status = 400, description = "The body is invalid, the catalog name is invalid, or the table has no owner and this request does not claim it", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "The body is invalid, the catalog name is invalid, the table has no owner and this request does not claim it, or the owner named is not one of the caller's groups", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The caller may not browse that catalog, or only the owner group and administrators may edit", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The table cannot be published while one of its verified queries fails its last check", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such catalog or no such table", body = crate::openapi::ErrorResponse),
@@ -4974,5 +4977,72 @@ mod tests {
         assert_eq!(error.status(), StatusCode::FORBIDDEN);
         assert_eq!(error.message(), READ_ONLY_CATALOG);
         assert!(fake.snapshot().0.is_empty(), "nothing was committed");
+    }
+
+    #[tokio::test]
+    async fn a_member_cannot_hand_the_table_to_a_group_they_are_not_in() {
+        let (fake, addr) = fake_catalog().await;
+        let state = test_state();
+        let catalog = catalog(&state, &addr);
+        let member = who("ada", &["data-eng"], false);
+        for owner in [Some("finance"), Some("no-such-group"), None] {
+            let error = write_documentation(
+                &state,
+                &catalog,
+                &member,
+                "sales",
+                "orders",
+                update_body(None, None, Some(owner), None),
+            )
+            .await
+            .expect_err("only one of the editor's own groups");
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{owner:?}");
+            assert_eq!(error.message(), "choose an owner: one of your groups");
+        }
+        assert!(fake.snapshot().0.is_empty(), "nothing was committed");
+    }
+
+    #[tokio::test]
+    async fn a_member_may_pass_the_table_to_another_of_their_groups() {
+        let (fake, addr) = fake_catalog().await;
+        let state = test_state();
+        let catalog = catalog(&state, &addr);
+        let member = who("ada", &["data-eng", "analytics"], false);
+        write_documentation(
+            &state,
+            &catalog,
+            &member,
+            "sales",
+            "orders",
+            update_body(None, None, Some(Some("analytics")), None),
+        )
+        .await
+        .expect("a group of the editor's own");
+        let (commits, _, _) = fake.snapshot();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(
+            commits[0]["updates"][0]["updates"]["stardelt.owner"],
+            json!("analytics")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_administrator_may_still_set_any_owner_or_none() {
+        let (fake, addr) = fake_catalog().await;
+        let state = test_state();
+        let catalog = catalog(&state, &addr);
+        for owner in [Some("finance"), None] {
+            write_documentation(
+                &state,
+                &catalog,
+                &admin(),
+                "sales",
+                "orders",
+                update_body(None, None, Some(owner), None),
+            )
+            .await
+            .expect("an administrator decides ownership");
+        }
+        assert_eq!(fake.snapshot().0.len(), 2, "two commits");
     }
 }
