@@ -207,6 +207,7 @@ jobs:
           docker run --rm -v "$PWD/examples/shop:/work" -w /work \
             --entrypoint /opt/dbt/bin/dbt "$IMAGE" parse --profiles-dir . --project-dir .
           docker run --rm --entrypoint /opt/dbt/bin/dbt "$IMAGE" parse --project-dir /opt/dbt/projects/shop --profiles-dir /opt/dbt/projects/shop
+          status=0; docker run --rm --entrypoint python3 "$IMAGE" /opt/dbt-fetch-project.py || status=$?; test "$status" = 2
 
   # The push job above runs only on main, so without this a pull request would merge an
   # image that has never been built.
@@ -241,3 +242,4 @@ jobs:
           docker run --rm -v "$PWD/examples/shop:/work" -w /work \
             --entrypoint /opt/dbt/bin/dbt "$IMAGE" parse --profiles-dir . --project-dir .
           docker run --rm --entrypoint /opt/dbt/bin/dbt "$IMAGE" parse --project-dir /opt/dbt/projects/shop --profiles-dir /opt/dbt/projects/shop
+          status=0; docker run --rm --entrypoint python3 "$IMAGE" /opt/dbt-fetch-project.py || status=$?; test "$status" = 2

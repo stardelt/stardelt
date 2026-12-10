@@ -19,6 +19,14 @@ require PIPELINE_CLIENT_ID
 require PIPELINE_CLIENT_SECRET
 require PIPELINE_TRINO_URL
 
+# A bundle project (#1894 C): the loader signed one GET of the pinned archive. Fetch it, check
+# its sha256 against the pin and unpack it into /tmp/dbt-project, where the arguments point.
+# The URL is a credential: it is dropped from the environment before dbt starts.
+if [ -n "${DBT_PROJECT_URL:-}" ]; then
+  python3 /opt/dbt-fetch-project.py || exit 2
+  unset DBT_PROJECT_URL
+fi
+
 # Client-credentials grant, the same contract as demos/dags/stardelt_pipelines/trino.py
 # `client_credentials_token`. The identity endpoint is a public HTTPS URL, so the engine's
 # own CA (REQUESTS_CA_BUNDLE / SSL_CERT_FILE in a task pod) must not be used for this POST.

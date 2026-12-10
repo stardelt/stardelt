@@ -463,6 +463,10 @@ def _dbt_project_problems(where, root, project):
     if not base.is_dir() or not (base / "dbt_project.yml").is_file():
         return [(where, f"the dbt project {name}/ has no dbt_project.yml (a project: `<name>/` names a top-level directory of this bundle)")]
     problems = []
+    if not (base / "profiles.yml").is_file():
+        # The pod runs the project with its own profile (#1894 C), which reads the token, the host and the CA
+        # from DBT_TRINO_JWT, DBT_TRINO_HOST and DBT_TRINO_CA, as demos/examples/shop/profiles.yml does.
+        problems.append((where, f"the dbt project {name}/ has no profiles.yml (its profile reads DBT_TRINO_JWT, DBT_TRINO_HOST and DBT_TRINO_CA)"))
     try:
         _dbt_tree(root, name)
     except apply.ApplyError as err:

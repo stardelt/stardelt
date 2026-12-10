@@ -27,11 +27,12 @@ RUN python -m venv /opt/dbt \
     && /opt/dbt/bin/python -m pip check \
     && /opt/dbt/bin/dbt --version
 # The sample project the demo's `dbt` task names (`project: shop` in its config). Customer
-# projects arrive as pinned files later (#104). Read-only for the pod: dbt writes /tmp only.
+# projects arrive as a pinned bundle archive, unpacked into /tmp/dbt-project (#1894). Read-only for the pod: dbt writes /tmp only.
 COPY examples/shop /opt/dbt/projects/shop
 COPY --from=licences /opt/LICENSES.txt /opt/licenses.json /opt/check-licenses.py /opt/license-exceptions.txt /opt/dbt/
 COPY images/dbt/stardelt-dbt /usr/local/bin/stardelt-dbt
 COPY images/dbt/run_summary.py /opt/dbt-run-summary.py
+COPY images/dbt/fetch_project.py /opt/dbt-fetch-project.py
 RUN chmod 0755 /usr/local/bin/stardelt-dbt
 # A pipeline mounts the project read-only (or root-owned), so dbt's default `logs/` and
 # `target/` inside the project would fail to write: both live in /tmp, which uid 1000 owns.

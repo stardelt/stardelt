@@ -5,10 +5,11 @@ The operator itself is only built by `pipeline_loader`, which needs the Kubernet
 """
 import pytest
 from stardelt_pipelines.dbt import (
+    BUNDLE_PROJECT_DIR,
     PROJECTS_DIR,
     TRINO_CA_FILE,
+    archive_key,
     dbt_arguments,
-    pinned_project_error,
     pod_env,
     project_dir,
 )
@@ -117,7 +118,7 @@ def test_project_names_and_threads_are_bounded():
     assert planned(dbt(select="tag:load", threads="1")).tasks[0].dbt_threads == "1"
 
 
-def test_a_pinned_project_is_carried_and_refused_until_the_archive_is_fetched():
+def test_a_pinned_project_is_carried_with_its_pin():
     sha = "a" * 64
     task = planned(
         dbt(select="tag:load", projectVersion="abc123", projectSha256=sha)
@@ -150,13 +151,6 @@ def test_a_pinned_project_is_carried_and_refused_until_the_archive_is_fetched():
         with pytest.raises(PlanError) as error:
             planned(dbt(select="tag:load", **config))
         assert str(error.value) == DBT_PROJECT_PINS, config
-
-    # The pod refuses a pinned project with one sentence until #1894 C fetches the archive.
-    assert pinned_project_error("shop", "v1") == (
-        "dbt project `shop` is pinned to archive version v1, but this pod does not fetch "
-        "bundle archives yet (stardelt/stardelt#1894 C)"
-    )
-    assert pinned_project_error("shop", None) is None
 
 
 def test_the_arguments_name_the_project_and_the_selector():
@@ -207,3 +201,107 @@ def test_a_missing_engine_url_fails_with_its_name(monkeypatch):
     monkeypatch.setenv("PIPELINE_TOKEN_URL", "https://id.example/realms/stardelt/token")
     with pytest.raises(ValueError, match="^PIPELINE_TRINO_URL is not set$"):
         pod_env(principal_secret="sp-pipeline-demo")
+
+
+def test_a_pinned_project_runs_from_the_unpacked_archive():
+    arguments = dbt_arguments(
+        project="shop", select="tag:load", threads="4", vars_text=None, pinned=True
+    )
+    assert arguments[:5] == [
+        "build",
+        "--project-dir",
+        BUNDLE_PROJECT_DIR,
+        "--profiles-dir",
+        BUNDLE_PROJECT_DIR,
+    ]
+    # The name is still checked: it names the archive.
+    with pytest.raises(ValueError, match="project name"):
+        dbt_arguments(project="../x", select="s", threads="4", vars_text=None, pinned=True)
+
+
+def test_the_archive_key_is_the_groups_project_archive():
+    assert archive_key("demo", "shop") == "demo/shop.tar.gz"
+    for group, project in (("../demo", "shop"), ("demo", "../shop"), ("demo", "Shop")):
+        with pytest.raises(ValueError):
+            archive_key(group, project)
+
+
+def test_a_pinned_task_gets_one_signed_get_and_its_sha256(monkeypatch, caplog):
+    pytest.importorskip("airflow.providers.cncf.kubernetes")
+    import logging
+
+    from stardelt_pipelines import dbt as dbt_module
+    from stardelt_pipelines import notebook
+
+    calls = []
+
+    class FakeS3:
+        def generate_presigned_url(self, operation, Params, ExpiresIn):
+            calls.append((operation, dict(Params), ExpiresIn))
+            return f"https://s3.example/{Params['Key']}?X-Amz-Signature=canary"
+
+    monkeypatch.setattr(notebook, "_s3_client", lambda conn_id: FakeS3())
+    ran = {}
+    monkeypatch.setattr(
+        dbt_module.KubernetesPodOperator,
+        "execute",
+        lambda self, context: ran.update(env=list(self.env_vars), args=list(self.arguments)),
+    )
+    monkeypatch.setenv("PIPELINE_TRINO_URL", "https://trino:8443")
+    monkeypatch.setenv("PIPELINE_TOKEN_URL", "https://id.example/realms/stardelt/token")
+    monkeypatch.setenv("PIPELINE_NOTEBOOK_BUCKET", "notebooks")
+    sha = "b" * 64
+    caplog.set_level(logging.DEBUG)
+    dbt_module.DbtPodOperator(
+        task_id="build",
+        pipeline="shop-dbt",
+        owner_group="demo",
+        project="shop",
+        select="tag:load",
+        threads="4",
+        vars_text=None,
+        project_version="v7",
+        project_sha256=sha,
+        principal_secret="sp-pipeline-demo",
+        namespace="stardelt",
+    ).execute({})
+    assert calls == [
+        ("get_object", {"Bucket": "notebooks", "Key": "demo/shop.tar.gz", "VersionId": "v7"}, 7200)
+    ]
+    env = {item.name: item.value for item in ran["env"]}
+    assert env["DBT_PROJECT_URL"].startswith("https://s3.example/demo/shop.tar.gz")
+    assert env["DBT_PROJECT_SHA256"] == sha
+    assert ran["args"][2] == BUNDLE_PROJECT_DIR
+    # A pre-signed URL is a credential: never in the log; the key and version are.
+    assert "X-Amz" not in caplog.text and "s3.example" not in caplog.text
+    assert "demo/shop.tar.gz" in caplog.text and "v7" in caplog.text
+
+
+def test_an_image_project_signs_nothing(monkeypatch):
+    pytest.importorskip("airflow.providers.cncf.kubernetes")
+    from stardelt_pipelines import dbt as dbt_module
+    from stardelt_pipelines import notebook
+
+    monkeypatch.setattr(notebook, "_s3_client", lambda conn_id: pytest.fail("no presign"))
+    ran = {}
+    monkeypatch.setattr(
+        dbt_module.KubernetesPodOperator,
+        "execute",
+        lambda self, context: ran.update(env=[item.name for item in self.env_vars]),
+    )
+    monkeypatch.setenv("PIPELINE_TRINO_URL", "https://trino:8443")
+    monkeypatch.setenv("PIPELINE_TOKEN_URL", "https://id.example/realms/stardelt/token")
+    dbt_module.DbtPodOperator(
+        task_id="build",
+        pipeline="shop-dbt",
+        owner_group="demo",
+        project="shop",
+        select="tag:load",
+        threads="4",
+        vars_text=None,
+        project_version=None,
+        project_sha256=None,
+        principal_secret="sp-pipeline-demo",
+        namespace="stardelt",
+    ).execute({})
+    assert "DBT_PROJECT_URL" not in ran["env"] and "DBT_PROJECT_SHA256" not in ran["env"]

@@ -21,6 +21,7 @@ targets:
   prod: {mode: production, runAs: pipeline-demo}
 """
 CONFIG = "name: shop\nversion: '1.0'\n"
+PROFILE = "shop:\n  target: dev\n  outputs:\n    dev: {type: trino, method: jwt, jwt_token: \"{{ env_var('DBT_TRINO_JWT') }}\"}\n"
 TASK = "{name: build, dbt: {project: shop/, select: 'tag:load'}}"
 
 
@@ -31,7 +32,7 @@ def make(tmp_path, project=None, task=TASK, resources=None):
     default = {"shop.yaml": "name: shop\ntasks:\n  - " + task + "\n"}
     for name, text in (resources if resources is not None else default).items():
         (tmp_path / "resources" / name).write_text(text)
-    for name, text in ({"dbt_project.yml": CONFIG} if project is None else project).items():
+    for name, text in ({"dbt_project.yml": CONFIG, "profiles.yml": PROFILE} if project is None else project).items():
         path = tmp_path / "shop" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -67,7 +68,7 @@ def test_a_symbolic_link_inside_the_project_is_refused(tmp_path):
 
 
 def test_a_project_that_declares_packages_must_vendor_them(tmp_path):
-    make(tmp_path, project={"dbt_project.yml": CONFIG, "packages.yml": "- package: dbt-labs/dbt_utils\n"})
+    make(tmp_path, project={"dbt_project.yml": CONFIG, "profiles.yml": PROFILE, "packages.yml": "- package: dbt-labs/dbt_utils\n"})
     assert "the project declares packages: vendor them in shop/dbt_packages/ (the deploy has no network)" in said(problems(tmp_path))
     (tmp_path / "shop" / "dbt_packages" / "dbt_utils").mkdir(parents=True)
     (tmp_path / "shop" / "dbt_packages" / "dbt_utils" / "dbt_project.yml").write_text(CONFIG)
@@ -163,3 +164,11 @@ def test_an_archive_over_20_mib_is_refused_and_nothing_is_published(tmp_path):
     assert code == 2 and out == ""
     assert "a dbt project archive must be 20 MiB or smaller" in err
     assert [method for method, _, _ in session.calls] == ["GET"], "only the sign-in lookup"
+
+
+def test_a_project_without_its_profile_is_refused(tmp_path):
+    make(tmp_path, project={"dbt_project.yml": CONFIG})
+    assert (
+        "the dbt project shop/ has no profiles.yml (its profile reads DBT_TRINO_JWT, DBT_TRINO_HOST and DBT_TRINO_CA)"
+        in said(problems(tmp_path))
+    )
