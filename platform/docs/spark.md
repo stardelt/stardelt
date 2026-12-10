@@ -16,11 +16,19 @@ not by a list in Spark.
 
 Each group gets its **own** Spark cluster: a `SparkCluster` the operator runs, started from
 Nova's Compute page or with `stardelt.compute.start("<name>")` (a person presses Start; nothing
-starts it implicitly). Its Connect endpoint is the ClusterIP Service `spc-<name>-server` in the
-namespace — there is deliberately no Ingress:
+starts it implicitly). The Connect server itself runs in the `stardelt-compute` namespace; its
+stable address is the alias Service `spc-<name>-server` in the namespace, of type
+`ExternalName`, so `sc://spc-<name>-server:15002`, `SPARK_REMOTE` and the cluster front keep
+resolving while the server moves — there is deliberately no Ingress:
 
 ```text
 sc://spc-<name>-server.stardelt.svc.cluster.local:15002
+```
+
+The server pods live next to the drivers and executors they create:
+
+```sh
+kubectl -n stardelt-compute get pods -l spark-role=connect-server
 ```
 
 `STARDELT_CLUSTER` names the cluster a kernel uses when the person's group owns more than one.
@@ -314,7 +322,8 @@ The CRD path is the follow-up, not a reason to make this node heavier today.
 Spark Connect has no built-in authentication (upstream points at authenticating
 proxies), so each cluster is reached through two paths. In-cluster clients —
 notebook pods and the library — reach the driver directly through the cluster's
-own ClusterIP Service `spc-<cluster>-server`; there the gate is the NetworkPolicy,
+own alias Service `spc-<cluster>-server` (type `ExternalName`, pointing at the
+server in `stardelt-compute`); there the gate is the NetworkPolicy,
 not a token: anyone whose pod the policy admits can open a session and present any
 token they hold. The public route `spark-<cluster>.<baseDomain>` is a second,
 token-checked path: an Envoy front verifies the access token with `jwt_authn`
@@ -332,11 +341,11 @@ write the files the table's own credential reaches (the batch and stream paths
 keep the platform key until #494). Use Spark where Trino cannot, not to bypass a
 policy.
 
-If the driver is killed hard, its executor pods can outlive it. They are labelled
-and safe to delete:
+If the driver is killed hard, its executor pods can outlive it. They are labelled,
+run in `stardelt-compute`, and safe to delete:
 
 ```sh
-kubectl -n stardelt delete pods -l spark-role=executor
+kubectl -n stardelt-compute delete pods -l spark-role=executor
 ```
 
 ---

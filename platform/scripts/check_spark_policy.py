@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Check one SparkCluster's ingress policy (operator#471) — the rule that keeps Spark Connect closed.
 
-    kubectl -n stardelt get networkpolicy spc-trial-ingress -o json | \
+    kubectl -n stardelt-compute get networkpolicy spc-trial-ingress -o json | \
         python3 scripts/check_spark_policy.py --name trial --group mobility-analytics
 
-Reads the NetworkPolicy JSON on stdin. Prints `ok` and exits 0, or one problem per line on
+Reads the NetworkPolicy JSON on stdin (the policy lives in the compute namespace since stardelt/stardelt#3083 slice 5). Prints `ok` and exits 0, or one problem per line on
 stderr and exits 1. Standard library only, so CI's unittest run covers the rules.
 """
 

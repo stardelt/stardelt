@@ -5,15 +5,18 @@
 #   NS=stardelt bash scripts/verify-spark-cluster.sh
 #
 # Creates one `small` SparkCluster named `verify-spark-cluster`, polls its phase and asserts the
-# eleven things the phase alone has lied about before (operator#774): the endpoint, the server
-# pod's readiness and identity, the driver's ServiceAccount/Role/RoleBinding (the group's own
-# driver ServiceAccount bound to the shared Role), the two admission
+# thirteen things the phase alone has lied about before (operator#774): the endpoint, its alias
+# Service, the server pod's readiness and identity, the driver's ServiceAccount/Role/RoleBinding
+# (the group's own driver ServiceAccount bound to the shared Role), the two admission
 # policies with their bindings, the ingress NetworkPolicy, a TLS-clean server log, the executor
 # path, the catalogue and the token's audience.
 # The CR and the objects it owns are deleted on every exit path — the trap is the contract.
+# The server, its policy and its driver identity live in `$NS-compute` (stardelt/stardelt#3083
+# slice 5); only the alias Service lives in `$NS`.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 NS="${NS:-${NAMESPACE:-stardelt}}"
+COMPUTE="${NS}-compute"
 NAME=verify-spark-cluster
 NP="spc-${NAME}-ingress"
 POD="spc-${NAME}-server"
@@ -43,19 +46,23 @@ IMAGE="$(kubectl -n "$NS" get configmap "$CATALOGUE" -o json \
 
 # The CR owns the SparkConnect, the server pod and the ingress policy; deleting it is what stops
 # the clock on all of them. The operator removes the policies and the driver's Role on its own
-# schedule, so only the two owned kinds are waited for.
+# schedule, so only the two owned kinds are waited for. The server and its policy live in the
+# compute namespace (stardelt/stardelt#3083 slice 5); the alias Service in the platform namespace
+# carries an owner reference, so the garbage collector removes it with the CR.
 #
 # The two listings go into variables before `grep -q` sees them: under `set -o pipefail`, `grep -q`
 # exits at the first match, kubectl dies of SIGPIPE, and the pipeline's status is 141 — so
 # `! kubectl … | grep -q …` answers "gone" while the pod is still Terminating.
 gone() {
-  local pods np
-  pods="$(kubectl -n "$NS" get pods -o name 2>/dev/null || true)"
-  np="$(kubectl -n "$NS" get networkpolicy "$NP" -o name 2>/dev/null || true)"
-  ! grep -qE "^pod/(spc-${NAME}-|${EXEC}$)" <<<"$pods" && [ -z "$np" ]
+  local pods np alias
+  pods="$(kubectl -n "$COMPUTE" get pods -o name 2>/dev/null || true)"
+  np="$(kubectl -n "$COMPUTE" get networkpolicy "$NP" -o name 2>/dev/null || true)"
+  alias="$(kubectl -n "$NS" get service "spc-${NAME}-server" -o name 2>/dev/null || true)"
+  ! grep -qE "^pod/(spc-${NAME}-|${EXEC}$)" <<<"$pods" && [ -z "$np" ] && [ -z "$alias" ]
 }
 cleanup() {
   kubectl -n "$NS" delete sparkcluster "$NAME" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  kubectl -n "$COMPUTE" delete pod "$EXEC" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   kubectl -n "$NS" delete pod "$EXEC" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   local deadline=$((SECONDS + 120))
   while ! gone; do
@@ -108,15 +115,31 @@ else
   bad "the phase is Running (it is '${phase:-empty}')"
 fi
 
-# 2. The endpoint Nova and a notebook dial.
+# 2. The endpoint Nova and a notebook dial: the platform alias, so Nova, the CLI and the
+#    kernels see no change when the server moves (stardelt/stardelt#3083 slice 5b decision 4).
 endpoint="$(kubectl -n "$NS" get sparkcluster "$NAME" -o jsonpath='{.status.endpoint}' 2>/dev/null || true)"
 case "$endpoint" in
   'sc://'*':15002') ok "the endpoint starts with sc:// and ends with :15002 ($endpoint)" ;;
   *) bad "the endpoint starts with sc:// and ends with :15002 (it is '${endpoint:-empty}')" ;;
 esac
+if [ "$endpoint" = "sc://spc-${NAME}-server.${NS}.svc.cluster.local:15002" ]; then
+  ok "the endpoint names the platform alias (it is '$endpoint')"
+else
+  bad "the endpoint names the platform alias sc://spc-${NAME}-server.${NS}.svc.cluster.local:15002 (it is '${endpoint:-empty}')"
+fi
 
-# 3. The server pod that serves the endpoint.
-ready="$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.containerStatuses[*].ready}' 2>/dev/null || true)"
+# 2b. The alias behind the endpoint: an ExternalName in the platform namespace pointing at
+#     the server the Spark operator creates in the compute namespace.
+alias_type="$(kubectl -n "$NS" get service "spc-${NAME}-server" -o jsonpath='{.spec.type}' 2>/dev/null || true)"
+alias_target="$(kubectl -n "$NS" get service "spc-${NAME}-server" -o jsonpath='{.spec.externalName}' 2>/dev/null || true)"
+if [ "$alias_type" = ExternalName ] && [ "$alias_target" = "spc-${NAME}-server.${COMPUTE}.svc.cluster.local" ]; then
+  ok "the alias Service spc-${NAME}-server is ExternalName to $alias_target"
+else
+  bad "the alias Service spc-${NAME}-server is ExternalName to spc-${NAME}-server.${COMPUTE}.svc.cluster.local (type '${alias_type:-absent}', target '${alias_target:-absent}')"
+fi
+
+# 3. The server pod that serves the endpoint (in the compute namespace with the server).
+ready="$(kubectl -n "$COMPUTE" get pod "$POD" -o jsonpath='{.status.containerStatuses[*].ready}' 2>/dev/null || true)"
 if [ "$ready" = true ]; then
   ok "the server pod $POD is Ready"
 else
@@ -125,22 +148,24 @@ fi
 
 # 4. The driver's own identity: a cluster owned by a group runs as the group's own driver
 #    (operator#1100), so the executors' token-less ServiceAccount cannot create pods.
-sa="$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.spec.serviceAccountName}' 2>/dev/null || true)"
+#    The driver runs in the compute namespace (stardelt/stardelt#3083 slice 5).
+sa="$(kubectl -n "$COMPUTE" get pod "$POD" -o jsonpath='{.spec.serviceAccountName}' 2>/dev/null || true)"
 if [ "$sa" = "$DRIVER" ]; then
   ok "the server pod runs as $DRIVER"
 else
   bad "the server pod's serviceAccountName is the owner group's driver $DRIVER (it is '${sa:-absent}')"
 fi
 
-# 5. ... which exists, with the shared Role it needs and its binding.
+# 5. ... which exists, with the shared Role it needs and its binding — in the compute
+#    namespace with the driver (stardelt/stardelt#3083 slice 5).
 missing=""
 for kind in serviceaccount role rolebinding; do
-  kubectl -n "$NS" get "$kind" spark-cluster-driver >/dev/null 2>&1 || missing="$missing $kind"
+  kubectl -n "$COMPUTE" get "$kind" spark-cluster-driver >/dev/null 2>&1 || missing="$missing $kind"
 done
 for kind in serviceaccount rolebinding; do
-  kubectl -n "$NS" get "$kind" "$DRIVER" >/dev/null 2>&1 || missing="$missing $kind/$DRIVER"
+  kubectl -n "$COMPUTE" get "$kind" "$DRIVER" >/dev/null 2>&1 || missing="$missing $kind/$DRIVER"
 done
-if [ "$(kubectl -n "$NS" get rolebinding "$DRIVER" -o jsonpath='{.roleRef.name}' 2>/dev/null || true)" != spark-cluster-driver ]; then
+if [ "$(kubectl -n "$COMPUTE" get rolebinding "$DRIVER" -o jsonpath='{.roleRef.name}' 2>/dev/null || true)" != spark-cluster-driver ]; then
   missing="$missing rolebinding/$DRIVER->spark-cluster-driver"
 fi
 if [ -z "$missing" ]; then
@@ -164,16 +189,17 @@ else
   bad "policies spark-cluster-executor-pods and spark-cluster-configmaps exist, each with a binding (missing:${missing})"
 fi
 
-# 7. The only way in: Nova, Airflow and the owner's group.
-if kubectl -n "$NS" get networkpolicy "$NP" >/dev/null 2>&1; then
-  ok "NetworkPolicy $NP exists"
+# 7. The only way in: Nova, Airflow and the owner's group (in the compute namespace with
+#    the server it guards).
+if kubectl -n "$COMPUTE" get networkpolicy "$NP" >/dev/null 2>&1; then
+  ok "NetworkPolicy $NP exists in $COMPUTE"
 else
-  bad "NetworkPolicy $NP exists"
+  bad "NetworkPolicy $NP exists in $COMPUTE"
 fi
 
 # 8. The failure operator#773 removed, seen from the driver's side: a driver with no token dies
 #    in createTaskScheduler with a PKIX path error.
-pkix="$(kubectl -n "$NS" logs "$POD" 2>/dev/null | grep -c 'PKIX path building failed' || true)"
+pkix="$(kubectl -n "$COMPUTE" logs "$POD" 2>/dev/null | grep -c 'PKIX path building failed' || true)"
 if [ "$pkix" = 0 ]; then
   ok "the server pod's log has no 'PKIX path building failed'"
 else
@@ -184,7 +210,7 @@ fi
 #    executors must reach the driver's RPC port. The policy names the rule AND a pod with that label
 #    connects — an endpoint that answers 15002 is a cluster that cannot compute, which is what this
 #    script said 8 of 8 about until now.
-admitted="$(kubectl -n "$NS" get networkpolicy "$NP" -o json 2>/dev/null | python3 -c '
+admitted="$(kubectl -n "$COMPUTE" get networkpolicy "$NP" -o json 2>/dev/null | python3 -c '
 import json, sys
 rules = ((json.load(sys.stdin).get("spec") or {}).get("ingress") or [])
 found = False
@@ -196,14 +222,14 @@ for rule in rules:
 print("yes" if found else "no")
 ' 2>/dev/null || true)"
 reachable=no
-driver_ip="$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.podIP}' 2>/dev/null || true)"
+driver_ip="$(kubectl -n "$COMPUTE" get pod "$POD" -o jsonpath='{.status.podIP}' 2>/dev/null || true)"
 if [ -n "$driver_ip" ] \
-   && kubectl -n "$NS" delete pod "$EXEC" --ignore-not-found >/dev/null 2>&1 \
-   && kubectl -n "$NS" run "$EXEC" --image "$IMAGE" --restart=Never \
+   && kubectl -n "$COMPUTE" delete pod "$EXEC" --ignore-not-found >/dev/null 2>&1 \
+   && kubectl -n "$COMPUTE" run "$EXEC" --image "$IMAGE" --restart=Never \
         --overrides="$(python3 scripts/probe-pod-spec.py --name "$EXEC" --image "$IMAGE" \
           --command 'sleep 300' --label spark-role=executor)" >/dev/null 2>&1 \
-   && kubectl -n "$NS" wait --for=condition=Ready pod/"$EXEC" --timeout=120s >/dev/null 2>&1 \
-   && kubectl -n "$NS" exec "$EXEC" -- timeout 10 bash -c "</dev/tcp/${driver_ip}/7078" >/dev/null 2>&1; then
+   && kubectl -n "$COMPUTE" wait --for=condition=Ready pod/"$EXEC" --timeout=120s >/dev/null 2>&1 \
+   && kubectl -n "$COMPUTE" exec "$EXEC" -- timeout 10 bash -c "</dev/tcp/${driver_ip}/7078" >/dev/null 2>&1; then
   reachable=yes
 fi
 if [ "$admitted" = yes ] && [ "$reachable" = yes ]; then
@@ -231,7 +257,7 @@ for rule in rules:
 print("yes" if found else "no")
 ' 2>/dev/null || true)"
 connects=no
-if kubectl -n "$NS" exec "$POD" -- timeout 10 bash -c '</dev/tcp/lakekeeper/8181' >/dev/null 2>&1; then
+if kubectl -n "$COMPUTE" exec "$POD" -- timeout 10 bash -c "</dev/tcp/lakekeeper.${NS}.svc.cluster.local/8181" >/dev/null 2>&1; then
   connects=yes
 fi
 if [ "$named" = yes ] && [ "$connects" = yes ]; then
@@ -244,7 +270,7 @@ fi
 #     audience Lakekeeper verifies (`auth.k8s.audience`, `helm-values/lakekeeper.yaml`),
 #     not the OIDC audience `lakekeeper`. A wrong value authenticates nothing and the
 #     phase stays Running, which is how #1077 shipped.
-audience="$(kubectl -n "$NS" get sparkconnect "spc-${NAME}" -o json 2>/dev/null | python3 -c '
+audience="$(kubectl -n "$COMPUTE" get sparkconnect "spc-${NAME}" -o json 2>/dev/null | python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
 template = (((doc.get("spec") or {}).get("server") or {}).get("template") or {}).get("spec") or {}
@@ -265,5 +291,5 @@ fi
 
 # The FAIL branch exits first on purpose: a trailing unconditional `exit` makes ShellCheck
 # (0.9 SC2317, 0.11 SC2329) call the trap-only `cleanup` unreachable.
-[ "$problems" -eq 0 ] || { echo "FAIL ($((11 - problems)) of 11 checks passed; $problems failed)"; exit 1; }
-echo "PASS (11 of 11: the endpoint, the driver's identity, its guards, a TLS-clean log, the executor path, the catalog and the token's audience)"
+[ "$problems" -eq 0 ] || { echo "FAIL ($((13 - problems)) of 13 checks passed; $problems failed)"; exit 1; }
+echo "PASS (13 of 13: the endpoint, its alias, the driver's identity, its guards, a TLS-clean log, the executor path, the catalog and the token's audience)"

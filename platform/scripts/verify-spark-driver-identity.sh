@@ -36,6 +36,7 @@
 set -euo pipefail
 
 NS="${NS:-stardelt}"
+COMPUTE="${NS}-compute"
 PORT="${PORT:-18088}"
 AUDIENCE="${AUDIENCE:-stardelt-catalog-workload}"
 
@@ -145,17 +146,32 @@ while IFS='|' read -r name group driver workload; do
   total=$((total + 1))
   sa="spark-cluster-driver-$group"
 
-  if ! sa_json="$(kubectl -n "$NS" get sa "$sa" -o json 2>"$tmp/sa.err")"; then
+  # The driver lives in the compute namespace (stardelt/stardelt#3083 slice 5); a cluster
+  # the moved operator has not reconciled yet still carries it in the platform namespace,
+  # so the platform namespace is the fallback, not the home.
+  sa_ns="$COMPUTE"
+  if ! sa_json="$(kubectl -n "$COMPUTE" get sa "$sa" -o json 2>"$tmp/sa.err")"; then
     if grep -q NotFound "$tmp/sa.err"; then
-      fail "$name: ServiceAccount $sa is missing — roll the operator (#1100)"
+      sa_ns="$NS"
+      if ! sa_json="$(kubectl -n "$NS" get sa "$sa" -o json 2>"$tmp/sa.err")"; then
+        if grep -q NotFound "$tmp/sa.err"; then
+          fail "$name: ServiceAccount $sa is missing in $COMPUTE and $NS — roll the operator (#1100)"
+        else
+          unverified "cannot read ServiceAccount $sa: $(tail -n 1 "$tmp/sa.err")"
+        fi
+        continue
+      fi
     else
       unverified "cannot read ServiceAccount $sa: $(tail -n 1 "$tmp/sa.err")"
     fi
-    continue
   fi
-  pass "$name: ServiceAccount $sa exists"
+  pass "$name: ServiceAccount $sa exists in $sa_ns"
 
-  binding="$(kubectl -n "$NS" get rolebinding "$sa" -o jsonpath='{.roleRef.kind}{"|"}{.roleRef.name}{"|"}{range .subjects[*]}{.kind}{"/"}{.name}{" "}{end}' 2>/dev/null || true)"
+  if [ "$sa_ns" = "$COMPUTE" ] && kubectl -n "$NS" get sa "$sa" >/dev/null 2>&1; then
+    fail "$name: ServiceAccount $sa still lives in $NS — the move left a pre-move identity behind"
+  fi
+
+  binding="$(kubectl -n "$sa_ns" get rolebinding "$sa" -o jsonpath='{.roleRef.kind}{"|"}{.roleRef.name}{"|"}{range .subjects[*]}{.kind}{"/"}{.name}{" "}{end}' 2>/dev/null || true)"
   IFS='|' read -r role_kind role_name subject_list <<<"$binding"
   case " ${subject_list:-}" in
     *" ServiceAccount/$sa "*) subject_ok=1 ;;
@@ -188,7 +204,7 @@ sys.stdout.write(str((json.load(sys.stdin).get("metadata") or {}).get("uid") or 
   fi
 
   token_file="$tmp/$name.token"
-  if ! kubectl -n "$NS" create token "$sa" --audience="$AUDIENCE" \
+  if ! kubectl -n "$sa_ns" create token "$sa" --audience="$AUDIENCE" \
       --duration="$TOKEN_DURATION" >"$token_file" 2>"$tmp/token.err"; then
     fail "$name: cannot mint a token for ServiceAccount $sa: $(tail -n 1 "$tmp/token.err")"
     continue

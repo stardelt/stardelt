@@ -120,6 +120,9 @@ KUBECTL = """#!/usr/bin/env bash
 set -euo pipefail
 # Fake kubectl: the cluster list from FAKE_CLUSTERS, the ServiceAccount uid from FAKE_SA_UID,
 # the binding from FAKE_BINDING, an empty token from FAKE_TOKEN. No cluster is touched.
+# The driver lives in the compute namespace (stardelt/stardelt#3083 slice 5): `-n *-compute`
+# answers the moved identity, the platform namespace answers NotFound unless FAKE_SA_LEFTOVER
+# names a pre-move ServiceAccount the move left behind.
 case " $* " in
   *" get sparkclusters "*)
     printf '%s' "${FAKE_CLUSTERS}" ;;
@@ -128,7 +131,17 @@ case " $* " in
       echo "Error from server (NotFound): serviceaccounts \\"$FAKE_SA_MISSING\\" not found" >&2
       exit 1
     fi
-    printf '{"metadata":{"uid":"%s"}}' "${FAKE_SA_UID:-sa-uid-visitors}" ;;
+    case " $* " in
+      *" -n stardelt-compute "*)
+        printf '{"metadata":{"uid":"%s"}}' "${FAKE_SA_UID:-sa-uid-visitors}" ;;
+      *)
+        if [ -n "${FAKE_SA_LEFTOVER:-}" ]; then
+          printf '{"metadata":{"uid":"%s"}}' "${FAKE_SA_UID:-sa-uid-visitors}"
+        else
+          echo 'Error from server (NotFound): serviceaccounts "spark-cluster-driver-visitors" not found' >&2
+          exit 1
+        fi ;;
+    esac ;;
   *" get rolebinding "*)
     printf '%s' "${FAKE_BINDING:-Role|spark-cluster-driver|ServiceAccount/spark-cluster-driver-visitors }" ;;
   *" create token "*)
@@ -229,7 +242,7 @@ class Behaviour(unittest.TestCase):
         result = self.run_script(FAKE_SA_MISSING="spark-cluster-driver-visitors")
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn(
-            "FAIL (demo-spark: ServiceAccount spark-cluster-driver-visitors is missing — roll the operator (#1100))",
+            "FAIL (demo-spark: ServiceAccount spark-cluster-driver-visitors is missing in stardelt-compute and stardelt — roll the operator (#1100))",
             result.stdout,
         )
 

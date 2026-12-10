@@ -18,12 +18,29 @@ use k8s_openapi::api::{
     core::v1::{
         Capabilities, ConfigMap, ConfigMapVolumeSource, Container, EnvVar, EnvVarSource,
         ObjectFieldSelector, PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements,
-        SeccompProfile, SecurityContext, ServiceAccount, Volume, VolumeMount,
+        SeccompProfile, SecurityContext, Service, ServiceAccount, ServicePort, ServiceSpec, Volume,
+        VolumeMount,
     },
     rbac::v1::{PolicyRule, Role, RoleBinding, RoleRef, Subject},
 };
-use k8s_openapi::apimachinery::pkg::{api::resource::Quantity, apis::meta::v1::LabelSelector};
+use k8s_openapi::apimachinery::pkg::{
+    api::resource::Quantity, apis::meta::v1::LabelSelector, util::intstr::IntOrString,
+};
 use kube::api::ObjectMeta;
+
+/// The label on every object one `SparkCluster` writes (`spark_cluster.rs::labels`): the
+/// cluster's name. The controller maps a `SparkConnect` back to its cluster through it
+/// (stardelt/stardelt#3083 slice 5), because a cross-namespace owner reference is rejected.
+pub const SPARK_CLUSTER_LABEL: &str = "stardelt.io/spark-cluster";
+
+/// The platform namespace the cluster lives in, on every object the cluster writes next to
+/// [`SPARK_CLUSTER_LABEL`]. The `SparkConnect` itself lives in the compute namespace, so the
+/// label — not the object's namespace — names the `SparkCluster` (slice 5).
+pub const SPARK_CLUSTER_NAMESPACE_LABEL: &str = "stardelt.io/spark-cluster-namespace";
+
+/// The platform alias Service `spc-<name>-server` carries `stardelt.io/spark-alias=<name>`
+/// (slice 5): the upgrade from a 0.0.6 cluster is detected by its absence on that Service.
+pub const SPARK_ALIAS_LABEL: &str = "stardelt.io/spark-alias";
 
 /// The ServiceAccount a batch `SparkApplication`'s driver runs as (platform#1208). Never the
 /// Connect executor's `spark-executor`: that one mounts no token and cannot create pods.
@@ -128,6 +145,47 @@ pub fn compute_namespace_object(platform: &str) -> k8s_openapi::api::core::v1::N
         .get_or_insert_with(BTreeMap::new)
         .insert("stardelt.io/compute-for".to_string(), platform.to_string());
     ns
+}
+
+/// The platform alias of one `SparkCluster`'s Connect server (stardelt/stardelt#3083 slice 5):
+/// Service `spc-<name>-server` in the platform namespace, type `ExternalName`, pointing at the
+/// server the Spark operator creates in the compute namespace. `sc://spc-<name>-server:15002`,
+/// `SPARK_REMOTE` and the front's upstream keep resolving through it, so Nova, the CLI and the
+/// kernels see no change when the server moves. Pure builder; the reconcile owns it with the
+/// cluster (same namespace, so the owner reference is allowed).
+pub fn connect_alias_service(name: &str, platform: &str, compute: &str) -> Service {
+    Service {
+        metadata: ObjectMeta {
+            name: Some(format!("spc-{name}-server")),
+            namespace: Some(platform.to_string()),
+            labels: Some(BTreeMap::from([
+                (
+                    "app.kubernetes.io/managed-by".to_string(),
+                    crate::objects::FIELD_MANAGER.to_string(),
+                ),
+                (SPARK_CLUSTER_LABEL.to_string(), name.to_string()),
+                (
+                    SPARK_CLUSTER_NAMESPACE_LABEL.to_string(),
+                    platform.to_string(),
+                ),
+                (SPARK_ALIAS_LABEL.to_string(), name.to_string()),
+            ])),
+            ..ObjectMeta::default()
+        },
+        spec: Some(ServiceSpec {
+            type_: Some("ExternalName".into()),
+            external_name: Some(format!("spc-{name}-server.{compute}.svc.cluster.local")),
+            ports: Some(vec![ServicePort {
+                name: Some("connect".into()),
+                port: crate::spark_auth::PORT,
+                target_port: Some(IntOrString::Int(crate::spark_auth::PORT)),
+                protocol: Some("TCP".into()),
+                ..ServicePort::default()
+            }]),
+            ..ServiceSpec::default()
+        }),
+        ..Service::default()
+    }
 }
 
 /// Pods and one ConfigMap per session; no Services, no PVCs, and no `update` or

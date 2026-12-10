@@ -333,10 +333,14 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
         Api::<SparkCluster>::all(client.clone()),
         watcher::Config::default(),
     )
-    .owns_with(
+    // The `SparkConnect` lives in the compute namespace while the `SparkCluster` lives in
+    // the platform namespace, so no owner reference can link them (stardelt/stardelt#3083
+    // slice 5). The labels the reconcile writes map it back (#274 rule 4).
+    .watches_with(
         Api::<DynamicObject>::all_with(client.clone(), &crate::objects::spark_connect_resource()),
         crate::objects::spark_connect_resource(),
-        watcher::Config::default(),
+        watcher::Config::default().labels(crate::spark::SPARK_CLUSTER_LABEL),
+        |connect: DynamicObject| crate::spark_cluster::cluster_of_connect(&connect),
     )
     .run(
         |obj, ctx| {

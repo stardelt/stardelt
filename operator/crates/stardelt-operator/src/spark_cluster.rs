@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{
-    ConfigMap, Event, EventSource, ObjectReference, Pod, ServiceAccount,
+    ConfigMap, Event, EventSource, ObjectReference, Pod, Service, ServiceAccount,
 };
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::api::rbac::v1::RoleBinding;
@@ -18,6 +18,7 @@ use kube::api::{
     Api, DynamicObject, ListParams, ObjectMeta, Patch, PatchParams, PostParams, TypeMeta,
 };
 use kube::runtime::controller::Action;
+use kube::runtime::reflector::ObjectRef;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -79,14 +80,47 @@ fn webhook_memory(quantity: &str) -> Result<String, String> {
     }
 }
 
-fn labels(name: &str) -> BTreeMap<String, String> {
+fn labels(name: &str, platform: &str) -> BTreeMap<String, String> {
     BTreeMap::from([
         (
             "app.kubernetes.io/managed-by".to_string(),
             FIELD_MANAGER.to_string(),
         ),
-        ("stardelt.io/spark-cluster".to_string(), name.to_string()),
+        (
+            crate::spark::SPARK_CLUSTER_LABEL.to_string(),
+            name.to_string(),
+        ),
+        (
+            crate::spark::SPARK_CLUSTER_NAMESPACE_LABEL.to_string(),
+            platform.to_string(),
+        ),
     ])
+}
+
+/// The `SparkCluster` a `SparkConnect` belongs to, by the labels the reconcile writes
+/// (stardelt/stardelt#3083 slice 5). The connect lives in the compute namespace while the
+/// cluster lives in the platform namespace, so the owner reference cannot cross over and the
+/// label `stardelt.io/spark-cluster-namespace` names the cluster's namespace. A connect
+/// without the labels (a 0.0.6 leftover, or one somebody applied by hand) maps back through
+/// its own namespace, so it still wakes its cluster while the name matches.
+pub(crate) fn cluster_of_connect(connect: &DynamicObject) -> Option<ObjectRef<SparkCluster>> {
+    let name = connect
+        .metadata
+        .labels
+        .as_ref()?
+        .get(crate::spark::SPARK_CLUSTER_LABEL)?
+        .clone();
+    let namespace = connect
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| {
+            labels
+                .get(crate::spark::SPARK_CLUSTER_NAMESPACE_LABEL)
+                .cloned()
+        })
+        .or_else(|| connect.metadata.namespace.clone())?;
+    Some(ObjectRef::new(&name).within(&namespace))
 }
 
 /// Where a `SparkCluster` driver reads its catalog token: the projected volume's mount path.
@@ -102,12 +136,17 @@ pub const CATALOG_TOKEN_AUDIENCE: &str = "stardelt-catalog-workload";
 /// The `SparkConnect` a `SparkCluster` becomes. Pure: no client, no cluster state.
 /// The driver also carries a projected ServiceAccount token with audience `stardelt-catalog-workload` at
 /// /var/run/secrets/stardelt-catalog, an identity that gives no Kubernetes rights (#492).
+///
+/// `platform` is the `SparkCluster`'s namespace; `compute` is
+/// `spark::compute_namespace(platform)`, where the object lives. The labels name the cluster
+/// (slice 5); there is deliberately no owner reference, because the garbage collector treats a
+/// namespaced owner in another namespace as absent and deletes the dependent.
 pub fn spark_connect(
     name: &str,
-    namespace: &str,
+    platform: &str,
+    compute: &str,
     spec: &SparkClusterSpec,
     runtime: &RuntimeEntry,
-    owner: &OwnerReference,
 ) -> Result<DynamicObject, String> {
     let (driver_cores, driver_mem, exec_cores, exec_mem, max_executors) = preset(spec.size);
     let driver_cores = spec
@@ -150,7 +189,7 @@ pub fn spark_connect(
     }
     spark_conf.insert(
         "spark.kubernetes.namespace".to_string(),
-        namespace.to_string(),
+        compute.to_string(),
     );
     let image = spec.image.clone().unwrap_or_else(|| runtime.image.clone());
 
@@ -168,9 +207,8 @@ pub fn spark_connect(
         }),
         metadata: ObjectMeta {
             name: Some(format!("spc-{name}")),
-            namespace: Some(namespace.to_string()),
-            labels: Some(labels(name)),
-            owner_references: Some(vec![owner.clone()]),
+            namespace: Some(compute.to_string()),
+            labels: Some(labels(name, platform)),
             ..Default::default()
         },
         data: json!({
@@ -269,6 +307,10 @@ fn owner_reference(cluster: &SparkCluster) -> OwnerReference {
 
 fn is_not_found(err: &kube::Error) -> bool {
     matches!(err, kube::Error::Api(r) if r.code == 404)
+}
+
+fn is_invalid(err: &kube::Error) -> bool {
+    matches!(err, kube::Error::Api(r) if r.code == 422)
 }
 
 /// Remove a group's driver identity once nothing uses it (#493, #1112).
@@ -834,22 +876,52 @@ pub async fn reconcile_spark_cluster(
         // `spec.owner.group` still is (#493, #1112); then the API server may finish the deletion.
         let name = cluster.name_any();
         let namespace = cluster.namespace().unwrap_or_else(|| "default".into());
+        let compute = crate::spark::compute_namespace(&namespace);
         let clusters: Api<SparkCluster> = Api::namespaced(ctx.client.clone(), &namespace);
         if let Some(group) = cluster.spec.owner.group.as_deref() {
             prune_driver_identity(&ctx.client, &clusters, &namespace, &name, group).await?;
+            prune_driver_identity(&ctx.client, &clusters, &compute, &name, group).await?;
+        }
+        // The per-cluster workload objects in the compute namespace carry no owner reference
+        // (a namespaced owner in another namespace is rejected), so the finalizer removes
+        // them by name (stardelt/stardelt#3083 slice 5b). The platform alias Service carries
+        // an owner reference to the `SparkCluster`, so the garbage collector removes it with
+        // the cluster: no explicit delete here. Not-found is the steady state.
+        let connects: Api<DynamicObject> = Api::namespaced_with(
+            ctx.client.clone(),
+            &compute,
+            &objects::spark_connect_resource(),
+        );
+        match connects
+            .delete(&format!("spc-{name}"), &Default::default())
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+        let policies: Api<NetworkPolicy> = Api::namespaced(ctx.client.clone(), &compute);
+        match policies
+            .delete(&format!("spc-{name}-ingress"), &Default::default())
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
         }
         remove_driver_identity_finalizer(&clusters, &cluster).await?;
         return Ok(Action::await_change());
     }
     let name = cluster.name_any();
     let namespace = cluster.namespace().unwrap_or_else(|| "default".into());
+    let compute = crate::spark::compute_namespace(&namespace);
     let spec = &cluster.spec;
     let generation = cluster.metadata.generation;
     let previous = cluster.status.as_ref();
     let clusters: Api<SparkCluster> = Api::namespaced(ctx.client.clone(), &namespace);
     let connects: Api<DynamicObject> = Api::namespaced_with(
         ctx.client.clone(),
-        &namespace,
+        &compute,
         &objects::spark_connect_resource(),
     );
 
@@ -868,6 +940,162 @@ pub async fn reconcile_spark_cluster(
         return Ok(Action::await_change());
     }
 
+    // Upgrade from 0.0.6: the Spark operator's ClusterIP Service `spc-<c>-server` is still in
+    // the platform namespace without the alias label (stardelt/stardelt#3083 slice 5b). Delete
+    // the old `SparkConnect`, its ingress policy and its Service there, report the move, and
+    // requeue; the next reconcile applies the alias. The Service is deleted directly rather
+    // than waiting on the garbage collector (the old `SparkConnect` owned it). A 404, or a
+    // Service carrying the alias label, means apply the alias below.
+    match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+        .get(&format!("spc-{name}-server"))
+        .await
+    {
+        Ok(service) => {
+            let aliased = service
+                .metadata
+                .labels
+                .as_ref()
+                .is_some_and(|labels| labels.contains_key(crate::spark::SPARK_ALIAS_LABEL));
+            if !aliased {
+                let platform_connects: Api<DynamicObject> = Api::namespaced_with(
+                    ctx.client.clone(),
+                    &namespace,
+                    &objects::spark_connect_resource(),
+                );
+                match platform_connects
+                    .delete(&format!("spc-{name}"), &Default::default())
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(e) if is_not_found(&e) => {}
+                    Err(e) => return Err(e),
+                }
+                let platform_policies: Api<NetworkPolicy> =
+                    Api::namespaced(ctx.client.clone(), &namespace);
+                match platform_policies
+                    .delete(&format!("spc-{name}-ingress"), &Default::default())
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(e) if is_not_found(&e) => {}
+                    Err(e) => return Err(e),
+                }
+                // The old ClusterIP Service was owned by the deleted `SparkConnect`; remove it
+                // directly so the alias apply below does not wait on the garbage collector.
+                match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+                    .delete(&format!("spc-{name}-server"), &Default::default())
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(e) if is_not_found(&e) => {}
+                    Err(e) => return Err(e),
+                }
+                // A `Stopped` cluster stays `Stopped` through the move; only a `Running`
+                // cluster reports `Starting` while its server relocates.
+                let (phase, message) = match spec.state {
+                    crate::crd::SparkClusterState::Stopped => {
+                        ("Stopped", Some(format!("moving to {compute}")))
+                    }
+                    crate::crd::SparkClusterState::Running => {
+                        ("Starting", Some(format!("moving to {compute}")))
+                    }
+                };
+                patch_status(
+                    &clusters,
+                    &name,
+                    status_value(phase, None, None, None, message.as_deref(), generation),
+                )
+                .await?;
+                tracing::info!(cluster = %name, %namespace, compute = %compute, "spark cluster moving to the compute namespace");
+                return Ok(Action::requeue(Duration::from_secs(10)));
+            }
+        }
+        Err(e) if is_not_found(&e) => {}
+        Err(e) => return Err(e),
+    }
+
+    // The compute namespace itself (`stardelt-compute`): a platform without
+    // `compute.spark.enabled` never ran `ensure_spark`, and the first group cluster must not
+    // start with nowhere to put its server.
+    if let Err(e) = objects::apply_cluster(
+        &ctx.client,
+        &crate::spark::compute_namespace_object(&namespace),
+        false,
+    )
+    .await
+    {
+        patch_status(
+            &clusters,
+            &name,
+            status_value("Failed", None, None, None, Some(&e.to_string()), generation),
+        )
+        .await?;
+        tracing::info!(cluster = %name, %namespace, error = %e, "spark cluster compute namespace not applied");
+        return Ok(action_after_failure(&e));
+    }
+
+    // The stable address of the server (slice 5b decision 4): the alias Service in the platform
+    // namespace, applied before the front whose upstream resolves through it. The platform
+    // Service is garbage-collected with the `SparkCluster` (it carries an owner reference),
+    // so the deletion branch below removes only the compute objects by name. Server-side
+    // apply cannot change a ClusterIP Service to ExternalName in place, so a Service whose
+    // type is not ExternalName is deleted once and the reconcile requeues instead of failing.
+    // The upgrade block above already removes the pre-move Service; this covers a Service
+    // somebody applied by hand (or a collector that has not run yet).
+    match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+        .get(&format!("spc-{name}-server"))
+        .await
+    {
+        Ok(service) => {
+            if service
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.type_.clone())
+                .as_deref()
+                != Some("ExternalName")
+            {
+                match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+                    .delete(&format!("spc-{name}-server"), &Default::default())
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(delete_err) if is_not_found(&delete_err) => {}
+                    Err(delete_err) => return Err(delete_err),
+                }
+                tracing::info!(cluster = %name, %namespace, "spark cluster alias type change; Service deleted for recreation");
+                return Ok(Action::requeue(Duration::from_secs(10)));
+            }
+        }
+        Err(e) if is_not_found(&e) => {}
+        Err(e) => return Err(e),
+    }
+    let mut alias = crate::spark::connect_alias_service(&name, &namespace, &compute);
+    crate::objects::own(&mut alias, &owner_reference(&cluster));
+    if let Err(e) = objects::apply(&ctx.client, &namespace, &alias, false).await {
+        if is_invalid(&e) {
+            match Api::<Service>::namespaced(ctx.client.clone(), &namespace)
+                .delete(&format!("spc-{name}-server"), &Default::default())
+                .await
+            {
+                Ok(_) => {}
+                Err(delete_err) if is_not_found(&delete_err) => {}
+                Err(delete_err) => return Err(delete_err),
+            }
+            tracing::info!(cluster = %name, %namespace, error = %e, "spark cluster alias type change; Service deleted for recreation");
+            return Ok(Action::requeue(Duration::from_secs(10)));
+        }
+        patch_status(
+            &clusters,
+            &name,
+            status_value("Failed", None, None, None, Some(&e.to_string()), generation),
+        )
+        .await?;
+        tracing::info!(cluster = %name, %namespace, error = %e, "spark cluster alias not applied");
+        return Ok(action_after_failure(&e));
+    }
+
+    // `Stopped` deletes only the compute `SparkConnect`: a pre-move platform `SparkConnect`
+    // of a `Stopped` cluster is already gone, because the upgrade block above runs first.
     match spec.state {
         crate::crd::SparkClusterState::Stopped => {
             match connects
@@ -902,11 +1130,12 @@ pub async fn reconcile_spark_cluster(
 
     // The identity the executors run as (#3097): token-less, no Role. Applied here as well as by
     // `provision::ensure_spark`, because a Lakehouse without `compute.spark.enabled` never creates
-    // it and the first group cluster would start with no executor identity.
+    // it and the first group cluster would start with no executor identity. It lives in the
+    // compute namespace with the drivers and executors it serves (#3083 slice 5).
     if let Err(e) = objects::apply(
         &ctx.client,
-        &namespace,
-        &crate::spark::executor_service_account(&namespace),
+        &compute,
+        &crate::spark::executor_service_account(&compute),
         false,
     )
     .await
@@ -922,10 +1151,12 @@ pub async fn reconcile_spark_cluster(
     }
 
     // The driver's identity must exist before the SparkConnect's driver pod is created.
+    // It lives in the compute namespace, where the driver runs and where its Role is bound
+    // (#3083 slice 5).
     let mut driver_account = match objects::apply(
         &ctx.client,
-        &namespace,
-        &crate::spark::cluster_driver_service_account(&namespace),
+        &compute,
+        &crate::spark::cluster_driver_service_account(&compute),
         false,
     )
     .await
@@ -944,8 +1175,8 @@ pub async fn reconcile_spark_cluster(
     };
     if let Err(e) = objects::apply(
         &ctx.client,
-        &namespace,
-        &crate::spark::cluster_driver_role(&namespace),
+        &compute,
+        &crate::spark::cluster_driver_role(&compute),
         false,
     )
     .await
@@ -961,8 +1192,8 @@ pub async fn reconcile_spark_cluster(
     }
     if let Err(e) = objects::apply(
         &ctx.client,
-        &namespace,
-        &crate::spark::cluster_driver_role_binding(&namespace),
+        &compute,
+        &crate::spark::cluster_driver_role_binding(&compute),
         false,
     )
     .await
@@ -984,8 +1215,8 @@ pub async fn reconcile_spark_cluster(
     if let Some(group) = spec.owner.group.as_deref() {
         driver_account = match objects::apply(
             &ctx.client,
-            &namespace,
-            &crate::spark::group_cluster_driver_service_account(&namespace, group),
+            &compute,
+            &crate::spark::group_cluster_driver_service_account(&compute, group),
             false,
         )
         .await
@@ -1004,8 +1235,8 @@ pub async fn reconcile_spark_cluster(
         };
         if let Err(e) = objects::apply(
             &ctx.client,
-            &namespace,
-            &crate::spark::group_cluster_driver_role_binding(&namespace, group),
+            &compute,
+            &crate::spark::group_cluster_driver_role_binding(&compute, group),
             false,
         )
         .await
@@ -1018,6 +1249,36 @@ pub async fn reconcile_spark_cluster(
             .await?;
             tracing::info!(cluster = %name, %namespace, error = %e, "spark cluster driver identity not applied");
             return Ok(action_after_failure(&e));
+        }
+        // The move (#3083 slice 5): the driver's identity now lives in the compute
+        // namespace. A pre-move platform ServiceAccount/RoleBinding of the same name would
+        // trip `verify-spark-driver-identity.sh` ("still lives in $NS"), so remove it once
+        // the compute identity applies. The shared `spark-cluster-driver` identity stays:
+        // every person-owned cluster still uses it. Not-found is the steady state.
+        let platform_accounts: Api<ServiceAccount> =
+            Api::namespaced(ctx.client.clone(), &namespace);
+        match platform_accounts
+            .delete(
+                &crate::spark::cluster_driver_for(group),
+                &Default::default(),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+        let platform_bindings: Api<RoleBinding> = Api::namespaced(ctx.client.clone(), &namespace);
+        match platform_bindings
+            .delete(
+                &crate::spark::cluster_driver_for(group),
+                &Default::default(),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
         }
     }
 
@@ -1034,6 +1295,7 @@ pub async fn reconcile_spark_cluster(
         && let Some(group) = stale.strip_prefix(&format!("{}-", crate::spark::CLUSTER_DRIVER))
         && !group.is_empty()
     {
+        prune_driver_identity(&ctx.client, &clusters, &compute, &name, group).await?;
         prune_driver_identity(&ctx.client, &clusters, &namespace, &name, group).await?;
     }
 
@@ -1058,7 +1320,7 @@ pub async fn reconcile_spark_cluster(
     }
     if let Err(e) = objects::apply_cluster(
         &ctx.client,
-        &crate::spark::cluster_pod_guard_binding(&namespace),
+        &crate::spark::cluster_pod_guard_binding(&compute),
         false,
     )
     .await
@@ -1090,7 +1352,7 @@ pub async fn reconcile_spark_cluster(
     }
     if let Err(e) = objects::apply_cluster(
         &ctx.client,
-        &crate::spark::cluster_config_map_guard_binding(&namespace),
+        &crate::spark::cluster_config_map_guard_binding(&compute),
         false,
     )
     .await
@@ -1106,11 +1368,14 @@ pub async fn reconcile_spark_cluster(
     }
 
     // The server authenticates nobody: the policy that admits only the owner's pods, Nova
-    // and Airflow goes in before the SparkConnect exists (internal#161 slice 4d).
+    // and Airflow goes in before the SparkConnect exists (internal#161 slice 4d). It lives in
+    // the compute namespace with the server it guards; a cross-namespace owner reference is
+    // rejected, so the `stardelt.io/spark-cluster` labels name the cluster instead (#3083).
     let policy = match crate::network_policy::spark_connect_ingress(&name, &namespace, &spec.owner)
     {
         Ok(mut policy) => {
-            policy.metadata.owner_references = Some(vec![owner_reference(&cluster)]);
+            policy.metadata.namespace = Some(compute.clone());
+            policy.metadata.labels = Some(labels(&name, &namespace));
             policy
         }
         Err(message) => {
@@ -1124,7 +1389,7 @@ pub async fn reconcile_spark_cluster(
             return Ok(Action::await_change());
         }
     };
-    if let Err(e) = objects::apply::<NetworkPolicy>(&ctx.client, &namespace, &policy, false).await {
+    if let Err(e) = objects::apply::<NetworkPolicy>(&ctx.client, &compute, &policy, false).await {
         patch_status(
             &clusters,
             &name,
@@ -1159,13 +1424,7 @@ pub async fn reconcile_spark_cluster(
         }
     };
 
-    let desired = match spark_connect(
-        &name,
-        &namespace,
-        spec,
-        &runtime,
-        &owner_reference(&cluster),
-    ) {
+    let desired = match spark_connect(&name, &namespace, &compute, spec, &runtime) {
         Ok(object) => object,
         Err(message) => {
             patch_status(
@@ -1181,7 +1440,7 @@ pub async fn reconcile_spark_cluster(
 
     if let Err(e) = objects::apply_dynamic(
         &ctx.client,
-        &namespace,
+        &compute,
         &objects::spark_connect_resource(),
         &desired,
         false,
@@ -1216,7 +1475,7 @@ pub async fn reconcile_spark_cluster(
         return Ok(action);
     }
 
-    let (state, server_name, server_pod) = match connects.get(&format!("spc-{name}")).await {
+    let (state, _server_name, server_pod) = match connects.get(&format!("spc-{name}")).await {
         Ok(live) => (
             live.data
                 .pointer("/status/state")
@@ -1237,7 +1496,7 @@ pub async fn reconcile_spark_cluster(
 
     let pod = match server_pod.as_deref() {
         Some(pod_name) => {
-            match Api::<Pod>::namespaced(ctx.client.clone(), &namespace)
+            match Api::<Pod>::namespaced(ctx.client.clone(), &compute)
                 .get(pod_name)
                 .await
             {
@@ -1263,8 +1522,7 @@ pub async fn reconcile_spark_cluster(
         message = Some(sentence);
     }
 
-    let endpoint =
-        (phase == "Running").then(|| endpoint_for(server_name.as_deref(), &name, &namespace));
+    let endpoint = (phase == "Running").then(|| endpoint_for(None, &name, &namespace));
     let started_at = if phase == "Running" {
         previous
             .and_then(|s| s.started_at.clone())
@@ -1276,7 +1534,7 @@ pub async fn reconcile_spark_cluster(
     let mut last_activity = previous.and_then(|s| s.last_activity_at.clone());
     let mut stop_for_idle = false;
     if phase == "Running" && spec.idle_stop_minutes > 0 {
-        match executors_running(&ctx.client, &namespace, server_pod.as_deref()).await {
+        match executors_running(&ctx.client, &compute, server_pod.as_deref()).await {
             Ok(Some(active)) => {
                 let decision = idle_decision(
                     last_activity.as_deref(),
@@ -1388,17 +1646,6 @@ mod tests {
     use kube::Client;
     use std::sync::Mutex;
 
-    fn owner() -> OwnerReference {
-        OwnerReference {
-            api_version: "stardelt.io/v1alpha1".into(),
-            kind: "SparkCluster".into(),
-            name: "trial".into(),
-            uid: "uid-1".into(),
-            controller: Some(true),
-            block_owner_deletion: Some(true),
-        }
-    }
-
     fn runtime() -> RuntimeEntry {
         RuntimeEntry {
             image: "ghcr.io/example/spark@sha256:runtime".into(),
@@ -1493,7 +1740,7 @@ mod tests {
                     .lock()
                     .expect("requests poisoned")
                     .push(format!("{method} {path}?{query} {body}"));
-                let (status, document) = match identity_response(&path) {
+                let (status, document) = match identity_response(&method, &path) {
                     Some(response) => response,
                     None => handler(&method, &path, &body),
                 };
@@ -1614,9 +1861,56 @@ mod tests {
     /// The driver identities and the two cluster guards always answer with a document of their own
     /// kind: a typed server-side apply refuses a response of another kind (operator#773,
     /// operator#775).
-    fn identity_response(path: &str) -> Option<(u16, String)> {
+    fn identity_response(method: &str, path: &str) -> Option<(u16, String)> {
+        // Slice 5: the compute Namespace apply echoes a Namespace, so no per-test mock needs
+        // a change (a typed server-side apply refuses a response of another kind).
+        if method == "PATCH"
+            && path.starts_with("/api/v1/namespaces/")
+            && !path.contains("/services/")
+            && !path.contains("/serviceaccounts/")
+            && !path.contains("/configmaps/")
+            && !path.contains("/pods/")
+            && !path.contains("/events/")
+        {
+            let name = path.rsplit('/').next().unwrap_or("data-compute");
+            return Some((
+                200,
+                json!({"apiVersion":"v1","kind":"Namespace","metadata":{"name":name}}).to_string(),
+            ));
+        }
+        if path.contains("/services/spc-") && path.contains("-server") {
+            // Slice 5 trap (#3083 decision 6): the alias Service read answers 404 (nothing
+            // applied yet) and its apply echoes a Service. The front's `spc-trial-auth`
+            // Service is a different name and is unaffected.
+            if method == "GET" {
+                return Some((
+                    404,
+                    r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"services not found","reason":"NotFound","code":404}"#.into(),
+                ));
+            }
+            if method == "PATCH" {
+                let name = path.rsplit('/').next().unwrap_or("spc-trial-server");
+                return Some((
+                    200,
+                    json!({"apiVersion":"v1","kind":"Service","metadata":{"name":name,"namespace":"data"}})
+                        .to_string(),
+                ));
+            }
+        }
         // A cluster owned by a group applies `spark-cluster-driver-<group>` (#493), so the mock
         // answers with the name the request asked for, and a uid the status can record (#1102).
+        // The deletion branch also deletes the `SparkConnect`'s ingress policy in the compute
+        // namespace (#3083): a typed delete refuses a response of another kind, so the mock
+        // echoes the policy the request names. The `SparkConnect` delete needs no echo — the
+        // `DynamicObject` fallback already answers one.
+        if method == "DELETE" && path.contains("/networkpolicies/spc-") {
+            let name = path.rsplit('/').next().unwrap_or("spc-trial-ingress");
+            return Some((
+                200,
+                json!({"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":name,"namespace":"data-compute"}})
+                    .to_string(),
+            ));
+        }
         let object_name = path.rsplit('/').next().unwrap_or("spark-cluster-driver");
         let object = if let Some(name) = sa_name_in(path) {
             json!({
@@ -1769,7 +2063,7 @@ mod tests {
             memory: Some("6Gi".into()),
         });
         s.max_executors = Some(6);
-        let object = spark_connect("trial", "data", &s, &runtime(), &owner()).expect("build");
+        let object = spark_connect("trial", "data", "data-compute", &s, &runtime()).expect("build");
         assert_eq!(object.data.pointer("/spec/server/cores"), Some(&json!(3)));
         assert_eq!(
             object.data.pointer("/spec/server/memory"),
@@ -1788,7 +2082,8 @@ mod tests {
 
     #[test]
     fn a_built_connect_carries_the_spark_operators_memory_unit() {
-        let object = spark_connect("trial", "data", &spec(), &runtime(), &owner()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         assert_eq!(
             object.data.pointer("/spec/server/memory"),
             Some(&json!("2g"))
@@ -1803,7 +2098,7 @@ mod tests {
             cores: None,
             memory: Some("512Mi".into()),
         });
-        let object = spark_connect("trial", "data", &s, &runtime(), &owner()).expect("build");
+        let object = spark_connect("trial", "data", "data-compute", &s, &runtime()).expect("build");
         assert_eq!(
             object.data.pointer("/spec/server/memory"),
             Some(&json!("512m"))
@@ -1814,13 +2109,14 @@ mod tests {
     fn a_pinned_spec_image_beats_the_runtime_image() {
         let mut s = spec();
         s.image = Some("ghcr.io/example/custom@sha256:abc".into());
-        let object = spark_connect("trial", "data", &s, &runtime(), &owner()).expect("build");
+        let object = spark_connect("trial", "data", "data-compute", &s, &runtime()).expect("build");
         assert_eq!(
             object.data.pointer("/spec/image"),
             Some(&json!("ghcr.io/example/custom@sha256:abc"))
         );
 
-        let object = spark_connect("trial", "data", &spec(), &runtime(), &owner()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         assert_eq!(
             object.data.pointer("/spec/image"),
             Some(&json!("ghcr.io/example/spark@sha256:runtime"))
@@ -1836,12 +2132,12 @@ mod tests {
         );
         s.spark_conf
             .insert("spark.sql.shuffle.partitions".to_string(), "16".to_string());
-        let object = spark_connect("trial", "data", &s, &runtime(), &owner()).expect("build");
+        let object = spark_connect("trial", "data", "data-compute", &s, &runtime()).expect("build");
         assert_eq!(
             object
                 .data
                 .pointer("/spec/sparkConf/spark.kubernetes.namespace"),
-            Some(&json!("data"))
+            Some(&json!("data-compute"))
         );
         assert_eq!(
             object
@@ -1872,7 +2168,7 @@ mod tests {
             },
             ..spec()
         };
-        let object = spark_connect("trial", "data", &s, &runtime(), &owner()).expect("build");
+        let object = spark_connect("trial", "data", "data-compute", &s, &runtime()).expect("build");
         assert_eq!(
             object
                 .data
@@ -1883,7 +2179,8 @@ mod tests {
 
     #[test]
     fn the_driver_and_the_executors_have_different_identities() {
-        let object = spark_connect("trial", "data", &spec(), &runtime(), &owner()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         assert_eq!(
             object
                 .data
@@ -1906,7 +2203,8 @@ mod tests {
 
     #[test]
     fn the_driver_and_executor_templates_are_pod_security_restricted() {
-        let object = spark_connect("trial", "data", &spec(), &runtime(), &owner()).expect("build");
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         for template in ["/spec/server/template/spec", "/spec/executor/template/spec"] {
             assert_eq!(
                 object
@@ -1948,17 +2246,56 @@ mod tests {
     }
 
     #[test]
-    fn labels_and_the_owner_reference_name_the_cluster() {
-        let object = spark_connect("trial", "data", &spec(), &runtime(), &owner()).expect("build");
+    fn labels_name_the_cluster_and_its_platform_without_an_owner_reference() {
+        let object =
+            spark_connect("trial", "data", "data-compute", &spec(), &runtime()).expect("build");
         assert_eq!(object.metadata.name.as_deref(), Some("spc-trial"));
-        assert_eq!(object.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(object.metadata.namespace.as_deref(), Some("data-compute"));
         let labels = object.metadata.labels.expect("labels");
         assert_eq!(labels["app.kubernetes.io/managed-by"], "stardelt-operator");
         assert_eq!(labels["stardelt.io/spark-cluster"], "trial");
-        assert_eq!(
-            object.metadata.owner_references.expect("owner")[0].kind,
-            "SparkCluster"
+        assert_eq!(labels["stardelt.io/spark-cluster-namespace"], "data");
+        // A cross-namespace owner reference is rejected, so the compute copy carries none
+        // (stardelt/stardelt#3083 slice 5): the controller maps back through the labels.
+        assert!(
+            object
+                .metadata
+                .owner_references
+                .unwrap_or_default()
+                .is_empty(),
+            "the compute SparkConnect carries no owner reference"
         );
+    }
+
+    #[test]
+    fn cluster_of_connect_maps_a_compute_connect_to_its_platform_cluster() {
+        let connect: DynamicObject = serde_json::from_value(json!({
+            "apiVersion": "sparkoperator.k8s.io/v1alpha1",
+            "kind": "SparkConnect",
+            "metadata": {
+                "name": "spc-trial",
+                "namespace": "data-compute",
+                "labels": {
+                    "stardelt.io/spark-cluster": "trial",
+                    "stardelt.io/spark-cluster-namespace": "data",
+                },
+            },
+        }))
+        .expect("connect fixture");
+        let reference = cluster_of_connect(&connect).expect("maps back");
+        assert_eq!(reference.name, "trial");
+        assert_eq!(reference.namespace.as_deref(), Some("data"));
+    }
+
+    #[test]
+    fn cluster_of_connect_needs_the_cluster_label() {
+        let connect: DynamicObject = serde_json::from_value(json!({
+            "apiVersion": "sparkoperator.k8s.io/v1alpha1",
+            "kind": "SparkConnect",
+            "metadata": { "name": "spc-trial", "namespace": "data-compute" },
+        }))
+        .expect("connect fixture");
+        assert!(cluster_of_connect(&connect).is_none());
     }
 
     #[test]
@@ -1973,7 +2310,7 @@ mod tests {
             }),
         }];
         assert_eq!(
-            spark_connect("trial", "data", &s, &runtime(), &owner()).unwrap_err(),
+            spark_connect("trial", "data", "data-compute", &s, &runtime()).unwrap_err(),
             "connectionRef is not supported yet (internal#161 slice 7)"
         );
     }
@@ -1986,7 +2323,7 @@ mod tests {
             value: Some("dev".into()),
             connection_ref: None,
         }];
-        let object = spark_connect("trial", "data", &s, &runtime(), &owner()).expect("build");
+        let object = spark_connect("trial", "data", "data-compute", &s, &runtime()).expect("build");
         assert_eq!(
             object
                 .data
@@ -2004,8 +2341,14 @@ mod tests {
     /// #493 design question 1: the driver can read its own catalog token, the executors cannot.
     #[test]
     fn the_driver_reads_a_projected_catalog_token_and_an_executor_does_not() {
-        let connect =
-            spark_connect("analytics", "stardelt", &spec(), &runtime(), &owner()).expect("renders");
+        let connect = spark_connect(
+            "analytics",
+            "stardelt",
+            "stardelt-compute",
+            &spec(),
+            &runtime(),
+        )
+        .expect("renders");
         let server = &connect.data["spec"]["server"]["template"]["spec"];
         let volume = &server["volumes"][0];
         assert_eq!(volume["name"], json!("catalog-token"));
@@ -2292,12 +2635,6 @@ mod tests {
             .map(str::to_string)
     }
 
-    /// Whether the reconcile deleted any object: the pod guard's policy bodies carry `DELETE`
-    /// among their allowed operations, so only a request line counts.
-    fn deletes_anything(log: &str) -> bool {
-        log.lines().any(|line| line.starts_with("DELETE"))
-    }
-
     /// The status patches the mock recorded, each body parsed. A request line is
     /// `METHOD path?query body`.
     fn status_patches(requests: &Arc<Mutex<Vec<String>>>) -> Vec<Value> {
@@ -2458,7 +2795,8 @@ mod tests {
     async fn a_shared_driver_identity_is_never_pruned() {
         let (client, requests) = prune_mock(cluster_list(vec![listed_cluster("trial", "new")]));
         // The shared driver belongs to every person-owned cluster: a cluster that becomes
-        // group-owned must not delete it.
+        // group-owned must not delete it. The move cleanup may still remove the group's own
+        // pre-move platform identity (stardelt/stardelt#3083 slice 5).
         let cluster = cluster_with_status(
             SparkClusterState::Running,
             Some("new"),
@@ -2468,7 +2806,16 @@ mod tests {
             .await
             .expect("reconcile");
         let log = requests.lock().expect("requests").join("\n");
-        assert!(!deletes_anything(&log), "nothing is deleted: {log}");
+        assert!(
+            !log.lines().any(|line| {
+                line.starts_with("DELETE")
+                    && (line.contains("/serviceaccounts/spark-cluster-driver ")
+                        || line.contains("/serviceaccounts/spark-cluster-driver?")
+                        || line.contains("/rolebindings/spark-cluster-driver ")
+                        || line.contains("/rolebindings/spark-cluster-driver?"))
+            }),
+            "the shared driver is never deleted: {log}"
+        );
         assert!(
             !lists_clusters(&log),
             "a shared driver needs no LIST: {log}"
@@ -2491,10 +2838,19 @@ mod tests {
             .expect("reconcile");
         let log = requests.lock().expect("requests").join("\n");
         assert!(lists_clusters(&log), "the guard lists the namespace: {log}");
-        assert!(
-            !deletes_anything(&log),
-            "another cluster of the group still runs as the identity: {log}"
-        );
+        // The old group's identity is kept while `other` still runs as it; the move
+        // cleanup may still remove the new group's own pre-move platform identity
+        // (stardelt/stardelt#3083 slice 5).
+        for path in [
+            "/serviceaccounts/spark-cluster-driver-old",
+            "/rolebindings/spark-cluster-driver-old",
+        ] {
+            assert!(
+                !log.lines()
+                    .any(|line| line.starts_with("DELETE") && line.contains(path)),
+                "{path} is kept while another cluster runs as it: {log}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2572,6 +2928,188 @@ mod tests {
         assert!(log.contains("fieldManager=stardelt-operator"), "{log}");
         assert!(log.contains("\"phase\":\"Starting\""), "{log}");
         assert!(log.contains("\"endpoint\":null"), "{log}");
+    }
+
+    /// The server, its ingress policy and the driver identities live in the compute namespace
+    /// behind a platform alias Service; the status endpoint names the alias, so Nova, the CLI
+    /// and the kernels see no change (stardelt/stardelt#3083 slice 5b decision 4).
+    #[tokio::test]
+    async fn the_connect_and_policy_live_in_compute_behind_a_platform_alias() {
+        let (client, requests) = mock_client(|method, path, _body| {
+            if method == "GET" && path.contains("/configmaps/stardelt-spark-runtimes") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"stardelt-spark-runtimes","namespace":"data"},"data":{"spark-4.0-py3.12":"{\"image\":\"ghcr.io/example/spark@sha256:runtime\",\"sparkVersion\":\"4.0.1\",\"serviceAccount\":\"spark-runtime\",\"sparkConf\":{}}"}}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/sparkconnects/spc-trial") {
+                return (
+                    200,
+                    r#"{"apiVersion":"sparkoperator.k8s.io/v1alpha1","kind":"SparkConnect","metadata":{"name":"spc-trial","namespace":"data-compute"},"status":{"state":"Running","server":{"serviceName":"spc-trial-server","podName":"spc-trial-server"}}}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/pods/spc-trial-server") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"spc-trial-server","namespace":"data-compute"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/networkpolicies/") {
+                return (
+                    200,
+                    r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"spc-trial-ingress","namespace":"data-compute"}}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/sparkclusters/trial/status") {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"SparkCluster","metadata":{"name":"trial","namespace":"data"},"spec":{"owner":{"group":"mobility-analytics"},"runtime":"spark-4.0-py3.12","state":"Running"},"status":{"phase":"Running"}}"#.into(),
+                );
+            }
+            (
+                200,
+                r#"{"apiVersion":"sparkoperator.k8s.io/v1alpha1","kind":"SparkConnect","metadata":{"name":"spc-trial","namespace":"data-compute"}}"#.into(),
+            )
+        });
+        reconcile_spark_cluster(Arc::new(cluster(SparkClusterState::Running)), ctx(client))
+            .await
+            .expect("reconcile");
+        let log = requests.lock().expect("requests").join("\n");
+        // The `SparkConnect` is applied in the compute namespace (the GET above answers there).
+        assert!(
+            log.lines().any(|line| line.starts_with("PATCH")
+                && line.contains("/namespaces/data-compute/")
+                && line.contains("/sparkconnects/spc-trial")),
+            "the SparkConnect is applied in data-compute: {log}"
+        );
+        // The ingress policy is applied in the compute namespace, labelled — not owned.
+        let policy = log
+            .lines()
+            .find(|line| {
+                line.starts_with("PATCH") && line.contains("/networkpolicies/spc-trial-ingress")
+            })
+            .expect("the ingress policy is applied");
+        assert!(policy.contains("/namespaces/data-compute/"), "{policy}");
+        assert!(policy.contains("stardelt.io/spark-cluster"), "{policy}");
+        assert!(!policy.contains("ownerReferences"), "{policy}");
+        // The driver identities are applied in the compute namespace.
+        assert!(
+            log.lines().any(|line| line.starts_with("PATCH")
+                && line.contains("/namespaces/data-compute/")
+                && line.contains("/serviceaccounts/spark-cluster-driver-mobility-analytics")),
+            "the group driver identity is applied in data-compute: {log}"
+        );
+        // The alias Service is an ExternalName into the compute namespace, in the platform one.
+        let alias = log
+            .lines()
+            .find(|line| line.starts_with("PATCH") && line.contains("/services/spc-trial-server"))
+            .expect("the alias Service is applied");
+        assert!(alias.contains("/namespaces/data/"), "{alias}");
+        assert!(alias.contains("ExternalName"), "{alias}");
+        assert!(
+            alias.contains("spc-trial-server.data-compute.svc.cluster.local"),
+            "{alias}"
+        );
+        assert!(alias.contains("stardelt.io/spark-alias"), "{alias}");
+        // The status endpoint names the platform alias, not the compute name.
+        assert!(
+            log.contains("\"endpoint\":\"sc://spc-trial-server.data.svc.cluster.local:15002\""),
+            "{log}"
+        );
+    }
+
+    /// A 0.0.6 cluster still has the Spark operator's ClusterIP Service without the alias
+    /// label: the reconcile deletes the platform `SparkConnect` and ingress policy, reports
+    /// the move and requeues instead of applying anything (slice 5b decision 5). The shared
+    /// `identity_response` trap answers the alias read with 404, so this test carries its own
+    /// mock with the old Service present.
+    #[tokio::test]
+    async fn an_old_clusterip_service_moves_the_cluster_to_compute() {
+        use http_body_util::BodyExt;
+        let requests: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorder = requests.clone();
+        let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
+            let recorder = recorder.clone();
+            let method = request.method().to_string();
+            let path = request.uri().path().to_string();
+            let query = request.uri().query().unwrap_or_default().to_string();
+            async move {
+                let body_bytes = request
+                    .into_body()
+                    .collect()
+                    .await
+                    .map(|b| b.to_bytes().to_vec())
+                    .unwrap_or_default();
+                let body = String::from_utf8_lossy(&body_bytes).to_string();
+                recorder
+                    .lock()
+                    .expect("requests poisoned")
+                    .push(format!("{method} {path}?{query} {body}"));
+                let (status, document) = if method == "GET"
+                    && path.contains("/services/spc-trial-server")
+                {
+                    // The Spark operator's pre-move Service: no alias label.
+                    (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"spc-trial-server","namespace":"data"}}"#.into(),
+                    )
+                } else if let Some(response) = identity_response(&method, &path) {
+                    response
+                } else if method == "DELETE" {
+                    (
+                        200,
+                        r#"{"kind":"Status","apiVersion":"v1","status":"Success"}"#.into(),
+                    )
+                } else if method == "PATCH" && path.contains("/sparkclusters/trial/status") {
+                    (
+                        200,
+                        r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"SparkCluster","metadata":{"name":"trial","namespace":"data"},"spec":{"owner":{"group":"mobility-analytics"},"runtime":"spark-4.0-py3.12","state":"Running"},"status":{"phase":"Starting"}}"#.into(),
+                    )
+                } else {
+                    (
+                        200,
+                        r#"{"apiVersion":"sparkoperator.k8s.io/v1alpha1","kind":"SparkConnect","metadata":{"name":"spc-trial","namespace":"data"}}"#.into(),
+                    )
+                };
+                Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(kube::client::Body::from(document.into_bytes()))
+                        .expect("valid mock response"),
+                )
+            }
+        });
+        let client = Client::new(service, "stardelt");
+        let action =
+            reconcile_spark_cluster(Arc::new(cluster(SparkClusterState::Running)), ctx(client))
+                .await
+                .expect("reconcile");
+        assert_eq!(action, Action::requeue(Duration::from_secs(10)));
+        let log = requests.lock().expect("requests").join("\n");
+        assert!(
+            log.lines().any(|line| line.starts_with("DELETE")
+                && line.contains("/namespaces/data/sparkconnects/spc-trial")),
+            "the platform SparkConnect is deleted: {log}"
+        );
+        assert!(
+            log.lines().any(|line| line.starts_with("DELETE")
+                && line.contains("/namespaces/data/")
+                && line.contains("/networkpolicies/spc-trial-ingress")),
+            "the platform ingress policy is deleted: {log}"
+        );
+        assert!(
+            log.lines().any(|line| line.starts_with("DELETE")
+                && line.contains("/namespaces/data/services/spc-trial-server")),
+            "the platform Service is deleted directly, not left to the garbage collector: {log}"
+        );
+        assert!(log.contains("moving to data-compute"), "{log}");
+        assert!(
+            !log.lines().any(
+                |line| line.starts_with("PATCH") && line.contains("/services/spc-trial-server")
+            ),
+            "the alias is not applied while the old Service exists: {log}"
+        );
     }
 
     #[tokio::test]

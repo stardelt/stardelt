@@ -12,6 +12,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 NS="${NS:-${NAMESPACE:-stardelt}}"
+COMPUTE="${NS}-compute"
 CRD="sparkclusters.stardelt.io"
 CATALOGUE="stardelt-spark-runtimes"
 GRACE=120
@@ -231,15 +232,15 @@ else
     echo "– clusters  0 SparkCluster(s)"
   fi
   if [ "$clusters" -gt 0 ]; then
-    if ! sa_token="$(kubectl -n "$NS" get serviceaccount spark-executor -o jsonpath='{.automountServiceAccountToken}' 2>&1)"; then
-      echo "✗ executor  ServiceAccount spark-executor does not exist in $NS — no SparkCluster executor can start"
+    if ! sa_token="$(kubectl -n "$COMPUTE" get serviceaccount spark-executor -o jsonpath='{.automountServiceAccountToken}' 2>&1)"; then
+      echo "✗ executor  ServiceAccount spark-executor does not exist in $COMPUTE — no SparkCluster executor can start"
       echo "            hint: make install-spark (on an operator install the operator creates it with the first cluster)"
       problems=$((problems + 1))
     elif [ "$sa_token" != "false" ]; then
       echo "✗ executor  ServiceAccount spark-executor mounts a token (automountServiceAccountToken=${sa_token:-unset})"
       problems=$((problems + 1))
     else
-      echo "✓ executor  ServiceAccount spark-executor exists and mounts no token"
+      echo "✓ executor  ServiceAccount spark-executor exists in $COMPUTE and mounts no token"
     fi
   fi
   rows="$(printf '%s' "$clusters_json" | python3 -c '
@@ -284,11 +285,11 @@ for item in (json.load(sys.stdin).get("items") or []):
       continue
     fi
     if [ "$state" = "Running" ]; then
-      if ! kubectl -n "$NS" get sparkconnects.sparkoperator.k8s.io "spc-$name" >/dev/null 2>&1 && [ "$old" -eq 1 ]; then
-        echo "✗ $name   Running but SparkConnect spc-$name does not exist after ${age}s"
+      if ! kubectl -n "$COMPUTE" get sparkconnects.sparkoperator.k8s.io "spc-$name" >/dev/null 2>&1 && [ "$old" -eq 1 ]; then
+        echo "✗ $name   Running but SparkConnect spc-$name does not exist in $COMPUTE after ${age}s"
         problems=$((problems + 1))
       fi
-      if ! policy="$(kubectl -n "$NS" get networkpolicy "spc-$name-ingress" -o json 2>&1)"; then
+      if ! policy="$(kubectl -n "$COMPUTE" get networkpolicy "spc-$name-ingress" -o json 2>&1)"; then
         if [ "$old" -eq 1 ]; then
           echo "✗ $name   Running but no NetworkPolicy spc-$name-ingress — Spark Connect is open to every pod"
           echo "            hint: the operator applies it (operator#471); check the operator log"
@@ -300,11 +301,19 @@ for item in (json.load(sys.stdin).get("items") or []):
         printf '%s\n' "$policy_problems" | sed 's/^/            /'
         problems=$((problems + 1))
       else
-        echo "✓ $name   NetworkPolicy spc-$name-ingress admits $([ -n "$owner_group" ] && echo "group $owner_group" || echo "user $owner_user"), Nova, Airflow and the cluster's own executors"
+        echo "✓ $name   NetworkPolicy spc-$name-ingress in $COMPUTE admits $([ -n "$owner_group" ] && echo "group $owner_group" || echo "user $owner_user"), Nova, Airflow and the cluster's own executors"
+      fi
+      alias_target="$(kubectl -n "$NS" get service "spc-$name-server" -o jsonpath='{.spec.type}{" "}{.spec.externalName}' 2>/dev/null || true)"
+      if [ "$alias_target" = "ExternalName spc-$name-server.${COMPUTE}.svc.cluster.local" ]; then
+        echo "✓ $name   Service spc-$name-server in $NS is ExternalName to $COMPUTE"
+      elif [ "$old" -eq 1 ]; then
+        echo "✗ $name   Service spc-$name-server in $NS is not the compute alias (got '${alias_target:-absent}')"
+        echo "            hint: the operator applies it (stardelt/stardelt#3083); check the operator log"
+        problems=$((problems + 1))
       fi
     elif [ "$state" = "Stopped" ]; then
-      if kubectl -n "$NS" get sparkconnects.sparkoperator.k8s.io "spc-$name" >/dev/null 2>&1 && [ "$old" -eq 1 ]; then
-        echo "✗ $name   Stopped but SparkConnect spc-$name still exists after ${age}s"
+      if kubectl -n "$COMPUTE" get sparkconnects.sparkoperator.k8s.io "spc-$name" >/dev/null 2>&1 && [ "$old" -eq 1 ]; then
+        echo "✗ $name   Stopped but SparkConnect spc-$name still exists in $COMPUTE after ${age}s"
         problems=$((problems + 1))
       fi
     fi
