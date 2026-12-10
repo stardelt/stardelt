@@ -11,7 +11,7 @@
 //!   five candidate tables (description, tags, owner, domain, columns, and the table's
 //!   metric definitions: name, description, expression, time column, dimensions). Never a
 //!   row, never a result, whatever `spec.sendRows` says (this module's path; the tool modes,
-//!   `ask` and `agent`, follow `sendRows`, see `ask_agent.rs`).
+//!   `ask` and `agent`, follow `sendRows` for query results and `sendLogs` for task logs, see `ask_agent.rs`).
 //! - **The endpoint's URL and key never leave the call.** They are read from the
 //!   `ModelEndpoint` object and the projected key file, used in the one `chat()` call, and
 //!   are in no answer, header, log line or `model_call` row.
@@ -1159,6 +1159,7 @@ impl AgentCall<'_> {
             }
         };
         let send_rows = crate::model_endpoints::row(object).send_rows;
+        let send_logs = crate::model_endpoints::row(object).send_logs;
         // #2877: a plan is checked step by step and stored; a refusal goes back to the model
         // as its tool result, so it can fix the steps.
         let proposing_state = Arc::clone(self.state);
@@ -1202,6 +1203,7 @@ impl AgentCall<'_> {
             self.messages.clone(),
             self.offered,
             send_rows,
+            send_logs,
             report,
         )
         .await

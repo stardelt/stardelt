@@ -2374,7 +2374,7 @@ pub use stardelt_crds::connection_key_ref::ConnectionKeyRef;
 pub use stardelt_crds::deploy_stage::{DeployStage, DeployStageSpec};
 pub use stardelt_crds::model_endpoint::{
     ModelEndpoint, ModelEndpointSpec, ModelEndpointStatus, ModelLocation, ModelPurpose, ModelQuota,
-    default_model_purposes,
+    default_model_purposes, default_send_logs,
 };
 pub(crate) use stardelt_crds::pipeline::group_name_ok;
 pub use stardelt_crds::pipeline::{
@@ -2486,6 +2486,10 @@ mod tests {
             "a new endpoint serves both Ask and the agent harness"
         );
         assert!(!spec.send_rows, "rows never leave the cluster by default");
+        assert!(
+            spec.send_logs,
+            "task logs reach the model unless an administrator turns them off (#3100)"
+        );
         assert!(spec.key_ref.is_none());
     }
 
