@@ -54,6 +54,11 @@ test('a table page shows its files, small files, size and snapshots', async ({ p
   await stub(page)
   await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders')
 
+  // Freshness and Maintenance are the Health view (#2880 slice 11), not cards above the tabs.
+  await expect(page.getByRole('heading', { name: 'Maintenance' })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Health' }).click()
+  await expect(page.getByRole('heading', { name: 'Freshness' })).toBeVisible()
+
   await expect(page.getByRole('heading', { name: 'Maintenance' })).toBeVisible()
   // `formatBytes` prints binary units, so 190,112,368 bytes is 181 MiB.
   await expect(page.getByText('14 files · 14 smaller than 128 MB · 181 MiB')).toBeVisible()
@@ -65,6 +70,7 @@ test('a table page shows its files, small files, size and snapshots', async ({ p
 test('a view has no Maintenance card and a failed metadata query leaves the page calm', async ({ page }) => {
   await stub(page, true)
   await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders')
+  await page.getByRole('tab', { name: 'Health' }).click()
 
   // The card is gone, and nothing on the page is red because of it.
   await expect(page.getByRole('heading', { name: 'Maintenance' })).toHaveCount(0)
@@ -81,4 +87,5 @@ test('a view has no Maintenance card and a failed metadata query leaves the page
   await expect(page.getByRole('heading', { name: 'report', level: 1 })).toBeVisible()
   await expect(page.getByText('View', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Maintenance' })).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: 'Health' })).toHaveCount(0)
 })

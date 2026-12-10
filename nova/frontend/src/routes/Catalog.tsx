@@ -149,7 +149,7 @@ export default function Catalog() {
 }
 
 function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?: 'table' | 'view' }) {
-  const [tab, setTab] = useState<'preview' | 'profile' | 'columns' | 'details' | 'history' | 'lineage'>('preview')
+  const [tab, setTab] = useState<'preview' | 'profile' | 'columns' | 'details' | 'history' | 'lineage' | 'health'>('preview')
   const qc = useQueryClient()
   const me = useMe()
   const isView = kind === 'view'
@@ -212,7 +212,7 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
   const partSpec = m?.['partition-specs']?.[0]
   const tabs = isView
     ? (['preview'] as const)
-    : (['preview', 'profile', 'columns', 'details', 'history', 'lineage'] as const)
+    : (['preview', 'profile', 'columns', 'details', 'history', 'lineage', 'health'] as const)
 
   return (
     <div className="space-y-4">
@@ -286,8 +286,6 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
       </header>
 
       {!isView && <TableAbout ns={ns} tbl={tbl} catalog={catalog} me={me.data} docs={docs} onSaved={onDocsSaved} />}
-      {!isView && <TableFreshness ns={ns} tbl={tbl} catalog={catalog} />}
-      {!isView && <TableHealth ns={ns} tbl={tbl} catalog={catalog} />}
 
       <Tabs
         value={tab}
@@ -337,6 +335,16 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
 
         <TabsContent value="lineage">
           {tab === 'lineage' && <LineageTab ns={ns} tbl={tbl} catalog={catalogName} />}
+        </TabsContent>
+
+        {/* Health (#2880 slice 11): the freshness promise and the file maintenance, out of the page's header. */}
+        <TabsContent value="health">
+          {tab === 'health' && !isView && (
+            <div className="space-y-4">
+              <TableFreshness ns={ns} tbl={tbl} catalog={catalog} />
+              <TableHealth ns={ns} tbl={tbl} catalog={catalog} />
+            </div>
+          )}
         </TabsContent>
       </Tabs>
     </div>
