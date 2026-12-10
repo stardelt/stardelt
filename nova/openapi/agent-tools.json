@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "tools": {
+    "access_requests_list": [
+      "access_requests_list"
+    ],
+    "catalog_describe": [
+      "table_metadata"
+    ],
+    "catalog_list": [
+      "catalogs_list"
+    ],
+    "catalog_search": [
+      "catalog_search"
+    ],
+    "compute_list": [
+      "compute_list"
+    ],
+    "dashboard_read": [
+      "dashboards_export"
+    ],
+    "dashboards_list": [
+      "dashboards_list"
+    ],
+    "data_products": [
+      "catalog_products"
+    ],
+    "destinations_list": [
+      "destinations_list"
+    ],
+    "eval_create": [
+      "catalog_eval_create"
+    ],
+    "evals": [
+      "catalog_eval_list"
+    ],
+    "lineage_get": [
+      "lineage_graph"
+    ],
+    "my_access": [
+      "catalogs_list"
+    ],
+    "notebook_read": [
+      "notebooks_content"
+    ],
+    "notebook_save": [
+      "notebooks_publish"
+    ],
+    "notebooks_list": [
+      "notebooks_list"
+    ],
+    "pipeline_list": [
+      "pipelines_list"
+    ],
+    "pipeline_run": [
+      "pipelines_run_get"
+    ],
+    "pipeline_runs": [
+      "runs_list"
+    ],
+    "pipeline_start": [
+      "pipelines_run_trigger"
+    ],
+    "pipeline_task_log": [
+      "pipelines_run_task_logs"
+    ],
+    "platform_status": [
+      "health"
+    ],
+    "query_log_history": [
+      "query_log_history"
+    ],
+    "query_log_list": [
+      "query_log_list"
+    ],
+    "query_log_profile": [
+      "query_log_profile"
+    ],
+    "sql_explain": [
+      "query_run"
+    ],
+    "sql_read": [
+      "query_run"
+    ],
+    "table_documentation": [
+      "table_documentation_get"
+    ],
+    "table_documentation_update": [
+      "table_documentation_update"
+    ],
+    "table_health": [
+      "table_freshness_get"
+    ],
+    "tables_at_risk": [
+      "catalog_health_list"
+    ],
+    "verified_queries": [
+      "verified_queries_list"
+    ],
+    "volumes_list": [
+      "volumes_list"
+    ]
+  }
+}
