@@ -111,6 +111,13 @@
         },
         {
           "flags": [
+            "--client-secret-env"
+          ],
+          "help": "sign in as a service principal: --client-id is its client and the environment variable NAME holds its secret (for example STARDELT_CLIENT_SECRET); the secret is never stored",
+          "metavar": "NAME"
+        },
+        {
+          "flags": [
             "--assertion-env"
           ],
           "help": "the environment variable that holds the CI token (default: STARDELT_CI_TOKEN)",

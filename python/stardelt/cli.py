@@ -97,6 +97,14 @@ def _parser():
         help="send the CI token to Nova itself, no provider exchange (a DeployStage verifies it; needs --federated and --host)",
     )
     signin.add_argument(
+        "--client-secret-env",
+        metavar="NAME",
+        help=(
+            "sign in as a service principal: --client-id is its client and the environment variable "
+            f"NAME holds its secret (for example {login.SECRET_ENV}); the secret is never stored"
+        ),
+    )
+    signin.add_argument(
         "--assertion-env",
         default=login.ASSERTION_ENV,
         help=f"the environment variable that holds the CI token (default: {login.ASSERTION_ENV})",
@@ -499,11 +507,24 @@ def _login(args, environ, stderr, session):
             path = login.save(environ, creds)
             stderr.write(f"stardelt: signed in (CI token, direct); the sign-in is kept in {path}\n")
             return OK
+        if args.client_secret_env and args.federated:
+            stderr.write("stardelt: login takes --client-secret-env or --federated, not both\n")
+            return USAGE
         if not issuer:
             issuer, advertised = login.nova_sign_in(http, host)
-            client_id = client_id or ("" if args.federated else (advertised or ""))
+            client_id = client_id or ("" if args.federated or args.client_secret_env else (advertised or ""))
         reaching = issuer
-        if args.federated:
+        if args.client_secret_env:
+            secret = environ.get(args.client_secret_env, "")
+            if not secret:
+                stderr.write(f"stardelt: login --client-secret-env needs the secret in {args.client_secret_env}\n")
+                return USAGE
+            if not client_id:
+                stderr.write("stardelt: login --client-secret-env needs --client-id (the service principal's client)\n")
+                return USAGE
+            creds = login.secret_login(http, issuer, client_id, secret)
+            creds["service"] = {"env": args.client_secret_env}
+        elif args.federated:
             assertion = environ.get(args.assertion_env, "")
             if not assertion:
                 stderr.write(
@@ -530,7 +551,8 @@ def _login(args, environ, stderr, session):
         stderr.write(f"stardelt: cannot reach {reaching}\n")
         return ERROR
     stderr.write(
-        f"stardelt: signed in{' (federated)' if args.federated else ''}; the sign-in is kept in {path}\n"
+        f"stardelt: signed in{' (federated)' if args.federated else ''}"
+        f"{' (service principal)' if args.client_secret_env else ''}; the sign-in is kept in {path}\n"
     )
     return OK
 

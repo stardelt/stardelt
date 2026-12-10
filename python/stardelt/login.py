@@ -24,6 +24,7 @@ GRANT_DEVICE = "urn:ietf:params:oauth:grant-type:device_code"
 GRANT_CLIENT = "client_credentials"
 CLIENT_ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 ASSERTION_ENV = "STARDELT_CI_TOKEN"
+SECRET_ENV = "STARDELT_CLIENT_SECRET"
 SKEW = 60
 TIMEOUT = 30
 REVOKE_TIMEOUT = 10  # a logout must not wait a minute on a provider that does not answer
@@ -281,6 +282,32 @@ def federated_login(session, issuer, client_id, assertion, clock=time.time):
     return _creds(issuer, client_id, endpoint, body, clock())
 
 
+def secret_login(session, issuer, client_id, secret, clock=time.time):
+    """Sign a service principal in with its client id and secret (client credentials, RFC 6749 §4.4).
+
+    For a script or an agent that runs unattended as a `ServicePrincipal`, not as a person. The
+    secret is read from the environment on every sign-in and never stored; the answer carries no
+    refresh token, so `fresh_token` signs in again when the token is about to expire.
+    """
+    endpoint = token_endpoint(session, issuer)
+    status, body = _post(
+        session,
+        endpoint,
+        {
+            "grant_type": GRANT_CLIENT,
+            "client_id": client_id,
+            "client_secret": secret,
+            "scope": "openid",
+        },
+    )
+    if status != 200 or not body.get("access_token"):
+        error = body.get("error")
+        raise LoginError(
+            f"the identity provider refused the client secret of {client_id} ({error or f'HTTP {status}'})"
+        )
+    return _creds(issuer, client_id, endpoint, body, clock())
+
+
 def direct_login(assertion, clock=time.time):
     """Keep the CI token as the bearer itself (no exchange; a DeployStage verifies it, #1845).
 
@@ -304,6 +331,17 @@ def fresh_token(environ, session, clock=time.time):
         raise LoginError("not signed in: run `stardelt login` or set STARDELT_TOKEN")
     if creds.get("expires_at", 0) - clock() > SKEW:
         return creds["access_token"]
+    service = creds.get("service") or {}
+    if service:
+        name = service.get("env") or SECRET_ENV
+        secret = environ.get(name, "")
+        if not secret:
+            raise LoginError(f"the client secret is gone: set {name}")
+        renewed = secret_login(session, creds["issuer"], creds["client_id"], secret, clock)
+        renewed["service"] = service
+        renewed["host"] = creds.get("host")
+        _keep(environ, renewed)
+        return renewed["access_token"]
     federated = creds.get("federated") or {}
     if federated:
         name = federated.get("env") or ASSERTION_ENV
