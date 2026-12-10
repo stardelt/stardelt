@@ -88,6 +88,21 @@ def reaches_a_group_spark_server(values):
     return False
 
 
+def reaches_a_group_spark_server_in_compute(values, compute):
+    for rule in ((values.get("singleuser") or {}).get("networkPolicy") or {}).get("egress") or []:
+        if not any(port.get("port") == 15002 for port in rule.get("ports") or []):
+            continue
+        for peer in rule.get("to") or []:
+            names = (peer.get("namespaceSelector") or {}).get("matchLabels") or {}
+            expressions = (peer.get("podSelector") or {}).get("matchExpressions") or []
+            if names.get("kubernetes.io/metadata.name") == compute and any(
+                e.get("key") == "sparkoperator.k8s.io/connect-name" and e.get("operator") == "Exists"
+                for e in expressions
+            ):
+                return True
+    return False
+
+
 def reaches_the_shared_spark_server(values):
     for rule in ((values.get("singleuser") or {}).get("networkPolicy") or {}).get("egress") or []:
         for peer in rule.get("to") or []:
@@ -97,10 +112,10 @@ def reaches_the_shared_spark_server(values):
     return False
 
 
-for label, values in (
-    ("helm-values/jupyterhub.yaml", HELM),
-    ("chart/values.yaml", (CHART.get("jupyterhub") or {})),
-    ("operator/crates/stardelt-operator/values/jupyterhub.yaml", OPERATOR),
+for label, values, compute in (
+    ("helm-values/jupyterhub.yaml", HELM, "stardelt-compute"),
+    ("chart/values.yaml", (CHART.get("jupyterhub") or {}), "stardelt-compute"),
+    ("operator/crates/stardelt-operator/values/jupyterhub.yaml", OPERATOR, "__NAMESPACE__-compute"),
 ):
     check(
         f"spark egress: a member's notebook pod may reach its group's Spark Connect server ({label})",
@@ -109,6 +124,10 @@ for label, values in (
     check(
         f"spark egress: no rule targets the removed shared server ({label})",
         not reaches_the_shared_spark_server(values),
+    )
+    check(
+        f"spark egress: the notebook pod also reaches its group's server in {compute} (#1112) ({label})",
+        reaches_a_group_spark_server_in_compute(values, compute),
     )
 
 sandbox = next(
