@@ -424,11 +424,12 @@ struct OidcMe<'a> {
     is_admin: bool,
     via: &'static str,
     identity_forwarding: bool,
-    /// Realm admin console derived from the issuer; `None` for non-Keycloak issuers.
+    /// Realm admin console derived from the issuer; `None` for non-Keycloak issuers and for a
+    /// caller who is not an administrator.
     admin_console_url: Option<&'a str>,
     /// The configured value behind this caller's administrator decision: the group
     /// matched, or the role held (and the configured precedence for a member). `None`
-    /// when neither is configured (#213).
+    /// when neither is configured (#213), and for a caller who is not an administrator.
     admin_group: Option<&'a str>,
     /// `"group"` or `"role"`: which of the two `admin_group` is. `None` with it.
     admin_by: Option<&'static str>,
@@ -495,9 +496,11 @@ pub(crate) async fn me(
                 is_admin: id.is_admin,
                 via: p.via,
                 identity_forwarding: s.forward_identity,
-                admin_console_url: s.admin_console_url.as_deref(),
-                admin_group: facts.admin_group.as_deref(),
-                admin_by: facts.admin_by,
+                // How administrators are decided, and where the console is, are an
+                // administrator's business: everybody else gets `null`.
+                admin_console_url: s.admin_console_url.as_deref().filter(|_| id.is_admin),
+                admin_group: facts.admin_group.as_deref().filter(|_| id.is_admin),
+                admin_by: facts.admin_by.filter(|_| id.is_admin),
                 session_expires_at: facts.session_expires_at,
                 stage_name: s.stage_name.as_deref(),
                 stage_kind: s.stage_kind,

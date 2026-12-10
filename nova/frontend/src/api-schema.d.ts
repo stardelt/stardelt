@@ -1481,7 +1481,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The apps Nova frames in its own pages (dashboards, notebooks), for every signed-in user: `id`, `name`, the address a browser opens, the liveness `status` and an `embed` report saying whether the app's own headers allow framing (`allowed`, `blocked` or `unknown`, with the header that blocks it). No workloads, images or replica counts: those stay behind the administrator-only `GET /api/apps`. Field names are snake_case. */
+        /** @description The apps Nova frames in its own pages (dashboards, notebooks), for every signed-in user: `id`, `name`, the address a browser opens, the liveness `status` and an `embed` report saying whether the app's own headers allow framing (`allowed`, `blocked` or `unknown`, with the header that blocks it). No workloads, images or replica counts, and no `embed.checked` (the in-cluster address the headers were read from): those stay behind the administrator-only `GET /api/apps` and `GET /api/apps/{id}`. Field names are snake_case. */
         get: operations["apps_embeds"];
         put?: never;
         post?: never;
@@ -5291,12 +5291,15 @@ export interface components {
         OidcMe: {
             /** @description `"group"` or `"role"`: which of the two `admin_group` is. `None` with it. */
             admin_by?: string | null;
-            /** @description Realm admin console derived from the issuer; `None` for non-Keycloak issuers. */
+            /**
+             * @description Realm admin console derived from the issuer; `None` for non-Keycloak issuers and for a
+             *     caller who is not an administrator.
+             */
             admin_console_url?: string | null;
             /**
              * @description The configured value behind this caller's administrator decision: the group
              *     matched, or the role held (and the configured precedence for a member). `None`
-             *     when neither is configured (#213).
+             *     when neither is configured (#213), and for a caller who is not an administrator.
              */
             admin_group?: string | null;
             /**

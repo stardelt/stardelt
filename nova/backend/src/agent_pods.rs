@@ -104,14 +104,17 @@ fn agent_pods_api(state: &AppState) -> Result<Api<DynamicObject>, Fail> {
     ))
 }
 
-/// The configured agent harness image, or the 503 that says how to configure it.
+/// The 503 sentence while the platform runs no managed agent pods. The setting that turns them
+/// on (`NOVA_AGENT_IMAGE`) is in the route descriptions for administrators, not in the answer.
+const AGENT_PODS_OFF: &str =
+    "managed agent pods are not switched on for this platform; an administrator can turn them on";
+
+/// The configured agent harness image, or the 503 that says they are off.
 fn agent_image(state: &AppState) -> Result<&str, Fail> {
-    state.agent_image.as_deref().ok_or_else(|| {
-        Fail::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "managed agent pods are not configured on this platform: set NOVA_AGENT_IMAGE to the pinned ghcr.io/stardelt/agent reference",
-        )
-    })
+    state
+        .agent_image
+        .as_deref()
+        .ok_or_else(|| Fail::new(StatusCode::SERVICE_UNAVAILABLE, AGENT_PODS_OFF))
 }
 
 fn unavailable(error: kube::Error) -> Fail {
@@ -1913,10 +1916,7 @@ mod tests {
             let (status, answer) = call(app.clone(), method, &uri, body).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {uri}");
             let error = answer["error"].as_str().unwrap_or_default();
-            assert!(
-                error.contains("NOVA_AGENT_IMAGE"),
-                "{method} {uri} says how to configure it: {error}"
-            );
+            assert_eq!(error, AGENT_PODS_OFF, "{method} {uri}");
         }
     }
 
