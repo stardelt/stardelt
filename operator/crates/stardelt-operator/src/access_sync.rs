@@ -154,6 +154,22 @@ pub fn binding(namespace: &str) -> RoleBinding {
     }
 }
 
+/// The job's one right in the Spark compute namespace (#1112 slice 3): read a driver
+/// ServiceAccount's uid there (`driver_identities` in `access_sync_job.py`). Nothing else: the
+/// Secrets, ConfigMaps and the Trino Deployment it touches all live in the platform namespace.
+/// Twin: the `stardelt-compute` Role in `platform/manifests/access-sync.yaml`.
+pub fn compute_role(compute: &str) -> Role {
+    Role {
+        metadata: meta(JOB, compute),
+        rules: Some(vec![PolicyRule {
+            api_groups: Some(vec![String::new()]),
+            resources: Some(vec!["serviceaccounts".into()]),
+            verbs: vec!["get".into()],
+            ..PolicyRule::default()
+        }]),
+    }
+}
+
 pub fn cron_job(namespace: &str, admin_group: &str) -> CronJob {
     let mut labels = meta(JOB, namespace).labels.unwrap_or_default();
     labels.insert(
@@ -416,6 +432,22 @@ mod tests {
             admitted,
             "lakekeeper-ingress must admit the sync pod's labels"
         );
+    }
+
+    #[test]
+    fn the_compute_role_only_reads_service_accounts() {
+        let role = compute_role("data-compute");
+        assert_eq!(role.metadata.namespace.as_deref(), Some("data-compute"));
+        assert_eq!(role.metadata.name.as_deref(), Some(JOB));
+        let rules = role.rules.expect("rules");
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].api_groups, Some(vec![String::new()]));
+        assert_eq!(
+            rules[0].resources,
+            Some(vec!["serviceaccounts".to_string()])
+        );
+        assert_eq!(rules[0].verbs, vec!["get".to_string()]);
+        assert_eq!(rules[0].resource_names, None);
     }
 
     #[test]
