@@ -14116,11 +14116,18 @@ async fn the_proposal_count_counts_only_undecided_proposals_the_caller_may_decid
         fake.tasks.insert(open.into(), proposal_tasks());
         fake.runs.insert(
             "stardelt__smoke__approve".into(),
-            vec![decided_run(decided, "approve", "stardelt__smoke", SMOKE_RUN)],
+            vec![decided_run(
+                decided,
+                "approve",
+                "stardelt__smoke",
+                SMOKE_RUN,
+            )],
         );
         // A `direct` pipeline never waits for a person, whatever its runs say.
-        fake.runs
-            .insert("stardelt__plain".into(), vec![run("manual__plain", "failed")]);
+        fake.runs.insert(
+            "stardelt__plain".into(),
+            vec![run("manual__plain", "failed")],
+        );
         fake.tasks.insert("manual__plain".into(), proposal_tasks());
     }
     let member = who("sub-ada", &["analytics"], false);
@@ -14134,7 +14141,10 @@ async fn the_proposal_count_counts_only_undecided_proposals_the_caller_may_decid
     let count = review_count(Some(&resources), Some(&airflow), &outsider)
         .await
         .expect("the count answers");
-    assert_eq!(count.review, 0, "another group's proposal is not the caller's to decide");
+    assert_eq!(
+        count.review, 0,
+        "another group's proposal is not the caller's to decide"
+    );
 }
 
 /// More finished runs than one count reads (two pipelines of 11 each; one DAG lists at most
