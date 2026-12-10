@@ -2291,7 +2291,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Retry the failed tasks of a run, **in the same run**: the run keeps its id, date and parameters, and the tasks that already succeeded are not repeated (Airflow's run-scoped clear). A viewer (`spec.viewers`) may retry, as it may run and stop. A paused pipeline, a run that is not `failed`, and a run with no failed tasks are refused with 409. The 409 for no failed tasks is answered only when the run is still failed after the clear; a clear that restarted the run answers the fresh `RunView`. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and nothing is cleared. Answers the fresh `RunView` and `Cache-Control: no-store`. Every attempt is audited, including a refusal. */
+        /** @description Retry the failed tasks of a run, **in the same run**: the run keeps its id, date and parameters, and the tasks that already succeeded are not repeated (Airflow's run-scoped clear). A viewer (`spec.viewers`) may retry, as it may run and stop. A paused pipeline, a run that is not `failed`, and a run with no failed tasks are refused with 409. The 409 for no failed tasks is answered only when the run is still failed after the clear; a clear that restarted the run answers the fresh `RunView`. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and nothing is cleared. Answers the fresh `RunView` and `Cache-Control: no-store`. Every attempt is audited, including a refusal. A shared sign-in (the public demo) may stop or retry only runs of its own group's pipelines; a pipeline it only views answers 403. */
         post: operations["pipelines_run_retry"];
         delete?: never;
         options?: never;
@@ -2308,7 +2308,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Stop a run: mark it failed. A viewer (`spec.viewers`) may stop a run, as it may start one. This is **not a cancel** — work already in flight can finish and commit its side effects (stardelt-nova#255), so the answer promises only that the run is marked failed. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and is never patched. A run that is not `queued` or `running` answers 409 and is not patched. Answers the fresh `RunView` and `Cache-Control: no-store`. The attempt is audited, including a refusal. */
+        /** @description Stop a run: mark it failed. A viewer (`spec.viewers`) may stop a run, as it may start one. This is **not a cancel** — work already in flight can finish and commit its side effects (stardelt-nova#255), so the answer promises only that the run is marked failed. The run id is looked up through this pipeline's DAG id first: a run id of another pipeline answers 404 and is never patched. A run that is not `queued` or `running` answers 409 and is not patched. Answers the fresh `RunView` and `Cache-Control: no-store`. The attempt is audited, including a refusal. A shared sign-in (the public demo) may stop or retry only runs of its own group's pipelines; a pipeline it only views answers 403. */
         post: operations["pipelines_run_stop"];
         delete?: never;
         options?: never;
@@ -16385,6 +16385,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description A shared sign-in stops or retries a run of a pipeline it only views */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No such pipeline for this caller, or no such run */
             404: {
                 headers: {
@@ -16450,6 +16459,15 @@ export interface operations {
             };
             /** @description No token to sign in with */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A shared sign-in stops or retries a run of a pipeline it only views */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

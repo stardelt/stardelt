@@ -14055,3 +14055,41 @@ fn the_pipeline_handle_is_the_crates_kind() {
     assert_eq!(ar.kind, "Pipeline");
     assert_eq!(ar.plural, "pipelines");
 }
+
+/// A shared sign-in may start a run of a pipeline it views, but not stop or retry one: the
+/// refusal needs the owner group's rights, and a pipeline it cannot see stays the route's 404.
+#[tokio::test]
+async fn a_shared_sign_in_may_not_stop_or_retry_a_viewed_pipelines_run() {
+    let resources = memory(&[
+        ("shop", shared()),
+        ("smoke", resource("smoke", Some("visitors"))),
+        ("hidden", resource("hidden", Some("finance"))),
+    ]);
+    let namespace = crate::cluster::namespace();
+    let demo = who("sub-demo", &["visitors"], false);
+
+    let refused = shared_viewer_refusal(&resources, &demo, &namespace, "shop")
+        .await
+        .expect("a viewed pipeline");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(refused.message(), SHARED_RUN_REFUSAL);
+
+    assert!(
+        shared_viewer_refusal(&resources, &demo, &namespace, "smoke")
+            .await
+            .is_none(),
+        "its own group's pipeline"
+    );
+    assert!(
+        shared_viewer_refusal(&resources, &demo, &namespace, "hidden")
+            .await
+            .is_none(),
+        "a pipeline it cannot see is the route's 404, not this refusal"
+    );
+    assert!(
+        shared_viewer_refusal(&resources, &admin(), &namespace, "shop")
+            .await
+            .is_none(),
+        "an administrator"
+    );
+}
