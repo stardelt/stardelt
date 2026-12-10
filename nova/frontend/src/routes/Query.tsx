@@ -18,6 +18,7 @@ import { tokenizeSql } from '../sqlHighlight'
 import { splitStatements, statementToRun } from '../sqlStatements'
 import { TOKEN_CLASS } from '../sqlTokens'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Dialog,
   DialogContent,
@@ -567,6 +568,8 @@ export default function Query() {
   // The two side panes are user-collapsible; their state sets the grid's columns (#586).
   const tablesOpen = usePaneOpen('tables')
   const historyOpen = usePaneOpen('history')
+  // The right pane's two lists (#2880 slice 10): the saved queries first, this browser's runs second.
+  const [paneTab, setPaneTab] = useState<'saved' | 'history'>('saved')
   const columns = `${tablesOpen ? '260px' : '40px'} minmax(0,1fr) ${historyOpen ? '260px' : '40px'}`
 
   useEffect(() => {
@@ -915,35 +918,18 @@ export default function Query() {
         )}
       </div>
 
-      <CollapsiblePane id="history" title="History" side="right">
-        <div className="min-h-0 flex-1 overflow-auto">
-          {/* The pane's own header names the section; this row holds the Clear button. */}
-          <section>
-            <div className="flex items-center justify-end mb-2">
-              <button
-                onClick={() => { setHistory([]); saveHistory([]) }}
-                className="text-xs text-text-mute hover:text-text"
-              >clear</button>
-            </div>
-            {history.length === 0 && <div className="text-text-mute text-sm">No queries yet — run one above.</div>}
-            <ul className="space-y-2">
-              {history.map((h, i) => (
-                <li key={i}>
-                  <button
-                    onClick={() => { setTyped(h); taRef.current?.focus() }}
-                    className="w-full text-left text-xs font-mono text-text-dim hover:text-text break-all"
-                    title={h}
-                  >
-                    {h.length > 60 ? h.slice(0, 60) + '…' : h}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <section className="mt-5 border-t border-border pt-4">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="label">Saved queries</h3>
+      <CollapsiblePane id="history" title="Queries" side="right">
+        <Tabs
+          value={paneTab}
+          onValueChange={(value) => setPaneTab(value as 'saved' | 'history')}
+          className="flex min-h-0 flex-1 flex-col gap-3"
+        >
+          <TabsList variant="line" aria-label="Saved queries and history">
+            <TabsTrigger value="saved">Saved</TabsTrigger>
+            <TabsTrigger value="history">History</TabsTrigger>
+          </TabsList>
+          <TabsContent value="saved" className="min-h-0 overflow-auto">
+            <div className="flex items-center justify-end mb-3">
               <button
                 type="button"
                 onClick={() => setSaving(true)}
@@ -1004,8 +990,30 @@ export default function Query() {
                 </li>
               ))}
             </ul>
-          </section>
-        </div>
+          </TabsContent>
+          <TabsContent value="history" className="min-h-0 overflow-auto">
+            <div className="flex items-center justify-end mb-2">
+              <button
+                onClick={() => { setHistory([]); saveHistory([]) }}
+                className="text-xs text-text-mute hover:text-text"
+              >clear</button>
+            </div>
+            {history.length === 0 && <div className="text-text-mute text-sm">No queries yet — run one above.</div>}
+            <ul className="space-y-2">
+              {history.map((h, i) => (
+                <li key={i}>
+                  <button
+                    onClick={() => { setTyped(h); taRef.current?.focus() }}
+                    className="w-full text-left text-xs font-mono text-text-dim hover:text-text break-all"
+                    title={h}
+                  >
+                    {h.length > 60 ? h.slice(0, 60) + '…' : h}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </TabsContent>
+        </Tabs>
       </CollapsiblePane>
 
       {saving && (
