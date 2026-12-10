@@ -31,8 +31,8 @@
 | `statements.rs` | SQL & query log | 744 | 816 | 5 | Trino |
 | `secret_store.rs` | Connections | 699 | 363 | 0 | Secret store (OpenBao) |
 | `connections.rs` | Connections | 673 | 588 | 0 | Secret store (OpenBao) |
+| `query_log_collector.rs` | SQL & query log | 656 | 633 | 3 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `destinations.rs` | Pipelines & delivery | 647 | 354 | 4 | PostgreSQL state store |
-| `query_log_collector.rs` | SQL & query log | 643 | 599 | 3 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `model_probe.rs` | AI (Ask, MCP, models) | 599 | 495 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `trino.rs` | SQL & query log | 562 | 433 | 1 | Trino |
 | `openapi.rs` | Core & identity | 554 | 762 | 1 | - |
@@ -82,4 +82,4 @@
 | `bundle_owner.rs` | Pipelines & delivery | 50 | 102 | 0 | PostgreSQL state store |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 26 | 27 | 0 | - |
-| **total (81 files)** | | **64014** | **58892** | **205** | |
+| **total (81 files)** | | **64027** | **58926** | **205** | |
