@@ -8,9 +8,9 @@ B1 file-size budget (1500 production lines): 10 backend files over
   connection_routes.rs 1943
   superset.rs 1787
   query_log_api.rs 1716
-  main.rs 1647
+  main.rs 1650
 F-size frontend files over 800 lines: 7
-  api-schema.d.ts 19615
+  api-schema.d.ts 19618
   api.ts 2157
   components/ScheduleDialog.tsx 1508
   routes/AdminCatalogs.tsx 1174
