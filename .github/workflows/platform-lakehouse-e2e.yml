@@ -1,11 +1,15 @@
 name: "platform / Lakehouse e2e"
 # A lakehouse-only PlatformInstance installs on a GitHub-hosted runner and passes the fresh-node
-# readiness checks (#2883). Slice 1 runs on demand only and REPORTS the readiness result (the job
-# stays green when the install steps worked); slice 2 makes readiness the gate and adds push and
-# nightly runs, once a run has been green. No pull_request trigger: the `ci gate` waits for every
-# check, and a 40-minute install does not belong in review.
+# readiness checks (#2883). Slice 2: readiness is the gate, the run happens on every push to
+# `main` and nightly, the J3/X1 write-and-read is proved, and two red nights open one issue.
+# No pull_request trigger: the `ci gate` waits for every check, and a ~65m install does not
+# belong in review.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "30 4 * * *"
 permissions:
   contents: read
 defaults:
@@ -21,7 +25,7 @@ jobs:
   lakehouse:
     name: A lakehouse-only instance installs and is ready
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space
@@ -61,7 +65,7 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/verify.txt"
           {
-            echo "## Lakehouse e2e: verify-fresh-node.sh exit ${code} (report only, #2883 slice 1)"
+            echo "## Lakehouse e2e: verify-fresh-node.sh exit ${code}"
             echo '```'
             cat "$RUNNER_TEMP/verify.txt"
             echo '```'
@@ -76,6 +80,24 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "code=${code}" >> "$GITHUB_OUTPUT"
+          exit "$code"
+      - name: Journey and exit read (journey-fresh-node.sh)
+        if: success()
+        run: |
+          python3 -m pip wheel ../python --no-deps -w "$RUNNER_TEMP/wheel"
+          set +e
+          NAMESPACE=stardelt JOURNEY_WHEEL="$RUNNER_TEMP/wheel"/stardelt-*-py3-none-any.whl \
+            bash scripts/journey-fresh-node.sh all > "$RUNNER_TEMP/journey.txt" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/journey.txt"
+          {
+            echo "## Lakehouse e2e: journey-fresh-node.sh exit ${code}"
+            echo '```'
+            grep -E '^([✓✗?]|journey-fresh-node: )' "$RUNNER_TEMP/journey.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
       - name: Collect diagnostics
         if: always()
         run: |
@@ -86,8 +108,55 @@ jobs:
           kubectl -n "$NAMESPACE" logs deploy/stardelt-operator --tail=2000 > "$RUNNER_TEMP/diag/operator.log" 2>&1 || true
           free -m > "$RUNNER_TEMP/diag/free.txt"
           cp "$RUNNER_TEMP/verify.txt" "$RUNNER_TEMP/diag/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/journey.txt" "$RUNNER_TEMP/diag/" 2>/dev/null || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: lakehouse-e2e-diagnostics
           path: ${{ runner.temp }}/diag
+
+  report-nightly:
+    name: Open one issue after two red nights
+    needs: [lakehouse]
+    if: failure() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}
+    steps:
+      - name: Check the previous scheduled run and report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow platform-lakehouse-e2e.yml \
+            --branch main --event schedule --status completed --limit 1 --json databaseId,conclusion)"
+          prev_id="$(echo "$prev" | jq -r '.[0].databaseId')"
+          prev_conclusion="$(echo "$prev" | jq -r '.[0].conclusion')"
+          {
+            echo "## Lakehouse e2e nightly report"
+            echo ""
+            echo "Previous scheduled run: ${prev_id} (${prev_conclusion}); this run: ${GITHUB_RUN_ID}."
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$prev_conclusion" in
+            failure|cancelled)
+              open="$(gh issue list --repo "$GITHUB_REPOSITORY" --search "lakehouse-e2e nightly red" \
+                --state open --limit 1 --json number --jq '.[0].number // empty')"
+              this_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              prev_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${prev_id}"
+              if [ -z "$open" ]; then
+                gh issue create --repo "$GITHUB_REPOSITORY" --label bug --label P1 --label area/platform \
+                  --title "lakehouse-e2e: nightly red twice in a row ($(date -u +%F))" \
+                  --body "Two scheduled lakehouse-e2e runs are red in a row: ${prev_url} (${prev_conclusion}) then ${this_url}. Diagnostics: the lakehouse-e2e-diagnostics artifact on each run."
+              else
+                gh issue comment "$open" --repo "$GITHUB_REPOSITORY" \
+                  --body "Another red night: ${this_url} (previous: ${prev_url}, ${prev_conclusion}). Diagnostics: the lakehouse-e2e-diagnostics artifact on the run."
+              fi
+              ;;
+            *)
+              echo "The previous scheduled run is not red (${prev_conclusion}); no issue opened." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
