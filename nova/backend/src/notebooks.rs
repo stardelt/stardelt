@@ -4675,7 +4675,10 @@ mod tests {
     async fn delete_pipeline_file_by_a_non_member_is_403() {
         let s3 = FakeS3::start().await;
         let state = state(Some(notebook_store(&s3.base)));
-        let alice = app(state.clone(), Some(principal("alice", &["analytics"], false)));
+        let alice = app(
+            state.clone(),
+            Some(principal("alice", &["analytics"], false)),
+        );
         let archive = b"shop archive".to_vec();
         let (status, _, _) = send_raw(
             &alice,
