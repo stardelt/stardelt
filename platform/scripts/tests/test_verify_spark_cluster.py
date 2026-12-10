@@ -5,7 +5,7 @@ runs them in CI, and `python3 -m pytest scripts/tests/test_verify_spark_cluster.
 same tests. No cluster is touched — the script is read, and `bash -n` parses it.
 
 The point of each assertion here is its mutation: drop the trap, drop the CR delete in the
-cleanup, drop one of the nine checks or raise the size, and exactly one test fails.
+cleanup, drop one of the thirteen checks or raise the size, and exactly one test fails.
 """
 
 import re
@@ -16,7 +16,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "verify-spark-cluster.sh"
 
-# The nine checks: the words a reader sees on the ✓/✗ line, and the thing the script looks at.
+# The thirteen checks: the words a reader sees on the ✓/✗ line, and the thing the script looks at.
 # Losing either one is the mutation these tests exist for — a check that no longer names what it
 # proves, or one that prints the right words without asking the cluster.
 CHECKS = [
@@ -32,12 +32,20 @@ CHECKS = [
      r"for kind in serviceaccount role rolebinding"),
     ("policies spark-cluster-executor-pods and spark-cluster-configmaps exist, each with a binding",
      r"for policy in spark-cluster-executor-pods spark-cluster-configmaps"),
+    ("the endpoint names the platform alias",
+     r'platform alias'),
+    ("the alias Service",
+     r'spec\.externalName'),
     (r"NetworkPolicy \$NP exists",
-     r'if kubectl -n "\$NS" get networkpolicy "\$NP"'),
+     r'if kubectl -n "\$COMPUTE" get networkpolicy "\$NP"'),
     ("the server pod's log has no 'PKIX path building failed'",
      r"grep -c 'PKIX path building failed'"),
     ("a pod labelled spark-role=executor reaches the driver on 7078",
      r"spark-role=executor"),
+    ("the driver reaches the catalog on lakekeeper:8181",
+     r"lakekeeper-ingress"),
+    ("the driver's projected catalog token audience is stardelt-catalog-workload",
+     r'get sparkconnect "spc-'),
 ]
 
 
