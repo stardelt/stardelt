@@ -149,10 +149,25 @@ export default function Catalog() {
 }
 
 function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?: 'table' | 'view' }) {
-  const [tab, setTab] = useState<'preview' | 'profile' | 'columns' | 'details' | 'history' | 'lineage' | 'health'>('preview')
+  const [params, setParams] = useSearchParams()
+  const isView = kind === 'view'
+  const tabs = isView
+    ? (['preview'] as const)
+    : (['preview', 'profile', 'columns', 'details', 'history', 'lineage', 'health'] as const)
+  type Tab = (typeof tabs)[number]
+  const tabFromUrl = (p: URLSearchParams): Tab => {
+    const t = p.get('tab')
+    return (tabs as readonly string[]).includes(t ?? '') ? (t as Tab) : 'preview'
+  }
+  const [tab, setTab] = useState<Tab>(() => tabFromUrl(params))
+  // Browser Back/forward changes the URL without touching state: follow `?tab=` there too.
+  useEffect(() => {
+    const next = tabFromUrl(params)
+    setTab((prev) => (prev === next ? prev : next))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params])
   const qc = useQueryClient()
   const me = useMe()
-  const isView = kind === 'view'
   const meta = useQuery({
     queryKey: ['catalog', 'table', catalog, ns, tbl],
     queryFn: () => api.tableMeta(ns, tbl, catalog),
@@ -210,9 +225,6 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
   const schemaId = m?.['current-schema-id'] ?? m?.schemas[0]?.['schema-id'] ?? 0
   const schema = m?.schemas.find(s => s['schema-id'] === schemaId) ?? m?.schemas[0]
   const partSpec = m?.['partition-specs']?.[0]
-  const tabs = isView
-    ? (['preview'] as const)
-    : (['preview', 'profile', 'columns', 'details', 'history', 'lineage', 'health'] as const)
 
   return (
     <div className="space-y-4">
@@ -289,7 +301,14 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
 
       <Tabs
         value={tab}
-        onValueChange={(value) => setTab(value as typeof tab)}
+        onValueChange={(value) => {
+          const next = value as Tab
+          if (!(tabs as readonly string[]).includes(next)) return
+          setTab(next)
+          const p = new URLSearchParams(params)
+          p.set('tab', next)
+          setParams(p)
+        }}
         className="flex flex-col gap-4"
       >
         <TabsList aria-label="Table views" activateOnFocus className="flex flex-wrap gap-2">

@@ -30,6 +30,9 @@ async function stub(page: import('@playwright/test').Page) {
         return json(r, { description: null, tags: [], owner: null, domain: null, columns: [], canEdit: false, editRule: '', canRollback: false, rollbackRule: '' })
       }
       if (path.endsWith('/history')) return json(r, { snapshots: [], columns: [], rows: [] })
+      if (path.endsWith('/health')) {
+        return json(r, { status: 'grey', promise: null, canEdit: true, detail: 'No promise set.' })
+      }
       return json(r, {
         'metadata-location': '',
         metadata: {
@@ -107,4 +110,35 @@ test('the arrow keys move between table views', async ({ page }) => {
   // Base UI selects on focus (automatic activation); if the generated component's
   // activation mode is manual, assert Enter selects instead and say so in the PR.
   await expect(profile).toHaveAttribute('aria-selected', 'true')
+})
+
+test('a valid ?tab= opens that table view', async ({ page }) => {
+  await stub(page)
+  await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders&tab=columns')
+
+  await expect(page.getByRole('tab', { name: 'Columns' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'false')
+
+  // Choosing a tab writes it back to the URL, so the view is shareable.
+  await page.getByRole('tab', { name: 'Preview' }).click()
+  await expect(page.getByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true')
+  expect(page.url()).toContain('tab=preview')
+})
+
+test('an unknown ?tab= falls back to Preview', async ({ page }) => {
+  await stub(page)
+  await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders&tab=bogus')
+
+  await expect(page.getByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: 'Columns' })).toHaveAttribute('aria-selected', 'false')
+})
+
+test('with no freshness promise the Remove button is absent', async ({ page }) => {
+  await stub(page)
+  await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders&tab=health')
+
+  await expect(page.getByRole('tab', { name: 'Health' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByText('No promise', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Set' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove' })).toHaveCount(0)
 })
