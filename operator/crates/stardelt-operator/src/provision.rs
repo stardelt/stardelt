@@ -983,6 +983,7 @@ pub async fn ensure_spark(
             spark::executor_service_account(namespace),
             spark::batch_driver_service_account(namespace),
             spark::stream_driver_service_account(namespace),
+            spark::cluster_driver_service_account(namespace),
             spark::confmap_janitor_service_account(namespace),
         ] {
             let name = object.name_any();
@@ -999,6 +1000,7 @@ pub async fn ensure_spark(
         for object in [
             spark::batch_driver_role(namespace),
             spark::stream_driver_role(namespace),
+            spark::cluster_driver_role(namespace),
             spark::confmap_janitor_role(namespace),
             crate::airflow::spark_submitter_role(namespace),
         ] {
@@ -1013,6 +1015,7 @@ pub async fn ensure_spark(
         let mut binding_names: Vec<String> = [
             spark::batch_driver_role_binding(namespace),
             spark::stream_driver_role_binding(namespace),
+            spark::cluster_driver_role_binding(namespace),
             spark::confmap_janitor_role_binding(namespace),
             crate::airflow::spark_submitter_binding(namespace),
         ]
@@ -6909,6 +6912,67 @@ mod tests {
                     && !path.contains("spark-connect-ingress")
                     && !path.contains("spark-connect-auth"),
                 "the shared server's object is still applied: {path}"
+            );
+        }
+    }
+
+    /// The slice-7 every-reconcile cleanup deletes the platform-namespace copies, 404-ignored:
+    /// the batch/stream/cluster drivers, the executor, the janitor, the Airflow submitter and
+    /// the four platform guard bindings (#3085 ruling on the #3475 risk reviews: the shared
+    /// `spark-cluster-driver` Role is a `pods: delete` hole on zero-SparkCluster upgrades).
+    #[tokio::test]
+    async fn spark_cleanup_deletes_the_platform_copies_including_cluster_driver() {
+        let (client, requests) = mock_client(true);
+        let mut lh = lakehouse();
+        lh.spec.compute.spark.enabled = true;
+        let status = ensure_spark(&context(client), &lh, "data")
+            .await
+            .expect("a status");
+        assert!(status.ready);
+        let deletes: Vec<String> = requests
+            .lock()
+            .expect("requests poisoned")
+            .iter()
+            .filter(|(method, _, _)| method == "DELETE")
+            .map(|(_, path, _)| path.clone())
+            .collect();
+        for path in [
+            // ServiceAccounts.
+            "/api/v1/namespaces/data/serviceaccounts/spark-executor",
+            "/api/v1/namespaces/data/serviceaccounts/spark-batch-driver",
+            "/api/v1/namespaces/data/serviceaccounts/spark-stream-driver",
+            "/api/v1/namespaces/data/serviceaccounts/spark-cluster-driver",
+            "/api/v1/namespaces/data/serviceaccounts/spark-confmap-janitor",
+            // Roles.
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-batch-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-stream-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-cluster-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-confmap-janitor",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/airflow-spark-submitter",
+            // RoleBindings.
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-batch-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-stream-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-cluster-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-confmap-janitor",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/airflow-spark-submitter",
+            // The executor binding name, 404-ignored for pre-slice installs.
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-executor",
+            // The four platform guard bindings.
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-data",
+        ] {
+            assert!(
+                deletes.iter().any(|d| d == path),
+                "the cleanup never deletes {path}; got: {deletes:?}"
+            );
+        }
+        // Nothing in the compute namespace is deleted: the runtime lives there.
+        for path in &deletes {
+            assert!(
+                !path.contains("data-compute"),
+                "the cleanup deletes a compute-namespace object: {path}"
             );
         }
     }
