@@ -16,6 +16,9 @@
     "compute_list": [
       "compute_list"
     ],
+    "dashboard_apply": [
+      "superset_dashboard_apply"
+    ],
     "dashboard_read": [
       "dashboards_export"
     ],
@@ -81,6 +84,9 @@
     ],
     "sql_read": [
       "query_run"
+    ],
+    "superset_dashboards": [
+      "superset_dashboards_list"
     ],
     "table_documentation": [
       "table_documentation_get"
