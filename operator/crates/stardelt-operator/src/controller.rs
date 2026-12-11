@@ -303,13 +303,17 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
         Api::<StreamApp>::all(client.clone()),
         watcher::Config::default(),
     )
-    .owns_with(
+    // The `SparkApplication` lives in the compute namespace while the `StreamApp` lives in
+    // the platform namespace, so no owner reference can link them
+    // (stardelt/stardelt#3084). The labels the reconcile writes map it back (#274 rule 4).
+    .watches_with(
         Api::<DynamicObject>::all_with(
             client.clone(),
             &crate::objects::spark_application_resource(),
         ),
         crate::objects::spark_application_resource(),
-        watcher::Config::default(),
+        watcher::Config::default().labels(crate::spark::STREAM_APP_LABEL),
+        |app: DynamicObject| crate::stream_app::stream_of_spark_application(&app),
     )
     // The driver pod is not owned by the StreamApp, so a label maps it back (#274 rule 4):
     // a pod that terminates wakes the reconcile instead of a 5 s poll.

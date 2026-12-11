@@ -348,4 +348,15 @@ run in `stardelt-compute`, and safe to delete:
 kubectl -n stardelt-compute delete pods -l spark-role=executor
 ```
 
+Streams run in `stardelt-compute` too: a `StreamApp`'s `SparkApplication` and its
+`<app>-job` ConfigMap live in the compute namespace, so list them there:
+
+```sh
+kubectl -n stardelt-compute get sparkapplication
+```
+
+The checkpoint path keeps the platform namespace
+(`s3a://lakehouse/checkpoints/<platform>/<app>`), so moving a stream resumes
+from its checkpoint instead of replaying.
+
 ---
