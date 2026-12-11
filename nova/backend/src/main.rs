@@ -410,6 +410,9 @@ struct Me {
     /// May this caller use Agent mode? Always `true` in `dev` mode, whose administrator has
     /// no groups (stardelt/stardelt#2879).
     agent_writes: bool,
+    /// Managed agent pods are configured (`NOVA_AGENT_IMAGE` is set); the browser skips its
+    /// `agent-pods` polls when false.
+    agent_pods: bool,
 }
 
 /// `/api/me` in `oidc` mode: claims, never tokens. Nova still talks to Trino and
@@ -451,6 +454,9 @@ struct OidcMe<'a> {
     /// caller's groups is in it (stardelt/stardelt#2879). The model endpoint's own
     /// `agentWrites` is a second, per-endpoint switch the UI reads from the endpoint row.
     agent_writes: bool,
+    /// Managed agent pods are configured (`NOVA_AGENT_IMAGE` is set); the browser skips its
+    /// `agent-pods` polls when false.
+    agent_pods: bool,
 }
 
 #[utoipa::path(
@@ -481,6 +487,7 @@ pub(crate) async fn me(
             stage_kind: s.stage_kind,
             peers: s.stages.clone(),
             agent_writes: true,
+            agent_pods: s.agent_image.is_some(),
         })
         .into_response(),
         Some(Extension(p)) => {
@@ -512,6 +519,7 @@ pub(crate) async fn me(
                 stage_kind: s.stage_kind,
                 peers: s.stages.clone(),
                 agent_writes: s.may_use_agent(Some(id)),
+                agent_pods: s.agent_image.is_some(),
             })
             .into_response()
         }

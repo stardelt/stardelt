@@ -19,6 +19,7 @@ export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
     queryKey: ['agent-pods'],
     queryFn: api.agentPods,
     retry: false,
+    enabled: me.data?.agent_pods !== false,
     // The operator renders the Pod on its next pass; nothing else changes on its own.
     refetchInterval: query => (query.state.data?.[0]?.phase === 'Pending' ? 10_000 : false),
   })
@@ -39,7 +40,18 @@ export function AgentPodCard({ modelEndpoint }: { modelEndpoint: string }) {
     }
   }
 
-  if (pods.error) {
+  if (pods.error || me.data?.agent_pods === false) {
+    // Managed pods are off: an admin sees the static note without issuing the request
+    // (the sentence mirrors AGENT_PODS_OFF in nova/backend/src/agent_pods.rs), and
+    // everyone else sees nothing, because they cannot set it.
+    if (me.data?.agent_pods === false) {
+      if (!isAdmin(me.data)) return null
+      return (
+        <p className="text-[11px] text-text-mute" data-testid="agent-pod-note">
+          Managed agent pods are not switched on for this platform (NOVA_AGENT_IMAGE); an administrator can turn them on.
+        </p>
+      )
+    }
     // The 503 names a setting only an admin can change (D1): the rest see nothing.
     if (!isAdmin(me.data)) return null
     return (
