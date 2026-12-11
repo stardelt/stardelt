@@ -244,6 +244,10 @@ verify-compute: _context ## The SparkCluster CRD, runtime catalogue, Nova RBAC a
 verify-spark-cluster: _context ## One SparkCluster up and down: identity, guards, the executor path and the catalog (manual)
 	@NS=$(NAMESPACE) bash scripts/verify-spark-cluster.sh
 
+.PHONY: verify-spark-namespace
+verify-spark-namespace: _context ## No Spark driver Role is left in the platform namespace (#1112 slice 7)
+	@NS=$(NAMESPACE) bash scripts/verify-spark-namespace.sh
+
 .PHONY: verify-spark-driver-identity
 verify-spark-driver-identity: _context ## Every group SparkCluster's driver ServiceAccount, its status identity and the catalog audience (#493, #1100, #1102)
 	@NS=$(NAMESPACE) bash scripts/verify-spark-driver-identity.sh
@@ -905,12 +909,14 @@ openfga: deps _context _helm-repos ## Install OpenFGA (catalog permission store;
 #
 # The runtime catalogue `chart/files/spark-runtimes.json` is applied as ConfigMap
 # `stardelt-spark-runtimes`; a group's `SparkCluster` reads it for its image and
-# `sparkConf` (operator#460). The stream driver's identity and admission policies
-# come from `manifests/spark-stream-rbac.yaml`; the ConfigMap janitor from its own
-# manifest. The shared Connect server the install used to run is gone
+# `sparkConf` (operator#460). The stream and batch guard policies come from
+# `manifests/spark-stream-rbac.yaml` and `manifests/spark-batch-rbac.yaml`; the per-namespace
+# bindings and driver identities from `manifests/spark-compute-rbac.yaml`,
+# `manifests/spark-compute-guards.yaml` and the ConfigMap janitor in `stardelt-compute`.
+# The shared Connect server the install used to run is gone
 # (stardelt/stardelt#1829): a group's `SparkCluster` is the Connect server, and the
 # operator applies these runtime pieces on its path too (provision.rs::ensure_spark).
-# The namespace `stardelt-compute` is where Spark drivers move (#1112).
+# The namespace `stardelt-compute` is where every Spark driver and executor runs (#1112).
 # The token-less `spark-executor` ServiceAccount comes from
 # `manifests/spark-executor-serviceaccount.yaml` (#3097).
 # ---------------------------------------------------------------------------
@@ -930,8 +936,6 @@ install-spark: deps _context ## Install the Spark runtime catalogue and the piec
 	else \
 	  echo "› spark stream RBAC: skipped — ValidatingAdmissionPolicy needs Kubernetes 1.30+"; \
 	fi
-	@kubectl -n $(NAMESPACE) apply -f manifests/spark-confmap-janitor.yaml
-	@$(MAKE) spark-confmap-janitor-config
 	@sed -e 's/namespace: stardelt$$/namespace: stardelt-compute/' manifests/spark-confmap-janitor.yaml | kubectl apply -f -
 	@$(MAKE) spark-confmap-janitor-config NAMESPACE=stardelt-compute
 	@kubectl -n $(NAMESPACE) get configmap stardelt-spark-runtimes -o name

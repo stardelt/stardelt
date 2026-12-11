@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use k8s_openapi::{
     ByteString,
     api::{
+        admissionregistration::v1::ValidatingAdmissionPolicyBinding,
         apps::v1::Deployment,
         batch::v1::Job,
         core::v1::{ConfigMap, Namespace, Secret, Service, ServiceAccount},
@@ -778,8 +779,8 @@ fn kafka_ready(broker: &DynamicObject) -> bool {
 
 /// One namespace's Spark driver runtime (#1112 slice 4): the batch and stream driver identities
 /// with their Roles and RoleBindings, the ConfigMap janitor, and that namespace's bindings of the
-/// four batch and stream guards. [`ensure_spark`] applies it in the compute namespace; the platform
-/// namespace's copies stay inline there until #1112 slice 7 removes them. Twin:
+/// four batch and stream guards. [`ensure_spark`] applies it in the compute namespace; the
+/// platform namespace's copies were removed in #1112 slice 7. Twin:
 /// `platform/manifests/spark-compute-rbac.yaml`, `spark-compute-guards.yaml` and the janitor
 /// render in `make install-spark`.
 async fn apply_driver_runtime(
@@ -907,9 +908,9 @@ pub async fn ensure_spark(
     }
     let dry_run = lh.spec.dry_run;
     let client = &ctx.client;
-    // The compute namespace (#1112 slice 1): every Spark driver and executor moves here in the
-    // later slices. A name over 63 characters cannot be a namespace; say so instead of failing
-    // every apply below it.
+    // The compute namespace (#1112 slice 1): every Spark driver and executor runs here;
+    // slice 7 removed the platform-namespace copies. A name over 63 characters cannot be
+    // a namespace; say so instead of failing every apply below it.
     let compute = spark::compute_namespace(namespace);
     if compute.len() > 63 {
         return Some(status(
@@ -933,172 +934,26 @@ pub async fn ensure_spark(
     {
         return Some(status(NAME, false, e.to_string()));
     }
-    if let Err(e) = apply::<ServiceAccount>(
-        client,
-        namespace,
-        &spark::executor_service_account(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<ServiceAccount>(
-        client,
-        namespace,
-        &spark::batch_driver_service_account(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<Role>(
-        client,
-        namespace,
-        &spark::batch_driver_role(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<RoleBinding>(
-        client,
-        namespace,
-        &spark::batch_driver_role_binding(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<ServiceAccount>(
-        client,
-        namespace,
-        &spark::stream_driver_service_account(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<Role>(
-        client,
-        namespace,
-        &spark::stream_driver_role(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<RoleBinding>(
-        client,
-        namespace,
-        &spark::stream_driver_role_binding(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<ServiceAccount>(
-        client,
-        namespace,
-        &spark::confmap_janitor_service_account(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<Role>(
-        client,
-        namespace,
-        &spark::confmap_janitor_role(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<RoleBinding>(
-        client,
-        namespace,
-        &spark::confmap_janitor_role_binding(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<ConfigMap>(
-        client,
-        namespace,
-        &spark::confmap_janitor_config_map(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply::<CronJob>(
-        client,
-        namespace,
-        &spark::confmap_janitor_cron_job(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
     if let Err(e) = apply_cluster(client, &spark::stream_pod_guard_policy(), dry_run).await {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) =
-        apply_cluster(client, &spark::stream_pod_guard_binding(namespace), dry_run).await
-    {
         return Some(status(NAME, false, e.to_string()));
     }
     if let Err(e) = apply_cluster(client, &spark::stream_config_map_guard_policy(), dry_run).await {
         return Some(status(NAME, false, e.to_string()));
     }
-    if let Err(e) = apply_cluster(
-        client,
-        &spark::stream_config_map_guard_binding(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
     if let Err(e) = apply_cluster(client, &spark::batch_pod_guard_policy(), dry_run).await {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply_cluster(client, &spark::batch_pod_guard_binding(namespace), dry_run).await
-    {
         return Some(status(NAME, false, e.to_string()));
     }
     if let Err(e) = apply_cluster(client, &spark::batch_config_map_guard_policy(), dry_run).await {
         return Some(status(NAME, false, e.to_string()));
     }
-    if let Err(e) = apply_cluster(
-        client,
-        &spark::batch_config_map_guard_binding(namespace),
-        dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    // The same driver runtime in the compute namespace (#1112 slice 4): nothing runs there yet;
-    // #3083 and #3084 move the drivers, #3085 removes the platform-namespace copies above.
+    // The driver runtime in the compute namespace (#1112 slices 4-6): the platform-namespace
+    // copies are gone since slice 7, and the leftovers are deleted below.
     if let Err(e) = apply_driver_runtime(client, &compute, dry_run).await {
         return Some(status(NAME, false, e.to_string()));
     }
     // The Airflow worker stays in the platform namespace and submits a batch SparkApplication in
-    // the compute namespace (its platform-namespace Role is `ensure_airflow_rbac`'s).
+    // the compute namespace through the binding below; the platform-namespace submitter Role
+    // `ensure_airflow_rbac` applied is gone since slice 7.
     if let Err(e) = apply::<Role>(
         client,
         &compute,
@@ -1118,6 +973,76 @@ pub async fn ensure_spark(
     .await
     {
         return Some(status(NAME, false, e.to_string()));
+    }
+    if !dry_run {
+        // One-time cleanup of the slice-6 platform-namespace copies (#1112 slice 7): every
+        // reconcile deletes them, ignoring 404 like the ingress HTTPRoute cleanup. Named
+        // through the existing constructors, never string literals.
+        let service_accounts = Api::<ServiceAccount>::namespaced(client.clone(), namespace);
+        for object in [
+            spark::executor_service_account(namespace),
+            spark::batch_driver_service_account(namespace),
+            spark::stream_driver_service_account(namespace),
+            spark::confmap_janitor_service_account(namespace),
+        ] {
+            let name = object.name_any();
+            match service_accounts
+                .delete(&name, &DeleteParams::default())
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Some(status(NAME, false, e.to_string())),
+            }
+        }
+        let roles = Api::<Role>::namespaced(client.clone(), namespace);
+        for object in [
+            spark::batch_driver_role(namespace),
+            spark::stream_driver_role(namespace),
+            spark::confmap_janitor_role(namespace),
+            crate::airflow::spark_submitter_role(namespace),
+        ] {
+            let name = object.name_any();
+            match roles.delete(&name, &DeleteParams::default()).await {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Some(status(NAME, false, e.to_string())),
+            }
+        }
+        let bindings = Api::<RoleBinding>::namespaced(client.clone(), namespace);
+        let mut binding_names: Vec<String> = [
+            spark::batch_driver_role_binding(namespace),
+            spark::stream_driver_role_binding(namespace),
+            spark::confmap_janitor_role_binding(namespace),
+            crate::airflow::spark_submitter_binding(namespace),
+        ]
+        .iter()
+        .map(|object| object.name_any())
+        .collect();
+        // The executor never had a RoleBinding (no Role is bound to it); deleting the name
+        // is the 404-ignored cleanup of a pre-slice install that may have created one.
+        binding_names.push(spark::executor_service_account(namespace).name_any());
+        for name in binding_names {
+            match bindings.delete(&name, &DeleteParams::default()).await {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Some(status(NAME, false, e.to_string())),
+            }
+        }
+        let guard_bindings = Api::<ValidatingAdmissionPolicyBinding>::all(client.clone());
+        for object in [
+            spark::stream_pod_guard_binding(namespace),
+            spark::stream_config_map_guard_binding(namespace),
+            spark::batch_pod_guard_binding(namespace),
+            spark::batch_config_map_guard_binding(namespace),
+        ] {
+            let name = object.name_any();
+            match guard_bindings.delete(&name, &DeleteParams::default()).await {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Some(status(NAME, false, e.to_string())),
+            }
+        }
     }
     if dry_run {
         return Some(status(
@@ -2188,40 +2113,14 @@ pub async fn ensure_airflow_rbac(
     {
         return Some(status(NAME, false, e.to_string()));
     }
-    if let Err(e) = apply_owned::<Role>(
-        &ctx.client,
-        namespace,
-        owner,
-        &airflow::spark_submitter_role(namespace),
-        spec.dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
-    if let Err(e) = apply_owned::<RoleBinding>(
-        &ctx.client,
-        namespace,
-        owner,
-        &airflow::spark_submitter_binding(namespace),
-        spec.dry_run,
-    )
-    .await
-    {
-        return Some(status(NAME, false, e.to_string()));
-    }
     if spec.dry_run {
         return Some(status(
             NAME,
             false,
-            "planned (dry-run): Role and RoleBinding airflow-pipeline-reader, Role and RoleBinding airflow-spark-submitter",
+            "planned (dry-run): Role and RoleBinding airflow-pipeline-reader",
         ));
     }
-    Some(status(
-        NAME,
-        true,
-        "applied: airflow-pipeline-reader, airflow-spark-submitter",
-    ))
+    Some(status(NAME, true, "applied: airflow-pipeline-reader"))
 }
 
 /// The CronJob that creates `stardelt-group-<ownerGroup>` FAB roles for the owner groups of
@@ -3868,6 +3767,11 @@ mod tests {
                 ));
                 let (status, document) = if method == "PATCH" {
                     (200, body)
+                } else if method == "DELETE" {
+                    (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.to_string(),
+                    )
                 } else if secret_present {
                     // base64 of: http://seaweedfs-s3.data.svc.cluster.local:8333 / lakehouse / us-east-1
                     (
@@ -6155,7 +6059,7 @@ mod tests {
         assert_eq!(status.name, "airflow-rbac");
         assert_eq!(
             status.message.as_deref(),
-            Some("applied: airflow-pipeline-reader, airflow-spark-submitter")
+            Some("applied: airflow-pipeline-reader")
         );
         let rbac = "/apis/rbac.authorization.k8s.io/v1/namespaces/stardelt";
         assert_eq!(
@@ -6163,8 +6067,6 @@ mod tests {
             [
                 format!("{rbac}/roles/airflow-pipeline-reader"),
                 format!("{rbac}/rolebindings/airflow-pipeline-reader"),
-                format!("{rbac}/roles/airflow-spark-submitter"),
-                format!("{rbac}/rolebindings/airflow-spark-submitter"),
             ]
         );
     }
@@ -6182,9 +6084,7 @@ mod tests {
         assert!(!status.ready);
         assert_eq!(
             status.message.as_deref(),
-            Some(
-                "planned (dry-run): Role and RoleBinding airflow-pipeline-reader, Role and RoleBinding airflow-spark-submitter"
-            )
+            Some("planned (dry-run): Role and RoleBinding airflow-pipeline-reader")
         );
     }
 
@@ -6974,26 +6874,10 @@ mod tests {
         let expected = [
             "/api/v1/namespaces/data-compute",
             "/api/v1/namespaces/data-compute/serviceaccounts/spark-executor",
-            "/api/v1/namespaces/data/serviceaccounts/spark-executor",
-            "/api/v1/namespaces/data/serviceaccounts/spark-batch-driver",
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-batch-driver",
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-batch-driver",
-            "/api/v1/namespaces/data/serviceaccounts/spark-stream-driver",
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-stream-driver",
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-stream-driver",
-            "/api/v1/namespaces/data/serviceaccounts/spark-confmap-janitor",
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-confmap-janitor",
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-confmap-janitor",
-            "/api/v1/namespaces/data/configmaps/spark-confmap-janitor",
-            "/apis/batch/v1/namespaces/data/cronjobs/spark-confmap-janitor",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-stream-executor-pods",
-            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-stream-configmaps",
-            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-batch-executor-pods",
-            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-batch-configmaps",
-            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-data",
             // The compute namespace's copies (#1112 slice 4).
             "/api/v1/namespaces/data-compute/serviceaccounts/spark-batch-driver",
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/roles/spark-batch-driver",

@@ -60,6 +60,10 @@ class ClusterObjectsTest(unittest.TestCase):
     def test_the_token_reviewer_pair_is_removed_per_namespace(self):
         self.assertIn(PREFIX + "$NAMESPACE", self.script)
 
+    def test_the_compute_namespace_is_removed(self):
+        self.assertIn("remove namespace", self.script)
+        self.assertIn('"$NAMESPACE-compute"', self.script)
+
     def test_make_uninstall_runs_the_script(self):
         target = re.search(r"(?ms)^uninstall:.*?(?=^\S)", self.makefile)
         self.assertIsNotNone(target, "no uninstall target in platform/Makefile")

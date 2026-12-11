@@ -25,7 +25,7 @@ class SparkExecutorServiceAccount(unittest.TestCase):
         self.assertEqual(len(self.docs), 1)
         self.assertEqual(self.doc["kind"], "ServiceAccount")
         self.assertEqual(self.doc["metadata"]["name"], "spark-executor")
-        self.assertEqual(self.doc["metadata"]["namespace"], "stardelt")
+        self.assertEqual(self.doc["metadata"]["namespace"], "stardelt-compute")
         self.assertIs(self.doc.get("automountServiceAccountToken"), False)
         self.assertEqual(
             self.doc["metadata"].get("labels"),

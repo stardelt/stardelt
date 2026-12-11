@@ -52,6 +52,7 @@ declare -A recipe=(
   [verify-spark-no-platform-key]='bash scripts/verify-spark-no-platform-key.sh'
   [verify-spark-guard]='bash scripts/verify-spark-pod-guard.sh'
   [verify-spark-driver-identity]='bash scripts/verify-spark-driver-identity.sh'
+  [verify-spark-namespace]='bash scripts/verify-spark-namespace.sh'
   [verify-spark-group-read]='bash scripts/verify-spark-cluster-read.sh'
   [verify-spark-group-write]='bash scripts/verify-spark-cluster-write.sh'
   [verify-superset-nova-identity]='bash scripts/verify-superset-nova-identity.sh'
@@ -92,7 +93,7 @@ verify-crds verify-access-requests verify-access-sync-script verify-pins verify-
 verify-operator-values verify-connections verify-maintenance verify-pod-security verify-cronjobs verify-pod-leftovers
 verify-trino-tls verify-oidc-clients verify-mcp verify-mcp-tools verify-realm-admin verify-images verify-airflow-runs verify-catalog-workload-auth verify-workload-identity
 verify-spark-demo-sandbox verify-spark-demo-query verify-spark-janitor verify-spark-demo-security
-verify-wap verify-product-path verify-usage verify-cli verify-pipeline-validate verify-spark-pipeline verify-spark-no-platform-key verify-spark-guard verify-spark-driver-identity verify-spark-group-read verify-spark-group-write verify-superset-nova-identity verify-compute verify-deploy-stage
+verify-wap verify-product-path verify-usage verify-cli verify-pipeline-validate verify-spark-pipeline verify-spark-no-platform-key verify-spark-guard verify-spark-driver-identity verify-spark-namespace verify-spark-group-read verify-spark-group-write verify-superset-nova-identity verify-compute verify-deploy-stage
 verify-secret-annotations verify-trino-system-catalog verify-trusted-engine verify-warehouse-scale verify-cron-schedule verify-metrics verify-seaweedfs-ports verify-s3-sts verify-airflow-actions verify-operator-quiet verify-pod-security-baseline verify-external-secrets verify-storage-capacity verify-perf verify-pegelonline verify-stream-path verify-evals
 verify-chart-upstream demo-inventory-check"
 targets="${VERIFY_RELEASE_TARGETS:-$default_targets}"
