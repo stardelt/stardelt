@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api, errorMessage } from '../api'
 import { isAdmin } from '../roles'
 import { EmbedBadge, EmbedNotice } from '../components/EmbedNotice'
+import { StatusBadge } from '../components/StatusBadge'
 import { safeHttpUrl, statusLabel } from '../format'
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from 'cn'
@@ -60,10 +61,12 @@ export default function Dashboards() {
         </div>
         <div className="flex items-center gap-2">
           <EmbedBadge embed={superset?.embed} />
-          <span className={['badge', deployed ? 'border-success/40 bg-success/10 text-success' : 'border-border bg-bg-soft text-text-mute'].join(' ')}>
-            <span className={['w-1.5 h-1.5 rounded-full', deployed ? 'bg-success' : 'bg-text-mute'].join(' ')} />
-            {statusLabel(superset?.status ?? 'unknown')}
-          </span>
+          {(!superset?.embed || superset.embed.state === 'unknown') && (
+            <StatusBadge
+              tone={deployed ? 'ok' : 'neutral'}
+              label={statusLabel(superset?.status ?? 'unknown')}
+            />
+          )}
           {src && <a href={src} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}>Open in new tab ↗</a>}
         </div>
       </header>

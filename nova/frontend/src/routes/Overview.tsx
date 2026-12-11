@@ -3,11 +3,12 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError, api, errorMessage, type CatalogStat, type QueryLogItem, type RunsListResponse } from '../api'
-import { mergeActivity, type ActivityRow } from '../activity'
+import { mergeActivity } from '../activity'
 import { coveredStart, dayStarts, oldestOf, queriesPerDay, runsPerDay, type RunBucket } from '../charts'
 import { formatBytes, formatCount, formatTime, relativeTime, statusLabel } from '../format'
 import ErrorBox from '../components/ErrorBox'
 import { EmptyState } from '../components/EmptyState'
+import { StatusBadge } from '../components/StatusBadge'
 import FreshnessCard from '../components/FreshnessCard'
 import TablesAtRisk from '../components/TablesAtRisk'
 import { QuerySparkline, RunBars } from '../components/PulseCharts'
@@ -307,7 +308,7 @@ export default function Overview() {
                 aria-label={row.detail ? `${row.title} — ${row.detail}` : row.title}
                 className="flex items-center gap-3 py-2 border-b border-border/60 last:border-0 hover:bg-bg-soft/40 rounded px-2 -mx-2"
               >
-                <span className={kindBadge(row.kind)}>{row.kind}</span>
+                <StatusBadge tone="neutral" label={row.kind} />
                 <span className="text-sm truncate flex-1">{row.title}</span>
                 {row.detail && <span className="text-xs text-text-mute">{row.detail}</span>}
                 <time
@@ -688,14 +689,4 @@ function Action({ to, icon, title, body }: { to: string; icon: 'database' | 'upl
       <p className="text-sm text-text-dim mt-2">{body}</p>
     </Link>
   )
-}
-
-function kindBadge(kind: ActivityRow['kind']) {
-  const map: Record<ActivityRow['kind'], string> = {
-    pipeline: 'badge border-violet-400/40 bg-violet-400/10 text-xfer',
-    notebook: 'badge border-amber-400/40 bg-amber-400/10 text-warn',
-    query: 'badge border-sky-400/40 bg-sky-400/10 text-info',
-    load: 'badge border-emerald-400/40 bg-emerald-400/10 text-ok',
-  }
-  return map[kind] ?? 'badge border-border bg-bg-soft text-text-dim'
 }

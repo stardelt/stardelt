@@ -10,6 +10,7 @@ import { isAdmin } from '../roles'
 import { QueryUsage } from './QueryUsage'
 import { StorageByCatalog } from '../components/StorageByCatalog'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { StatusBadge, type StatusTone } from '../components/StatusBadge'
 import { cn } from 'cn'
 
 /** Query log: the queries a person ran, simple by default, every metric one click away. */
@@ -410,19 +411,14 @@ function Row({
 }
 
 function Status({ state }: { state: string }) {
-  const map: Record<string, { label: string; icon: string; cls: string }> = {
-    FINISHED: { label: 'Succeeded', icon: '✓', cls: 'border-emerald-400/40 bg-emerald-400/10 text-ok' },
-    FAILED: { label: 'Failed', icon: '✕', cls: 'border-red-400/40 bg-red-400/10 text-bad' },
-    CANCELED: { label: 'Canceled', icon: '⊘', cls: 'border-amber-400/40 bg-amber-400/10 text-warn' },
-    QUEUED: { label: 'In progress', icon: '◔', cls: 'border-sky-400/40 bg-sky-400/10 text-info' },
+  const map: Record<string, { label: string; icon: string; tone: StatusTone }> = {
+    FINISHED: { label: 'Succeeded', icon: '✓', tone: 'ok' },
+    FAILED: { label: 'Failed', icon: '✕', tone: 'bad' },
+    CANCELED: { label: 'Canceled', icon: '⊘', tone: 'warn' },
+    QUEUED: { label: 'In progress', icon: '◔', tone: 'running' },
   }
-  const s = map[state] ?? { label: state, icon: '•', cls: 'border-border bg-bg-soft text-text-dim' }
-  return (
-    <span className={`badge ${s.cls}`}>
-      <span aria-hidden>{s.icon}</span>
-      {s.label}
-    </span>
-  )
+  const s = map[state] ?? { label: state, icon: '•', tone: 'neutral' as StatusTone }
+  return <StatusBadge tone={s.tone} label={s.label} icon={s.icon} />
 }
 
 function Details({ id }: { id: string }) {
@@ -471,7 +467,7 @@ function Details({ id }: { id: string }) {
       </dl>
 
       {q.error && (
-        <details open className="rounded-[10px] border border-red-400/30 bg-red-400/5 px-3 py-2">
+        <details open className="rounded-[10px] border border-bad/30 bg-bad/5 px-3 py-2">
           <summary className="cursor-pointer text-sm font-medium text-bad">Error · {q.error.code}</summary>
           {q.error.message && <p className="mt-1 text-sm break-words">{q.error.message}</p>}
         </details>

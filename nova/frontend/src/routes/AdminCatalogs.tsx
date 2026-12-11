@@ -11,6 +11,7 @@ import {
 import ErrorBox from '../components/ErrorBox'
 import EnvironmentBadge from '../components/EnvironmentBadge'
 import LayerBadge from '../components/LayerBadge'
+import { StatusBadge } from '../components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -462,29 +463,29 @@ function ByCatalog({
 function ApplyStatus({ pending, outcome }: { pending?: Pending; outcome?: Outcome }) {
   if (pending) {
     return (
-      <p className="mt-2 text-xs text-text-mute" role="status">
-        Applying…
+      <p className="mt-2 text-xs" role="status">
+        <StatusBadge tone="running" label="Applying…" />
       </p>
     )
   }
   if (!outcome) return null
   if (outcome.kind === 'applied') {
     return (
-      <p className="mt-2 text-xs text-ok" role="status">
-        Applied
+      <p className="mt-2 text-xs" role="status">
+        <StatusBadge tone="ok" label="Applied" />
       </p>
     )
   }
   if (outcome.kind === 'waiting') {
     return (
-      <p className="mt-2 text-xs text-text-mute" role="status">
-        {WAITING_SENTENCE}
+      <p className="mt-2 text-xs" role="status">
+        <StatusBadge tone="neutral" label={WAITING_SENTENCE} />
       </p>
     )
   }
   return (
-    <p className="mt-2 text-xs text-warn" role="alert">
-      {outcome.message}
+    <p className="mt-2 text-xs" role="alert">
+      <StatusBadge tone="bad" label={outcome.message} />
     </p>
   )
 }
@@ -995,19 +996,12 @@ function groupedGrants(catalog: AdminCatalog): Map<string, string[]> {  const gr
 }
 
 function PhaseBadge({ catalog }: { catalog: AdminCatalog }) {
-  const ok = catalog.phase === 'Ready'
   return (
-    <span
-      className={[
-        'badge',
-        ok
-          ? 'border-emerald-400/40 bg-emerald-400/10 text-ok'
-          : 'border-amber-400/40 bg-amber-400/10 text-warn',
-      ].join(' ')}
-      title={phaseReason(catalog)}
-    >
-      {catalog.phase}
-    </span>
+    <StatusBadge
+      tone={catalog.phase === 'Ready' ? 'ok' : 'warn'}
+      label={catalog.phase}
+      reason={phaseReason(catalog)}
+    />
   )
 }
 
@@ -1036,18 +1030,12 @@ function Conditions({ conditions }: { conditions: AdminCatalogCondition[] }) {
   return (
     <div className="flex flex-wrap gap-1">
       {ordered.map((condition) => (
-        <span
+        <StatusBadge
           key={`${condition.type}-${condition.status}-${condition.reason ?? ''}`}
-          className={[
-            'badge',
-            conditionOk(condition)
-              ? 'border-emerald-400/40 bg-emerald-400/10 text-ok'
-              : 'border-amber-400/40 bg-amber-400/10 text-warn',
-          ].join(' ')}
-          title={condition.message ?? undefined}
-        >
-          {condition.type}: {condition.reason ?? condition.status}
-        </span>
+          tone={conditionOk(condition) ? 'ok' : 'warn'}
+          label={`${condition.type}: ${condition.reason ?? condition.status}`}
+          reason={condition.message ?? undefined}
+        />
       ))}
     </div>
   )

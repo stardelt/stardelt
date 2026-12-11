@@ -5,6 +5,7 @@ import { ApiError, api, errorMessage, type PipelinePrincipal, type PipelineView,
 import { formatBytes, formatTime, shortVersion } from '../format'
 import { EmptyState } from './EmptyState'
 import ErrorBox from './ErrorBox'
+import { StatusBadge } from './StatusBadge'
 import ScheduleDialog from './ScheduleDialog'
 import { Button } from '@/components/ui/button'
 
@@ -210,11 +211,11 @@ function NotebookRow({
             ) : ready ? (
               <>
                 <span className="font-mono">{principal?.principal}</span>{' '}
-                <span className="badge border-emerald-400/40 bg-emerald-400/10 text-ok">ready</span>
+                <StatusBadge tone="ok" label="ready" />
               </>
             ) : (
               <>
-                <span className="badge border-border bg-bg-soft text-text-mute">not ready</span>
+                <StatusBadge tone="neutral" label="not ready" />
                 <span className="block text-text-mute break-words">
                   {principal?.message ?? 'This group has no pipeline principal yet.'}
                 </span>
