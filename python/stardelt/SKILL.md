@@ -141,7 +141,7 @@ and their parameters; a schedule pins one version, not the file on disk.
 as the files of that bundle (`databases/` is not stored: each stage keeps its own; Nova drops
 it server-side too). A member of the bundle's owner group may run it — not only an
 administrator — and a deploy principal only for its own stage. The CLI's MCP server has no
-dashboard tool; run the command and read the files. Importing a dashboard into a stage is a write. `stardelt dashboards validate FILE` checks a dashboard file (kind `Dashboard`: datasets, charts, layout) offline; the format is in the docstring of `stardelt/dashboard_spec.py`.
+dashboard tool; run the command and read the files. Importing a dashboard into a stage is a write. `stardelt dashboards validate FILE` checks a dashboard file (kind `Dashboard`: datasets, charts, layout) offline; the format is in the docstring of `stardelt/dashboard_spec.py`. `stardelt dashboards apply FILE` creates or updates that dashboard in Superset as you (you own it; a second apply of the same file updates it; `--dry-run` prints what would be sent), and `stardelt dashboards list` shows the dashboards Superset shows you.
 
 ## Maintenance
 
