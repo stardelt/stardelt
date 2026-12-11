@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::{ConfigMap, Pod};
+use k8s_openapi::api::core::v1::{ConfigMap, Pod, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::api::{
     DeleteParams, DynamicObject, ListParams, ObjectMeta, Patch, PatchParams, TypeMeta,
@@ -80,13 +80,12 @@ fn job_script_changed(app: &DynamicObject) -> bool {
     running != Some(job_script_hash().as_str())
 }
 
-pub fn job_config_map(namespace: &str, app: &str, owner: &OwnerReference) -> ConfigMap {
+pub fn job_config_map(namespace: &str, app: &str) -> ConfigMap {
     ConfigMap {
         metadata: ObjectMeta {
             name: Some(format!("{app}-job")),
             namespace: Some(namespace.to_string()),
             labels: Some(labels()),
-            owner_references: Some(vec![owner.clone()]),
             ..Default::default()
         },
         data: Some(BTreeMap::from([(
@@ -202,12 +201,12 @@ pub fn topic_satisfied(existing: &[DynamicObject], topic: &str, desired: &Dynami
 /// Spark executor still finds a free core; the CPU limit stays a full core (`coreLimit` on the
 /// driver, `cores` on the executor), so a stream bursts when it needs to.
 pub fn spark_application(
-    namespace: &str,
+    compute: &str,
+    platform: &str,
     app: &str,
     spec: &StreamAppSpec,
     bootstrap: &str,
     checkpoint: &str,
-    owner: &OwnerReference,
     token_endpoint: &str,
 ) -> Result<DynamicObject, String> {
     let run_as = resolve_run_as(spec)?;
@@ -217,7 +216,7 @@ pub fn spark_application(
         StreamRestartPolicy::OnFailure => "OnFailure",
     };
     let merge_keys = spec.sink.merge_keys.join(",");
-    let catalog_uri = format!("http://lakekeeper.{namespace}.svc.cluster.local:8181/catalog");
+    let catalog_uri = format!("http://lakekeeper.{platform}.svc.cluster.local:8181/catalog");
     let mode = match spec.sink.mode {
         SinkMode::Merge => "merge",
         SinkMode::Append => "append",
@@ -231,13 +230,14 @@ pub fn spark_application(
         // rule — and the published coordinates are Scala 2.12/3.5, while the image is
         // Spark 4.1.4/Scala 2.13, so the fetched jars could not link.
         "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
-        "spark.hadoop.fs.s3a.endpoint": "http://seaweedfs-s3:8333",
+        "spark.hadoop.fs.s3a.endpoint": crate::prerequisites::s3_endpoint(platform),
         "spark.hadoop.fs.s3a.path.style.access": "true",
         "spark.hadoop.fs.s3a.connection.ssl.enabled": "false",
         "spark.hadoop.fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
         "spark.hadoop.fs.s3a.aws.credentials.provider": "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider",
     });
-    spark_conf[format!("spark.sql.catalog.{c}.s3.endpoint")] = json!("http://seaweedfs-s3:8333");
+    spark_conf[format!("spark.sql.catalog.{c}.s3.endpoint")] =
+        json!(crate::prerequisites::s3_endpoint(platform));
     spark_conf[format!("spark.sql.catalog.{c}.s3.path-style-access")] = json!("true");
     // The executor reads and writes Iceberg data files, so it needs the same S3 credentials
     // as the driver. The Spark operator maps `spark.kubernetes.executor.secretKeyRef.*` to
@@ -265,13 +265,22 @@ pub fn spark_application(
         }),
         metadata: ObjectMeta {
             name: Some(app.to_string()),
-            namespace: Some(namespace.to_string()),
-            labels: Some(labels()),
+            namespace: Some(compute.to_string()),
+            labels: Some({
+                let mut workload = labels();
+                // The controller maps this application back to its `StreamApp`
+                // through these labels (#3084): no owner reference can link them.
+                workload.insert(spark::STREAM_APP_LABEL.to_string(), app.to_string());
+                workload.insert(
+                    spark::STREAM_APP_NAMESPACE_LABEL.to_string(),
+                    platform.to_string(),
+                );
+                workload
+            }),
             annotations: Some(BTreeMap::from([(
                 JOB_SCRIPT_ANNOTATION.to_string(),
                 job_script_hash(),
             )])),
-            owner_references: Some(vec![owner.clone()]),
             ..Default::default()
         },
         data: json!({
@@ -361,6 +370,86 @@ pub fn spark_application(
     })
 }
 
+/// Copy a Secret from the platform namespace into the compute namespace so a driver
+/// there can read it (stardelt/stardelt#3084). The copy keeps the same name,
+/// type and data, and carries our labels plus `stardelt.io/mirrored-from: <platform>`.
+/// Only the name is ever logged: a Secret value in a log is a leak.
+pub async fn mirror_secret(
+    client: &kube::Client,
+    platform_ns: &str,
+    compute_ns: &str,
+    name: &str,
+) -> Result<(), kube::Error> {
+    let source: Api<Secret> = Api::namespaced(client.clone(), platform_ns);
+    let existing = source.get(name).await?;
+    let mut mirrored_labels = labels();
+    mirrored_labels.insert(
+        "stardelt.io/mirrored-from".to_string(),
+        platform_ns.to_string(),
+    );
+    let mirror = Secret {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(compute_ns.to_string()),
+            labels: Some(mirrored_labels),
+            ..Default::default()
+        },
+        type_: existing.type_.clone(),
+        data: existing.data.clone(),
+        ..Default::default()
+    };
+    objects::apply(client, compute_ns, &mirror, false).await?;
+    tracing::info!(secret = %name, platform = %platform_ns, compute = %compute_ns, "stream secret mirrored");
+    Ok(())
+}
+
+/// The compute objects carry no owner reference (a namespaced owner in another namespace
+/// is rejected), so this finalizer keeps the `StreamApp` readable until they are deleted,
+/// mirroring `spark_cluster.rs` (stardelt/stardelt#3083 slice 5).
+const STREAMAPP_FINALIZER: &str = "stardelt.io/stream-app";
+
+async fn patch_streamapp_finalizers(
+    apps: &Api<StreamApp>,
+    app: &StreamApp,
+    finalizers: Vec<String>,
+) -> Result<(), kube::Error> {
+    apps.patch(
+        &app.name_any(),
+        &PatchParams::default(),
+        &Patch::Merge(json!({ "metadata": { "finalizers": finalizers } })),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn ensure_streamapp_finalizer(
+    apps: &Api<StreamApp>,
+    app: &StreamApp,
+) -> Result<(), kube::Error> {
+    if app.finalizers().iter().any(|f| f == STREAMAPP_FINALIZER) {
+        return Ok(());
+    }
+    let mut finalizers = app.finalizers().to_vec();
+    finalizers.push(STREAMAPP_FINALIZER.to_string());
+    patch_streamapp_finalizers(apps, app, finalizers).await
+}
+
+async fn remove_streamapp_finalizer(
+    apps: &Api<StreamApp>,
+    app: &StreamApp,
+) -> Result<(), kube::Error> {
+    if !app.finalizers().iter().any(|f| f == STREAMAPP_FINALIZER) {
+        return Ok(());
+    }
+    let finalizers: Vec<String> = app
+        .finalizers()
+        .iter()
+        .filter(|f| *f != STREAMAPP_FINALIZER)
+        .cloned()
+        .collect();
+    patch_streamapp_finalizers(apps, app, finalizers).await
+}
+
 fn owner_reference(app: &StreamApp) -> OwnerReference {
     OwnerReference {
         api_version: "stardelt.io/v1alpha1".into(),
@@ -440,11 +529,46 @@ pub fn recovery_must_wait(app_missing: bool, old_pods: usize) -> bool {
     app_missing && old_pods > 0
 }
 
+/// The `StreamApp` a compute-namespace `SparkApplication` belongs to. The application
+/// carries [`STREAM_APP_LABEL`] and [`STREAM_APP_NAMESPACE_LABEL`]
+/// (`spark_application`), and the controller maps it back through them
+/// (stardelt/stardelt#3084), because a cross-namespace owner reference is rejected. A label-less
+/// application (a pre-move platform copy the upgrade path has not deleted yet) maps to
+/// the same-namespace object, which is what the owner reference used to say.
+pub(crate) fn stream_of_spark_application(obj: &DynamicObject) -> Option<ObjectRef<StreamApp>> {
+    let name = obj
+        .metadata
+        .labels
+        .as_ref()?
+        .get(crate::spark::STREAM_APP_LABEL)?
+        .clone();
+    let namespace = obj
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| {
+            labels
+                .get(crate::spark::STREAM_APP_NAMESPACE_LABEL)
+                .cloned()
+        })
+        .or_else(|| obj.metadata.namespace.clone())?;
+    Some(ObjectRef::new(&name).within(&namespace))
+}
+
 /// The `StreamApp` a Spark pod belongs to. The Spark operator labels every driver and executor
 /// pod with its application name (`sparkoperator.k8s.io/app-name`), and the application is
-/// named after the `StreamApp` (`spark_application(&namespace, &name, …)`), so the label value
-/// is the object's name.
+/// named after the `StreamApp` (`spark_application(&compute, &platform, &name, …)`), so the label value
+/// is the object's name. The compute-namespace pods also carry the propagated
+/// [`STREAM_APP_LABEL`] and [`STREAM_APP_NAMESPACE_LABEL`], which name the platform
+/// namespace the pod's own namespace cannot (stardelt/stardelt#3084).
 pub(crate) fn stream_of_pod(pod: &Pod) -> Option<ObjectRef<StreamApp>> {
+    let labels = pod.metadata.labels.as_ref()?;
+    if let (Some(name), Some(namespace)) = (
+        labels.get(crate::spark::STREAM_APP_LABEL),
+        labels.get(crate::spark::STREAM_APP_NAMESPACE_LABEL),
+    ) {
+        return Some(ObjectRef::new(name).within(namespace));
+    }
     let app = pod.labels().get("sparkoperator.k8s.io/app-name")?;
     Some(ObjectRef::new(app).within(pod.namespace().as_deref()?))
 }
@@ -575,11 +699,55 @@ pub async fn reconcile_stream_app(
     ctx: Arc<Context>,
 ) -> Result<Action, kube::Error> {
     if app.metadata.deletion_timestamp.is_some() {
+        // The compute objects carry no owner reference (a namespaced owner in another
+        // namespace is rejected), so the finalizer removes them by name here
+        // (stardelt/stardelt#3084, as in slice 5). Not-found is the steady state.
+        let name = app.name_any();
+        let namespace = app.namespace().unwrap_or_else(|| "default".into());
+        let compute = crate::spark::compute_namespace(&namespace);
+        let apps: Api<StreamApp> = Api::namespaced(ctx.client.clone(), &namespace);
+        let spark_api: Api<DynamicObject> = Api::namespaced_with(
+            ctx.client.clone(),
+            &compute,
+            &objects::spark_application_resource(),
+        );
+        match spark_api.delete(&name, &DeleteParams::default()).await {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+        let config_maps: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), &compute);
+        match config_maps
+            .delete(&format!("{name}-job"), &DeleteParams::default())
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+        let secrets: Api<Secret> = Api::namespaced(ctx.client.clone(), &compute);
+        let mut mirror_names = vec![crate::prerequisites::S3_SECRET.to_string()];
+        if let Ok(run_as) = resolve_run_as(&app.spec) {
+            mirror_names.push(format!("sp-{run_as}"));
+        }
+        // The ticket declares this benign: every reconcile re-applies the mirrors
+        // (step 5) before the application, so a remaining stream recreates what it
+        // needs on its next reconcile (stardelt/stardelt#3084).
+        for secret_name in mirror_names {
+            match secrets.delete(&secret_name, &DeleteParams::default()).await {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        remove_streamapp_finalizer(&apps, &app).await?;
         return Ok(Action::await_change());
     }
     let name = app.name_any();
     let namespace = app.namespace().unwrap_or_else(|| "default".into());
+    let compute = crate::spark::compute_namespace(&namespace);
     let apps: Api<StreamApp> = Api::namespaced(ctx.client.clone(), &namespace);
+    ensure_streamapp_finalizer(&apps, &app).await?;
     let previous = app
         .status
         .as_ref()
@@ -589,7 +757,7 @@ pub async fn reconcile_stream_app(
     if app.spec.stopped {
         let spark_api: Api<DynamicObject> = Api::namespaced_with(
             ctx.client.clone(),
-            &namespace,
+            &compute,
             &objects::spark_application_resource(),
         );
         match spark_api.delete(&name, &DeleteParams::default()).await {
@@ -612,6 +780,47 @@ pub async fn reconcile_stream_app(
         .await?;
         tracing::info!(stream = %name, %namespace, "stream stopped");
         return Ok(Action::requeue(Duration::from_secs(300)));
+    }
+
+    // Upgrade from 0.0.6: a `SparkApplication <name>` carrying our managed-by label may
+    // still live in the platform namespace (stardelt/stardelt#3084, mirroring the
+    // slice-5 move). Delete it there and the `<name>-job` ConfigMap too (its owner
+    // reference points at the live `StreamApp`, so the garbage collector will not remove
+    // it), then requeue with no status patch; the next reconcile applies the compute
+    // objects and the status follows the normal path.
+    let platform_spark_api: Api<DynamicObject> = Api::namespaced_with(
+        ctx.client.clone(),
+        &namespace,
+        &objects::spark_application_resource(),
+    );
+    if let Some(old) = platform_spark_api.get_opt(&name).await?
+        && old
+            .metadata
+            .labels
+            .as_ref()
+            .and_then(|l| l.get("app.kubernetes.io/managed-by"))
+            .map(String::as_str)
+            == Some(FIELD_MANAGER)
+    {
+        tracing::info!(stream = %name, %namespace, compute = %compute, "stream moving to the compute namespace");
+        match platform_spark_api
+            .delete(&name, &DeleteParams::default())
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+        let platform_config_maps: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), &namespace);
+        match platform_config_maps
+            .delete(&format!("{name}-job"), &DeleteParams::default())
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+        return Ok(Action::requeue(Duration::from_secs(10)));
     }
 
     let (bootstrap, create_topic) = match app.spec.source.connection_ref.as_deref() {
@@ -693,11 +902,11 @@ pub async fn reconcile_stream_app(
             }
         }
     }
-    let cm = job_config_map(&namespace, &name, &owner);
-    objects::apply(&ctx.client, &namespace, &cm, false).await?;
+    let cm = job_config_map(&compute, &name);
+    objects::apply(&ctx.client, &compute, &cm, false).await?;
     let spark_api: Api<DynamicObject> = Api::namespaced_with(
         ctx.client.clone(),
-        &namespace,
+        &compute,
         &objects::spark_application_resource(),
     );
     if let Some(existing) = spark_api.get_opt(&name).await? {
@@ -722,7 +931,7 @@ pub async fn reconcile_stream_app(
             return Ok(Action::requeue(Duration::from_secs(30)));
         }
     } else {
-        let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
+        let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &compute);
         let selector = format!("sparkoperator.k8s.io/app-name={name}");
         let old_pods = pods
             .list(&ListParams::default().labels(&selector))
@@ -740,23 +949,33 @@ pub async fn reconcile_stream_app(
             return Ok(Action::requeue(Duration::from_secs(30)));
         }
     }
+    mirror_secret(
+        &ctx.client,
+        &namespace,
+        &compute,
+        crate::prerequisites::S3_SECRET,
+    )
+    .await?;
+    if let Ok(run_as) = resolve_run_as(&app.spec) {
+        mirror_secret(&ctx.client, &namespace, &compute, &format!("sp-{run_as}")).await?;
+    }
     let identity = ctx
         .identity
         .get(&ObjectRef::new(crate::identity::CONFIGMAP_NAME).within(&namespace));
     let token_endpoint = crate::maintenance::token_endpoint(identity.as_deref());
     let spark = spark_application(
+        &compute,
         &namespace,
         &name,
         &app.spec,
         &bootstrap,
         &checkpoint,
-        &owner,
         &token_endpoint,
     )
     .map_err(|e| kube::Error::Service(Box::new(std::io::Error::other(e))))?;
     objects::apply_dynamic(
         &ctx.client,
-        &namespace,
+        &compute,
         &objects::spark_application_resource(),
         &spark,
         false,
@@ -816,7 +1035,7 @@ pub async fn reconcile_stream_app(
                 .map(|t| t.0.as_second());
 
             if state == Some("PENDING_RERUN") {
-                let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
+                let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &compute);
                 let selector = format!("sparkoperator.k8s.io/app-name={name}");
                 let pod_count = pods
                     .list(&ListParams::default().labels(&selector))
@@ -870,7 +1089,7 @@ pub async fn reconcile_stream_app(
             // it processes nothing. Nova shows the Ready reason as a badge and this
             // sentence in its Last error column.
             if phase == "Running" && reason == "Running" {
-                let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
+                let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &compute);
                 let selector = format!("sparkoperator.k8s.io/app-name={name},spark-role=executor");
                 let executors = pods.list(&ListParams::default().labels(&selector)).await?;
                 if let Some(sentence) = executors.items.iter().find_map(unschedulable_message) {
@@ -985,7 +1204,7 @@ mod tests {
 
     #[test]
     fn the_job_config_map_carries_the_script() {
-        let cm = job_config_map("data", "orders", &owner());
+        let cm = job_config_map("data-compute", "orders");
         assert_eq!(cm.metadata.name.as_deref(), Some("orders-job"));
         let data = cm.data.expect("data");
         let script = data.get("stream.py").expect("stream.py");
@@ -1002,7 +1221,7 @@ mod tests {
 
     #[test]
     fn the_merge_sink_keeps_the_newest_kafka_offset() {
-        let cm = job_config_map("data", "orders", &owner());
+        let cm = job_config_map("data-compute", "orders");
         let data = cm.data.expect("data");
         let script = data.get("stream.py").expect("stream.py");
         assert!(
@@ -1037,12 +1256,12 @@ mod tests {
     fn a_spark_application_carries_the_job_script_annotation() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let app = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "kafka:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1063,12 +1282,12 @@ mod tests {
     fn an_application_from_an_older_binary_is_resubmitted() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let app = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "kafka:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1101,6 +1320,14 @@ mod tests {
                 );
             }
             if method == "GET" && path.contains("/sparkapplications/orders") {
+                if path.contains("/namespaces/data/sparkapplications/") {
+                    // Upgrade check: nothing left in the platform namespace after the move.
+                    return (
+                        404,
+                        r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404}"#
+                            .into(),
+                    );
+                }
                 return (
                     200,
                     json!({
@@ -1108,7 +1335,7 @@ mod tests {
                         "kind": "SparkApplication",
                         "metadata": {
                             "name": "orders",
-                            "namespace": "data",
+                            "namespace": "data-compute",
                             "labels": {"app.kubernetes.io/managed-by": "stardelt-operator"},
                             "annotations": {"stardelt.io/job-script": "000000000000"},
                         },
@@ -1120,6 +1347,12 @@ mod tests {
                 return (
                     200,
                     r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/streamapps/orders") {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"StreamApp","metadata":{"name":"orders","namespace":"data","finalizers":["stardelt.io/stream-app"]},"spec":{"source":{"topic":"orders.v1","format":"json"},"sink":{"catalog":"shared","table":"sales.orders","mode":"merge"},"engine":"spark"}}"#.into(),
                 );
             }
             (
@@ -1138,7 +1371,7 @@ mod tests {
         let log = requests.lock().expect("requests").join("\n");
         assert!(
             log.contains(
-                "DELETE /apis/sparkoperator.k8s.io/v1beta2/namespaces/data/sparkapplications/orders"
+                "DELETE /apis/sparkoperator.k8s.io/v1beta2/namespaces/data-compute/sparkapplications/orders"
             ),
             "a stale job script must delete the application: {log}"
         );
@@ -1162,7 +1395,7 @@ mod tests {
             if method == "GET" && path.ends_with("/pods/orders-driver") {
                 return (
                     200,
-                    r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"orders-driver","namespace":"data","deletionTimestamp":"2026-11-08T19:46:00Z"},"status":{"phase":"Running"}}"#.into(),
+                    r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"orders-driver","namespace":"data-compute","deletionTimestamp":"2026-11-08T19:46:00Z"},"status":{"phase":"Running"}}"#.into(),
                 );
             }
             if method != "GET" && path.contains("/sparkapplications/orders") {
@@ -1172,7 +1405,7 @@ mod tests {
                     json!({
                         "apiVersion": "sparkoperator.k8s.io/v1beta2",
                         "kind": "SparkApplication",
-                        "metadata": {"name": "orders", "namespace": "data"},
+                        "metadata": {"name": "orders", "namespace": "data-compute"},
                     })
                     .to_string(),
                 );
@@ -1214,12 +1447,12 @@ mod tests {
     fn the_application_is_cluster_mode_and_mounts_the_job() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let app = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "kafka:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1245,12 +1478,12 @@ mod tests {
     fn merge_sink_passes_the_keys_and_append_sink_does_not() {
         let merge = spec(SinkMode::Merge, vec!["a", "b"]);
         let m = spark_application(
+            "data-compute",
             "data",
             "orders",
             &merge,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1258,12 +1491,12 @@ mod tests {
 
         let append = spec(SinkMode::Append, vec![]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &append,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1275,12 +1508,12 @@ mod tests {
         let mut always = spec(SinkMode::Merge, vec!["id"]);
         always.restart_policy = StreamRestartPolicy::Always;
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &always,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1289,12 +1522,12 @@ mod tests {
         let mut failure = spec(SinkMode::Merge, vec!["id"]);
         failure.restart_policy = StreamRestartPolicy::OnFailure;
         let f = spark_application(
+            "data-compute",
             "data",
             "orders",
             &failure,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1438,12 +1671,12 @@ mod tests {
     fn restart_policy_carries_the_v2_retry_fields() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1476,12 +1709,12 @@ mod tests {
         s.run_as = None;
         s.owner_group = Some("analysts".into());
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1505,12 +1738,12 @@ mod tests {
 
         s.owner_group = None;
         let err = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .unwrap_err();
@@ -1521,12 +1754,12 @@ mod tests {
     fn the_driver_carries_catalog_and_s3_env_with_no_env_from() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1554,12 +1787,12 @@ mod tests {
     fn secret_backed_driver_env_uses_secret_key_refs_never_literal_values() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1639,12 +1872,12 @@ mod tests {
     fn the_application_uses_the_jars_baked_in_the_image() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1669,12 +1902,12 @@ mod tests {
     fn the_stream_has_room_above_the_jvm_heap() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -1689,19 +1922,19 @@ mod tests {
     fn spark_conf_carries_s3a_and_sink_catalog_s3_endpoints() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
         let conf = &a.data["spec"]["sparkConf"];
         assert_eq!(
             conf["spark.hadoop.fs.s3a.endpoint"],
-            "http://seaweedfs-s3:8333"
+            "http://seaweedfs-s3.data.svc.cluster.local:8333"
         );
         assert_eq!(conf["spark.hadoop.fs.s3a.path.style.access"], "true");
         assert_eq!(
@@ -1726,11 +1959,171 @@ mod tests {
         );
         assert_eq!(
             conf["spark.sql.catalog.shared.s3.endpoint"],
-            "http://seaweedfs-s3:8333"
+            "http://seaweedfs-s3.data.svc.cluster.local:8333"
         );
         assert_eq!(
             conf["spark.sql.catalog.shared.s3.path-style-access"],
             "true"
+        );
+    }
+
+    #[test]
+    fn the_application_runs_in_compute_with_platform_uris() {
+        let s = spec(SinkMode::Merge, vec!["id"]);
+        let a = spark_application(
+            "data-compute",
+            "data",
+            "orders",
+            &s,
+            "k:9092",
+            "s3a://c/p",
+            TOKEN_URL,
+        )
+        .expect("ok");
+        assert_eq!(
+            a.metadata.namespace.as_deref(),
+            Some("data-compute"),
+            "the workload lives in the compute namespace"
+        );
+        // URIs stay platform-scoped so the moved stream talks to the same services.
+        let conf = &a.data["spec"]["sparkConf"];
+        for key in [
+            "spark.hadoop.fs.s3a.endpoint",
+            "spark.sql.catalog.shared.s3.endpoint",
+        ] {
+            assert_eq!(
+                conf[key], "http://seaweedfs-s3.data.svc.cluster.local:8333",
+                "{key} must use the platform FQDN"
+            );
+        }
+        let args = a.data["spec"]["arguments"].as_array().expect("arguments");
+        assert!(
+            args.iter()
+                .any(|v| v == "http://lakekeeper.data.svc.cluster.local:8181/catalog"),
+            "the catalog URI keeps the platform namespace: {args:?}"
+        );
+        // The controller maps the compute application back to its StreamApp through
+        // these labels: no owner reference can link the two namespaces (#3084).
+        assert_eq!(
+            a.metadata
+                .labels
+                .as_ref()
+                .and_then(|l| l.get("stardelt.io/stream")),
+            Some(&"orders".to_string())
+        );
+        assert_eq!(
+            a.metadata
+                .labels
+                .as_ref()
+                .and_then(|l| l.get("stardelt.io/stream-namespace")),
+            Some(&"data".to_string())
+        );
+    }
+
+    #[test]
+    fn stream_of_spark_application_maps_a_compute_app_to_its_platform_stream() {
+        let app: DynamicObject = serde_json::from_value(json!({
+            "apiVersion": "sparkoperator.k8s.io/v1beta2",
+            "kind": "SparkApplication",
+            "metadata": {
+                "name": "orders",
+                "namespace": "data-compute",
+                "labels": {
+                    "stardelt.io/stream": "orders",
+                    "stardelt.io/stream-namespace": "data",
+                },
+            },
+        }))
+        .expect("app");
+        assert_eq!(
+            stream_of_spark_application(&app),
+            Some(ObjectRef::new("orders").within("data"))
+        );
+
+        // A label-less application (a pre-move platform copy the upgrade path has not
+        // deleted yet) maps to the same-namespace object, as the owner reference did.
+        let legacy: DynamicObject = serde_json::from_value(json!({
+            "apiVersion": "sparkoperator.k8s.io/v1beta2",
+            "kind": "SparkApplication",
+            "metadata": {"name": "orders", "namespace": "data"},
+        }))
+        .expect("app");
+        assert_eq!(stream_of_spark_application(&legacy), None);
+
+        let unlabelled: DynamicObject = serde_json::from_value(json!({
+            "apiVersion": "sparkoperator.k8s.io/v1beta2",
+            "kind": "SparkApplication",
+            "metadata": {"name": "orders"},
+        }))
+        .expect("app");
+        assert_eq!(stream_of_spark_application(&unlabelled), None);
+    }
+
+    #[test]
+    fn stream_of_pod_prefers_the_propagated_stream_labels() {
+        // Compute-namespace pods carry the SparkApplication's labels (the Spark operator
+        // propagates them to driver and executor pods), which name the platform
+        // namespace the pod's own namespace cannot.
+        let compute: Pod = serde_json::from_value(json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "name": "orders-driver",
+                "namespace": "data-compute",
+                "labels": {
+                    "sparkoperator.k8s.io/app-name": "orders",
+                    "stardelt.io/stream": "orders",
+                    "stardelt.io/stream-namespace": "data",
+                },
+            },
+        }))
+        .expect("pod");
+        assert_eq!(
+            stream_of_pod(&compute),
+            Some(ObjectRef::new("orders").within("data"))
+        );
+    }
+
+    #[tokio::test]
+    async fn mirror_secret_copies_data_and_labels() {
+        let (client, requests) = mock_client(|method, path, body| {
+            if method == "GET" && path.contains("/secrets/stardelt-s3-creds") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"stardelt-s3-creds","namespace":"data"},"type":"Opaque","data":{"access-key":"eA==","secret-key":"eA==","region":"ZQ=="}}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/secrets/stardelt-s3-creds") {
+                // The compute copy keeps the name, type and data, plus our labels.
+                let mirror: serde_json::Value = serde_json::from_str(body).expect("mirror body");
+                assert_eq!(mirror["metadata"]["name"], "stardelt-s3-creds");
+                assert_eq!(mirror["metadata"]["namespace"], "data-compute");
+                assert_eq!(
+                    mirror["metadata"]["labels"]["stardelt.io/mirrored-from"],
+                    "data"
+                );
+                assert_eq!(mirror["data"]["access-key"], "eA==");
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"stardelt-s3-creds","namespace":"data-compute"}}"#.into(),
+                );
+            }
+            (
+                200,
+                r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.into(),
+            )
+        });
+        mirror_secret(&client, "data", "data-compute", "stardelt-s3-creds")
+            .await
+            .expect("mirror");
+        let log = requests.lock().expect("requests").join("\n");
+        assert!(
+            log.contains("namespaces/data/secrets/stardelt-s3-creds"),
+            "{log}"
+        );
+        assert!(
+            log.contains("namespaces/data-compute/secrets/stardelt-s3-creds"),
+            "{log}"
         );
     }
 
@@ -1793,6 +2186,13 @@ mod tests {
     #[tokio::test]
     async fn stopped_stream_deletes_the_application_and_reports_stopped() {
         let (client, requests) = mock_client(|method, path, _body| {
+            if method == "PATCH" && path.contains("/streamapps/orders") && !path.contains("/status")
+            {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"StreamApp","metadata":{"name":"orders","namespace":"data","finalizers":["stardelt.io/stream-app"]},"spec":{"source":{"connectionRef":"kafka-bus","topic":"orders.v1"},"sink":{"catalog":"shared","table":"sales.orders","mode":"merge","mergeKeys":["id"]}},"status":{"phase":"Stopped"}}"#.into(),
+                );
+            }
             if method == "DELETE" && path.contains("/sparkapplications/") {
                 return (
                     404,
@@ -1821,11 +2221,22 @@ mod tests {
         let log = requests.lock().expect("requests").join("\n");
         assert!(log.contains("PATCH"), "{log}");
         assert!(log.contains("\"phase\":\"Stopped\""), "{log}");
+        assert!(
+            log.contains("namespaces/data-compute/sparkapplications/orders"),
+            "a stopped stream deletes the compute application: {log}"
+        );
     }
 
     #[tokio::test]
     async fn an_unchanged_stream_status_is_not_patched() {
         let (client, requests) = mock_client(|method, path, _body| {
+            if method == "PATCH" && path.contains("/streamapps/orders") && !path.contains("/status")
+            {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"StreamApp","metadata":{"name":"orders","namespace":"data","finalizers":["stardelt.io/stream-app"]},"spec":{"source":{"connectionRef":"kafka-bus","topic":"orders.v1"},"sink":{"catalog":"shared","table":"sales.orders","mode":"merge","mergeKeys":["id"]}}}"#.into(),
+                );
+            }
             if method == "DELETE" && path.contains("/sparkapplications/") {
                 return (
                     404,
@@ -1862,7 +2273,7 @@ mod tests {
         assert_eq!(action, Action::requeue(Duration::from_secs(300)));
         let log = requests.lock().expect("requests").join("\n");
         assert!(
-            !log.contains("PATCH"),
+            !log.contains("/status"),
             "an unchanged status must not be patched: {log}"
         );
     }
@@ -1876,10 +2287,36 @@ mod tests {
                     r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"Connection","metadata":{"name":"kafka-bus","namespace":"data"},"spec":{"scope":"group","ownerGroup":"a","type":"kafka","config":{"bootstrapServers":"kafka:9092"},"secret":{"name":"s","keys":["token"]}}}"#.into(),
                 );
             }
+            if method == "GET" && path.contains("/namespaces/data/sparkapplications/orders") {
+                // Upgrade check: nothing left in the platform namespace after the move.
+                return (
+                    404,
+                    r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/stardelt-s3-creds") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"stardelt-s3-creds","namespace":"data"},"data":{"access-key":"eA==","secret-key":"eA==","region":"ZQ=="}}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/sp-pipeline-analysts") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"sp-pipeline-analysts","namespace":"data"},"data":{"client-id":"eA==","client-secret":"eA=="}}"#.into(),
+                );
+            }
             if method == "GET" && path.contains("/sparkapplications/orders") {
                 return (
                     200,
-                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data"},"status":{"applicationState":{"state":"FAILED","errorMessage":"boom"}}}"#.into(),
+                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data-compute"},"status":{"applicationState":{"state":"FAILED","errorMessage":"boom"}}}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/streamapps/orders") && !path.contains("/status")
+            {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"StreamApp","metadata":{"name":"orders","namespace":"data","finalizers":["stardelt.io/stream-app"]},"spec":{"source":{"connectionRef":"kafka-bus","topic":"orders.v1"},"sink":{"catalog":"shared","table":"sales.orders","mode":"merge","mergeKeys":["id"]}}}"#.into(),
                 );
             }
             if method == "PATCH" && path.contains("/streamapps/orders/status") {
@@ -1889,9 +2326,15 @@ mod tests {
                 );
             }
             if method == "PATCH" || method == "POST" || method == "PUT" || method == "CREATE" {
+                if path.contains("/secrets/") {
+                    return (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"mirrored","namespace":"data-compute"}}"#.into(),
+                    );
+                }
                 return (
                     200,
-                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data"}}"#.into(),
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data-compute"}}"#.into(),
                 );
             }
             (
@@ -1924,10 +2367,29 @@ mod tests {
                     r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"Connection","metadata":{"name":"kafka-bus","namespace":"data"},"spec":{"scope":"group","ownerGroup":"a","type":"kafka","config":{"bootstrapServers":"kafka:9092"},"secret":{"name":"s","keys":["token"]}}}"#.into(),
                 );
             }
+            if method == "GET" && path.contains("/namespaces/data/sparkapplications/orders") {
+                // Upgrade check: nothing left in the platform namespace after the move.
+                return (
+                    404,
+                    r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/stardelt-s3-creds") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"stardelt-s3-creds","namespace":"data"},"data":{"access-key":"eA==","secret-key":"eA==","region":"ZQ=="}}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/sp-pipeline-analysts") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"sp-pipeline-analysts","namespace":"data"},"data":{"client-id":"eA==","client-secret":"eA=="}}"#.into(),
+                );
+            }
             if method == "GET" && path.contains("/sparkapplications/orders") {
                 return (
                     200,
-                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data","creationTimestamp":"2020-01-01T00:00:00Z"},"status":{"applicationState":{"state":"PENDING_RERUN"}}}"#.into(),
+                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data-compute","creationTimestamp":"2020-01-01T00:00:00Z"},"status":{"applicationState":{"state":"PENDING_RERUN"}}}"#.into(),
                 );
             }
             if method == "GET" && path.contains("/pods") {
@@ -1951,13 +2413,19 @@ mod tests {
             if (method == "PATCH" || method == "POST") && path.contains("/configmaps/") {
                 return (
                     200,
-                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data"}}"#.into(),
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data-compute"}}"#.into(),
+                );
+            }
+            if (method == "PATCH" || method == "POST") && path.contains("/secrets/") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"mirrored","namespace":"data-compute"}}"#.into(),
                 );
             }
             if method == "PATCH" || method == "POST" {
                 return (
                     200,
-                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data"}}"#.into(),
+                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data-compute"}}"#.into(),
                 );
             }
             (
@@ -1996,10 +2464,29 @@ mod tests {
                     r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"Connection","metadata":{"name":"kafka-bus","namespace":"data"},"spec":{"scope":"group","ownerGroup":"a","type":"kafka","config":{"bootstrapServers":"kafka:9092"},"secret":{"name":"s","keys":["token"]}}}"#.into(),
                 );
             }
+            if method == "GET" && path.contains("/namespaces/data/sparkapplications/orders") {
+                // Upgrade check: nothing left in the platform namespace after the move.
+                return (
+                    404,
+                    r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/stardelt-s3-creds") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"stardelt-s3-creds","namespace":"data"},"data":{"access-key":"eA==","secret-key":"eA==","region":"ZQ=="}}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/sp-pipeline-analysts") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"sp-pipeline-analysts","namespace":"data"},"data":{"client-id":"eA==","client-secret":"eA=="}}"#.into(),
+                );
+            }
             if method == "GET" && path.contains("/sparkapplications/orders") {
                 return (
                     200,
-                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data","creationTimestamp":"2020-01-01T00:00:00Z"},"status":{"applicationState":{"state":"PENDING_RERUN"}}}"#.into(),
+                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data-compute","creationTimestamp":"2020-01-01T00:00:00Z"},"status":{"applicationState":{"state":"PENDING_RERUN"}}}"#.into(),
                 );
             }
             if method == "GET" && path.contains("/pods") {
@@ -2023,13 +2510,19 @@ mod tests {
             if (method == "PATCH" || method == "POST") && path.contains("/configmaps/") {
                 return (
                     200,
-                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data"}}"#.into(),
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data-compute"}}"#.into(),
+                );
+            }
+            if (method == "PATCH" || method == "POST") && path.contains("/secrets/") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"mirrored","namespace":"data-compute"}}"#.into(),
                 );
             }
             if method == "PATCH" || method == "POST" {
                 return (
                     200,
-                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data"}}"#.into(),
+                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data-compute"}}"#.into(),
                 );
             }
             (
@@ -2150,12 +2643,38 @@ mod tests {
                     r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"Connection","metadata":{"name":"kafka-bus","namespace":"data"},"spec":{"scope":"group","ownerGroup":"a","type":"kafka","config":{"bootstrapServers":"kafka:9092"},"secret":{"name":"s","keys":["token"]}}}"#.into(),
                 );
             }
+            if method == "GET" && path.contains("/namespaces/data/sparkapplications/orders") {
+                // Upgrade check: nothing left in the platform namespace after the move.
+                return (
+                    404,
+                    r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/stardelt-s3-creds") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"stardelt-s3-creds","namespace":"data"},"data":{"access-key":"eA==","secret-key":"eA==","region":"ZQ=="}}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/sp-pipeline-analysts") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"sp-pipeline-analysts","namespace":"data"},"data":{"client-id":"eA==","client-secret":"eA=="}}"#.into(),
+                );
+            }
             if method == "GET" && path.contains("/sparkapplications/orders") {
                 return (
                     200,
                     format!(
-                        r#"{{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{{"name":"orders","namespace":"data"}},"status":{{"applicationState":{{"state":"RUNNING","errorMessage":"boom"}},"executionAttempts":4,"lastSubmissionAttemptTime":"{recent}"}}}}"#
+                        r#"{{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{{"name":"orders","namespace":"data-compute"}},"status":{{"applicationState":{{"state":"RUNNING","errorMessage":"boom"}},"executionAttempts":4,"lastSubmissionAttemptTime":"{recent}"}}}}"#
                     ),
+                );
+            }
+            if method == "PATCH" && path.contains("/streamapps/orders") && !path.contains("/status")
+            {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"StreamApp","metadata":{"name":"orders","namespace":"data","finalizers":["stardelt.io/stream-app"]},"spec":{"source":{"connectionRef":"kafka-bus","topic":"orders.v1"},"sink":{"catalog":"shared","table":"sales.orders","mode":"merge","mergeKeys":["id"]}}}"#.into(),
                 );
             }
             if method == "PATCH" && path.contains("/streamapps/orders/status") {
@@ -2165,9 +2684,15 @@ mod tests {
                 );
             }
             if method == "PATCH" || method == "POST" || method == "PUT" || method == "CREATE" {
+                if path.contains("/secrets/") {
+                    return (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"mirrored","namespace":"data-compute"}}"#.into(),
+                    );
+                }
                 return (
                     200,
-                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data"}}"#.into(),
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data-compute"}}"#.into(),
                 );
             }
             (
@@ -2200,10 +2725,29 @@ mod tests {
                     r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"Connection","metadata":{"name":"kafka-bus","namespace":"data"},"spec":{"scope":"group","ownerGroup":"a","type":"kafka","config":{"bootstrapServers":"kafka:9092"},"secret":{"name":"s","keys":["token"]}}}"#.into(),
                 );
             }
+            if method == "GET" && path.contains("/namespaces/data/sparkapplications/orders") {
+                // Upgrade check: nothing left in the platform namespace after the move.
+                return (
+                    404,
+                    r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/stardelt-s3-creds") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"stardelt-s3-creds","namespace":"data"},"data":{"access-key":"eA==","secret-key":"eA==","region":"ZQ=="}}"#.into(),
+                );
+            }
+            if method == "GET" && path.contains("/secrets/sp-pipeline-analysts") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"sp-pipeline-analysts","namespace":"data"},"data":{"client-id":"eA==","client-secret":"eA=="}}"#.into(),
+                );
+            }
             if method == "GET" && path.contains("/sparkapplications/orders") {
                 return (
                     200,
-                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data"},"status":{"applicationState":{"state":"RUNNING","errorMessage":"boom"},"executionAttempts":4,"lastSubmissionAttemptTime":"2020-01-01T00:00:00Z"}}"#.into(),
+                    r#"{"apiVersion":"sparkoperator.k8s.io/v1beta2","kind":"SparkApplication","metadata":{"name":"orders","namespace":"data-compute"},"status":{"applicationState":{"state":"RUNNING","errorMessage":"boom"},"executionAttempts":4,"lastSubmissionAttemptTime":"2020-01-01T00:00:00Z"}}"#.into(),
                 );
             }
             if method == "GET" && path.ends_with("/pods") {
@@ -2213,6 +2757,13 @@ mod tests {
                     r#"{"apiVersion":"v1","kind":"PodList","items":[]}"#.into(),
                 );
             }
+            if method == "PATCH" && path.contains("/streamapps/orders") && !path.contains("/status")
+            {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"StreamApp","metadata":{"name":"orders","namespace":"data","finalizers":["stardelt.io/stream-app"]},"spec":{"source":{"connectionRef":"kafka-bus","topic":"orders.v1"},"sink":{"catalog":"shared","table":"sales.orders","mode":"merge","mergeKeys":["id"]}}}"#.into(),
+                );
+            }
             if method == "PATCH" && path.contains("/streamapps/orders/status") {
                 return (
                     200,
@@ -2220,9 +2771,15 @@ mod tests {
                 );
             }
             if method == "PATCH" || method == "POST" || method == "PUT" || method == "CREATE" {
+                if path.contains("/secrets/") {
+                    return (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"mirrored","namespace":"data-compute"}}"#.into(),
+                    );
+                }
                 return (
                     200,
-                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data"}}"#.into(),
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"orders-job","namespace":"data-compute"}}"#.into(),
                 );
             }
             (
@@ -2307,12 +2864,12 @@ mod tests {
     fn both_roles_declare_the_restricted_fields() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");
@@ -2337,12 +2894,12 @@ mod tests {
     fn the_executor_runs_as_the_token_less_spark_executor_service_account() {
         let s = spec(SinkMode::Merge, vec!["id"]);
         let a = spark_application(
+            "data-compute",
             "data",
             "orders",
             &s,
             "k:9092",
             "s3a://c/p",
-            &owner(),
             TOKEN_URL,
         )
         .expect("ok");

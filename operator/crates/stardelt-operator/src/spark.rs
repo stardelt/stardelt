@@ -42,6 +42,17 @@ pub const SPARK_CLUSTER_NAMESPACE_LABEL: &str = "stardelt.io/spark-cluster-names
 /// (slice 5): the upgrade from a 0.0.6 cluster is detected by its absence on that Service.
 pub const SPARK_ALIAS_LABEL: &str = "stardelt.io/spark-alias";
 
+/// The label on the compute-namespace `SparkApplication` a `StreamApp` writes
+/// (`stream_app.rs::spark_application`): the stream's name. The controller maps the
+/// application back to its `StreamApp` through it (stardelt/stardelt#3084), because a
+/// cross-namespace owner reference is rejected.
+pub const STREAM_APP_LABEL: &str = "stardelt.io/stream";
+
+/// The platform namespace the stream lives in, on the compute-namespace `SparkApplication`
+/// next to [`STREAM_APP_LABEL`]. The application itself lives in the compute namespace,
+/// so the label — not the object's namespace — names the `StreamApp` (#3084).
+pub const STREAM_APP_NAMESPACE_LABEL: &str = "stardelt.io/stream-namespace";
+
 /// The ServiceAccount a batch `SparkApplication`'s driver runs as (platform#1208). Never the
 /// Connect executor's `spark-executor`: that one mounts no token and cannot create pods.
 pub const BATCH_DRIVER: &str = "spark-batch-driver";
