@@ -1,10 +1,13 @@
 """The dashboard file of `stardelt dashboards validate` (stardelt/stardelt#3060 slice 1)."""
 
 import io
+import json
 
 import yaml
 
 from stardelt import cli, dashboard_spec
+from tests.test_api import FakeResponse
+from tests.test_cli import run as run_with_nova
 
 GOOD = """
 kind: Dashboard
@@ -165,3 +168,78 @@ def test_the_command_names_each_problem_and_exits_2(tmp_path):
 def test_a_missing_file_is_a_usage_error_with_a_sentence(tmp_path):
     code, out, err = run(["dashboards", "validate", str(tmp_path / "nope.yaml")])
     assert (code, out) == (2, "") and "cannot read the file" in err
+
+
+# --- `stardelt dashboards apply` and `list` (stardelt/stardelt#3074) -----------------------
+
+APPLIED = {
+    "id": 7,
+    "slug": "shop-revenue",
+    "url": "/superset/dashboard/shop-revenue/",
+    "created": True,
+    "datasets": [
+        {"name": "daily_revenue", "id": 11, "created": True},
+        {"name": "top_customers", "id": 12, "created": False},
+    ],
+    "charts": [
+        {"name": "Daily revenue", "id": 21, "created": True},
+        {"name": "Revenue by category", "id": 22, "created": True},
+        {"name": "Top customers", "id": 23, "created": True},
+        {"name": "Orders", "id": 24, "created": False},
+    ],
+}
+
+
+def test_apply_sends_the_checked_file_to_nova_and_prints_one_line(tmp_path):
+    path = tmp_path / "dashboard.yaml"
+    path.write_text(GOOD, encoding="utf-8")
+    code, out, err, session = run_with_nova(["dashboards", "apply", str(path)], FakeResponse(payload=APPLIED))
+    assert (code, err) == (0, "")
+    assert out == (
+        "created dashboard 7 (shop-revenue): 3 chart(s) created, 1 updated; "
+        "1 dataset(s) created, 1 reused; open /superset/dashboard/shop-revenue/\n"
+    )
+    method, url, kwargs = session.calls[0]
+    assert (method, url) == ("POST", "https://nova.example/api/superset/dashboards/apply")
+    assert kwargs["json"] == yaml.safe_load(GOOD)
+
+
+def test_apply_checks_the_file_before_it_calls_nova(tmp_path):
+    path = tmp_path / "dashboard.yaml"
+    path.write_text("kind: Dashboard\ntitle: x\ndatasets: []\ncharts: []\n", encoding="utf-8")
+    code, out, err, session = run_with_nova(["dashboards", "apply", str(path)])
+    assert (code, out) == (2, "")
+    assert err == (
+        f"stardelt: {path}: datasets: needs at least one dataset\n"
+        f"stardelt: {path}: charts: needs at least one chart\n"
+    )
+    assert session.calls == []
+
+
+def test_apply_dry_run_asks_for_the_plan_and_changes_nothing(tmp_path):
+    path = tmp_path / "dashboard.yaml"
+    path.write_text(GOOD, encoding="utf-8")
+    plan = {"title": "Shop revenue", "slug": "shop-revenue", "datasets": [], "charts": [], "rows": []}
+    code, out, err, session = run_with_nova(["dashboards", "apply", str(path), "--dry-run"], FakeResponse(payload=plan))
+    assert (code, err) == (0, "")
+    assert json.loads(out) == plan
+    assert [(m, u) for m, u, _ in session.calls] == [("POST", "https://nova.example/api/superset/dashboards/plan")]
+
+
+def test_a_refusal_from_superset_is_its_sentence_and_exit_1(tmp_path):
+    path = tmp_path / "dashboard.yaml"
+    path.write_text(GOOD, encoding="utf-8")
+    refusal = {"error": "Superset shows you no database Trino Gold: you have no access to catalog gold there"}
+    code, out, err, _ = run_with_nova(["dashboards", "apply", str(path)], FakeResponse(status=403, payload=refusal))
+    assert (code, out) == (1, "")
+    assert err == f"stardelt: {refusal['error']} (HTTP 403)\n"
+
+
+def test_list_prints_the_dashboards_superset_shows_you():
+    row = {"id": 7, "title": "Shop revenue", "slug": "shop-revenue", "url": "/superset/dashboard/shop-revenue/",
+           "published": False, "changedOn": "2026-12-09T10:00:00.000000+0000", "owners": ["Demo User"]}
+    code, out, err, session = run_with_nova(["dashboards", "list"], FakeResponse(payload=[row]))
+    assert (code, err) == (0, "")
+    assert out.splitlines()[0].split() == ["id", "title", "slug", "owners", "changed"]
+    assert "Shop revenue" in out.splitlines()[1] and "Demo User" in out.splitlines()[1]
+    assert (session.calls[0][0], session.calls[0][1]) == ("GET", "https://nova.example/api/superset/dashboards")

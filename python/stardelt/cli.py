@@ -353,6 +353,14 @@ def _parser():
         "validate", help="check a dashboard file (datasets, charts, layout) offline: no host, no sign-in"
     )
     check_board.add_argument("file", metavar="FILE", help="the dashboard YAML file, for example shop-dashboard.yaml")
+    apply_board = board_commands.add_parser(
+        "apply", help="create or update a dashboard in Superset from its file, as you (a second apply updates it)"
+    )
+    apply_board.add_argument("file", metavar="FILE", help="the dashboard YAML file, for example shop-dashboard.yaml")
+    apply_board.add_argument(
+        "--dry-run", action="store_true", help="print what would be sent to Superset (Nova checks the file); change nothing"
+    )
+    board_commands.add_parser("list", help="the dashboards Superset shows you, newest change first")
     evals = commands.add_parser("evals", help="the catalog's evals: a question with a known answer, run them or list them")
     evals_commands = evals.add_subparsers(dest="evals_command", required=True)
     evals_list = evals_commands.add_parser("list", help="the stored evals of a catalog")
@@ -942,6 +950,28 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                 stderr.write(f"stardelt: {err}\n")
                 return ERROR if not isinstance(err, ValueError) else USAGE
             stderr.write(f"stardelt: {dashboards.summary(target, written, removed)}\n")
+            return OK
+        if args.command == "dashboards" and args.dashboards_command == "apply":
+            from stardelt import dashboard_spec
+
+            document, problems = dashboard_spec.load(args.file)
+            for where, message in problems:
+                stderr.write(f"stardelt: {args.file}: {where + ': ' if where else ''}{message}\n")
+            if problems:
+                return USAGE
+            if args.dry_run:
+                answer = nova.call("superset_dashboard_plan", body=document)
+                stdout.write(json.dumps(answer, indent=2, ensure_ascii=False) + "\n")
+                return OK
+            answer = nova.call("superset_dashboard_apply", body=document)
+            stdout.write(dashboard_spec.applied_summary(answer) + "\n")
+            return OK
+        if args.command == "dashboards" and args.dashboards_command == "list":
+            rows = nova.call("superset_dashboards_list") or []
+            stdout.write(_table(["id", "title", "slug", "owners", "changed"], [
+                [row["id"], row["title"], row.get("slug") or "", ", ".join(row.get("owners") or []), row.get("changedOn") or ""]
+                for row in rows
+            ]))
             return OK
         if args.command == "dashboards" and args.dashboards_command == "import":
             try:

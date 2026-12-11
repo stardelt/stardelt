@@ -189,3 +189,18 @@ def load(path):
     except yaml.YAMLError as err:
         return None, [("", f"not YAML: {str(err).splitlines()[0]}")]
     return document, validate(document)
+
+
+def applied_summary(answer):
+    """One line for ``stardelt dashboards apply``: the dashboard, and what was created or updated."""
+
+    def count(items, created):
+        return sum(1 for item in items or [] if bool(item.get("created")) is created)
+
+    verb = "created" if answer.get("created") else "updated"
+    return (
+        f"{verb} dashboard {answer['id']} ({answer['slug']}): "
+        f"{count(answer.get('charts'), True)} chart(s) created, {count(answer.get('charts'), False)} updated; "
+        f"{count(answer.get('datasets'), True)} dataset(s) created, {count(answer.get('datasets'), False)} reused; "
+        f"open {answer['url']}"
+    )

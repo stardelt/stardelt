@@ -1234,6 +1234,33 @@
           ],
           "options": [],
           "commands": []
+        },
+        {
+          "name": "apply",
+          "help": "create or update a dashboard in Superset from its file, as you (a second apply updates it)",
+          "arguments": [
+            {
+              "name": "FILE",
+              "help": "the dashboard YAML file, for example shop-dashboard.yaml"
+            }
+          ],
+          "options": [
+            {
+              "flags": [
+                "--dry-run"
+              ],
+              "help": "print what would be sent to Superset (Nova checks the file); change nothing",
+              "flag": true
+            }
+          ],
+          "commands": []
+        },
+        {
+          "name": "list",
+          "help": "the dashboards Superset shows you, newest change first",
+          "arguments": [],
+          "options": [],
+          "commands": []
         }
       ]
     },
