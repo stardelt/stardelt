@@ -357,13 +357,16 @@ async fn apply(
     let refuse = |e: SupersetError| superset_refusal(&e);
     let csrf = client.csrf().await.map_err(refuse)?;
 
-    // 1. Each dataset's database, found as the person: Superset lists only what they may use.
-    let mut dataset_ids = std::collections::BTreeMap::new();
-    let mut datasets = Vec::new();
+    // 1. Every dataset's database, found as the person: Superset lists only what they may
+    // use. GETs only, so a forbidden catalog refuses before anything is written.
+    let mut database_ids = std::collections::BTreeMap::new();
     for dataset in &spec.datasets {
-        let Some((catalog, schema, table)) = location(dataset) else {
+        let Some((catalog, _, _)) = location(dataset) else {
             continue; // `read` refused such a file already
         };
+        if database_ids.contains_key(&catalog) {
+            continue;
+        }
         let database = database_name(&catalog);
         let found = client
             .get(&format!(
@@ -380,7 +383,18 @@ async fn apply(
                 ),
             ));
         };
-        // 2. The dataset: the table's name, or the dataset's name for a SQL dataset.
+        database_ids.insert(catalog, database_id);
+    }
+    // 2. The datasets: the table's name, or the dataset's name for a SQL dataset.
+    let mut dataset_ids = std::collections::BTreeMap::new();
+    let mut datasets = Vec::new();
+    for dataset in &spec.datasets {
+        let Some((catalog, schema, table)) = location(dataset) else {
+            continue; // `read` refused such a file already
+        };
+        let Some(&database_id) = database_ids.get(&catalog) else {
+            continue; // phase 1 resolved every reachable catalog already
+        };
         let table_name = table.unwrap_or_else(|| dataset.name.clone());
         let existing = client
             .get(&format!(
@@ -829,6 +843,7 @@ mod tests {
                                 .into_response();
                         }
                         ("GET", "/api/v1/database/") if no_database => json!({"result": []}),
+                        ("GET", "/api/v1/database/") if !path.contains("Gold") => json!({"result": []}),
                         ("GET", "/api/v1/database/") => json!({"result": [{"id": 3, "database_name": "Trino Gold"}]}),
                         ("GET", "/api/v1/dataset/") if second => json!({"result": [{"id": 11}]}),
                         ("GET", "/api/v1/dataset/") => json!({"result": []}),
@@ -992,6 +1007,24 @@ mod tests {
             "Superset shows you no database Trino Gold: you have no access to catalog gold there"
         );
         assert!(writes(&seen).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_second_catalog_is_403_and_nothing_is_written() {
+        let (base, seen) = superset_for_apply(false, false).await;
+        let state = crate::router_tests::test_state_with_superset(&base, exchange(&idp().await));
+        let mut file = shop_file();
+        file["datasets"] = json!([
+            {"name": "daily_revenue", "table": "gold.shop.daily_revenue"},
+            {"name": "top_customers", "table": "platinum.shop.top_customers"}
+        ]);
+        let (status, body) = apply(state, &file).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(
+            body["error"],
+            "Superset shows you no database Trino Platinum: you have no access to catalog platinum there"
+        );
+        assert!(writes(&seen).is_empty(), "{:?}", writes(&seen));
     }
 
     #[tokio::test]
