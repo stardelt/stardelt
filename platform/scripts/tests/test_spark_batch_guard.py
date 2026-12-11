@@ -4,6 +4,11 @@ The batch driver runs the pipeline's Spark code, so its `pods/create` and
 `configmaps/create+delete` rights are bounded by the executor allow-list every Spark
 driver shares (`chart/files/spark-runtimes.json` and the operator's `spark.rs`). The
 shared Connect server's copy of the rules went with `manifests/spark.yaml` (#1829).
+
+Slice 7 (#1112): the driver and submitter identities live in `stardelt-compute`
+(`manifests/spark-compute-rbac.yaml`, applied by `provision.rs::apply_driver_runtime`);
+this file keeps only the two cluster-scoped `ValidatingAdmissionPolicy` objects, and the
+per-namespace bindings live in `manifests/spark-compute-guards.yaml`.
 """
 
 import pathlib
@@ -28,20 +33,9 @@ EXPRESSIONS = [
     "!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.configMap) || has(v.emptyDir))",
 ]
 
-# The five objects the batch path already owned before the guards were added.
-EXISTING = [
-    ("Role", "airflow-spark-submitter"),
-    ("RoleBinding", "airflow-spark-submitter"),
-    ("ServiceAccount", "spark-batch-driver"),
-    ("Role", "spark-batch-driver"),
-    ("RoleBinding", "spark-batch-driver"),
-]
-
-NEW = [
+POLICIES = [
     ("ValidatingAdmissionPolicy", "spark-batch-executor-pods"),
-    ("ValidatingAdmissionPolicyBinding", "spark-batch-executor-pods"),
     ("ValidatingAdmissionPolicy", "spark-batch-configmaps"),
-    ("ValidatingAdmissionPolicyBinding", "spark-batch-configmaps"),
 ]
 
 
@@ -75,28 +69,17 @@ class SparkBatchGuardTest(unittest.TestCase):
     def policy(self, name):
         return self.objects[("ValidatingAdmissionPolicy", name)]["spec"]
 
-    def binding(self, name):
-        return self.objects[("ValidatingAdmissionPolicyBinding", name)]["spec"]
+    def test_the_file_holds_only_the_two_policies(self):
+        self.assertEqual(sorted(self.objects), sorted(POLICIES))
 
-    def test_the_existing_objects_are_unchanged(self):
-        for identity in EXISTING:
-            self.assertIn(identity, self.objects)
+    def test_no_namespaced_object_remains(self):
+        for (kind, _name) in self.objects:
+            self.assertNotIn(kind, ("ServiceAccount", "Role", "RoleBinding",
+                                    "ValidatingAdmissionPolicyBinding"))
 
-    def test_the_driver_role_keeps_its_verbs(self):
-        rules = self.objects[("Role", "spark-batch-driver")]["rules"]
-        self.assertEqual(
-            rules,
-            [
-                {"apiGroups": [""], "resources": ["pods"],
-                 "verbs": ["get", "list", "watch", "create", "delete", "deletecollection"]},
-                {"apiGroups": [""], "resources": ["configmaps"],
-                 "verbs": ["get", "list", "create", "delete"]},
-            ],
-        )
-
-    def test_the_four_new_objects_exist(self):
-        for identity in NEW:
-            self.assertIn(identity, self.objects)
+    def test_both_policies_are_cluster_scoped(self):
+        for identity in POLICIES:
+            self.assertNotIn("namespace", self.objects[identity]["metadata"])
 
     def test_both_policies_fail_closed(self):
         self.assertEqual(self.policy("spark-batch-executor-pods")["failurePolicy"], "Fail")
@@ -131,16 +114,6 @@ class SparkBatchGuardTest(unittest.TestCase):
             [v["expression"] for v in self.policy("spark-batch-configmaps")["validations"]],
             ["request.name.startsWith('spark-') && request.name.endsWith('-conf-map')"],
         )
-
-    def test_both_bindings_deny_with_their_policy_in_the_platform_namespace(self):
-        for name in ("spark-batch-executor-pods", "spark-batch-configmaps"):
-            spec = self.binding(name)
-            self.assertEqual(spec["policyName"], name)
-            self.assertEqual(spec["validationActions"], ["Deny"])
-            selector = spec["matchResources"]["namespaceSelector"]
-            self.assertEqual(selector["matchLabels"]["kubernetes.io/metadata.name"], "stardelt")
-            self.assertNotIn("namespace", self.objects[("ValidatingAdmissionPolicyBinding", name)]
-                             ["metadata"])
 
 
 if __name__ == "__main__":

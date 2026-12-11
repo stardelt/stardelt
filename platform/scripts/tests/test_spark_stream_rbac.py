@@ -1,4 +1,11 @@
-"""The StreamApp driver has its own identity and executor Secret scope (platform#1298)."""
+"""The StreamApp driver has its own identity and executor Secret scope (platform#1298).
+
+Slice 7 (#1112): the stream driver identity (`spark-stream-driver` ServiceAccount,
+Role and RoleBinding) lives in `stardelt-compute` (`manifests/spark-compute-rbac.yaml`,
+applied by `provision.rs::apply_driver_runtime`); this file keeps only the two
+cluster-scoped `ValidatingAdmissionPolicy` objects, and the per-namespace bindings live
+in `manifests/spark-compute-guards.yaml`.
+"""
 
 import pathlib
 import unittest
@@ -29,13 +36,7 @@ class SparkStreamRbacTest(unittest.TestCase):
     def setUpClass(cls):
         cls.docs = DOCS
         cls.policy = cls.by_name("ValidatingAdmissionPolicy", "spark-stream-executor-pods")
-        cls.binding = cls.by_name("ValidatingAdmissionPolicyBinding", "spark-stream-executor-pods")
         cls.configmap_policy = cls.by_name("ValidatingAdmissionPolicy", "spark-stream-configmaps")
-        cls.configmap_binding = cls.by_name(
-            "ValidatingAdmissionPolicyBinding", "spark-stream-configmaps")
-        cls.role = next(d for d in cls.docs if d.get("kind") == "Role")
-        cls.role_binding = next(d for d in cls.docs if d.get("kind") == "RoleBinding")
-        cls.service_account = next(d for d in cls.docs if d.get("kind") == "ServiceAccount")
 
     @staticmethod
     def by_name(kind, name):
@@ -44,47 +45,24 @@ class SparkStreamRbacTest(unittest.TestCase):
                 return doc
         raise AssertionError(f"no {kind} named {name} in {MANIFEST}")
 
-    def test_the_file_holds_exactly_the_seven_objects(self):
+    def test_the_file_holds_only_the_two_policies(self):
         self.assertEqual(
             [(d["kind"], d["metadata"]["name"]) for d in self.docs],
             [
-                ("ServiceAccount", "spark-stream-driver"),
-                ("Role", "spark-stream-driver"),
-                ("RoleBinding", "spark-stream-driver"),
                 ("ValidatingAdmissionPolicy", "spark-stream-executor-pods"),
-                ("ValidatingAdmissionPolicyBinding", "spark-stream-executor-pods"),
                 ("ValidatingAdmissionPolicy", "spark-stream-configmaps"),
-                ("ValidatingAdmissionPolicyBinding", "spark-stream-configmaps"),
             ],
         )
+
+    def test_no_namespaced_object_remains(self):
+        for doc in self.docs:
+            self.assertNotIn(doc["kind"], ("ServiceAccount", "Role", "RoleBinding",
+                                           "ValidatingAdmissionPolicyBinding"))
 
     def test_every_object_is_labelled_as_part_of_the_platform(self):
         for doc in self.docs:
             self.assertEqual(doc["metadata"].get("labels"),
                              {"app.kubernetes.io/part-of": "stardelt"}, doc["kind"])
-
-    def test_the_namespaced_objects_live_in_stardelt(self):
-        for doc in (self.service_account, self.role, self.role_binding):
-            self.assertEqual(doc["metadata"]["namespace"], "stardelt")
-
-    def test_the_driver_mounts_its_token(self):
-        self.assertIsNot(self.service_account.get("automountServiceAccountToken"), False)
-
-    def test_the_driver_role_grants_pods_and_configmaps_only(self):
-        self.assertEqual(self.role["rules"], [
-            {"apiGroups": [""], "resources": ["pods"],
-             "verbs": ["get", "list", "watch", "create", "delete", "deletecollection"]},
-            {"apiGroups": [""], "resources": ["configmaps"],
-             "verbs": ["get", "list", "create", "delete"]},
-        ])
-
-    def test_the_role_binding_names_the_stream_driver(self):
-        self.assertEqual(self.role_binding["subjects"], [
-            {"kind": "ServiceAccount", "name": "spark-stream-driver", "namespace": "stardelt"},
-        ])
-        self.assertEqual(self.role_binding["roleRef"],
-                         {"kind": "Role", "name": "spark-stream-driver",
-                          "apiGroup": "rbac.authorization.k8s.io"})
 
     def test_the_policy_is_cluster_scoped_and_fails_closed(self):
         self.assertEqual(self.policy["metadata"]["name"], "spark-stream-executor-pods")
@@ -130,14 +108,6 @@ class SparkStreamRbacTest(unittest.TestCase):
              "resources": ["pods/ephemeralcontainers"]},
         ])
 
-    def test_the_binding_denies_in_the_platform_namespace(self):
-        self.assertEqual(self.binding["metadata"]["name"], "spark-stream-executor-pods")
-        self.assertNotIn("namespace", self.binding["metadata"])
-        self.assertEqual(self.binding["spec"]["policyName"], "spark-stream-executor-pods")
-        self.assertEqual(self.binding["spec"]["validationActions"], ["Deny"])
-        selector = self.binding["spec"]["matchResources"]["namespaceSelector"]
-        self.assertEqual(selector["matchLabels"]["kubernetes.io/metadata.name"], "stardelt")
-
     def test_the_config_map_policy_matches_only_the_stream_driver(self):
         policy = self.configmap_policy
         self.assertEqual(policy["metadata"]["name"], "spark-stream-configmaps")
@@ -156,13 +126,6 @@ class SparkStreamRbacTest(unittest.TestCase):
         self.assertEqual(len(validations), 1)
         self.assertEqual(validations[0]["expression"],
                          "request.name.startsWith('spark-') && request.name.endsWith('-conf-map')")
-
-    def test_the_config_map_binding_denies_in_this_namespace(self):
-        binding = self.configmap_binding
-        self.assertEqual(binding["spec"]["policyName"], "spark-stream-configmaps")
-        self.assertEqual(binding["spec"]["validationActions"], ["Deny"])
-        selector = binding["spec"]["matchResources"]["namespaceSelector"]
-        self.assertEqual(selector["matchLabels"]["kubernetes.io/metadata.name"], "stardelt")
 
     def test_make_install_applies_it_inside_the_admission_policy_block(self):
         makefile = (REPO_ROOT / "Makefile").read_text()
