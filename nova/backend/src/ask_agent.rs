@@ -67,7 +67,7 @@ pub(crate) fn not_available(name: &str) -> String {
             "{name} is a read tool (class read) offered in Ask mode and in Agent mode alike, but it is not in this conversation's tool list; this is a fault of the platform, not of the person's permissions: say so, and do not retry"
         ),
         "metadata" => format!(
-            "{name} writes documentation, an eval or a notebook (class metadata); in Agent mode propose it as a step of propose_actions, in Ask mode the person makes this change"
+            "{name} writes documentation, an eval, a notebook or a dashboard (class metadata); in Agent mode propose it as a step of propose_actions, in Ask mode the person makes this change"
         ),
         "data" => format!(
             "{name} changes data (class data); in Ask mode and in Agent mode alike this assistant cannot call it directly, the person starts it from the Pipelines page"
