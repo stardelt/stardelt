@@ -102,7 +102,8 @@ class RepositoryChangelogTest(unittest.TestCase):
         text = (root / "CHANGELOG.md").read_text()
         section = release_notes.section(text, "0.0.5")
         self.assertIn("### Known limitations", section)
-        self.assertIn("can delete any pod in the platform namespace", section)
+        self.assertIn("Every Spark driver runs in `stardelt-compute`", section)
+        self.assertIn("can no longer reach platform pods", section)
         self.assertIn("#1112", section)
 
 
