@@ -19,7 +19,7 @@ Not yet checked: the fresh server's end-to-end journey (a query, a refused secon
 
 ### Known limitations
 
-- Every Spark driver runs in `stardelt-compute` and can no longer reach platform pods: the platform-namespace driver Roles and their bindings are gone, and the release gate proves it (`verify-spark-namespace`). Upgrading restarts clusters and streams once; a moved cluster's catalog grants lag at most two minutes (#1112).
+- Every Spark driver runs in `stardelt-compute` and can no longer reach platform pods: the platform-namespace driver Roles and their bindings are gone, and the release gate proves it (`verify-spark-namespace`). Upgrading restarts clusters and streams once; a moved cluster's catalog grants lag at most two minutes (#1112, stardelt/stardelt#3085).
 
 ## v0.0.4
 
