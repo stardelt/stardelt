@@ -5651,6 +5651,102 @@ async fn run_checks(
     })
 }
 
+/// The most finished runs one proposal count reads, newest first across the caller's pipelines:
+/// the Proposals page's own cap (`MAX_CANDIDATES` in `nova/frontend/src/routes/Proposals.tsx`).
+const MAX_REVIEW_CANDIDATES: usize = 20;
+
+/// `GET /api/proposals/count`: how many proposals wait for this caller's decision (#3093).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalCount {
+    /// Proposals the caller may decide (a member of the pipeline's owner group, or an
+    /// administrator) that no `__approve` or `__reject` run has decided yet: the Proposals
+    /// page's "Needs my review" view.
+    pub review: usize,
+    /// True when more finished runs exist than one count reads (20): `review` is then a lower bound.
+    pub capped: bool,
+}
+
+/// The Proposals page's "Needs my review" rule, counted on the server (#3093): the finished
+/// (`failed` or `success`) runs of the `wap` and `proposal` pipelines the caller may act on,
+/// newest 20 first, whose audit branch is still there (`wap_branch_present`) and, for a
+/// `proposal` pipeline, that no decision run names (`decision_for`). Quality checks are not
+/// read: they do not decide whether a run waits. A pipeline whose runs cannot be read is
+/// skipped and logged, like `GET /api/runs` does.
+async fn review_count(
+    resources: Option<&PipelineResources>,
+    airflow: Option<&AirflowClient>,
+    who: &Identity,
+) -> Result<ProposalCount, Fail> {
+    let resources = resources.ok_or_else(no_cluster)?;
+    let airflow = scheduler(airflow)?;
+    let namespace = crate::cluster::namespace();
+    let mut listed = resources.list().await.map_err(resource_fail)?;
+    listed.retain(|resource| {
+        let spec = spec_of(resource);
+        visible(who, spec)
+            && may_act(who, spec)
+            && matches!(
+                spec.get("publish").and_then(Value::as_str),
+                Some("wap") | Some("proposal")
+            )
+    });
+    // (dag id, publish mode, run): every finished run of every pipeline the caller may decide.
+    let mut candidates: Vec<(String, String, DagRun)> = Vec::new();
+    for resource in &listed {
+        let dag_id = dag_id_for(&namespace, pipeline_name(resource));
+        let publish = spec_of(resource)
+            .get("publish")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let runs = match airflow.runs(&dag_id, LATEST_RUNS).await {
+            Ok(runs) => runs,
+            Err(e) => {
+                tracing::warn!(dag = %dag_id, error = %e, "could not read a pipeline's runs for the proposal count");
+                continue;
+            }
+        };
+        for run in runs {
+            if matches!(run.state.as_deref(), Some("failed") | Some("success")) {
+                candidates.push((dag_id.clone(), publish.clone(), run));
+            }
+        }
+    }
+    // Newest first; RFC 3339 times of one scheduler sort as text, a run without one sorts last.
+    candidates.sort_by(|a, b| b.2.start_date.cmp(&a.2.start_date));
+    let capped = candidates.len() > MAX_REVIEW_CANDIDATES;
+    candidates.truncate(MAX_REVIEW_CANDIDATES);
+    let mut decisions: BTreeMap<String, (Vec<DagRun>, Vec<DagRun>)> = BTreeMap::new();
+    let mut review = 0;
+    for (dag_id, publish, run) in &candidates {
+        let instances = match airflow.task_instances(dag_id, &run.dag_run_id).await {
+            Ok(instances) => instances,
+            Err(e) => {
+                tracing::warn!(dag = %dag_id, error = %e, "could not read a run's tasks for the proposal count");
+                continue;
+            }
+        };
+        if !wap_branch_present(Some(publish), &instances) {
+            continue;
+        }
+        if publish == "proposal" {
+            if !decisions.contains_key(dag_id) {
+                let runs = decision_runs(airflow, dag_id)
+                    .await
+                    .map_err(run_lookup_fail)?;
+                decisions.insert(dag_id.clone(), runs);
+            }
+            let (approve, reject) = &decisions[dag_id];
+            if decision_for(&audit_branch(dag_id, &run.dag_run_id), approve, reject).is_some() {
+                continue;
+            }
+        }
+        review += 1;
+    }
+    Ok(ProposalCount { review, capped })
+}
+
 /// The `dbt` tasks of a pipeline, by task id.
 fn dbt_tasks(pipeline: &Value) -> Vec<String> {
     pipeline
@@ -8547,6 +8643,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             "/pipelines/{namespace}/{name}/runs/{run_id}/checks",
             get(checks),
         )
+        .route("/proposals/count", get(proposals_count))
         .route(
             "/pipelines/{namespace}/{name}/runs/{run_id}/stop",
             post(stop),
@@ -9270,6 +9367,30 @@ pub(crate) async fn run_queries(
     Path((namespace, name, run_id)): Path<(String, String, String)>,
 ) -> Response {
     answer(run_queries_answer(signed, namespace, name, run_id).await)
+}
+
+#[utoipa::path(
+    get,
+    operation_id = "proposals_count",
+    path = "/api/proposals/count",
+    tag = "public",
+    description = "How many proposals wait for the caller's decision: the Proposals page's \"Needs my review\" rule, counted on the server so the navigation can show it with one request. A proposal is a finished run (`failed` or `success`) of a `publish: wap` or `publish: proposal` pipeline the caller may act on (a member of its owner group, or an administrator) whose audit branch is still there and, for `proposal`, that no `__approve` or `__reject` run has decided. The newest 20 such runs are read; `capped` says when there are more, and `review` is then a lower bound. Quality checks are not read. A pipeline whose runs cannot be read is skipped. Answers `Cache-Control: no-store`.",
+    responses(
+        (status = 200, description = "The count", body = ProposalCount),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The scheduler or the cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No cluster connection, or the scheduler is not configured", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn proposals_count(signed: SignedIn) -> Response {
+    answer(
+        review_count(
+            resources(signed.state()).as_ref(),
+            signed.state().airflow.as_ref(),
+            signed.identity(),
+        )
+        .await,
+    )
 }
 
 #[utoipa::path(

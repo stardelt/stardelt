@@ -1498,6 +1498,17 @@
         "exposed": true
       }
     },
+    "proposals_count": {
+      "method": "GET",
+      "path": "/api/proposals/count",
+      "path_params": [],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
     "query_log_detail": {
       "method": "GET",
       "path": "/api/query-log/{id}",

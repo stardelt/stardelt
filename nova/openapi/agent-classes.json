@@ -541,6 +541,10 @@
       "class": "read",
       "exposed": true
     },
+    "proposals_count": {
+      "class": "read",
+      "exposed": true
+    },
     "query_log_detail": {
       "class": "read",
       "exposed": true
