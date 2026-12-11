@@ -997,7 +997,8 @@ test('an answer is marked as verified on one of its sources', async ({ page }) =
   await view(page, 'dark', 1440, 900)
   await ask(page, 'How many customer rows did the shop read yesterday?')
 
-  await page.getByRole('button', { name: 'Mark as verified' }).click()
+  await page.getByRole('button', { name: 'More actions' }).click()
+  await page.getByRole('menuitem', { name: 'Mark as verified' }).click()
   // `exact` because the dashboard underneath draws "Tables at risk" (a section label
   // Playwright's substring match accepts) and the panel's own box is "Ask the agent a question".
   await expect(page.getByLabel('Table', { exact: true })).toHaveValue('gold.shop.customer_ltv')
