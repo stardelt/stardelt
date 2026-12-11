@@ -6,7 +6,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 
 | Status | Operations |
 |---|---|
-| cli | 23 |
+| cli | 24 |
 | excluded | 88 |
 | not exposed | 54 |
 | tool | 33 |
