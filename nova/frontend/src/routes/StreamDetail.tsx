@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError, errorMessage, type StreamView } from '../api'
+import { StatusBadge } from '../components/StatusBadge'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
 import { formatWhen } from './Pipelines'
@@ -15,19 +16,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
-const NEUTRAL = 'border-border bg-bg-soft text-text-dim'
-const GOOD = 'border-emerald-400/40 bg-emerald-400/10 text-ok'
-const BAD = 'border-red-400/40 bg-red-400/10 text-bad'
-const BUSY = 'border-sky-400/40 bg-sky-400/10 text-info'
-
-type PhaseLook = { word: string; cls: string }
-
-/** The phase words of `StreamView.phase`; the word is shown as-is for unknown values. */
-const PHASES: Record<string, PhaseLook> = {
-  Running: { word: 'Running', cls: GOOD },
-  Stopped: { word: 'Stopped', cls: NEUTRAL },
-  Failed: { word: 'Failed', cls: BAD },
-  Pending: { word: 'Pending', cls: BUSY },
+/** The tone of each `StreamView.phase` word; the word is shown as-is for unknown values. */
+const PHASE_TONES: Record<string, 'running' | 'neutral' | 'bad'> = {
+  Running: 'running',
+  Stopped: 'neutral',
+  Failed: 'bad',
+  Pending: 'running',
 }
 
 /** The operator's own window: `Restarting` lasts ten minutes after a submission. */
@@ -41,11 +35,10 @@ function restartedRecently(iso: string | null): boolean {
 }
 
 function PhaseBadge({ phase, reason }: { phase: string; reason: string | null }) {
-  const look = PHASES[phase] ?? { word: phase || 'Unknown', cls: NEUTRAL }
   return (
     <span className="inline-flex items-center gap-1">
-      <span className={`badge ${look.cls}`}>{look.word}</span>
-      {reason && reason !== phase && <span className={`badge ${BUSY}`}>{reason}</span>}
+      <StatusBadge tone={PHASE_TONES[phase] ?? 'neutral'} label={phase || 'Unknown'} />
+      {reason && reason !== phase && <StatusBadge tone="running" label={reason} />}
     </span>
   )
 }
@@ -238,16 +231,15 @@ export default function StreamDetail() {
         <div className="flex flex-wrap items-center gap-2">
           <PhaseBadge phase={stream.phase} reason={stream.reason} />
           {typeof stream.attempts === 'number' && stream.attempts > 1 && (
-            <span
-              className={`badge ${restartedRecently(stream.last_submitted_at) ? BUSY : NEUTRAL}`}
-              title={
-                stream.last_submitted_at
-                  ? `last submitted ${formatWhen(stream.last_submitted_at).text}`
-                  : `${stream.attempts} submissions since the stream was created`
-              }
-            >
-              {stream.attempts}× {restartedRecently(stream.last_submitted_at) ? 'restarted' : 'submissions'}
-            </span>
+            <StatusBadge
+                tone={restartedRecently(stream.last_submitted_at) ? 'running' : 'neutral'}
+                label={`${stream.attempts}× ${restartedRecently(stream.last_submitted_at) ? 'restarted' : 'submissions'}`}
+                reason={
+                  stream.last_submitted_at
+                    ? `last submitted ${formatWhen(stream.last_submitted_at).text}`
+                    : `${stream.attempts} submissions since the stream was created`
+                }
+              />
           )}
           <Button
             type="button"

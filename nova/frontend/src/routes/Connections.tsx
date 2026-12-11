@@ -11,6 +11,7 @@ import {
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { SkeletonTable } from '../components/Skeleton'
+import { StatusBadge } from '../components/StatusBadge'
 import { connectionTypeLabel } from '../connectionTypes'
 import { formatTime, relativeTime } from '../format'
 import { isAdmin } from '../roles'
@@ -244,9 +245,7 @@ function Section({
       <div className="px-5 pt-5 pb-3">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-lg font-semibold">{title}</h2>
-          {badge && (
-            <span className="badge border-amber-400/40 bg-amber-400/10 text-text-dim">{badge}</span>
-          )}
+          {badge && <StatusBadge tone="warn" label={badge} />}
         </div>
         <p className="text-text-mute text-sm mt-1">{note}</p>
       </div>
@@ -358,7 +357,7 @@ function BreakGlassBanner({
   return (
     <div
       role="status"
-      className="mx-5 mt-4 mb-1 rounded-[10px] border border-amber-400/40 bg-amber-400/10 p-3 text-sm text-text-dim"
+      className="mx-5 mt-4 mb-1 rounded-[10px] border border-warn/40 bg-warn/10 p-3 text-sm text-text-dim"
     >
       <div className="flex items-start gap-2">
         <Icon name="key" className="mt-0.5 h-4 w-4 shrink-0" />
@@ -528,21 +527,17 @@ function Row({ row, admin, external, onRotate, onDelete, onBreakGlass }: {
 /** A status is an icon *and* a word, so it survives colour blindness and a monochrome screen. */
 function Status({ row }: { row: Connection }) {
   if (row.scope === 'personal') {
-    return <span className="badge border-border bg-bg-soft text-text-dim">Stored</span>
+    return <StatusBadge tone="neutral" label="Stored" />
   }
   const sync = row.sync
-  if (!sync) return <span className="text-text-mute text-xs">Unknown</span>
+  if (!sync) return <StatusBadge tone="neutral" label="Unknown" />
   const detail = sync.message || sync.reason
   return (
     <div className="space-y-0.5">
       {sync.ready ? (
-        <span className="badge border-emerald-400/40 bg-emerald-400/10 text-ok">
-          <span aria-hidden>✓</span>Ready
-        </span>
+        <StatusBadge tone="ok" label="Ready" icon="✓" />
       ) : (
-        <span className="badge border-red-400/40 bg-red-400/10 text-bad">
-          <span aria-hidden>✕</span>Not ready
-        </span>
+        <StatusBadge tone="bad" label="Not ready" icon="✕" />
       )}
       {!sync.ready && detail && <p className="text-text-mute text-xs break-words">{detail}</p>}
     </div>

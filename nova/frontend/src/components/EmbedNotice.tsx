@@ -1,4 +1,5 @@
 import type { AppEmbed } from '../api'
+import { StatusBadge } from './StatusBadge'
 import { buttonVariants } from '@/components/ui/button'
 
 /**
@@ -13,11 +14,9 @@ export function EmbedNotice({ app, embed }: { app: string; embed?: AppEmbed }) {
   if (!embed || embed.state !== 'blocked') return null
   const header = embed.blocked_by ?? 'headers'
   return (
-    <div className="card border-amber-400/40 bg-amber-400/5 px-4 py-3 text-sm">
+    <div className="card border-warn/40 bg-warn/5 px-4 py-3 text-sm">
       <div className="flex items-start gap-3">
-        <span className="badge shrink-0 border-amber-400/40 bg-amber-400/10 text-warn">
-          framing blocked
-        </span>
+        <span className="shrink-0"><StatusBadge tone="warn" label="framing blocked" /></span>
         <div className="min-w-0">
           <div>
             {app} refuses to be embedded. The frame below stays empty — browsers block it before
@@ -48,17 +47,11 @@ export function EmbedBadge({ embed }: { embed?: AppEmbed }) {
   if (!embed || embed.state === 'unknown') return null
   const ok = embed.state === 'allowed'
   return (
-    <span
-      className={[
-        'badge',
-        ok
-          ? 'border-success/40 bg-success/10 text-success'
-          : 'border-amber-400/40 bg-amber-400/10 text-warn',
-      ].join(' ')}
-      title={embed.checked ? `headers read from ${embed.checked}` : undefined}
-    >
-      {ok ? 'embeds ok' : 'framing blocked'}
-    </span>
+    <StatusBadge
+      tone={ok ? 'ok' : 'warn'}
+      label={ok ? 'embeds ok' : 'framing blocked'}
+      reason={embed.checked ? `headers read from ${embed.checked}` : undefined}
+    />
   )
 }
 

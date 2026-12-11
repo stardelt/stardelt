@@ -5003,7 +5003,7 @@ test.describe('admin catalogs', () => {
     await expect(badge).toBeVisible()
     await expect(badge).toHaveAttribute('title', 'group stardelt-ghost does not exist in the realm')
     // The same reason explains the catalog's phase without the person opening anything.
-    await expect(page.locator('span.badge', { hasText: 'Invalid' })).toHaveAttribute(
+    await expect(page.getByText('Invalid')).toHaveAttribute(
       'title',
       'RoleConflict: role stardelt-product-rw already exists',
     )
