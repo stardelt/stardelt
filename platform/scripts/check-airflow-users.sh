@@ -95,10 +95,10 @@ done
 [ "$(grep -c 'kind: ServiceAccount' "$pipelines")" -eq 3 ] \
   || fail "airflow-pipeline-reader must bind exactly the three Airflow ServiceAccounts"
 
-batch=manifests/spark-batch-rbac.yaml
+batch=manifests/spark-compute-rbac.yaml
 [ -f "$batch" ] || fail "missing $batch"
 grep -qF -e 'sparkapplications' "$batch" \
-  || fail "$batch must grant sparkapplications (platform#1208)"
+  || fail "$batch must grant sparkapplications (platform#1208, #1112 slice 7: the compute-namespace submitter is the only writer)"
 grep -qF -e 'name: airflow-worker' "$batch" \
   || fail "airflow-spark-submitter must bind airflow-worker (platform#1208)"
 grep -qF -e 'name: spark-batch-driver' "$batch" \
