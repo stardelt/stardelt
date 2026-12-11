@@ -30,7 +30,18 @@ import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
 import { Markdown } from './Markdown'
 import { SqlRunBlock } from './SqlRunBlock'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
+import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from '@/components/ui/dropdown-menu'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { useMenuFirstItemFocus } from '../hooks'
 
 /** How many result rows the card shows before **Show all**; a `sql_read` keeps at most 50. */
 const RESULT_ROWS = 10
@@ -126,30 +137,28 @@ function ResultTable({ rows, columns }: { rows: unknown[]; columns?: string[] | 
   return (
     <div className="space-y-1" data-testid="agent-result">
       <p className="text-xs text-text-dim">Result</p>
-      <div className="overflow-x-auto">
-        <table className="border-collapse text-xs" data-testid="agent-result-table">
-          {columns && columns.length > 0 && (
-            <thead>
-              <tr>
-                {columns.map((name, index) => (
-                  <th key={index} className="border border-border px-2 py-1 text-left font-semibold">{name}</th>
-                ))}
-              </tr>
-            </thead>
-          )}
-          <tbody>
-            {visible.map((row, rowIndex) => (
-              <tr key={rowIndex}>
-                {Array.isArray(row)
-                  ? row.map((cell, cellIndex) => (
-                    <td key={cellIndex} className="border border-border px-2 py-1 align-top">{cellText(cell)}</td>
-                  ))
-                  : <td className="border border-border px-2 py-1">{cellText(row)}</td>}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <Table className="border-collapse text-xs" data-testid="agent-result-table">
+        {columns && columns.length > 0 && (
+          <TableHeader>
+            <TableRow>
+              {columns.map((name, index) => (
+                <TableHead key={index} className="border border-border px-2 py-1 text-left font-semibold">{name}</TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+        )}
+        <TableBody>
+          {visible.map((row, rowIndex) => (
+            <TableRow key={rowIndex}>
+              {Array.isArray(row)
+                ? row.map((cell, cellIndex) => (
+                  <TableCell key={cellIndex} className="border border-border px-2 py-1 align-top">{cellText(cell)}</TableCell>
+                ))
+                : <TableCell className="border border-border px-2 py-1">{cellText(row)}</TableCell>}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
       <div className="flex items-center gap-2">
         {shown < Math.min(rows.length, RESULT_MAX) && (
           <Button variant="raised" type="button" className="py-0.5 px-2 text-xs" onClick={() => setShown(RESULT_MAX)}>
@@ -182,6 +191,7 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
   const [verifyTable, setVerifyTable] = useState('')
   const [savingVerify, setSavingVerify] = useState(false)
   const seconds = useElapsed(live !== undefined)
+  const menu = useMenuFirstItemFocus<HTMLDivElement>()
 
   async function copy(text: string) {
     try {
@@ -236,7 +246,33 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
   const sql = answer?.sql ?? null
 
   return (
-    <div className="card p-3 space-y-2 text-sm" data-testid="agent-answer">
+    <div className="space-y-2 text-sm" data-testid="agent-answer">
+      {(answer || live !== undefined) && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-mute">
+          {answer && (answer.mode === 'ask' || answer.mode === 'agent') && (
+            <Badge
+              variant="outline"
+              className="border-border bg-bg-soft text-text-dim"
+              data-testid="agent-mode-badge"
+            >{answer.mode === 'ask' ? 'Ask' : 'Agent'}</Badge>
+          )}
+          {answer && (
+            <span>
+              answered by {answer.model || answer.endpoint}
+              {(answer.tried?.length ?? 0) > 1 && ` after ${answer.tried[0]} failed`}
+            </span>
+          )}
+          {steps.length > 0 && (
+            <details data-testid="agent-worked">
+              <summary className="w-fit cursor-pointer" data-testid="agent-worked-toggle">Worked · {steps.length} step{steps.length === 1 ? '' : 's'}</summary>
+              <ol className="mt-2 space-y-2" data-testid="agent-steps">
+                {steps.map((step, index) => <StepRow key={index} step={step} />)}
+              </ol>
+            </details>
+          )}
+          {live !== undefined && <span>· {seconds} s</span>}
+        </div>
+      )}
       {answer && (answer.mode === 'sql'
         ? <p>{answer.sentence}</p>
         : (
@@ -276,7 +312,8 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
             </Button>
             <Button
               type="button"
-              className="py-1.5 text-sm"
+              size="sm"
+              variant={sql !== null ? undefined : 'raised'}
               data-testid="ask-draft-open"
               onClick={() => navigate(`/query?sql=${encodeURIComponent(answer.draftSql ?? '')}`)}
             >Open in SQL editor</Button>
@@ -287,13 +324,18 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
       {rows && <ResultTable rows={rows} columns={stepColumns(last)} />}
 
       {sql !== null && (
-        <details data-testid="ask-sql-details">
-          <summary className="w-fit cursor-pointer text-xs text-text-dim" data-testid="ask-sql-toggle">SQL</summary>
+        <Collapsible data-testid="ask-sql-details">
+          <CollapsibleTrigger
+            className="w-fit cursor-pointer text-xs text-text-dim"
+            data-testid="ask-sql-toggle"
+          >SQL</CollapsibleTrigger>
           {/* The statement itself, with **Run** for a read: its result appears under it (#2469). */}
-          <div className="mt-1">
-            <SqlRunBlock sql={sql} statementTestId="ask-sql" />
-          </div>
-        </details>
+          <CollapsibleContent keepMounted>
+            <div className="mt-1">
+              <SqlRunBlock sql={sql} statementTestId="ask-sql" />
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
       )}
 
       {answer && answer.tables.length > 0 && (
@@ -320,16 +362,16 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
           }}
         >
           <label className="block text-xs text-text-dim" htmlFor="verify-table">Table</label>
-          <select
+          <NativeSelect
             id="verify-table"
-            className="input w-full"
+            className="w-full"
             value={verifyTable}
             onChange={(e) => setVerifyTable(e.target.value)}
           >
             {answer.tables.map((table) => (
-              <option key={label(table)} value={label(table)}>{label(table)}</option>
+              <NativeSelectOption key={label(table)} value={label(table)}>{label(table)}</NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
           <label className="block text-xs text-text-dim" htmlFor="verify-question">Question</label>
           <input
             id="verify-question"
@@ -371,14 +413,6 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
 
       {answer && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-text-mute" data-testid="agent-actions">
-          {steps.length > 0 && (
-            <details data-testid="agent-worked">
-              <summary className="w-fit cursor-pointer" data-testid="agent-worked-toggle">Worked · {steps.length} step{steps.length === 1 ? '' : 's'}</summary>
-              <ol className="mt-2 space-y-2" data-testid="agent-steps">
-                {steps.map((step, index) => <StepRow key={index} step={step} />)}
-              </ol>
-            </details>
-          )}
           {answer.thinking && (
             <details data-testid="agent-thinking">
               <summary className="w-fit cursor-pointer">Thinking</summary>
@@ -386,16 +420,27 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
             </details>
           )}
           {answer.sql != null && verifiedOn === null && answer.tables.length > 0 && (
-            <Button variant="raised"
-              type="button"
-              className="px-2 py-1 text-xs"
-              onClick={() => {
-                setVerifyError(null)
-                setVerifyQuestion(question)
-                setVerifyTable(label(answer.tables[0]))
-                setVerifying(true)
-              }}
-            >Mark as verified</Button>
+            <DropdownMenu onOpenChange={menu.onOpenChange}>
+              <DropdownMenuTrigger
+                type="button"
+                className={buttonVariants({ variant: 'raised', size: 'sm' })}
+                aria-label="More actions"
+              >⋯</DropdownMenuTrigger>
+              <DropdownMenuContent
+                ref={menu.ref}
+                align="end"
+                aria-label="More actions"
+              >
+                <DropdownMenuItem
+                  onClick={() => {
+                    setVerifyError(null)
+                    setVerifyQuestion(question)
+                    setVerifyTable(label(answer.tables[0]))
+                    setVerifying(true)
+                  }}
+                >Mark as verified</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
           {answer.callId != null && (
             <>
@@ -417,19 +462,6 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
               >👎</Button>
             </>
           )}
-          <span className="ml-auto flex items-center gap-2 text-text-mute">
-            {/* The mode the answer ran in (#2875): Ask reads only, Agent may propose a change. */}
-            {(answer.mode === 'ask' || answer.mode === 'agent') && (
-              <span
-                className="badge border-border bg-bg-soft text-text-dim"
-                data-testid="agent-mode-badge"
-              >{answer.mode === 'ask' ? 'Ask' : 'Agent'}</span>
-            )}
-            <span>
-              answered by {answer.model || answer.endpoint}
-              {(answer.tried?.length ?? 0) > 1 && ` after ${answer.tried[0]} failed`}
-            </span>
-          </span>
         </div>
       )}
       {voteError && <p className="text-xs text-bad">{voteError}</p>}

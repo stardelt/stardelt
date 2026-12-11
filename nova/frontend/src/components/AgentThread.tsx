@@ -34,7 +34,7 @@ export function AgentThread({ turns, busy, variant, onAskAgain, turnRef, answerR
             data-testid={variant === 'page' ? 'agent-turn' : undefined}
             ref={el => turnRef?.(i, el)}
           >
-            <div className="ml-auto w-fit max-w-[85%] rounded-[12px] border border-accent/30 bg-accent/15 px-3 py-2 text-sm">
+            <div className="ml-auto w-fit max-w-[85%] rounded-[12px] border bg-bg-soft px-3 py-2 text-sm">
               {turn.question}
             </div>
             {turn.error && (

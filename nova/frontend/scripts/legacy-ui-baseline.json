@@ -1,6 +1,5 @@
 {
   "class .card": {
-    "components/AgentAnswer.tsx": 1,
     "components/CatalogOverview.tsx": 1,
     "components/ClusterNotice.tsx": 1,
     "components/CollapsiblePane.tsx": 2,
@@ -56,7 +55,7 @@
     "routes/Volumes.tsx": 1
   },
   "class .input": {
-    "components/AgentAnswer.tsx": 2,
+    "components/AgentAnswer.tsx": 1,
     "components/AgentComposer.tsx": 1,
     "components/BackfillDialog.tsx": 4,
     "components/ComputeDialog.tsx": 18,
@@ -121,7 +120,6 @@
     "routes/StreamDetail.tsx": 1
   },
   "class .badge": {
-    "components/AgentAnswer.tsx": 1,
     "components/ClusterNotice.tsx": 1,
     "components/ConnectionDialogs.tsx": 1,
     "components/EmbedNotice.tsx": 3,
@@ -204,7 +202,6 @@
     "routes/Volumes.tsx": 4
   },
   "<select": {
-    "components/AgentAnswer.tsx": 1,
     "components/BackfillDialog.tsx": 1,
     "components/ComputeDialog.tsx": 2,
     "components/ConnectionDialogs.tsx": 2,
