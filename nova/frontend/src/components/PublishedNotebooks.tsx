@@ -8,6 +8,8 @@ import ErrorBox from './ErrorBox'
 import { StatusBadge } from './StatusBadge'
 import ScheduleDialog from './ScheduleDialog'
 import { Button } from '@/components/ui/button'
+import { useMe } from '../hooks'
+import { isAdmin } from '../roles'
 
 const EMPTY =
   'No notebook is published in your groups yet. Publish one from JupyterLab with stardelt.publish("file.ipynb").'
@@ -23,6 +25,10 @@ const EMPTY =
 export default function PublishedNotebooks() {
   const list = useQuery({ queryKey: ['notebooks'], queryFn: api.notebooks })
   const principals = useQuery({ queryKey: ['pipeline-principals'], queryFn: api.pipelinePrincipals })
+  // Only a member of the notebook's group (or an administrator) schedules it: its pipeline runs
+  // as that group's principal (#3108). A notebook shared with a viewer is not theirs to schedule.
+  const me = useMe()
+  const mayScheduleIn = (group: string) => isAdmin(me.data) || (me.data?.groups ?? []).includes(group)
   const queryClient = useQueryClient()
   const [group, setGroup] = useState('')
   const [search, setSearch] = useState('')
@@ -139,6 +145,7 @@ export default function PublishedNotebooks() {
                 <NotebookRow
                   key={`${row.group}/${row.name}`}
                   row={row}
+                  member={mayScheduleIn(row.group)}
                   principal={principals.data?.groups.find((candidate) => candidate.group === row.group) ?? null}
                   principalsPending={principals.isLoading}
                   principalsError={principals.isError ? principals.error : null}
@@ -169,12 +176,15 @@ export default function PublishedNotebooks() {
 
 function NotebookRow({
   row,
+  member,
   principal,
   principalsPending,
   principalsError,
   onSchedule,
 }: {
   row: PublishedNotebook
+  /** The caller may schedule into the notebook's group. */
+  member: boolean
   principal: PipelinePrincipal | null
   principalsPending: boolean
   principalsError: unknown
@@ -204,7 +214,11 @@ function NotebookRow({
         <td className="td px-3">{row.uploadedBy}</td>
         <td className="td px-3">
           <div id={runsAsId} className="text-xs">
-            {principalsPending ? (
+            {!member ? (
+              <span className="block text-text-mute break-words">
+                Only members of {row.group} schedule this notebook.
+              </span>
+            ) : principalsPending ? (
               <span className="text-text-mute">Checking…</span>
             ) : principalsError ? (
               <span className="text-text-mute break-words">{errorMessage(principalsError)}</span>
@@ -238,7 +252,7 @@ function NotebookRow({
             <Button
               type="button"
               className="py-1 text-xs"
-              disabled={!ready}
+              disabled={!member || !ready}
               aria-describedby={runsAsId}
               onClick={() => onSchedule(row)}
             >
