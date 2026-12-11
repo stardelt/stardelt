@@ -42,6 +42,29 @@ fn labels() -> BTreeMap<String, String> {
     ])
 }
 
+/// The labels the Spark operator copies from `spec.driver`/`spec.executor` onto the
+/// pods it submits. The pod mapper (`stream_of_pod`) reads them first: the pods live
+/// in the compute namespace, so their own namespace cannot name the `StreamApp`
+/// (review on stardelt/stardelt#3471). Built as a value (not inline `json!` keys,
+/// which would stringify the constant names) so the label names stay defined once
+/// in `spark.rs`.
+fn stream_pod_labels(app: &str, platform: &str) -> serde_json::Value {
+    serde_json::Value::Object(
+        [
+            (
+                crate::spark::STREAM_APP_LABEL.to_string(),
+                serde_json::Value::String(app.to_string()),
+            ),
+            (
+                crate::spark::STREAM_APP_NAMESPACE_LABEL.to_string(),
+                serde_json::Value::String(platform.to_string()),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    )
+}
+
 /// The first twelve hex characters of sha256 over the job script this binary embeds. It is
 /// written as an annotation on the `SparkApplication` so an operator upgrade that changes
 /// `stream_job.py` is visible on the live object, and the reconciler can resubmit an
@@ -310,6 +333,11 @@ pub fn spark_application(
                     "coreLimit": "1200m",
                     "memory": "2g",
                     "memoryOverhead": "1g",
+                    // The pod mapper (`stream_of_pod`) reads these first: the pods live
+                    // in the compute namespace, so their own namespace cannot name the
+                    // `StreamApp`. The Spark operator copies `spec.driver.labels` onto
+                    // the driver pod (review on #3471).
+                    "labels": stream_pod_labels(app, platform),
                     // The platform-authored stream identity (platform#1210 option B): its executors may
                     // read the stream's own sp-pipeline-<group> catalog Secret, which the shared Connect
                     // driver must never be able to hand to user code.
@@ -348,6 +376,9 @@ pub fn spark_application(
                     // executor as `default` and the policy refuses every pod: the stream runs
                     // with no executor at all (measured on `pegelonline`, 2026-11-13T10:0xZ).
                     "serviceAccount": spark::EXECUTOR,
+                    // Same propagated labels as the driver: executors fall back to
+                    // `app-name` + their own (compute) namespace without them.
+                    "labels": stream_pod_labels(app, platform),
                     // Pod Security `restricted` (platform#1096 question 5); same image, same uid.
                     "podSecurityContext": {
                         "runAsNonRoot": true,
@@ -532,9 +563,10 @@ pub fn recovery_must_wait(app_missing: bool, old_pods: usize) -> bool {
 /// The `StreamApp` a compute-namespace `SparkApplication` belongs to. The application
 /// carries [`STREAM_APP_LABEL`] and [`STREAM_APP_NAMESPACE_LABEL`]
 /// (`spark_application`), and the controller maps it back through them
-/// (stardelt/stardelt#3084), because a cross-namespace owner reference is rejected. A label-less
-/// application (a pre-move platform copy the upgrade path has not deleted yet) maps to
-/// the same-namespace object, which is what the owner reference used to say.
+/// (stardelt/stardelt#3084), because a cross-namespace owner reference is rejected. A
+/// label-less application returns `None`: pre-move platform copies carry no mapping
+/// labels and never match the controller's label-selected watch, so the upgrade path
+/// deletes them by direct lookup on the next reconcile instead (300 s requeue).
 pub(crate) fn stream_of_spark_application(obj: &DynamicObject) -> Option<ObjectRef<StreamApp>> {
     let name = obj
         .metadata
@@ -944,7 +976,22 @@ pub async fn reconcile_stream_app(
         // `Failed` with "driver pod already exist" (operator#378). A pod fetched by name
         // still exists while it carries a `deletionTimestamp`.
         let driver = pods.get_opt(&format!("{name}-driver")).await?;
-        if recovery_must_wait(true, old_pods) || driver.is_some() {
+        // Upgrade from 0.0.6: the platform-namespace driver may still be terminating
+        // after the move delete above. Applying the compute application while it runs
+        // puts two writers on one checkpoint, so wait for the platform pods too
+        // (review on #3471).
+        let platform_pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
+        let platform_old_pods = platform_pods
+            .list(&ListParams::default().labels(&selector))
+            .await?
+            .items
+            .len();
+        let platform_driver = platform_pods.get_opt(&format!("{name}-driver")).await?;
+        if recovery_must_wait(true, old_pods)
+            || driver.is_some()
+            || recovery_must_wait(true, platform_old_pods)
+            || platform_driver.is_some()
+        {
             // The same fallback: the pod watch wakes the reconcile when the old pod goes away.
             return Ok(Action::requeue(Duration::from_secs(30)));
         }
@@ -2018,6 +2065,23 @@ mod tests {
                 .and_then(|l| l.get("stardelt.io/stream-namespace")),
             Some(&"data".to_string())
         );
+        // The Spark operator copies these onto the driver and executor pods, where
+        // the pod mapper reads them first (review on #3471).
+        for section in ["driver", "executor"] {
+            assert_eq!(
+                a.data["spec"][section]["labels"],
+                stream_pod_labels("orders", "data"),
+                "{section} pods must carry the stream mapping labels"
+            );
+            assert_eq!(
+                a.data["spec"][section]["labels"]["stardelt.io/stream"], "orders",
+                "{section} label key must be the literal stream label"
+            );
+            assert_eq!(
+                a.data["spec"][section]["labels"]["stardelt.io/stream-namespace"], "data",
+                "{section} label key must be the literal stream-namespace label"
+            );
+        }
     }
 
     #[test]
@@ -2041,7 +2105,8 @@ mod tests {
         );
 
         // A label-less application (a pre-move platform copy the upgrade path has not
-        // deleted yet) maps to the same-namespace object, as the owner reference did.
+        // deleted yet) maps to nothing: the watch ignores it and the upgrade branch
+        // deletes it by direct lookup instead.
         let legacy: DynamicObject = serde_json::from_value(json!({
             "apiVersion": "sparkoperator.k8s.io/v1beta2",
             "kind": "SparkApplication",
