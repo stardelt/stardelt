@@ -29,6 +29,12 @@ jobs:
           df -h / | tee "$RUNNER_TEMP/disk-before.txt"
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / | tee "$RUNNER_TEMP/disk-after.txt"
+      - name: "Unconfine containers before k3s starts (kernel 7.0 AppArmor signal denial, #3454)"
+        # The runner's kernel denies PostgreSQL's SIGURG under containerd's AppArmor profile, so
+        # every CloudNativePG initdb hangs (docs: troubleshooting, "PostgreSQL never becomes ready").
+        # The runner is thrown away after the job; this is the documented node fix, applied before
+        # k3s renders its containerd config, so no restart is needed.
+        run: sudo bash scripts/enable-apparmor.sh --apply
       - name: Install k3s
         run: |
           curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="$K3S_VERSION" \
@@ -38,6 +44,7 @@ jobs:
             sleep 5
           done
           kubectl get nodes -o wide
+          sudo grep -n 'disable_apparmor = true' /var/lib/rancher/k3s/agent/etc/containerd/config.toml
       - name: Install cert-manager
         run: |
           helm repo add jetstack https://charts.jetstack.io --force-update
@@ -69,6 +76,11 @@ jobs:
             echo '```'
             free -m
             echo '```'
+            echo "### Node"
+            echo '```'
+            uname -r
+            echo "AppArmor signal denials in the kernel log: $(sudo journalctl -k --no-pager | grep -c 'apparmor="DENIED" operation="signal"' || true)"
+            echo '```'
             echo "### Disk"
             echo '```'
             cat "$RUNNER_TEMP/disk-before.txt" "$RUNNER_TEMP/disk-after.txt"
@@ -94,6 +106,7 @@ jobs:
             kubectl -n "$NAMESPACE" logs "$p" --all-containers --prefix --tail=2000 > "$RUNNER_TEMP/diag/$(basename "$p").log" 2>&1 || true
           done
           free -m > "$RUNNER_TEMP/diag/free.txt"
+          sudo journalctl -k --no-pager | grep 'apparmor="DENIED"' | tail -n 200 > "$RUNNER_TEMP/diag/apparmor-denials.txt" 2>&1 || true
           cp "$RUNNER_TEMP/verify.txt" "$RUNNER_TEMP/diag/" 2>/dev/null || true
       - uses: actions/upload-artifact@v7
         if: always()
