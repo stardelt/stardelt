@@ -69,6 +69,11 @@ jobs:
             echo '```'
             free -m
             echo '```'
+            echo "### Node"
+            echo '```'
+            uname -r
+            echo "AppArmor signal denials in the kernel log: $(sudo journalctl -k --no-pager | grep -c 'apparmor="DENIED" operation="signal"' || true)"
+            echo '```'
             echo "### Disk"
             echo '```'
             cat "$RUNNER_TEMP/disk-before.txt" "$RUNNER_TEMP/disk-after.txt"
@@ -94,6 +99,7 @@ jobs:
             kubectl -n "$NAMESPACE" logs "$p" --all-containers --prefix --tail=2000 > "$RUNNER_TEMP/diag/$(basename "$p").log" 2>&1 || true
           done
           free -m > "$RUNNER_TEMP/diag/free.txt"
+          sudo journalctl -k --no-pager | grep 'apparmor="DENIED"' | tail -n 200 > "$RUNNER_TEMP/diag/apparmor-denials.txt" 2>&1 || true
           cp "$RUNNER_TEMP/verify.txt" "$RUNNER_TEMP/diag/" 2>/dev/null || true
       - uses: actions/upload-artifact@v7
         if: always()
