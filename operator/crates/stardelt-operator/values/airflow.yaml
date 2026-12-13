@@ -49,7 +49,7 @@ images:
     # would silently redeploy a different DAG image.
     repository: ghcr.io/stardelt/airflow
     tag: demo
-    digest: sha256:7249c4ba035e1223346916244b52e2b9fde269a6ffe8f87f909db290cce1cbbf
+    digest: sha256:15ae2eea6606c27e4b747fa31c0504f3a2c8f80c052120a4e3371660f241107f
     pullPolicy: IfNotPresent
   # The chart's statsd exporter pod, which the scheduler and the workers push metrics to
   # (the twin of stardelt-platform#1594). Left at the chart default it is the bare tag `v0.30.0`.
@@ -285,7 +285,7 @@ env:
   - name: AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY
     value: ghcr.io/stardelt/airflow
   - name: AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG
-    value: "demo@sha256:7249c4ba035e1223346916244b52e2b9fde269a6ffe8f87f909db290cce1cbbf"
+    value: "demo@sha256:15ae2eea6606c27e4b747fa31c0504f3a2c8f80c052120a4e3371660f241107f"
 
 # Secret-backed envs use extraEnv (templated string accepting valueFrom).
 extraEnv: |
@@ -403,7 +403,7 @@ extraEnv: |
   - name: PIPELINE_NOTEBOOK_TRINO_CA_SECRET
     value: trino-ca
   - name: PIPELINE_NOTEBOOK_IMAGE
-    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:ced9bcad9c35682089592711f5f6506b4febf5759e8b61ddd31f0e2c5b96c67e
+    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:0bcb91727e033d0b0d051bd52a9a4c24c56ae979e5bf70bdd5358c456ada1043
   # dbt tasks (#11): the same two variables as the platform's helm-values/airflow.yaml. The image
   # runs the demo dbt project in a pod of its own; the digest is the release's pin.
   - name: PIPELINE_DBT_IMAGE
