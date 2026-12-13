@@ -23,7 +23,8 @@ run() {
   fi
 }
 
-drivers="$(kubectl -n "$NAMESPACE" get pods -l 'spark-role in (driver,connect-server)' -o name)"
+drivers="$(kubectl -n "$NAMESPACE" get pods -l 'spark-role in (driver,connect-server)' \
+  --field-selector=status.phase!=Succeeded,status.phase!=Failed -o name)"
 if [ -n "$drivers" ]; then
   echo "spark-platform-namespace-cleanup: Spark drivers still run in $NAMESPACE; upgrade the operator first so they move to $NAMESPACE-compute:" >&2
   printf '%s\n' "$drivers" >&2
@@ -36,10 +37,12 @@ fi
 # delete". The prefix class carries digits (`rolebinding.rbac.authorization.k8s.io/…`);
 # without them an inert per-group RoleBinding whose ServiceAccount is gone survives while
 # this script reports success — `verify-spark-namespace.sh` names such a binding, not hides it.
+# The group suffix carries `.`: `cluster_driver_name_ok` (`operator/src/spark.rs`) admits
+# dot-separated labels, so `spark-cluster-driver-team.data` is a leftover like any other.
 names=(spark-batch-driver spark-stream-driver spark-cluster-driver spark-confmap-janitor spark-executor airflow-spark-submitter)
 leftovers="$(kubectl -n "$NAMESPACE" get serviceaccount,rolebinding -o name)"
 mapfile -t groups < <(printf '%s\n' "$leftovers" \
-  | sed -n 's#^[a-z0-9.]*/\(spark-cluster-driver-[a-z0-9-]*\)$#\1#p' | sort -u)
+  | sed -n 's#^[a-z0-9.]*/\(spark-cluster-driver-[a-z0-9.-]*\)$#\1#p' | sort -u)
 for kind in serviceaccount role rolebinding; do
   run -n "$NAMESPACE" delete "$kind" "${names[@]}" "${groups[@]}" --ignore-not-found
 done
