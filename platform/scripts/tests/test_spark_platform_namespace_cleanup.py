@@ -13,6 +13,19 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "spark-platform-namespace-cleanup.sh"
+MAKEFILE = REPO_ROOT / "Makefile"
+
+
+def install_spark_recipe():
+    """The cleanup line of `install-spark`, as the shell will read it (`$$` -> `$`)."""
+    lines = MAKEFILE.read_text().splitlines()
+    index = next(n for n, line in enumerate(lines) if "spark-platform-namespace-cleanup.sh ||" in line)
+    recipe = lines[index].lstrip("\t@")
+    while recipe.endswith("\\"):
+        index += 1
+        recipe = recipe[:-1] + lines[index].strip()
+    return recipe.replace("$$", "$")
+
 
 SHIM = """#!/usr/bin/env bash
 echo "$*" >> "$KUBECTL_LOG"
@@ -126,6 +139,25 @@ class Cleanup(unittest.TestCase):
         self.assertIn("cannot list the admissionregistration API resources", done.stderr)
         self.assertNotIn("are gone from stardelt", done.stdout)
         self.assertFalse([c for c in calls if "validatingadmissionpolicybinding" in c], calls)
+
+    def test_install_spark_reports_a_refusal_as_a_skip_and_a_breakage_as_a_failure(self):
+        # The wrapper's contract: exit 2 (a driver still runs) is a skip the install survives;
+        # anything else is the install failing. Run the Makefile's own line against stubs.
+        for status, survives in (("2", True), ("3", False), ("1", False)):
+            with self.subTest(cleanup_exit=status), tempfile.TemporaryDirectory() as tmp:
+                script = Path(tmp) / "scripts" / "spark-platform-namespace-cleanup.sh"
+                script.parent.mkdir()
+                script.write_text(f"#!/usr/bin/env bash\nexit {status}\n")
+                script.chmod(0o755)
+                done = subprocess.run(["bash", "-c", install_spark_recipe()], cwd=tmp,
+                                      capture_output=True, text=True, timeout=60)
+                if survives:
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertIn("platform-namespace Spark cleanup skipped", done.stdout)
+                    self.assertIn("make spark-platform-namespace-cleanup", done.stdout)
+                else:
+                    self.assertEqual(done.returncode, int(status), done.stdout + done.stderr)
+                    self.assertNotIn("cleanup skipped", done.stdout)
 
     def test_install_spark_runs_the_cleanup_and_the_target_stands_alone(self):
         shown = subprocess.run(["make", "-n", "install-spark", "NAMESPACE=stardelt"],
