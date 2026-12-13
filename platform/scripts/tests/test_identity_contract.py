@@ -144,6 +144,35 @@ class IdentityContractTest(unittest.TestCase):
         self.assertIn("identity.mode=external needs identity.apiAudience",
                       out.stdout + out.stderr)
 
+    def test_external_mode_publishes_the_token_endpoint_cidrs(self):
+        out = render(*EXTERNAL, "--set", "identity.tokenEndpointCidrs={10.20.0.0/16}")
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertEqual(contract(out)["tokenEndpointCidrs"], "10.20.0.0/16")
+        without = render(*EXTERNAL)
+        self.assertEqual(without.returncode, 0, without.stderr[-2000:])
+        self.assertNotIn("tokenEndpointCidrs", contract(without))
+
+    def test_platform_mode_refuses_token_endpoint_cidrs(self):
+        out = render("--set", "identity.mode=platform",
+                     "--set", "platform.baseDomain=example.com",
+                     "--set", "identity.tokenEndpointCidrs={10.0.0.0/8}")
+        self.assertNotEqual(out.returncode, 0,
+                            "identity.tokenEndpointCidrs must be refused outside external mode")
+        self.assertIn("external provider only", out.stdout + out.stderr)
+
+    def test_invalid_token_endpoint_cidrs_are_refused(self):
+        for cidr in ("0.0.0.0/0", "169.254.169.254/32", "fd00::/8",
+                     "192.168.1.1/8", "192.168.0.0/15", "10.0.0.0/7", "10.0.0.0/08"):
+            out = render(*EXTERNAL, "--set", f"identity.tokenEndpointCidrs={{{cidr}}}")
+            self.assertNotEqual(out.returncode, 0, f"{cidr} must be refused")
+            self.assertIn("tokenEndpointCidrs", out.stdout + out.stderr, cidr)
+
+    def test_more_than_eight_token_endpoint_cidrs_are_refused(self):
+        cidrs = ",".join(f"10.{i}.0.0/16" for i in range(9))
+        out = render(*EXTERNAL, "--set", f"identity.tokenEndpointCidrs={{{cidrs}}}")
+        self.assertNotEqual(out.returncode, 0, "more than eight CIDRs must be refused")
+        self.assertIn("at most 8", out.stdout + out.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

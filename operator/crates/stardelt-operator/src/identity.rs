@@ -64,6 +64,11 @@ pub fn validate(spec: &PlatformInstanceSpec) -> Result<(), IdentityError> {
         }
     }
     if identity.mode != IdentityMode::External {
+        if !identity.token_endpoint_cidrs.is_empty() {
+            return Err(IdentityError(
+                "identity.tokenEndpointCidrs is for an external provider only; leave it out".into(),
+            ));
+        }
         if identity.provider != IdentityProvider::Oidc
             || identity.api_audience.is_some()
             || !identity.clients.is_empty()
@@ -116,6 +121,18 @@ pub fn validate(spec: &PlatformInstanceSpec) -> Result<(), IdentityError> {
     if identity.api_audience.is_none() {
         return Err(IdentityError("external mode needs apiAudience".into()));
     }
+    if identity.token_endpoint_cidrs.len() > 8 {
+        return Err(IdentityError(
+            "identity.tokenEndpointCidrs takes at most 8 entries".into(),
+        ));
+    }
+    for cidr in &identity.token_endpoint_cidrs {
+        if !is_private_cidr(cidr) {
+            return Err(IdentityError(format!(
+                "identity.tokenEndpointCidrs: {cidr} is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)"
+            )));
+        }
+    }
     if !identity.clients.contains_key("nova") {
         return Err(IdentityError("external mode needs a nova client".into()));
     }
@@ -149,6 +166,40 @@ pub fn user_claim(spec: &PlatformInstanceSpec) -> &'static str {
         IdentityProvider::Entra => "oid",
         IdentityProvider::Oidc => "sub",
     }
+}
+
+/// Whether `cidr` is `a.b.c.d/n` with `n` in 8..=32 and the **network** inside 10/8, 172.16/12
+/// or 192.168/16, so `identity.tokenEndpointCidrs` can never open a public or metadata address.
+/// Host bits must be clear: `192.168.1.1/8` would otherwise widen to 192/8.
+pub(crate) fn is_private_cidr(cidr: &str) -> bool {
+    let Some((address, prefix)) = cidr.split_once('/') else {
+        return false;
+    };
+    let Ok(address) = address.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let Ok(prefix_number) = prefix.parse::<u8>() else {
+        return false;
+    };
+    // The CRD pattern accepts only `8`..`32` without leading zeros; match it so a contract
+    // written around the CRD cannot smuggle `/08` into a NetworkPolicy.
+    if !(8..=32).contains(&prefix_number)
+        || prefix_number.to_string() != prefix
+        || !address.is_private()
+    {
+        return false;
+    }
+    let [first, second, _, _] = address.octets();
+    let block_prefix = match (first, second) {
+        (10, _) => 8,
+        (172, 16..=31) => 12,
+        (192, 168) => 16,
+        _ => return false,
+    };
+    // The network must be canonical and must stay inside its block: `192.168.0.0/15` is
+    // canonical but reaches public 192.169/16, and `192.168.1.1/8` would widen to 192/8.
+    prefix_number >= block_prefix
+        && u32::from(address) & (u32::MAX << (32 - prefix_number)) == u32::from(address)
 }
 
 /// The issuer URL components must trust: derived for `platform`, given for `external`.
@@ -312,6 +363,14 @@ pub fn contract(
     // A contract exists only when sign-in is on, which is exactly when Trino's identity
     // overlay (`values/trino-identity.yaml`) is applied — so this is the HTTPS listener.
     data.insert("trinoUrl".to_string(), trino_url(&spec.namespace, true));
+    if spec.identity.mode == IdentityMode::External
+        && !spec.identity.token_endpoint_cidrs.is_empty()
+    {
+        data.insert(
+            "tokenEndpointCidrs".to_string(),
+            spec.identity.token_endpoint_cidrs.join(","),
+        );
+    }
     if spec.identity.mode == IdentityMode::External {
         let provider = match spec.identity.provider {
             IdentityProvider::Oidc => "oidc",
@@ -937,6 +996,71 @@ mod tests {
         assert_eq!(
             validate(&platform(ldap(IdentityLdapTls::Ldaps, 636))),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn the_token_endpoint_cidrs_are_published_for_an_external_provider_only() {
+        let mut with_cidrs = external("https://idp.example.com");
+        with_cidrs.token_endpoint_cidrs = vec!["10.20.0.0/16".into(), "192.168.5.10/32".into()];
+        let published = contract(&spec(with_cidrs, Some("data.example.com")))
+            .expect("contract")
+            .expect("a contract");
+        assert_eq!(
+            published.get("tokenEndpointCidrs").map(String::as_str),
+            Some("10.20.0.0/16,192.168.5.10/32")
+        );
+
+        let without = contract(&spec(
+            external("https://idp.example.com"),
+            Some("data.example.com"),
+        ))
+        .expect("contract")
+        .expect("a contract");
+        assert!(!without.contains_key("tokenEndpointCidrs"));
+    }
+
+    #[test]
+    fn token_endpoint_cidrs_must_be_private_and_external() {
+        for cidr in [
+            "0.0.0.0/0",
+            "8.8.8.0/24",
+            "169.254.169.254/32",
+            "10.0.0.0/7",
+            "10.0.0.0",
+            "fd00::/8",
+            // Host bits set: the address is private but the *network* is not.
+            "192.168.1.1/8",
+            "172.16.0.1/8",
+            "10.0.0.1/8",
+            // Canonical but wider than the private block it starts in.
+            "192.168.0.0/15",
+            "172.16.0.0/11",
+            // Leading zero: outside the CRD's pattern, and not a canonical prefix.
+            "10.0.0.0/08",
+        ] {
+            let mut identity = external("https://idp.example.com");
+            identity.token_endpoint_cidrs = vec![cidr.into()];
+            let message = err(&spec(identity, Some("data.example.com")));
+            assert!(message.contains("tokenEndpointCidrs"), "{cidr}: {message}");
+        }
+
+        let mut too_many = external("https://idp.example.com");
+        too_many.token_endpoint_cidrs = (0..9).map(|i| format!("10.{i}.0.0/16")).collect();
+        let message = err(&spec(too_many, Some("data.example.com")));
+        assert!(message.contains("at most 8"), "nine entries: {message}");
+
+        let platform = spec(
+            IdentitySpec {
+                mode: IdentityMode::Platform,
+                token_endpoint_cidrs: vec!["10.0.0.0/8".into()],
+                ..IdentitySpec::default()
+            },
+            Some("data.example.com"),
+        );
+        assert_eq!(
+            err(&platform),
+            "identity.tokenEndpointCidrs is for an external provider only; leave it out"
         );
     }
 }

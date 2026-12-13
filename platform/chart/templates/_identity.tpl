@@ -87,3 +87,70 @@ random one. Usage: include "stardelt.secretValue" (list $ "secret-name" "key")
 {{- randAlphaNum 48 | b64enc -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Validates `identity.tokenEndpointCidrs`: at most eight canonical private IPv4 CIDRs, each
+inside 10/8, 172.16/12 or 192.168/16 with a prefix of 8 to 32. The operator's
+`identity::is_private_cidr` applies the same rule to the CRD; this guard keeps the chart's
+contract key and egress twin from rendering a public, metadata, IPv6 or host-bit address.
+*/}}
+{{- define "stardelt.validateTokenEndpointCidrs" -}}
+{{- $cidrs := .Values.identity.tokenEndpointCidrs | default list -}}
+{{- if gt (len $cidrs) 8 -}}
+{{- fail "identity.tokenEndpointCidrs takes at most 8 entries" -}}
+{{- end -}}
+{{- range $cidr := $cidrs -}}
+{{- $parts := splitList "/" $cidr -}}
+{{- if ne (len $parts) 2 -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
+{{- $octets := splitList "." (first $parts) -}}
+{{- if ne (len $octets) 4 -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
+{{- $values := list -}}
+{{- range $octet := $octets -}}
+{{- if not (regexMatch "^[0-9]{1,3}$" $octet) -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
+{{- if and (gt (len $octet) 1) (hasPrefix "0" $octet) -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
+{{- $n := int $octet -}}
+{{- if gt $n 255 -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
+{{- $values = append $values $n -}}
+{{- end -}}
+{{- if not (regexMatch "^([89]|[12][0-9]|3[0-2])$" (last $parts)) -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
+{{- $prefix := int (last $parts) -}}
+{{- if or (lt $prefix 8) (gt $prefix 32) -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
+{{- $address := add (mul (index $values 0) 16777216) (mul (index $values 1) 65536) (mul (index $values 2) 256) (index $values 3) -}}
+{{- $block := 1 -}}
+{{- range $i := until (int (sub 32 $prefix)) -}}
+{{- $block = mul $block 2 -}}
+{{- end -}}
+{{- if ne (mod $address $block) 0 -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s has host bits set; write the network address" $cidr) -}}
+{{- end -}}
+{{- $first := index $values 0 -}}
+{{- $second := index $values 1 -}}
+{{- if not (or (eq $first 10) (and (eq $first 172) (ge $second 16) (le $second 31)) (and (eq $first 192) (eq $second 168))) -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
+{{- $blockPrefix := int 8 -}}
+{{- if and (eq $first 172) (ge $second 16) (le $second 31) -}}
+{{- $blockPrefix = int 12 -}}
+{{- end -}}
+{{- if and (eq $first 192) (eq $second 168) -}}
+{{- $blockPrefix = int 16 -}}
+{{- end -}}
+{{- if lt $prefix $blockPrefix -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is wider than the private range it starts in (10/8, 172.16/12 or 192.168/16)" $cidr) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

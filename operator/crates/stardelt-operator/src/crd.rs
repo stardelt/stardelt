@@ -430,6 +430,20 @@ pub struct IdentitySpec {
     /// Members of this group are platform administrators.
     #[serde(default = "default_admin_group", rename = "adminGroup")]
     pub admin_group: String,
+    /// `external` only: the private IPv4 ranges the provider's token endpoint resolves to from
+    /// inside the cluster (a company IdP on a private address). Pipeline task pods may reach
+    /// these ranges on TCP 443 and no other private address. Leave it out for a provider on the
+    /// internet: the public internet is already allowed.
+    #[serde(
+        default,
+        rename = "tokenEndpointCidrs",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[schemars(
+        length(max = 8),
+        inner(regex(pattern = r"^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|3[0-2])$"))
+    )]
+    pub token_endpoint_cidrs: Vec<String>,
 }
 
 impl IdentitySpec {
@@ -455,6 +469,7 @@ impl Default for IdentitySpec {
             ldap: None,
             group_claim: None,
             admin_group: default_admin_group(),
+            token_endpoint_cidrs: Vec::new(),
         }
     }
 }
@@ -696,6 +711,10 @@ fn group_list_schema(_: &mut schemars::generate::SchemaGenerator) -> schemars::S
     {
         "rule": "!has(self.identity) || !has(self.identity.mode) || self.identity.mode != 'platform' || !has(self.identity.tokenEndpoint)",
         "message": "identity.mode platform derives the token endpoint from the issuer; leave identity.tokenEndpoint out"
+    },
+    {
+        "rule": "!has(self.identity) || !has(self.identity.tokenEndpointCidrs) || (has(self.identity.mode) && self.identity.mode == 'external')",
+        "message": "identity.tokenEndpointCidrs is for an external provider only; leave it out"
     },
     {
         "rule": "!has(self.identity) || !has(self.identity.mode) || self.identity.mode == 'none' || has(self.baseDomain)",
