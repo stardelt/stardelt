@@ -755,6 +755,8 @@ step-app-secrets: ## The Airflow/Superset Secrets (generated once, kept across i
 
 step-airflow: ## Airflow and the pipeline templates
 	@echo "› Airflow"
+# The Airflow task template reads `tokenEndpointInCluster`, so repair the ConfigMap before the upgrade.
+	@NAMESPACE=$(NAMESPACE) BASE_DOMAIN=$(BASE_DOMAIN) bash scripts/identity-contract-preflight.sh
 	@kubectl apply -f manifests/airflow-auth-manager.yaml
 	@# A non-hook Job is patched on every upgrade and a Job's pod template is
 	@# immutable, so a failed upgrade's --atomic rollback fails on the same patch and leaves the release `failed`; recreate the two Jobs instead.

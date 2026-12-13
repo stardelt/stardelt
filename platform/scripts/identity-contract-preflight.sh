@@ -11,6 +11,9 @@
 # Reads ConfigMap stardelt-identity only. When a key is missing it runs
 # scripts/identity-bootstrap.sh once (idempotent: existing Secrets are kept) and
 # checks again. Exit 0 = nothing to do or repaired, 1 = cannot repair.
+#
+# tokenEndpointInCluster is the key a pipeline task pod reads; an install older
+# than #3508 has no such key.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -18,7 +21,7 @@ NAMESPACE="${NAMESPACE:-stardelt}"
 BASE_DOMAIN="${BASE_DOMAIN:-}"
 BOOTSTRAP="${IDENTITY_BOOTSTRAP:-}"
 [ -n "$BOOTSTRAP" ] || BOOTSTRAP="scripts/identity-bootstrap.sh"
-KEYS=(tokenEndpoint trinoUrl)
+KEYS=(tokenEndpoint tokenEndpointInCluster trinoUrl)
 
 command -v kubectl >/dev/null 2>&1 || { echo "identity-contract-preflight: kubectl not found" >&2; exit 1; }
 
@@ -38,7 +41,7 @@ missing() {
 
 absent="$(missing)"
 if [ -z "$absent" ]; then
-  echo "identity-contract-preflight: OK (tokenEndpoint and trinoUrl present)"
+  echo "identity-contract-preflight: OK (${KEYS[*]} present)"
   exit 0
 fi
 
@@ -56,4 +59,4 @@ if [ -n "$absent" ]; then
   echo "identity-contract-preflight: ${BOOTSTRAP} did not add ${absent}; refusing to render Trino" >&2
   exit 1
 fi
-echo "identity-contract-preflight: repaired (tokenEndpoint and trinoUrl present)"
+echo "identity-contract-preflight: repaired (${KEYS[*]} present)"
