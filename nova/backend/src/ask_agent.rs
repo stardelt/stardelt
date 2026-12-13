@@ -78,7 +78,7 @@ pub(crate) fn not_available(name: &str) -> String {
     }
 }
 /// How the model is told what `propose_actions` does (#2877, #3263).
-const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\", \"arguments\": {…}} with that tool's arguments. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
+const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}} with that tool's arguments. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
 /// The parameters of `propose_actions`.
 fn propose_parameters() -> Value {
     json!({
@@ -88,7 +88,7 @@ fn propose_parameters() -> Value {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 5,
-                "description": "The ordered steps. Each is {\"sql\": \"…\"}, {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} or a metadata write as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\", \"arguments\": {…}}.",
+                "description": "The ordered steps. Each is {\"sql\": \"…\"}, {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} or a metadata write as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}}.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -98,8 +98,8 @@ fn propose_parameters() -> Value {
                         },
                         "tool": {
                             "type": "string",
-                            "description": "The MCP tool for a tool step: pipeline_start, table_documentation_update, eval_create or notebook_save.",
-                            "enum": ["pipeline_start", "table_documentation_update", "eval_create", "notebook_save"],
+                            "description": "The MCP tool for a tool step: pipeline_start, table_documentation_update, eval_create, notebook_save or dashboard_apply.",
+                            "enum": ["pipeline_start", "table_documentation_update", "eval_create", "notebook_save", "dashboard_apply"],
                         },
                         "arguments": {
                             "type": "object",
@@ -746,6 +746,14 @@ mod tests {
         // Every read tool is offered either way.
         assert!(allowed("notebooks_list", &offered));
         assert!(allowed("notebook_read", &offered));
+        // dashboard_apply is never offered directly; the proposal's enum names it (#3060).
+        assert!(!allowed("dashboard_apply", &offered));
+        let propose = propose_parameters();
+        let tools = propose
+            .pointer("/properties/steps/items/properties/tool/enum")
+            .and_then(Value::as_array)
+            .expect("the tool enum");
+        assert!(tools.contains(&json!("dashboard_apply")), "{propose}");
     }
 
     #[test]

@@ -46,12 +46,13 @@ pub(crate) const ONE_STATEMENT: &str = "one statement only";
 /// What the model hears when a tool cannot be part of a plan yet (#2877).
 pub(crate) const NOT_PLANNABLE: &str = "this tool cannot be part of a plan yet";
 /// The MCP tools a plan step may name (#2555 D6): the pipeline start (class `data`) and the
-/// three metadata writes. `admin`, `destructive` and `execute` tools never are (#2872 Q3).
+/// four metadata writes (`dashboard_apply`, #3060). `admin`, `destructive` and `execute` tools never are (#2872 Q3).
 pub(crate) const PLAN_TOOLS: &[&str] = &[
     "pipeline_start",
     "table_documentation_update",
     "eval_create",
     "notebook_save",
+    "dashboard_apply",
 ];
 /// How long a proposal waits for its person (D3).
 pub(crate) const TTL_MINUTES: i64 = 15;
@@ -1743,6 +1744,38 @@ mod tests {
             .await
             .expect_err("refused in prod");
         assert!(err.contains("cannot be planned in production"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_dashboard_apply_is_a_plan_step_with_the_plan_reason() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({"tool": "dashboard_apply", "arguments": {"dashboard": {"kind": "Dashboard", "title": "Shop revenue", "slug": "shop-revenue", "datasets": [{"name": "daily", "table": "gold.shop.daily_revenue"}], "charts": [{"name": "Orders", "dataset": "daily", "type": "big_number", "metrics": ["COUNT(*)"]}]}}});
+        let step = check_step(&state, &who, &raw, "a revenue dashboard")
+            .await
+            .expect("a metadata step");
+        assert_eq!(step.class, "metadata");
+        assert_eq!(step.tool.as_deref(), Some("dashboard_apply"));
+        assert_eq!(step.target.as_deref(), Some("dashboard shop-revenue"));
+        assert_eq!(
+            step.arguments.as_ref().unwrap()["reason"],
+            json!("a revenue dashboard")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dashboard_apply_step_is_refused_in_production() {
+        let mut state = crate::router_tests::test_state_with_db(None);
+        Arc::get_mut(&mut state).expect("a fresh state").stage_kind = "prod";
+        let who = principal("alice");
+        let raw = json!({"tool": "dashboard_apply", "arguments": {"dashboard": {"kind": "Dashboard", "title": "Shop revenue"}}});
+        let err = check_step(&state, &who, &raw, "a revenue dashboard")
+            .await
+            .expect_err("refused in prod");
+        assert_eq!(
+            err,
+            "dashboard_apply cannot be planned in production: a person makes this change"
+        );
     }
 
     #[tokio::test]
