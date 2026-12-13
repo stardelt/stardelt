@@ -983,6 +983,7 @@ pub async fn ensure_spark(
             spark::executor_service_account(namespace),
             spark::batch_driver_service_account(namespace),
             spark::stream_driver_service_account(namespace),
+            spark::cluster_driver_service_account(namespace),
             spark::confmap_janitor_service_account(namespace),
         ] {
             let name = object.name_any();
@@ -999,6 +1000,7 @@ pub async fn ensure_spark(
         for object in [
             spark::batch_driver_role(namespace),
             spark::stream_driver_role(namespace),
+            spark::cluster_driver_role(namespace),
             spark::confmap_janitor_role(namespace),
             crate::airflow::spark_submitter_role(namespace),
         ] {
@@ -1013,6 +1015,7 @@ pub async fn ensure_spark(
         let mut binding_names: Vec<String> = [
             spark::batch_driver_role_binding(namespace),
             spark::stream_driver_role_binding(namespace),
+            spark::cluster_driver_role_binding(namespace),
             spark::confmap_janitor_role_binding(namespace),
             crate::airflow::spark_submitter_binding(namespace),
         ]
@@ -1030,14 +1033,46 @@ pub async fn ensure_spark(
             }
         }
         let guard_bindings = Api::<ValidatingAdmissionPolicyBinding>::all(client.clone());
+        // The pre-slice-7 per-group driver identities in this namespace: no object owns them
+        // and zero SparkClusters means nothing prunes them, so delete them here every
+        // reconcile (#3502 re-review Medium). `make install-spark`'s path is #3520.
+        let group_prefix = format!("{}-", spark::CLUSTER_DRIVER);
+        if let Err(e) = delete_group_driver_leftovers(&service_accounts, &group_prefix).await {
+            return Some(status(NAME, false, e.to_string()));
+        }
+        if let Err(e) = delete_group_driver_leftovers(&bindings, &group_prefix).await {
+            return Some(status(NAME, false, e.to_string()));
+        }
         for object in [
             spark::stream_pod_guard_binding(namespace),
             spark::stream_config_map_guard_binding(namespace),
             spark::batch_pod_guard_binding(namespace),
             spark::batch_config_map_guard_binding(namespace),
+            // The cluster guards were applied to the platform namespace before slice 7 and
+            // the current `spark_cluster.rs` only applies them in compute; without these two
+            // deletes the tightened verify-spark-namespace gate can never pass on an
+            // operator-path upgrade (#3502 re-review Medium).
+            spark::cluster_pod_guard_binding(namespace),
+            spark::cluster_config_map_guard_binding(namespace),
         ] {
             let name = object.name_any();
             match guard_bindings.delete(&name, &DeleteParams::default()).await {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Some(status(NAME, false, e.to_string())),
+            }
+        }
+        // The pre-#3085 platform bindings had no namespace suffix (the constants are the
+        // policy names, which those old bindings reused). The tightened verify gate names
+        // them, and `make install-spark` removes them (#3520); the operator path removes
+        // them here too, or the gate can never pass on that path (#3502 re-review Medium).
+        for name in [
+            spark::STREAM_POD_GUARD,
+            spark::STREAM_CONFIG_MAP_GUARD,
+            spark::BATCH_POD_GUARD,
+            spark::BATCH_CONFIG_MAP_GUARD,
+        ] {
+            match guard_bindings.delete(name, &DeleteParams::default()).await {
                 Ok(_) => {}
                 Err(e) if is_not_found(&e) => {}
                 Err(e) => return Some(status(NAME, false, e.to_string())),
@@ -2876,6 +2911,37 @@ fn is_not_found(err: &kube::Error) -> bool {
     matches!(err, kube::Error::Api(answer) if answer.code == 404)
 }
 
+/// Delete the platform-namespace leftovers of the pre-slice-7 per-group Spark cluster driver:
+/// `spark-cluster-driver-<group>` ServiceAccounts and RoleBindings, 404-ignored like the rest
+/// of the slice-7 cleanup. The name prefix is the scope, not a label: the gate FAILs on any
+/// such identity even when an older install (or an administrator) created it without
+/// `app.kubernetes.io/part-of: stardelt`, so an unlabeled leftover must be deleted too or the
+/// upgrade can never pass (#3502 re-review Low). The shared `spark-cluster-driver` (no
+/// suffix) is deleted by exact name elsewhere, so the prefix never matches it. Pre-slice-7
+/// `spark_cluster.rs` applied these per cluster and nothing owns them, so with zero
+/// SparkClusters no reconcile prunes them and the tightened `verify-spark-namespace.sh` gate
+/// could never pass on that upgrade (#3502 re-review Medium).
+async fn delete_group_driver_leftovers<K>(api: &Api<K>, prefix: &str) -> Result<(), kube::Error>
+where
+    K: kube::Resource<Scope = k8s_openapi::NamespaceResourceScope, DynamicType = ()>
+        + Clone
+        + serde::de::DeserializeOwned
+        + std::fmt::Debug,
+{
+    for object in api.list(&ListParams::default()).await?.items {
+        let name = object.name_any();
+        if !name.starts_with(prefix) {
+            continue;
+        }
+        match api.delete(&name, &DeleteParams::default()).await {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// The `mode: gateway` arm of [`ensure_ingress`]: one `HTTPRoute` per published application,
 /// attached to the Gateway in `spec.ingress.gateway`. No `Ingress` is rendered in this mode, and
 /// `className`, `allowedCidrs` and `tls` are ignored — the Gateway's listeners own TLS and source
@@ -3747,6 +3813,30 @@ mod tests {
     /// A kube client that answers `GET secrets/stardelt-s3-creds` with a complete
     /// Secret (or 404) and echoes every PATCH body back. Every request is recorded.
     fn mock_client(secret_present: bool) -> (kube::Client, Recorded) {
+        mock_client_lists(secret_present, "[]", "[]")
+    }
+
+    /// [`mock_client`] with items in the `serviceaccounts` and `rolebindings` list answers of
+    /// the `data` namespace: the slice-7 cleanup lists both to find pre-slice-7 per-group
+    /// driver leftovers (#3502 re-review Medium).
+    fn mock_client_lists(
+        secret_present: bool,
+        service_accounts: &'static str,
+        role_bindings: &'static str,
+    ) -> (kube::Client, Recorded) {
+        mock_client_answers(secret_present, service_accounts, role_bindings, 200, 200)
+    }
+
+    /// [`mock_client_lists`] with a configurable status for the two list GETs and every DELETE:
+    /// the 404-ignored and the reported error arms of the slice-7 cleanup need both
+    /// (#3502 re-review Medium).
+    fn mock_client_answers(
+        secret_present: bool,
+        service_accounts: &'static str,
+        role_bindings: &'static str,
+        list_status: u16,
+        delete_status: u16,
+    ) -> (kube::Client, Recorded) {
         let requests: Recorded = Arc::default();
         let recorder = requests.clone();
         let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
@@ -3765,13 +3855,51 @@ mod tests {
                     path.clone(),
                     body.clone(),
                 ));
+                let failure = |code: u16| {
+                    format!(
+                        r#"{{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"{}","code":{code},"message":"boom"}}"#,
+                        if code == 404 {
+                            "NotFound"
+                        } else {
+                            "InternalError"
+                        }
+                    )
+                };
                 let (status, document) = if method == "PATCH" {
                     (200, body)
                 } else if method == "DELETE" {
-                    (
-                        200,
-                        r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.to_string(),
-                    )
+                    if delete_status == 200 {
+                        (
+                            200,
+                            r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.to_string(),
+                        )
+                    } else {
+                        (delete_status, failure(delete_status))
+                    }
+                } else if method == "GET" && path == "/api/v1/namespaces/data/serviceaccounts" {
+                    if list_status == 200 {
+                        (
+                            200,
+                            format!(
+                                r#"{{"apiVersion":"v1","kind":"ServiceAccountList","items":{service_accounts}}}"#
+                            ),
+                        )
+                    } else {
+                        (list_status, failure(list_status))
+                    }
+                } else if method == "GET"
+                    && path == "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings"
+                {
+                    if list_status == 200 {
+                        (
+                            200,
+                            format!(
+                                r#"{{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBindingList","items":{role_bindings}}}"#
+                            ),
+                        )
+                    } else {
+                        (list_status, failure(list_status))
+                    }
                 } else if secret_present {
                     // base64 of: http://seaweedfs-s3.data.svc.cluster.local:8333 / lakehouse / us-east-1
                     (
@@ -6911,6 +7039,204 @@ mod tests {
                 "the shared server's object is still applied: {path}"
             );
         }
+    }
+
+    /// The slice-7 every-reconcile cleanup deletes the platform-namespace copies, 404-ignored:
+    /// the batch/stream/cluster drivers, the executor, the janitor, the Airflow submitter and
+    /// the four platform guard bindings (#3085 ruling on the #3475 risk reviews: the shared
+    /// `spark-cluster-driver` Role is a `pods: delete` hole on zero-SparkCluster upgrades).
+    #[tokio::test]
+    async fn spark_cleanup_deletes_the_platform_copies_including_cluster_driver() {
+        let (client, requests) = mock_client(true);
+        let mut lh = lakehouse();
+        lh.spec.compute.spark.enabled = true;
+        let status = ensure_spark(&context(client), &lh, "data")
+            .await
+            .expect("a status");
+        assert!(status.ready);
+        let deletes: Vec<String> = requests
+            .lock()
+            .expect("requests poisoned")
+            .iter()
+            .filter(|(method, _, _)| method == "DELETE")
+            .map(|(_, path, _)| path.clone())
+            .collect();
+        let expected = [
+            // ServiceAccounts.
+            "/api/v1/namespaces/data/serviceaccounts/spark-executor",
+            "/api/v1/namespaces/data/serviceaccounts/spark-batch-driver",
+            "/api/v1/namespaces/data/serviceaccounts/spark-stream-driver",
+            "/api/v1/namespaces/data/serviceaccounts/spark-cluster-driver",
+            "/api/v1/namespaces/data/serviceaccounts/spark-confmap-janitor",
+            // Roles.
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-batch-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-stream-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-cluster-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/spark-confmap-janitor",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/roles/airflow-spark-submitter",
+            // RoleBindings.
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-batch-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-stream-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-cluster-driver",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-confmap-janitor",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/airflow-spark-submitter",
+            // The executor binding name, 404-ignored for pre-slice installs.
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-executor",
+            // The four platform guard bindings, plus the cluster pair the pre-slice-7
+            // installs applied, plus the four pre-#3085 unsuffixed bindings.
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-cluster-executor-pods-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-cluster-configmaps-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps",
+        ];
+        for path in expected {
+            assert!(
+                deletes.iter().any(|d| d == path),
+                "the cleanup never deletes {path}; got: {deletes:?}"
+            );
+        }
+        // The set is pinned: an extra DELETE of a shared policy or another instance's object
+        // must fail the test, not slip through the "every expected path appears" loop
+        // (#3502 re-review Medium).
+        let mut unique = deletes.clone();
+        unique.sort();
+        unique.dedup();
+        let mut want: Vec<String> = expected.iter().map(|path| (*path).to_string()).collect();
+        want.sort();
+        assert_eq!(
+            unique, want,
+            "the cleanup DELETE set is not exactly the platform copies"
+        );
+        // Nothing in the compute namespace is deleted: the runtime lives there.
+        for path in &deletes {
+            assert!(
+                !path.contains("data-compute"),
+                "the cleanup deletes a compute-namespace object: {path}"
+            );
+        }
+    }
+
+    /// Pre-slice-7 per-group driver identities are deleted even with zero SparkClusters: the
+    /// list is the only way to find `spark-cluster-driver-<group>` once no SparkCluster exists
+    /// to prune them, and the tightened gate FAILs on any `spark-` identity in the platform
+    /// namespace (#3502 re-review Medium). The name prefix is the scope, so an unlabeled
+    /// leftover is deleted too (the gate would FAIL on it otherwise), while an object outside
+    /// the prefix is untouched (#3502 re-review Low).
+    #[tokio::test]
+    async fn spark_cleanup_deletes_per_group_cluster_driver_leftovers() {
+        let (client, requests) = mock_client_lists(
+            true,
+            r#"[
+                {"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"spark-cluster-driver-trial","namespace":"data","labels":{"app.kubernetes.io/part-of":"stardelt"}}},
+                {"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"spark-cluster-driver-unlabelled","namespace":"data"}},
+                {"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"spark-operator-driver-foreign","namespace":"data"}}
+            ]"#,
+            r#"[
+                {"apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBinding","metadata":{"name":"spark-cluster-driver-trial","namespace":"data","labels":{"app.kubernetes.io/part-of":"stardelt"}},"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"spark-cluster-driver"}}
+            ]"#,
+        );
+        let mut lh = lakehouse();
+        lh.spec.compute.spark.enabled = true;
+        let status = ensure_spark(&context(client), &lh, "data")
+            .await
+            .expect("a status");
+        assert!(status.ready, "{:?}", status.message);
+        let deletes: Vec<String> = requests
+            .lock()
+            .expect("requests poisoned")
+            .iter()
+            .filter(|(method, _, _)| method == "DELETE")
+            .map(|(_, path, _)| path.clone())
+            .collect();
+        for path in [
+            "/api/v1/namespaces/data/serviceaccounts/spark-cluster-driver-trial",
+            "/api/v1/namespaces/data/serviceaccounts/spark-cluster-driver-unlabelled",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-cluster-driver-trial",
+        ] {
+            assert!(
+                deletes.iter().any(|d| d == path),
+                "the per-group cleanup never deletes {path}; got: {deletes:?}"
+            );
+        }
+        assert!(
+            !deletes
+                .iter()
+                .any(|d| d.contains("spark-operator-driver-foreign")),
+            "an object outside the cluster-driver prefix is deleted: {deletes:?}"
+        );
+    }
+
+    /// A list the cleanup cannot read is reported, not silently skipped: the gate FAILs on the
+    /// leftover anyway, but the operator status must name the cause (#3502 re-review Medium).
+    #[tokio::test]
+    async fn spark_cleanup_reports_a_failed_platform_list() {
+        let (client, _) = mock_client_answers(true, "[]", "[]", 500, 200);
+        let mut lh = lakehouse();
+        lh.spec.compute.spark.enabled = true;
+        let status = ensure_spark(&context(client), &lh, "data")
+            .await
+            .expect("a status");
+        assert!(!status.ready);
+        let message = status.message.unwrap_or_default();
+        assert!(
+            message.contains("boom"),
+            "the list error is not reported: {message}"
+        );
+    }
+
+    /// A 404 DELETE is the already-desired state; any other error must fail the step instead of
+    /// being swallowed by the `is_not_found` arm (#3502 re-review Medium).
+    #[tokio::test]
+    async fn spark_cleanup_ignores_a_404_delete_and_reports_other_errors() {
+        for (code, ready) in [(404, true), (500, false)] {
+            let (client, _) = mock_client_answers(true, "[]", "[]", 200, code);
+            let mut lh = lakehouse();
+            lh.spec.compute.spark.enabled = true;
+            let status = ensure_spark(&context(client), &lh, "data")
+                .await
+                .expect("a status");
+            assert_eq!(status.ready, ready, "DELETE {code}: {:?}", status.message);
+            if !ready {
+                assert!(
+                    status.message.unwrap_or_default().contains("boom"),
+                    "the delete error is not reported"
+                );
+            }
+        }
+    }
+
+    /// `dryRun` plans without touching the cluster: the slice-7 cleanup must not DELETE
+    /// (#3502 re-review Low).
+    #[tokio::test]
+    async fn spark_cleanup_is_skipped_in_dry_run() {
+        let (client, requests) = mock_client(true);
+        let mut lh = lakehouse();
+        lh.spec.compute.spark.enabled = true;
+        lh.spec.dry_run = true;
+        let status = ensure_spark(&context(client), &lh, "data")
+            .await
+            .expect("a status");
+        assert!(!status.ready);
+        assert!(
+            status
+                .message
+                .unwrap_or_default()
+                .contains("planned (dry-run)"),
+            "the dry run did not report its plan"
+        );
+        let deletes = requests
+            .lock()
+            .expect("requests poisoned")
+            .iter()
+            .filter(|(method, _, _)| method == "DELETE")
+            .count();
+        assert_eq!(deletes, 0, "a dry run deleted an object");
     }
 
     #[tokio::test]
