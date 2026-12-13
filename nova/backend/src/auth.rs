@@ -4398,6 +4398,7 @@ mod tests {
             keys,
             [
                 "admin_console_url",
+                "agent_pods",
                 "agent_writes",
                 "auth_mode",
                 "peers",

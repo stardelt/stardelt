@@ -21023,7 +21023,8 @@
           "warehouse",
           "stage_kind",
           "peers",
-          "agent_writes"
+          "agent_writes",
+          "agent_pods"
         ],
         "properties": {
           "admin_console_url": {
@@ -21032,6 +21033,10 @@
               "null"
             ],
             "description": "`None` in `dev` mode: there is no IdP, so no console."
+          },
+          "agent_pods": {
+            "type": "boolean",
+            "description": "Managed agent pods are configured (`NOVA_AGENT_IMAGE` is set); the browser skips its\n`agent-pods` polls when false."
           },
           "agent_writes": {
             "type": "boolean",
@@ -22059,7 +22064,8 @@
           "identity_forwarding",
           "stage_kind",
           "peers",
-          "agent_writes"
+          "agent_writes",
+          "agent_pods"
         ],
         "properties": {
           "admin_by": {
@@ -22082,6 +22088,10 @@
               "null"
             ],
             "description": "The configured value behind this caller's administrator decision: the group\nmatched, or the role held (and the configured precedence for a member). `None`\nwhen neither is configured (#213), and for a caller who is not an administrator."
+          },
+          "agent_pods": {
+            "type": "boolean",
+            "description": "Managed agent pods are configured (`NOVA_AGENT_IMAGE` is set); the browser skips its\n`agent-pods` polls when false."
           },
           "agent_writes": {
             "type": "boolean",

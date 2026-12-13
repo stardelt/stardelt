@@ -5012,6 +5012,11 @@ export interface components {
             /** @description `None` in `dev` mode: there is no IdP, so no console. */
             admin_console_url?: string | null;
             /**
+             * @description Managed agent pods are configured (`NOVA_AGENT_IMAGE` is set); the browser skips its
+             *     `agent-pods` polls when false.
+             */
+            agent_pods: boolean;
+            /**
              * @description May this caller use Agent mode? Always `true` in `dev` mode, whose administrator has
              *     no groups (stardelt/stardelt#2879).
              */
@@ -5438,6 +5443,11 @@ export interface components {
              *     when neither is configured (#213), and for a caller who is not an administrator.
              */
             admin_group?: string | null;
+            /**
+             * @description Managed agent pods are configured (`NOVA_AGENT_IMAGE` is set); the browser skips its
+             *     `agent-pods` polls when false.
+             */
+            agent_pods: boolean;
             /**
              * @description May this caller use Agent mode? `NOVA_AGENT_WRITE_GROUPS` is unset, or one of the
              *     caller's groups is in it (stardelt/stardelt#2879). The model endpoint's own

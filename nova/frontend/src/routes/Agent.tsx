@@ -56,6 +56,7 @@ export default function Agent() {
     queryKey: ['agent-pods'],
     queryFn: api.agentPods,
     retry: false,
+    enabled: me.data?.agent_pods !== false,
   })
   const pod = pods.data?.find(row => row.phase === 'Running')
 
