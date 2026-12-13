@@ -122,6 +122,9 @@ contract key and egress twin from rendering a public, metadata, IPv6 or host-bit
 {{- end -}}
 {{- $values = append $values $n -}}
 {{- end -}}
+{{- if not (regexMatch "^([89]|[12][0-9]|3[0-2])$" (last $parts)) -}}
+{{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}
+{{- end -}}
 {{- $prefix := int (last $parts) -}}
 {{- if or (lt $prefix 8) (gt $prefix 32) -}}
 {{- fail (printf "identity.tokenEndpointCidrs: %s is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)" $cidr) -}}

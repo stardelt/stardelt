@@ -175,11 +175,18 @@ pub(crate) fn is_private_cidr(cidr: &str) -> bool {
     let Some((address, prefix)) = cidr.split_once('/') else {
         return false;
     };
-    let (Ok(address), Ok(prefix)) = (address.parse::<std::net::Ipv4Addr>(), prefix.parse::<u8>())
-    else {
+    let Ok(address) = address.parse::<std::net::Ipv4Addr>() else {
         return false;
     };
-    if !(8..=32).contains(&prefix) || !address.is_private() {
+    let Ok(prefix_number) = prefix.parse::<u8>() else {
+        return false;
+    };
+    // The CRD pattern accepts only `8`..`32` without leading zeros; match it so a contract
+    // written around the CRD cannot smuggle `/08` into a NetworkPolicy.
+    if !(8..=32).contains(&prefix_number)
+        || prefix_number.to_string() != prefix
+        || !address.is_private()
+    {
         return false;
     }
     let [first, second, _, _] = address.octets();
@@ -191,7 +198,8 @@ pub(crate) fn is_private_cidr(cidr: &str) -> bool {
     };
     // The network must be canonical and must stay inside its block: `192.168.0.0/15` is
     // canonical but reaches public 192.169/16, and `192.168.1.1/8` would widen to 192/8.
-    prefix >= block_prefix && u32::from(address) & (u32::MAX << (32 - prefix)) == u32::from(address)
+    prefix_number >= block_prefix
+        && u32::from(address) & (u32::MAX << (32 - prefix_number)) == u32::from(address)
 }
 
 /// The issuer URL components must trust: derived for `platform`, given for `external`.
@@ -1028,6 +1036,8 @@ mod tests {
             // Canonical but wider than the private block it starts in.
             "192.168.0.0/15",
             "172.16.0.0/11",
+            // Leading zero: outside the CRD's pattern, and not a canonical prefix.
+            "10.0.0.0/08",
         ] {
             let mut identity = external("https://idp.example.com");
             identity.token_endpoint_cidrs = vec![cidr.into()];

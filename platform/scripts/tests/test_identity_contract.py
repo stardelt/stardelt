@@ -162,7 +162,7 @@ class IdentityContractTest(unittest.TestCase):
 
     def test_invalid_token_endpoint_cidrs_are_refused(self):
         for cidr in ("0.0.0.0/0", "169.254.169.254/32", "fd00::/8",
-                     "192.168.1.1/8", "192.168.0.0/15", "10.0.0.0/7"):
+                     "192.168.1.1/8", "192.168.0.0/15", "10.0.0.0/7", "10.0.0.0/08"):
             out = render(*EXTERNAL, "--set", f"identity.tokenEndpointCidrs={{{cidr}}}")
             self.assertNotEqual(out.returncode, 0, f"{cidr} must be refused")
             self.assertIn("tokenEndpointCidrs", out.stdout + out.stderr, cidr)
