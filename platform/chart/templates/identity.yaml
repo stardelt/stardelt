@@ -22,6 +22,9 @@
 {{- fail "identity.mode=external needs identity.apiAudience (the aud of a token for the platform's APIs)" }}
 {{- end }}
 {{- end }}
+{{- if and .Values.identity.tokenEndpointCidrs (ne $mode "external") }}
+{{- fail "identity.tokenEndpointCidrs is for an external provider only; leave it out" }}
+{{- end }}
 {{- if eq $mode "platform" }}
 {{- if not .Values.platform.baseDomain }}
 {{- fail "identity.mode=platform needs platform.baseDomain (Keycloak at id.<baseDomain>, client redirects on the app subdomains)" }}
@@ -45,6 +48,9 @@ data:
   jwksUri: {{ include "stardelt.jwksUri" . | quote }}
   {{- if eq $mode "external" }}
   apiAudience: {{ .Values.identity.apiAudience | quote }}
+  {{- with .Values.identity.tokenEndpointCidrs }}
+  tokenEndpointCidrs: {{ join "," . | quote }}
+  {{- end }}
   {{- end }}
   groupClaim: {{ .Values.identity.groupClaim | quote }}
   adminGroup: {{ .Values.identity.adminGroup | quote }}

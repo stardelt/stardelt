@@ -242,6 +242,15 @@
               "nullable": true,
               "pattern": "^https://\\S+$",
               "type": "string"
+            },
+            "tokenEndpointCidrs": {
+              "description": "`external` only: the private IPv4 ranges the provider's token endpoint resolves to from\ninside the cluster (a company IdP on a private address). Pipeline task pods may reach\nthese ranges on TCP 443 and no other private address. Leave it out for a provider on the\ninternet: the public internet is already allowed.",
+              "items": {
+                "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([89]|[12][0-9]|3[0-2])$",
+                "type": "string"
+              },
+              "maxItems": 8,
+              "type": "array"
             }
           },
           "type": "object",
@@ -691,6 +700,10 @@
         {
           "message": "identity.mode platform derives the token endpoint from the issuer; leave identity.tokenEndpoint out",
           "rule": "!has(self.identity) || !has(self.identity.mode) || self.identity.mode != 'platform' || !has(self.identity.tokenEndpoint)"
+        },
+        {
+          "message": "identity.tokenEndpointCidrs is for an external provider only; leave it out",
+          "rule": "!has(self.identity) || !has(self.identity.tokenEndpointCidrs) || (has(self.identity.mode) && self.identity.mode == 'external')"
         },
         {
           "message": "identity needs baseDomain (the application hosts and redirect addresses are built from it)",

@@ -92,4 +92,15 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- with .Values.identity.tokenEndpointCidrs }}
+    # An external IdP on a private address (`identity.tokenEndpointCidrs`): HTTPS to exactly
+    # those ranges. Twin: the operator reads `tokenEndpointCidrs` from the identity contract.
+    - to:
+        {{- range . }}
+        - ipBlock: { cidr: {{ . }} }
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
 {{- end }}

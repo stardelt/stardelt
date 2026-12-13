@@ -507,11 +507,11 @@ pub const PIPELINE_PYTHON_LABEL: &str = "pipeline-python";
 /// The label the pipeline loader puts on a `dbt` task pod (`DbtPodOperator`, #11, #1894).
 pub const PIPELINE_DBT_LABEL: &str = "pipeline-dbt";
 
-pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
+pub fn pipeline_notebook_egress(namespace: &str, idp_cidrs: &[String]) -> NetworkPolicy {
     // The compute namespace (stardelt/stardelt#1112 slice 2): the group Spark Connect
     // servers move there, so the task may reach connect pods in both namespaces.
     let compute = crate::spark::compute_namespace(namespace);
-    NetworkPolicy {
+    let mut policy = NetworkPolicy {
         metadata: meta(PIPELINE_NOTEBOOK_POLICY, namespace),
         spec: Some(NetworkPolicySpec {
             pod_selector: Some(LabelSelector {
@@ -642,7 +642,29 @@ pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
                 },
             ]),
         }),
+    };
+    // An external IdP on a private address (`identity.tokenEndpointCidrs`): HTTPS to exactly
+    // those ranges, appended last so no rule above moves.
+    if !idp_cidrs.is_empty()
+        && let Some(egress) = policy.spec.as_mut().and_then(|s| s.egress.as_mut())
+    {
+        egress.push(NetworkPolicyEgressRule {
+            to: Some(
+                idp_cidrs
+                    .iter()
+                    .map(|cidr| NetworkPolicyPeer {
+                        ip_block: Some(IPBlock {
+                            cidr: cidr.clone(),
+                            except: None,
+                        }),
+                        ..NetworkPolicyPeer::default()
+                    })
+                    .collect(),
+            ),
+            ports: Some(vec![port(443)]),
+        });
     }
+    policy
 }
 
 /// The public internet for **members'** notebook pods (stardelt-platform#1101). A
@@ -1290,7 +1312,7 @@ mod tests {
 
     #[test]
     fn pipeline_notebook_egress_selects_the_task_pods() {
-        let policy = pipeline_notebook_egress("data");
+        let policy = pipeline_notebook_egress("data", &[]);
         assert_eq!(
             policy.metadata.name.as_deref(),
             Some(PIPELINE_NOTEBOOK_POLICY)
@@ -1344,7 +1366,7 @@ mod tests {
 
     #[test]
     fn pipeline_notebook_egress_allows_trino_s3_dns_and_public_only() {
-        let policy = pipeline_notebook_egress("data");
+        let policy = pipeline_notebook_egress("data", &[]);
         let spec = policy.spec.as_ref().unwrap();
         let rules = spec.egress.as_ref().unwrap();
         assert_eq!(rules.len(), 6);
@@ -1506,7 +1528,7 @@ mod tests {
 
     #[test]
     fn pipeline_notebook_egress_reaches_the_platform_idp_and_no_private_https() {
-        let policy = pipeline_notebook_egress("data");
+        let policy = pipeline_notebook_egress("data", &[]);
         let rules = policy.spec.unwrap().egress.unwrap();
         let idp = rules.last().unwrap();
         assert_eq!(
@@ -1535,8 +1557,26 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_notebook_egress_reaches_an_external_idp_range_on_https_only() {
+        let policy = pipeline_notebook_egress("data", &["10.20.0.0/16".to_string()]);
+        let rules = policy.spec.unwrap().egress.unwrap();
+        assert_eq!(rules.len(), 7);
+        let idp = rules.last().unwrap();
+        assert_eq!(idp.to.as_ref().unwrap().len(), 1);
+        assert_eq!(
+            idp.to.as_ref().unwrap()[0]
+                .ip_block
+                .as_ref()
+                .expect("an ipBlock peer")
+                .cidr,
+            "10.20.0.0/16"
+        );
+        assert_eq!(idp.ports.as_ref().unwrap(), &vec![port(443)]);
+    }
+
+    #[test]
     fn no_pipeline_notebook_peer_opens_every_namespace() {
-        let policy = pipeline_notebook_egress("data");
+        let policy = pipeline_notebook_egress("data", &[]);
         let spec = policy.spec.as_ref().unwrap();
         for rule in spec.egress.as_ref().unwrap() {
             for peer in rule.to.as_ref().unwrap() {

@@ -1243,6 +1243,21 @@ pub async fn ensure_seaweedfs_network_policy(
     Some(status(NAME, true, "applied: seaweedfs-internal"))
 }
 
+/// The `tokenEndpointCidrs` of the identity contract, split on commas; empty without the key.
+fn token_endpoint_cidrs(identity: Option<&ConfigMap>) -> Vec<String> {
+    identity
+        .and_then(|c| c.data.as_ref())
+        .and_then(|d| d.get("tokenEndpointCidrs"))
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Egress from scheduled notebook pods (stardelt-platform#1100, twin of the platform's
 /// manifest). Applied on every reconcile: it selects pods by label, so it is inert until a
 /// pipeline runs a notebook task.
@@ -1252,10 +1267,20 @@ pub async fn ensure_pipeline_notebook_egress(
     namespace: &str,
 ) -> Option<ComponentStatus> {
     const NAME: &str = "pipeline-notebook-egress";
+    let identity = match Api::<ConfigMap>::namespaced(ctx.client.clone(), namespace)
+        .get_opt(identity::CONFIGMAP_NAME)
+        .await
+    {
+        Ok(identity) => identity,
+        Err(e) => return Some(status(NAME, false, e.to_string())),
+    };
     if let Err(e) = apply::<NetworkPolicy>(
         &ctx.client,
         namespace,
-        &network_policy::pipeline_notebook_egress(namespace),
+        &network_policy::pipeline_notebook_egress(
+            namespace,
+            &token_endpoint_cidrs(identity.as_ref()),
+        ),
         lh.spec.dry_run,
     )
     .await

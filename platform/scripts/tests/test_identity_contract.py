@@ -144,6 +144,22 @@ class IdentityContractTest(unittest.TestCase):
         self.assertIn("identity.mode=external needs identity.apiAudience",
                       out.stdout + out.stderr)
 
+    def test_external_mode_publishes_the_token_endpoint_cidrs(self):
+        out = render(*EXTERNAL, "--set", "identity.tokenEndpointCidrs={10.20.0.0/16}")
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertEqual(contract(out)["tokenEndpointCidrs"], "10.20.0.0/16")
+        without = render(*EXTERNAL)
+        self.assertEqual(without.returncode, 0, without.stderr[-2000:])
+        self.assertNotIn("tokenEndpointCidrs", contract(without))
+
+    def test_platform_mode_refuses_token_endpoint_cidrs(self):
+        out = render("--set", "identity.mode=platform",
+                     "--set", "platform.baseDomain=example.com",
+                     "--set", "identity.tokenEndpointCidrs={10.0.0.0/8}")
+        self.assertNotEqual(out.returncode, 0,
+                            "identity.tokenEndpointCidrs must be refused outside external mode")
+        self.assertIn("external provider only", out.stdout + out.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
