@@ -36,7 +36,8 @@ failures=0
 # from an older install, or one renamed driver, is the same `delete pods` hole (#3085
 # ruling; #3502 risk review High). The upstream Spark operator's own identities
 # (`spark-operator-*`, installed into this namespace by `make install-spark-operator`)
-# are the one explicit exclusion — they run the operator, not a group's code.
+# are the one explicit exclusion, anchored to the object name so a group named
+# `spark-operator-group` cannot hide behind it — they run the operator, not a group's code.
 # Per-group `spark-cluster-driver-<group>` leftovers are also caught. Today only the
 # operator's reconcile removes them, for the clusters it reconciles; #3520 adds the same
 # deletion to `make install-spark`. An inert binding to a deleted shared Role is still a
@@ -46,7 +47,7 @@ for kind in sa role rolebinding; do
     echo "UNVERIFIED (cannot list $kind in $NS): $(tail -n 1 "$err")"
     exit 3
   fi
-  matching="$(printf '%s\n' "$names" | grep -E 'spark-|airflow-spark-submitter' | grep -vE 'spark-operator-' || true)"
+  matching="$(printf '%s\n' "$names" | grep -E 'spark-|airflow-spark-submitter' | grep -vE '/spark-operator-' || true)"
   if [ -n "$matching" ]; then
     echo "✗ $(printf '%s\n' "$matching" | grep -c . || true) spark ${kind}(s) remain in namespace $NS:"
     printf '%s\n' "$matching"
@@ -74,20 +75,22 @@ else
 fi
 
 if [ "$guards" = "1" ]; then
-  # Every platform-namespace spark guard binding must be gone, the cluster ones included
-  # (`spark-cluster-executor-pods-${NS}` and `spark-cluster-configmaps-${NS}`, which the
-  # cleanup deletes too) — an allowlist of the batch/stream pair would print "none
-  # remains" over a leftover (#3502 re-review Low). The compute-namespace copies carry
-  # the `-compute` suffix, so they do not end in `-${NS}` and are asserted separately
-  # below.
+  # Every platform-namespace spark guard binding must be gone: the suffixed ones
+  # (`spark-*-${NS}`, the cluster pair included, which the cleanup deletes too) and the
+  # four unsuffixed pre-#3085 bindings (`spark-{batch,stream}-{executor-pods,configmaps}`),
+  # which the operator cleanup and #3520 now delete. An allowlist of the batch/stream pair
+  # printed "none remains" over real leftovers (#3502 re-review Mediums). The
+  # compute-namespace copies carry the `-compute` suffix, so they match neither pattern and
+  # are asserted separately below.
   if ! bindings="$(kubectl get validatingadmissionpolicybinding -o name 2>"$err")"; then
     echo "UNVERIFIED (cannot list validatingadmissionpolicybinding): $(tail -n 1 "$err")"
     exit 3
   fi
-  left="$(printf '%s\n' "$bindings" | grep -cE "spark-.*-${NS}\$" || true)"
+  pattern="spark-.*-${NS}\$|/(spark-(batch|stream)-(executor-pods|configmaps))\$"
+  left="$(printf '%s\n' "$bindings" | grep -cE "$pattern" || true)"
   if [ "$left" != "0" ]; then
     echo "✗ $left platform-namespace spark guard binding(s) remain:"
-    printf '%s\n' "$bindings" | grep -E "spark-.*-${NS}\$" || true
+    printf '%s\n' "$bindings" | grep -E "$pattern" || true
     failures=$((failures + 1))
   else
     echo "✓ no platform-namespace spark guard binding remains"

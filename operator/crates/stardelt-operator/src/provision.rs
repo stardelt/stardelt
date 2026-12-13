@@ -1038,9 +1038,31 @@ pub async fn ensure_spark(
             spark::stream_config_map_guard_binding(namespace),
             spark::batch_pod_guard_binding(namespace),
             spark::batch_config_map_guard_binding(namespace),
+            // The cluster guards were applied to the platform namespace before slice 7 and
+            // the current `spark_cluster.rs` only applies them in compute; without these two
+            // deletes the tightened verify-spark-namespace gate can never pass on an
+            // operator-path upgrade (#3502 re-review Medium).
+            spark::cluster_pod_guard_binding(namespace),
+            spark::cluster_config_map_guard_binding(namespace),
         ] {
             let name = object.name_any();
             match guard_bindings.delete(&name, &DeleteParams::default()).await {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Some(status(NAME, false, e.to_string())),
+            }
+        }
+        // The pre-#3085 platform bindings had no namespace suffix (the constants are the
+        // policy names, which those old bindings reused). The tightened verify gate names
+        // them, and `make install-spark` removes them (#3520); the operator path removes
+        // them here too, or the gate can never pass on that path (#3502 re-review Medium).
+        for name in [
+            spark::STREAM_POD_GUARD,
+            spark::STREAM_CONFIG_MAP_GUARD,
+            spark::BATCH_POD_GUARD,
+            spark::BATCH_CONFIG_MAP_GUARD,
+        ] {
+            match guard_bindings.delete(name, &DeleteParams::default()).await {
                 Ok(_) => {}
                 Err(e) if is_not_found(&e) => {}
                 Err(e) => return Some(status(NAME, false, e.to_string())),
@@ -6957,11 +6979,18 @@ mod tests {
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/airflow-spark-submitter",
             // The executor binding name, 404-ignored for pre-slice installs.
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-executor",
-            // The four platform guard bindings.
+            // The four platform guard bindings, plus the cluster pair the pre-slice-7
+            // installs applied, plus the four pre-#3085 unsuffixed bindings.
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-data",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-cluster-executor-pods-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-cluster-configmaps-data",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods",
+            "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps",
         ] {
             assert!(
                 deletes.iter().any(|d| d == path),
