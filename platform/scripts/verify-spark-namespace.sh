@@ -35,11 +35,12 @@ failures=0
 # Every `spark-*` identity fails, not an allowlist of the five known names: a leftover
 # from an older install, or one renamed driver, is the same `delete pods` hole (#3085
 # ruling; #3502 risk review High). The upstream Spark operator's own identities
-# (`spark-operator-*`, installed into this namespace by `make install-spark`) are the one
-# explicit exclusion — they run the operator, not a group's or pipeline's code.
-# Per-group `spark-cluster-driver-<group>` leftovers are also caught; `make install-spark`
-# removes them (#3520), and an inert binding to a deleted shared Role is still a leftover
-# the gate names rather than hides.
+# (`spark-operator-*`, installed into this namespace by `make install-spark-operator`)
+# are the one explicit exclusion — they run the operator, not a group's code.
+# Per-group `spark-cluster-driver-<group>` leftovers are also caught. Today only the
+# operator's reconcile removes them, for the clusters it reconciles; #3520 adds the same
+# deletion to `make install-spark`. An inert binding to a deleted shared Role is still a
+# leftover the gate names rather than hides.
 for kind in sa role rolebinding; do
   if ! names="$(kubectl -n "$NS" get "$kind" -o name 2>"$err")"; then
     echo "UNVERIFIED (cannot list $kind in $NS): $(tail -n 1 "$err")"
@@ -58,25 +59,35 @@ done
 # The admission guards need ValidatingAdmissionPolicy (admissionregistration.k8s.io/v1,
 # Kubernetes 1.30+). `make install-spark` skips them on an older cluster, so this gate
 # must skip them too instead of turning a supported install into a permanent UNVERIFIED
-# (#3502 risk review Low).
-guards=1
-if ! kubectl api-resources --api-group=admissionregistration.k8s.io -o name 2>/dev/null \
-    | grep -qx 'validatingadmissionpolicies.admissionregistration.k8s.io'; then
-  guards=0
-  echo "note: ValidatingAdmissionPolicy API is not served — the nine guard checks are skipped"
+# (#3502 risk review Low). A failed discovery call is UNVERIFIED, never "not served":
+# collapsing the two would let a forbidden or broken API call skip five checks and still
+# exit 0 (#3502 re-review Medium).
+if ! api="$(kubectl api-resources --api-group=admissionregistration.k8s.io -o name 2>"$err")"; then
+  echo "UNVERIFIED (cannot list API resources): $(tail -n 1 "$err")"
+  exit 3
+fi
+guards=0
+if printf '%s\n' "$api" | grep -qx 'validatingadmissionpolicies.admissionregistration.k8s.io'; then
+  guards=1
+else
+  echo "note: ValidatingAdmissionPolicy API is not served — the five guard checks are skipped"
 fi
 
 if [ "$guards" = "1" ]; then
-  # The four platform-namespace guard bindings must be gone (the compute-namespace copies
-  # carry the `-compute` suffix and are asserted below).
+  # Every platform-namespace spark guard binding must be gone, the cluster ones included
+  # (`spark-cluster-executor-pods-${NS}` and `spark-cluster-configmaps-${NS}`, which the
+  # cleanup deletes too) — an allowlist of the batch/stream pair would print "none
+  # remains" over a leftover (#3502 re-review Low). The compute-namespace copies carry
+  # the `-compute` suffix, so they do not end in `-${NS}` and are asserted separately
+  # below.
   if ! bindings="$(kubectl get validatingadmissionpolicybinding -o name 2>"$err")"; then
     echo "UNVERIFIED (cannot list validatingadmissionpolicybinding): $(tail -n 1 "$err")"
     exit 3
   fi
-  left="$(printf '%s\n' "$bindings" | grep -cE "spark-(batch|stream)-(executor-pods|configmaps)-${NS}\$" || true)"
+  left="$(printf '%s\n' "$bindings" | grep -cE "spark-.*-${NS}\$" || true)"
   if [ "$left" != "0" ]; then
     echo "✗ $left platform-namespace spark guard binding(s) remain:"
-    printf '%s\n' "$bindings" | grep -E "spark-(batch|stream)-(executor-pods|configmaps)-${NS}\$" || true
+    printf '%s\n' "$bindings" | grep -E "spark-.*-${NS}\$" || true
     failures=$((failures + 1))
   else
     echo "✓ no platform-namespace spark guard binding remains"
