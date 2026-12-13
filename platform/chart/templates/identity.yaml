@@ -25,6 +25,7 @@
 {{- if and .Values.identity.tokenEndpointCidrs (ne $mode "external") }}
 {{- fail "identity.tokenEndpointCidrs is for an external provider only; leave it out" }}
 {{- end }}
+{{- include "stardelt.validateTokenEndpointCidrs" . }}
 {{- if eq $mode "platform" }}
 {{- if not .Values.platform.baseDomain }}
 {{- fail "identity.mode=platform needs platform.baseDomain (Keycloak at id.<baseDomain>, client redirects on the app subdomains)" }}

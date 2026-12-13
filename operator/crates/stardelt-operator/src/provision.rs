@@ -1243,19 +1243,34 @@ pub async fn ensure_seaweedfs_network_policy(
     Some(status(NAME, true, "applied: seaweedfs-internal"))
 }
 
-/// The `tokenEndpointCidrs` of the identity contract, split on commas; empty without the key.
-fn token_endpoint_cidrs(identity: Option<&ConfigMap>) -> Vec<String> {
-    identity
+/// The `tokenEndpointCidrs` of the identity contract, split on commas and validated against the
+/// same private-CIDR rule as the CRD (`identity::is_private_cidr`); empty without the key. The
+/// ConfigMap is a trust boundary: another writer may own it, so an invalid entry is an error
+/// rather than an egress rule.
+fn token_endpoint_cidrs(identity: Option<&ConfigMap>) -> Result<Vec<String>, String> {
+    let Some(value) = identity
         .and_then(|c| c.data.as_ref())
         .and_then(|d| d.get("tokenEndpointCidrs"))
-        .map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
+    else {
+        return Ok(Vec::new());
+    };
+    let cidrs: Vec<String> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if cidrs.len() > 8 {
+        return Err("identity contract tokenEndpointCidrs takes at most 8 entries".into());
+    }
+    for cidr in &cidrs {
+        if !identity::is_private_cidr(cidr) {
+            return Err(format!(
+                "identity contract tokenEndpointCidrs: {cidr} is not a private IPv4 range (10/8, 172.16/12 or 192.168/16, prefix 8 to 32)"
+            ));
+        }
+    }
+    Ok(cidrs)
 }
 
 /// Egress from scheduled notebook pods (stardelt-platform#1100, twin of the platform's
@@ -1274,13 +1289,14 @@ pub async fn ensure_pipeline_notebook_egress(
         Ok(identity) => identity,
         Err(e) => return Some(status(NAME, false, e.to_string())),
     };
+    let idp_cidrs = match token_endpoint_cidrs(identity.as_ref()) {
+        Ok(cidrs) => cidrs,
+        Err(e) => return Some(status(NAME, false, e)),
+    };
     if let Err(e) = apply::<NetworkPolicy>(
         &ctx.client,
         namespace,
-        &network_policy::pipeline_notebook_egress(
-            namespace,
-            &token_endpoint_cidrs(identity.as_ref()),
-        ),
+        &network_policy::pipeline_notebook_egress(namespace, &idp_cidrs),
         lh.spec.dry_run,
     )
     .await
@@ -3683,6 +3699,118 @@ mod tests {
             controller: Some(true),
             block_owner_deletion: Some(true),
         }
+    }
+
+    fn contract_with_cidrs(value: &str) -> ConfigMap {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": { "name": "stardelt-identity", "namespace": "data" },
+            "data": { "tokenEndpointCidrs": value }
+        }))
+        .expect("a ConfigMap")
+    }
+
+    #[test]
+    fn the_contract_cidrs_are_split_trimmed_and_validated() {
+        assert_eq!(
+            token_endpoint_cidrs(Some(&contract_with_cidrs(
+                " 10.20.0.0/16 , 192.168.5.10/32 "
+            ))),
+            Ok(vec![
+                "10.20.0.0/16".to_string(),
+                "192.168.5.10/32".to_string()
+            ])
+        );
+        assert_eq!(token_endpoint_cidrs(None), Ok(Vec::new()));
+        let absent: ConfigMap = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": { "name": "stardelt-identity", "namespace": "data" },
+            "data": {}
+        }))
+        .expect("a ConfigMap");
+        assert_eq!(token_endpoint_cidrs(Some(&absent)), Ok(Vec::new()));
+        for cidr in ["0.0.0.0/0", "169.254.169.254/32", "fd00::/8"] {
+            let error = token_endpoint_cidrs(Some(&contract_with_cidrs(cidr)))
+                .expect_err("an invalid CIDR");
+            assert!(
+                error.contains("not a private IPv4 range"),
+                "{cidr}: {error}"
+            );
+        }
+        let nine = (0..9)
+            .map(|i| format!("10.{i}.0.0/16"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let error =
+            token_endpoint_cidrs(Some(&contract_with_cidrs(&nine))).expect_err("nine entries");
+        assert!(error.contains("at most 8"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_pipeline_egress_reads_the_contract_cidrs() {
+        let requests: Recorded = Arc::default();
+        let recorder = requests.clone();
+        let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
+            let recorder = recorder.clone();
+            let method = request.method().to_string();
+            let path = request.uri().path().to_string();
+            async move {
+                let body = request
+                    .into_body()
+                    .collect_bytes()
+                    .await
+                    .expect("mock body");
+                let body = String::from_utf8_lossy(&body).to_string();
+                recorder.lock().expect("requests poisoned").push((
+                    method.clone(),
+                    path.clone(),
+                    body.clone(),
+                ));
+                let (status, document) = if method == "GET"
+                    && path.ends_with("/configmaps/stardelt-identity")
+                {
+                    (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"stardelt-identity","namespace":"data"},"data":{"tokenEndpointCidrs":"10.20.0.0/16"}}"#.to_string(),
+                    )
+                } else if method == "PATCH" {
+                    (200, body)
+                } else {
+                    (
+                        404,
+                        r#"{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404,"message":"not found"}"#.to_string(),
+                    )
+                };
+                Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(kube::client::Body::from(document.into_bytes()))
+                        .expect("valid mock response"),
+                )
+            }
+        });
+        let status = ensure_pipeline_notebook_egress(
+            &context(kube::Client::new(service, "data")),
+            &lakehouse(),
+            "data",
+        )
+        .await
+        .expect("a status");
+        assert!(status.ready, "{status:?}");
+        let requests = requests.lock().expect("requests poisoned");
+        let (_, _, body) = requests
+            .iter()
+            .find(|(method, _, _)| method == "PATCH")
+            .expect("a PATCH");
+        let policy: serde_json::Value = serde_json::from_str(body).expect("policy JSON");
+        let rules = policy["spec"]["egress"].as_array().expect("egress rules");
+        assert_eq!(rules.len(), 7);
+        assert_eq!(rules[6]["to"][0]["ipBlock"]["cidr"], "10.20.0.0/16");
+        assert_eq!(rules[6]["ports"][0]["protocol"], "TCP");
+        assert_eq!(rules[6]["ports"][0]["port"], 443);
     }
 
     #[test]

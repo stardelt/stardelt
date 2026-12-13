@@ -160,6 +160,19 @@ class IdentityContractTest(unittest.TestCase):
                             "identity.tokenEndpointCidrs must be refused outside external mode")
         self.assertIn("external provider only", out.stdout + out.stderr)
 
+    def test_invalid_token_endpoint_cidrs_are_refused(self):
+        for cidr in ("0.0.0.0/0", "169.254.169.254/32", "fd00::/8",
+                     "192.168.1.1/8", "192.168.0.0/15", "10.0.0.0/7"):
+            out = render(*EXTERNAL, "--set", f"identity.tokenEndpointCidrs={{{cidr}}}")
+            self.assertNotEqual(out.returncode, 0, f"{cidr} must be refused")
+            self.assertIn("tokenEndpointCidrs", out.stdout + out.stderr, cidr)
+
+    def test_more_than_eight_token_endpoint_cidrs_are_refused(self):
+        cidrs = ",".join(f"10.{i}.0.0/16" for i in range(9))
+        out = render(*EXTERNAL, "--set", f"identity.tokenEndpointCidrs={{{cidrs}}}")
+        self.assertNotEqual(out.returncode, 0, "more than eight CIDRs must be refused")
+        self.assertIn("at most 8", out.stdout + out.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

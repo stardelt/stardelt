@@ -121,6 +121,11 @@ pub fn validate(spec: &PlatformInstanceSpec) -> Result<(), IdentityError> {
     if identity.api_audience.is_none() {
         return Err(IdentityError("external mode needs apiAudience".into()));
     }
+    if identity.token_endpoint_cidrs.len() > 8 {
+        return Err(IdentityError(
+            "identity.tokenEndpointCidrs takes at most 8 entries".into(),
+        ));
+    }
     for cidr in &identity.token_endpoint_cidrs {
         if !is_private_cidr(cidr) {
             return Err(IdentityError(format!(
@@ -163,9 +168,10 @@ pub fn user_claim(spec: &PlatformInstanceSpec) -> &'static str {
     }
 }
 
-/// Whether `cidr` is `a.b.c.d/n` with `n` in 8..=32 and the address inside 10/8, 172.16/12 or
-/// 192.168/16, so `identity.tokenEndpointCidrs` can never open a public or metadata address.
-fn is_private_cidr(cidr: &str) -> bool {
+/// Whether `cidr` is `a.b.c.d/n` with `n` in 8..=32 and the **network** inside 10/8, 172.16/12
+/// or 192.168/16, so `identity.tokenEndpointCidrs` can never open a public or metadata address.
+/// Host bits must be clear: `192.168.1.1/8` would otherwise widen to 192/8.
+pub(crate) fn is_private_cidr(cidr: &str) -> bool {
     let Some((address, prefix)) = cidr.split_once('/') else {
         return false;
     };
@@ -173,7 +179,19 @@ fn is_private_cidr(cidr: &str) -> bool {
     else {
         return false;
     };
-    (8..=32).contains(&prefix) && address.is_private()
+    if !(8..=32).contains(&prefix) || !address.is_private() {
+        return false;
+    }
+    let [first, second, _, _] = address.octets();
+    let block_prefix = match (first, second) {
+        (10, _) => 8,
+        (172, 16..=31) => 12,
+        (192, 168) => 16,
+        _ => return false,
+    };
+    // The network must be canonical and must stay inside its block: `192.168.0.0/15` is
+    // canonical but reaches public 192.169/16, and `192.168.1.1/8` would widen to 192/8.
+    prefix >= block_prefix && u32::from(address) & (u32::MAX << (32 - prefix)) == u32::from(address)
 }
 
 /// The issuer URL components must trust: derived for `platform`, given for `external`.
@@ -1003,12 +1021,24 @@ mod tests {
             "10.0.0.0/7",
             "10.0.0.0",
             "fd00::/8",
+            // Host bits set: the address is private but the *network* is not.
+            "192.168.1.1/8",
+            "172.16.0.1/8",
+            "10.0.0.1/8",
+            // Canonical but wider than the private block it starts in.
+            "192.168.0.0/15",
+            "172.16.0.0/11",
         ] {
             let mut identity = external("https://idp.example.com");
             identity.token_endpoint_cidrs = vec![cidr.into()];
             let message = err(&spec(identity, Some("data.example.com")));
             assert!(message.contains("tokenEndpointCidrs"), "{cidr}: {message}");
         }
+
+        let mut too_many = external("https://idp.example.com");
+        too_many.token_endpoint_cidrs = (0..9).map(|i| format!("10.{i}.0.0/16")).collect();
+        let message = err(&spec(too_many, Some("data.example.com")));
+        assert!(message.contains("at most 8"), "nine entries: {message}");
 
         let platform = spec(
             IdentitySpec {
