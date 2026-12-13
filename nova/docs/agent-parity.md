@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 24 |
-| excluded | 48 |
+| excluded | 53 |
 | not exposed | 54 |
-| tool | 73 |
+| tool | 68 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -30,10 +30,10 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `agent_pods_heartbeat` | `POST /api/agent-pods/{name}/heartbeat` | metadata | no | — | — | no | not exposed | — |
 | `agent_pods_list` | `GET /api/agent-pods` | read | yes | agentPods | platform_read | no | tool | — |
 | `agent_pods_stop` | `DELETE /api/agent-pods/{name}` | execute | no | stopAgentPod | — | no | not exposed | — |
-| `apps_detail` | `GET /api/apps/{id}` | read | yes | app | platform_read | no | tool | — |
+| `apps_detail` | `GET /api/apps/{id}` | read | yes | app | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
 | `apps_embeds` | `GET /api/embeds` | read | yes | embeds | platform_read | no | tool | — |
 | `apps_links` | `GET /api/apps/links` | read | yes | links | platform_read | no | tool | — |
-| `apps_list` | `GET /api/apps` | read | yes | apps | platform_read | no | tool | — |
+| `apps_list` | `GET /api/apps` | read | yes | apps | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
 | `ask_action_approve` | `POST /api/ask/actions/{id}/approve` | data | no | askActionApprove | — | yes | not exposed | — |
 | `ask_action_reject` | `POST /api/ask/actions/{id}/reject` | metadata | no | askActionReject | — | yes | not exposed | — |
 | `ask_actions_list` | `GET /api/ask/actions` | read | no | askActions | — | yes | not exposed | — |
@@ -66,7 +66,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `connections_group_break_glass` | `POST /api/connections/group/{group}/{name}/break-glass` | admin | no | breakGlassRead | — | yes | not exposed | — |
 | `connections_group_delete` | `DELETE /api/connections/group/{group}/{name}` | admin | no | — | — | yes | not exposed | — |
 | `connections_group_rotate` | `PUT /api/connections/group/{group}/{name}/secret` | admin | no | — | — | yes | not exposed | — |
-| `connections_list` | `GET /api/connections` | read | yes | connections | platform_read | yes | tool | — |
+| `connections_list` | `GET /api/connections` | read | yes | connections | — | yes | excluded | read gap: the secret store needs an openbao-audience token, which the MCP client does not carry (#3512) (#3100, until 2027-03-31) |
 | `connections_managed_break_glass` | `POST /api/connections/managed/{name}/break-glass` | admin | no | — | — | yes | not exposed | — |
 | `connections_managed_delete` | `DELETE /api/connections/managed/{name}` | admin | no | — | — | yes | not exposed | — |
 | `connections_managed_rotate` | `PUT /api/connections/managed/{name}/secret` | admin | no | — | — | yes | not exposed | — |
@@ -191,7 +191,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `table_rollback` | `POST /api/catalog/tables/{ns}/{tbl}/rollback` | destructive | yes | rollback | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
 | `tables_list` | `GET /api/catalog/namespaces/{ns}/tables` | read | yes | tables | platform_read | yes | tool | — |
 | `tables_transfer` | `POST /api/transfer` | data | yes | transfer | — | no | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `trino_cluster` | `GET /api/trino/cluster` | read | yes | trinoCluster | platform_read | no | tool | — |
+| `trino_cluster` | `GET /api/trino/cluster` | read | yes | trinoCluster | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
 | `verified_queries_check` | `POST /api/verified-queries/{id}/check` | read | yes | checkVerifiedQuery | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `verified_queries_check_all` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` | read | yes | checkAllVerifiedQueries | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `verified_queries_create` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries` | metadata | yes | createVerifiedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
@@ -208,7 +208,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `warehouse_info` | `GET /api/catalog/warehouse` | read | yes | warehouse | platform_read | yes | tool | — |
 | `warehouses_list` | `GET /api/warehouses` | read | yes | warehouses | platform_read | yes | tool | — |
 | `warehouses_start` | `POST /api/warehouses/{name}/start` | execute | yes | warehouseStart | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `workloads_list` | `GET /api/workloads` | read | yes | workloads | platform_read | no | tool | — |
+| `workloads_list` | `GET /api/workloads` | read | yes | workloads | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
 | `workspace_get` | `GET /api/workspace` | read | yes | workspace | platform_read | yes | tool | — |
 | `workspace_start` | `POST /api/workspace/start` | execute | yes | startWorkspace | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `workspace_stop` | `POST /api/workspace/stop` | execute | yes | stopWorkspace | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |

@@ -1,5 +1,15 @@
 {
   "exclusions": {
+    "apps_detail": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an administrator page is served by admin_router, outside platform_read (#3512)",
+      "ticket": "#3100"
+    },
+    "apps_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an administrator page is served by admin_router, outside platform_read (#3512)",
+      "ticket": "#3100"
+    },
     "ask_conversation": {
       "expires": "2027-03-31",
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
@@ -38,6 +48,11 @@
     "compute_stop": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "connections_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: the secret store needs an openbao-audience token, which the MCP client does not carry (#3512)",
       "ticket": "#3100"
     },
     "deployments_rollback": {
@@ -205,6 +220,11 @@
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
+    "trino_cluster": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an administrator page is served by admin_router, outside platform_read (#3512)",
+      "ticket": "#3100"
+    },
     "verified_queries_check": {
       "expires": "2027-03-31",
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
@@ -228,6 +248,11 @@
     "warehouses_start": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
+      "ticket": "#3100"
+    },
+    "workloads_list": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an administrator page is served by admin_router, outside platform_read (#3512)",
       "ticket": "#3100"
     },
     "workspace_start": {

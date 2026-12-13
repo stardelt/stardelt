@@ -69,12 +69,9 @@
     ],
     "platform_read": [
       "agent_pods_list",
-      "apps_detail",
       "apps_embeds",
       "apps_links",
-      "apps_list",
       "catalog_metrics_get",
-      "connections_list",
       "deployments_get",
       "deployments_list",
       "jobs_list",
@@ -102,11 +99,9 @@
       "streams_list",
       "table_history",
       "tables_list",
-      "trino_cluster",
       "volume_files_list",
       "warehouse_info",
       "warehouses_list",
-      "workloads_list",
       "workspace_get"
     ],
     "platform_status": [
