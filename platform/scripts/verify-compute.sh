@@ -45,10 +45,14 @@ fi
 
 # 1b. The janitor's script survived the last apply (platform#1258 follow-up). The manifest
 # apply no longer carries the ConfigMap; a direct apply must not leave the script empty.
-if [ -z "$(kubectl -n "$NS" get configmap spark-confmap-janitor-script \
+# The janitor's CronJob and ConfigMap live in the compute namespace since #1112 slice 7
+# (`operator/src/spark.rs`; `make install-spark` runs `spark-confmap-janitor-config
+# NAMESPACE=$(NAMESPACE)-compute`); the platform-namespace copy is a pre-slice-7 leftover
+# that the upgrade deletes, so reading `$NS` here failed the install it had just cleaned.
+if [ -z "$(kubectl -n "$COMPUTE" get configmap spark-confmap-janitor-script \
      -o jsonpath='{.data.spark-confmap-janitor\.sh}' 2>/dev/null || true)" ]; then
   echo "✗ janitor   spark-confmap-janitor-script carries no spark-confmap-janitor.sh — every janitor pod will exit 127"
-  echo "            hint: make spark-confmap-janitor-config"
+  echo "            hint: make spark-confmap-janitor-config NAMESPACE=$COMPUTE"
   problems=$((problems + 1))
 else
   echo "✓ janitor   the script ConfigMap carries spark-confmap-janitor.sh"

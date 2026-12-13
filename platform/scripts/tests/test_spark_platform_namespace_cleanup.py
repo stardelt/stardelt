@@ -17,11 +17,14 @@ SCRIPT = REPO_ROOT / "scripts" / "spark-platform-namespace-cleanup.sh"
 SHIM = """#!/usr/bin/env bash
 echo "$*" >> "$KUBECTL_LOG"
 case "$*" in
-  *"get pods"*) printf '%s' "$SHIM_DRIVERS" ;;
-  *"get serviceaccount,rolebinding"*)
+  *"get pods"*)
+      if [ "${SHIM_DRIVERS_FAIL:-0}" = 1 ]; then echo "shim: driver list failed" >&2; exit 1; fi
+      printf '%s' "$SHIM_DRIVERS" ;;
+  *"get serviceaccount,role,rolebinding"*)
       if [ "${SHIM_LIST_FAIL:-0}" = 1 ]; then echo "shim: list failed" >&2; exit 1; fi
       printf '%s\\n' \\
       serviceaccount/spark-cluster-driver-demo \\
+      role.rbac.authorization.k8s.io/spark-cluster-driver-roleonly \\
       rolebinding.rbac.authorization.k8s.io/spark-cluster-driver-demo \\
       rolebinding.rbac.authorization.k8s.io/spark-cluster-driver-inert \\
       rolebinding.rbac.authorization.k8s.io/spark-cluster-driver-team.data \\
@@ -58,7 +61,7 @@ class Cleanup(unittest.TestCase):
             for name in ("spark-batch-driver", "spark-stream-driver", "spark-cluster-driver",
                          "spark-confmap-janitor", "spark-executor", "airflow-spark-submitter",
                          "spark-cluster-driver-demo", "spark-cluster-driver-inert",
-                         "spark-cluster-driver-team.data"):
+                         "spark-cluster-driver-roleonly", "spark-cluster-driver-team.data"):
                 self.assertIn(f" {name} ", f" {line} ", f"{kind} {name} is not deleted: {line}")
             self.assertNotIn("spark-operator", line, "the Spark operator's own identity stays")
             self.assertTrue(line.endswith("--ignore-not-found"), line)
@@ -84,10 +87,12 @@ class Cleanup(unittest.TestCase):
         self.assertIn("upgrade the operator first", done.stderr)
         self.assertFalse([c for c in calls if " delete " in f" {c} "], calls)
 
-    def test_a_dry_run_deletes_nothing(self):
+    def test_a_dry_run_deletes_nothing_and_does_not_claim_success(self):
         done, calls = run(dry_run="1")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("would run: kubectl -n stardelt delete serviceaccount", done.stdout)
+        self.assertIn("dry run — nothing was deleted", done.stdout)
+        self.assertNotIn("are gone from stardelt", done.stdout)
         self.assertFalse([c for c in calls if " delete " in f" {c} "], calls)
 
     def test_it_refuses_only_for_a_live_driver_or_connect_server(self):
@@ -100,20 +105,26 @@ class Cleanup(unittest.TestCase):
     def test_a_failed_listing_fails_the_cleanup_instead_of_claiming_success(self):
         done, calls = run(**{"SHIM_LIST_FAIL": "1"})
         self.assertNotEqual(done.returncode, 0, "a failed list must not read as 'nothing to delete'")
-        self.assertNotIn("no Spark driver identity is left", done.stdout)
+        self.assertNotIn("are gone from stardelt", done.stdout)
+        self.assertFalse([c for c in calls if " delete " in f" {c} "], calls)
+
+    def test_a_failed_driver_list_stops_before_any_delete(self):
+        done, calls = run(**{"SHIM_DRIVERS_FAIL": "1"})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("are gone from stardelt", done.stdout)
         self.assertFalse([c for c in calls if " delete " in f" {c} "], calls)
 
     def test_a_cluster_without_the_guard_api_type_is_not_an_error(self):
         done, calls = run(**{"SHIM_NO_GUARD_API": "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("no Spark driver identity is left in stardelt", done.stdout)
+        self.assertIn("are gone from stardelt", done.stdout)
         self.assertFalse([c for c in calls if "validatingadmissionpolicybinding" in c], calls)
 
     def test_a_failed_discovery_is_an_error_not_a_skip(self):
         done, calls = run(**{"SHIM_API_FAIL": "1"})
         self.assertEqual(done.returncode, 3, "a failed discovery must not read as 'not served'")
         self.assertIn("cannot list the admissionregistration API resources", done.stderr)
-        self.assertNotIn("no Spark driver identity is left", done.stdout)
+        self.assertNotIn("are gone from stardelt", done.stdout)
         self.assertFalse([c for c in calls if "validatingadmissionpolicybinding" in c], calls)
 
     def test_install_spark_runs_the_cleanup_and_the_target_stands_alone(self):

@@ -31,44 +31,57 @@ set -euo pipefail
 # FAKE_JOBS_FAIL=1 makes `get jobs` exit 1, the API-error case.
 printf '%s\\n' "$*" >> "$FAKE_CALLS"
 args=()
+ns=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -n | --namespace) shift 2 ;;
+    -n | --namespace) ns="${2-}"; shift 2 ;;
     -o | --output) shift 2 ;;
     *) args+=("$1"); shift ;;
   esac
 done
 verb="${args[0]-}"
 resource="${args[1]-}"
+compute="${FAKE_COMPUTE_NS:-stardelt-compute}"
 case "$verb" in
   get) ;;
   *) echo "fake kubectl: unsupported verb: $verb" >&2; exit 2 ;;
 esac
 case "$resource" in
-  namespace) ;;
-  cronjobs) cat "$FAKE_CRONJOBS" ;;
-  jobs) [ -z "${FAKE_JOBS_FAIL:-}" ] || exit 1; cat "$FAKE_JOBS" ;;
+  namespace)
+    # `get namespace <compute>` when the test says the Compute tier is not installed.
+    if [ -n "${FAKE_NO_COMPUTE_NS:-}" ] && [ "${args[2]-}" = "$compute" ]; then exit 1; fi ;;
+  cronjobs)
+    if [ "$ns" = "$compute" ]; then cat "$FAKE_CRONJOBS_COMPUTE"; else cat "$FAKE_CRONJOBS"; fi ;;
+  jobs)
+    if [ "$ns" = "$compute" ]; then
+      [ -z "${FAKE_COMPUTE_JOBS_FAIL:-}" ] || exit 1
+      cat "$FAKE_JOBS_COMPUTE"
+    else
+      [ -z "${FAKE_JOBS_FAIL:-}" ] || exit 1
+      cat "$FAKE_JOBS"
+    fi ;;
   *) echo "fake kubectl: unexpected resource: $resource" >&2; exit 2 ;;
 esac
 """
 
 
-def cronjob(name, suspend=False, schedule="*/10 * * * *", created="2026-01-01T00:00:00Z"):
+def cronjob(name, suspend=False, schedule="*/10 * * * *", created="2026-01-01T00:00:00Z",
+            namespace="stardelt"):
     return {
         "apiVersion": "batch/v1",
         "kind": "CronJob",
-        "metadata": {"name": name, "namespace": "stardelt", "creationTimestamp": created},
+        "metadata": {"name": name, "namespace": namespace, "creationTimestamp": created},
         "spec": {"schedule": schedule, "suspend": suspend},
     }
 
 
-def job(name, owner, created, active=0, succeeded=0, failed=0):
+def job(name, owner, created, active=0, succeeded=0, failed=0, namespace="stardelt"):
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {
             "name": name,
-            "namespace": "stardelt",
+            "namespace": namespace,
             "creationTimestamp": created,
             "ownerReferences": [
                 {"apiVersion": "batch/v1", "kind": "CronJob", "name": owner, "uid": "uid-" + owner},
@@ -93,10 +106,16 @@ class VerifyCronJobs(unittest.TestCase):
         self.calls = self.dir / "calls"
         self.cronjobs = self.dir / "cronjobs.json"
         self.jobs = self.dir / "jobs.json"
+        self.cronjobs_compute = self.dir / "cronjobs-compute.json"
+        self.jobs_compute = self.dir / "jobs-compute.json"
 
-    def run_script(self, cronjobs, jobs, args=(), **extra):
+    def run_script(self, cronjobs, jobs, args=(), compute=(), compute_jobs=(), **extra):
         self.cronjobs.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": cronjobs}))
         self.jobs.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": jobs}))
+        self.cronjobs_compute.write_text(
+            json.dumps({"apiVersion": "v1", "kind": "List", "items": list(compute)}))
+        self.jobs_compute.write_text(
+            json.dumps({"apiVersion": "v1", "kind": "List", "items": list(compute_jobs)}))
         env = dict(
             os.environ,
             PATH=f"{self.dir}:{os.environ['PATH']}",
@@ -104,6 +123,8 @@ class VerifyCronJobs(unittest.TestCase):
             FAKE_CALLS=str(self.calls),
             FAKE_CRONJOBS=str(self.cronjobs),
             FAKE_JOBS=str(self.jobs),
+            FAKE_CRONJOBS_COMPUTE=str(self.cronjobs_compute),
+            FAKE_JOBS_COMPUTE=str(self.jobs_compute),
         )
         env.update(extra)
         return subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
@@ -233,6 +254,44 @@ class VerifyCronJobs(unittest.TestCase):
         self.assertIn("✓ access-sync", done.stdout)
         self.assertNotIn("no Job since", done.stdout)
         self.assertIn("PASS (1 CronJobs: every newest Job succeeded, is running, or is suspended)", done.stdout)
+
+    def test_the_janitor_in_the_compute_namespace_is_covered(self):
+        # The janitor moved to `<ns>-compute` in #1112 slice 7; before this, its schedule
+        # health silently dropped out of the check when the platform copy was deleted.
+        done = self.run_script(
+            [cronjob("ddns")],
+            [job("ddns-29914038", "ddns", "2026-11-16T15:34:00Z", succeeded=1)],
+            compute=[cronjob("spark-confmap-janitor", namespace="stardelt-compute")],
+            compute_jobs=[job("spark-confmap-janitor-29914020", "spark-confmap-janitor",
+                              "2026-11-16T15:00:00Z", failed=3, namespace="stardelt-compute")],
+        )
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("✗ spark-confmap-janitor", done.stdout)
+        self.assertIn("hint: kubectl -n stardelt-compute logs job/spark-confmap-janitor-29914020",
+                      done.stdout)
+        self.assertIn("FAIL (1 CronJob(s) with a failed newest Job)", done.stdout)
+        self.assertIn("✓ ddns", done.stdout)
+
+    def test_a_cluster_without_the_compute_namespace_keeps_the_platform_check(self):
+        done = self.run_script(
+            [cronjob("access-sync")],
+            [job("access-sync-29914038", "access-sync", "2026-11-16T15:34:00Z", succeeded=1)],
+            FAKE_NO_COMPUTE_NS="1",
+        )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn("PASS (1 CronJobs: every newest Job succeeded, is running, or is suspended)",
+                      done.stdout)
+
+    def test_an_unreadable_compute_jobs_list_is_unverified(self):
+        done = self.run_script(
+            [cronjob("access-sync")],
+            [job("access-sync-29914038", "access-sync", "2026-11-16T15:34:00Z", succeeded=1)],
+            compute=[cronjob("spark-confmap-janitor", namespace="stardelt-compute")],
+            FAKE_COMPUTE_JOBS_FAIL="1",
+        )
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("UNVERIFIED", done.stdout)
+        self.assertNotIn("PASS", done.stdout)
 
     def test_the_script_only_reads(self):
         self.run_script(

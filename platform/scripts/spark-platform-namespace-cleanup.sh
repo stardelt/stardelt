@@ -10,7 +10,9 @@
 #
 # Exit 0 = done (or nothing to do), 2 = refused: a Spark driver or Connect server still runs
 # in the platform namespace and needs these Roles until the operator moves it to
-# `<namespace>-compute`, 3 = the API server could not be listed (the leftovers are unknown).
+# `<namespace>-compute`, 3 = the admissionregistration API could not be listed, so whether a
+# guard binding exists is unknown. A failed driver list or object list is not one of these:
+# it propagates kubectl's own status and `install-spark` stops there.
 set -euo pipefail
 NAMESPACE="${NAMESPACE:-stardelt}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -31,16 +33,18 @@ if [ -n "$drivers" ]; then
   exit 2
 fi
 
-# The shared identities, and every per-group `spark-cluster-driver-<group>` (#1100). Both
-# kinds are listed in one `kubectl get` held in a variable, so a failed or partial list
+# The shared identities, and every per-group `spark-cluster-driver-<group>` (#1100). All
+# three kinds are listed in one `kubectl get` held in a variable, so a failed or partial list
 # aborts the cleanup: a process substitution hides its status and would read as "nothing to
-# delete". The prefix class carries digits (`rolebinding.rbac.authorization.k8s.io/…`);
-# without them an inert per-group RoleBinding whose ServiceAccount is gone survives while
-# this script reports success — `verify-spark-namespace.sh` names such a binding, not hides it.
+# delete". `role` is listed as well as `serviceaccount,rolebinding`: a group's Role can
+# outlive its ServiceAccount and RoleBinding, and the gate rejects every `spark-*` role.
+# The prefix class carries digits (`rolebinding.rbac.authorization.k8s.io/…`); without them
+# an inert per-group RoleBinding whose ServiceAccount is gone survives while this script
+# reports success — `verify-spark-namespace.sh` names such a binding, not hides it.
 # The group suffix carries `.`: `cluster_driver_name_ok` (`operator/src/spark.rs`) admits
 # dot-separated labels, so `spark-cluster-driver-team.data` is a leftover like any other.
 names=(spark-batch-driver spark-stream-driver spark-cluster-driver spark-confmap-janitor spark-executor airflow-spark-submitter)
-leftovers="$(kubectl -n "$NAMESPACE" get serviceaccount,rolebinding -o name)"
+leftovers="$(kubectl -n "$NAMESPACE" get serviceaccount,role,rolebinding -o name)"
 mapfile -t groups < <(printf '%s\n' "$leftovers" \
   | sed -n 's#^[a-z0-9.]*/\(spark-cluster-driver-[a-z0-9.-]*\)$#\1#p' | sort -u)
 for kind in serviceaccount role rolebinding; do
@@ -53,7 +57,12 @@ run -n "$NAMESPACE" delete cronjob spark-confmap-janitor --ignore-not-found
 run -n "$NAMESPACE" delete configmap spark-confmap-janitor spark-confmap-janitor-script --ignore-not-found
 
 # The guard bindings of the platform namespace: the unsuffixed pre-#3085 ones and the
-# `<policy>-<namespace>` ones. The `-compute` copies stay. ValidatingAdmissionPolicy is
+# `<policy>-<namespace>` ones. The `-compute` copies stay. The unsuffixed names are deleted
+# unconditionally, exactly as the operator twin does (`ensure_spark`): they are the
+# single-instance shape that predates #3085 (one cluster holds one of each name) and
+# `verify-spark-namespace.sh` names any of them left behind. `remove-cluster-objects.sh`
+# keeps them only on a full uninstall while another PlatformInstance exists.
+# ValidatingAdmissionPolicy is
 # admissionregistration.k8s.io/v1, Kubernetes 1.30+, and `install-spark` also installs on
 # an older cluster without the guards (`Makefile`): there the type does not exist, and
 # `--ignore-not-found` does not cover that error (kubectl exits 1 on "the server doesn't
@@ -71,4 +80,8 @@ if grep -qx validatingadmissionpolicybindings.admissionregistration.k8s.io <<<"$
   done
   run delete validatingadmissionpolicybinding "${bindings[@]}" --ignore-not-found
 fi
-echo "spark-platform-namespace-cleanup: no Spark driver identity is left in $NAMESPACE"
+if [ "$DRY_RUN" = 1 ]; then
+  echo "spark-platform-namespace-cleanup: dry run — nothing was deleted"
+else
+  echo "spark-platform-namespace-cleanup: the pre-slice-7 Spark identities, janitor and platform-namespace guard bindings are gone from $NAMESPACE"
+fi
