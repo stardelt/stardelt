@@ -938,6 +938,10 @@ install-spark: deps _context ## Install the Spark runtime catalogue and the piec
 	fi
 	@sed -e 's/namespace: stardelt$$/namespace: stardelt-compute/' manifests/spark-confmap-janitor.yaml | kubectl apply -f -
 	@$(MAKE) spark-confmap-janitor-config NAMESPACE=stardelt-compute
+	@# #1112 slice 7 on the make path (#3085): the pre-slice-7 driver identities, the janitor and
+	@# the guard bindings leave the platform namespace. Exit 2 = a driver still runs there.
+	@NAMESPACE=$(NAMESPACE) bash scripts/spark-platform-namespace-cleanup.sh || { rc=$$?; \
+	  if [ $$rc -eq 2 ]; then echo "› platform-namespace Spark cleanup skipped: upgrade the operator, then make spark-platform-namespace-cleanup"; else exit $$rc; fi; }
 	@kubectl -n $(NAMESPACE) get configmap stardelt-spark-runtimes -o name
 	@echo "Spark runtime ready: a group SparkCluster serves sc://spc-<name>-server.$(NAMESPACE).svc.cluster.local:15002 (in-cluster only)"
 	@NS=$(NAMESPACE) bash scripts/verify-compute.sh
@@ -2078,6 +2082,12 @@ openbao-group-policies-config: _context
 		--from-file=breakglass-role.json=scripts/openbao-policies/breakglass-role.json \
 		--dry-run=client -o yaml | kubectl apply -f - >/dev/null
 	@echo "› openbao-group-policies script/configmap refreshed"
+
+# The platform-namespace Spark leftovers of an install before #1112 slice 7 (#3085); the
+# operator twin is the cleanup block of provision.rs::ensure_spark. `install-spark` runs it.
+.PHONY: spark-platform-namespace-cleanup
+spark-platform-namespace-cleanup: _context ## Delete the Spark driver identities, janitor and guard bindings left in the platform namespace
+	@NAMESPACE=$(NAMESPACE) bash scripts/spark-platform-namespace-cleanup.sh
 
 # Fill the janitor's script ConfigMap (platform#1173): the file stays a real script under
 # scripts/ so `bash -n` and shellcheck see it, and the CronJob mounts this copy.
