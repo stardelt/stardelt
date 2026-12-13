@@ -11,17 +11,11 @@ import { safeHttpUrl } from '../format'
 // (`kubectl -n stardelt port-forward svc/proxy-public 8000:80`).
 const FALLBACK = (import.meta.env.VITE_JUPYTERHUB_URL as string | undefined) ?? 'http://localhost:8000'
 
-// Hub-level paths only. JupyterLab does not live at `/lab` on the hub host: each
-// person's server has its own URL (`/user/<name>/lab`), which is why a fixed
-// "JupyterLab" entry cannot work. `/hub/` is the hub *root* and the right default:
-// it redirects a signed-in person to their own server (JupyterLab — or the spawn
-// page when they have none), while `/hub/home` is the control panel and stays put.
-const HUBS: Array<{ label: string; path: string }> = [
-  { label: 'My server', path: '/hub/'      },
-  { label: 'Start server', path: '/hub/spawn' },
-  { label: 'API tokens', path: '/hub/token'  },
-  { label: 'Hub home', path: '/hub/home'    },
-]
+// The workspace card is the one way into the server: its `open` is the hub root
+// (`/hub/`), which redirects a signed-in person to their own server (JupyterLab —
+// or the spawn page when they have none), while `/hub/home` is the control panel
+// and stays put. No loose hub-link row lives here: a second Start/hub set next to
+// the card's Start/Stop/Open is how the page showed two starts (#3484).
 
 /**
  * Notebooks: the published notebooks of the caller's groups, and the way into
@@ -63,22 +57,7 @@ export default function Notebooks() {
           way to start a server (nova#829). */}
       <WorkspaceCard open={open} spawn={spawn} hubUnknown={apps.isPending} />
 
-      {up && base ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          {HUBS.map(hub => (
-            <a
-              key={hub.path}
-              href={at(hub.path)}
-              target="_blank"
-              rel="noreferrer"
-              className="px-3 py-1 rounded-[10px] border border-border bg-bg-elev/40 text-text-dim hover:text-text"
-            >
-              {hub.label}
-            </a>
-          ))}
-          <span className="ml-auto text-xs text-text-mute font-mono">{base}</span>
-        </div>
-      ) : (
+      {!(up && base) && (
         <div className="card px-5 py-4 text-sm text-text-dim">
           {apps.isLoading
             ? 'Checking whether JupyterHub is deployed…'
