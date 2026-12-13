@@ -1033,6 +1033,16 @@ pub async fn ensure_spark(
             }
         }
         let guard_bindings = Api::<ValidatingAdmissionPolicyBinding>::all(client.clone());
+        // The pre-slice-7 per-group driver identities in this namespace: no object owns them
+        // and zero SparkClusters means nothing prunes them, so delete them here every
+        // reconcile (#3502 re-review Medium). `make install-spark`'s path is #3520.
+        let group_prefix = format!("{}-", spark::CLUSTER_DRIVER);
+        if let Err(e) = delete_group_driver_leftovers(&service_accounts, &group_prefix).await {
+            return Some(status(NAME, false, e.to_string()));
+        }
+        if let Err(e) = delete_group_driver_leftovers(&bindings, &group_prefix).await {
+            return Some(status(NAME, false, e.to_string()));
+        }
         for object in [
             spark::stream_pod_guard_binding(namespace),
             spark::stream_config_map_guard_binding(namespace),
@@ -2901,6 +2911,39 @@ fn is_not_found(err: &kube::Error) -> bool {
     matches!(err, kube::Error::Api(answer) if answer.code == 404)
 }
 
+/// Delete the platform-namespace leftovers of the pre-slice-7 per-group Spark cluster driver:
+/// `spark-cluster-driver-<group>` ServiceAccounts and RoleBindings, 404-ignored like the rest
+/// of the slice-7 cleanup. Only objects carrying `app.kubernetes.io/part-of: stardelt` are
+/// touched, and the shared `spark-cluster-driver` (no suffix) is deleted by exact name
+/// elsewhere, so the prefix never matches it. Pre-slice-7 `spark_cluster.rs` applied these per
+/// cluster and nothing owns them, so with zero SparkClusters no reconcile prunes them and the
+/// tightened `verify-spark-namespace.sh` gate could never pass on that upgrade
+/// (#3502 re-review Medium).
+async fn delete_group_driver_leftovers<K>(api: &Api<K>, prefix: &str) -> Result<(), kube::Error>
+where
+    K: kube::Resource<Scope = k8s_openapi::NamespaceResourceScope, DynamicType = ()>
+        + Clone
+        + serde::de::DeserializeOwned
+        + std::fmt::Debug,
+{
+    for object in api.list(&ListParams::default()).await?.items {
+        let name = object.name_any();
+        let ours = object
+            .labels()
+            .get("app.kubernetes.io/part-of")
+            .is_some_and(|value| value == "stardelt");
+        if !ours || !name.starts_with(prefix) {
+            continue;
+        }
+        match api.delete(&name, &DeleteParams::default()).await {
+            Ok(_) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// The `mode: gateway` arm of [`ensure_ingress`]: one `HTTPRoute` per published application,
 /// attached to the Gateway in `spec.ingress.gateway`. No `Ingress` is rendered in this mode, and
 /// `className`, `allowedCidrs` and `tls` are ignored — the Gateway's listeners own TLS and source
@@ -3772,6 +3815,17 @@ mod tests {
     /// A kube client that answers `GET secrets/stardelt-s3-creds` with a complete
     /// Secret (or 404) and echoes every PATCH body back. Every request is recorded.
     fn mock_client(secret_present: bool) -> (kube::Client, Recorded) {
+        mock_client_lists(secret_present, "[]", "[]")
+    }
+
+    /// [`mock_client`] with items in the `serviceaccounts` and `rolebindings` list answers of
+    /// the `data` namespace: the slice-7 cleanup lists both to find pre-slice-7 per-group
+    /// driver leftovers (#3502 re-review Medium).
+    fn mock_client_lists(
+        secret_present: bool,
+        service_accounts: &'static str,
+        role_bindings: &'static str,
+    ) -> (kube::Client, Recorded) {
         let requests: Recorded = Arc::default();
         let recorder = requests.clone();
         let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
@@ -3796,6 +3850,22 @@ mod tests {
                     (
                         200,
                         r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#.to_string(),
+                    )
+                } else if method == "GET" && path == "/api/v1/namespaces/data/serviceaccounts" {
+                    (
+                        200,
+                        format!(
+                            r#"{{"apiVersion":"v1","kind":"ServiceAccountList","items":{service_accounts}}}"#
+                        ),
+                    )
+                } else if method == "GET"
+                    && path == "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings"
+                {
+                    (
+                        200,
+                        format!(
+                            r#"{{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBindingList","items":{role_bindings}}}"#
+                        ),
                     )
                 } else if secret_present {
                     // base64 of: http://seaweedfs-s3.data.svc.cluster.local:8333 / lakehouse / us-east-1
@@ -7004,6 +7074,52 @@ mod tests {
                 "the cleanup deletes a compute-namespace object: {path}"
             );
         }
+    }
+
+    /// Pre-slice-7 per-group driver identities are deleted even with zero SparkClusters: the
+    /// list is the only way to find `spark-cluster-driver-<group>` once no SparkCluster exists
+    /// to prune them, and the tightened gate FAILs on any `spark-` identity in the platform
+    /// namespace (#3502 re-review Medium).
+    #[tokio::test]
+    async fn spark_cleanup_deletes_per_group_cluster_driver_leftovers() {
+        let (client, requests) = mock_client_lists(
+            true,
+            r#"[
+                {"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"spark-cluster-driver-trial","namespace":"data","labels":{"app.kubernetes.io/part-of":"stardelt"}}},
+                {"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"spark-cluster-driver-foreign","namespace":"data","labels":{"app.kubernetes.io/part-of":"elsewhere"}}}
+            ]"#,
+            r#"[
+                {"apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBinding","metadata":{"name":"spark-cluster-driver-trial","namespace":"data","labels":{"app.kubernetes.io/part-of":"stardelt"}},"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"spark-cluster-driver"}}
+            ]"#,
+        );
+        let mut lh = lakehouse();
+        lh.spec.compute.spark.enabled = true;
+        let status = ensure_spark(&context(client), &lh, "data")
+            .await
+            .expect("a status");
+        assert!(status.ready, "{:?}", status.message);
+        let deletes: Vec<String> = requests
+            .lock()
+            .expect("requests poisoned")
+            .iter()
+            .filter(|(method, _, _)| method == "DELETE")
+            .map(|(_, path, _)| path.clone())
+            .collect();
+        for path in [
+            "/api/v1/namespaces/data/serviceaccounts/spark-cluster-driver-trial",
+            "/apis/rbac.authorization.k8s.io/v1/namespaces/data/rolebindings/spark-cluster-driver-trial",
+        ] {
+            assert!(
+                deletes.iter().any(|d| d == path),
+                "the per-group cleanup never deletes {path}; got: {deletes:?}"
+            );
+        }
+        assert!(
+            !deletes
+                .iter()
+                .any(|d| d.contains("spark-cluster-driver-foreign")),
+            "an object without part-of=stardelt is deleted: {deletes:?}"
+        );
     }
 
     #[tokio::test]

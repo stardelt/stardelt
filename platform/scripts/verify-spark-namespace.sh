@@ -21,13 +21,26 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 NS="${NS:-${NAMESPACE:-stardelt}}"
 COMPUTE="${NS}-compute"
 
-command -v kubectl >/dev/null 2>&1 || { echo "UNVERIFIED (kubectl not found)"; exit 3; }
-kubectl get namespace "$COMPUTE" >/dev/null 2>&1 || { echo "UNVERIFIED (namespace $COMPUTE is missing)"; exit 3; }
+failures=0
+
+# A failed API call is UNVERIFIED unless a leftover was already proven: a proven
+# `pods: delete` hole always wins over "nothing was checked" (#3502 re-review Medium).
+# `verify-release.sh` maps exit 1 to FAIL and exit 3 to UNVERIFIED, so this ordering
+# keeps a real finding visible when a later list fails.
+unverified() {
+  if [ "$failures" -gt 0 ]; then
+    echo "✗ $1 — $failures leftover(s) were already proven, so this is a FAIL"
+    exit 1
+  fi
+  echo "$1"
+  exit 3
+}
+
+command -v kubectl >/dev/null 2>&1 || unverified "UNVERIFIED (kubectl not found)"
+kubectl get namespace "$COMPUTE" >/dev/null 2>&1 || unverified "UNVERIFIED (namespace $COMPUTE is missing)"
 
 err="$(mktemp)"
 trap 'rm -f "$err"' EXIT
-
-failures=0
 
 # List one kind, or exit 3 when the API call itself fails. `grep -c` exits 1 on zero
 # matches, so the `|| true` after it keeps the script alive under `set -euo pipefail`
@@ -35,19 +48,19 @@ failures=0
 # Every `spark-*` identity fails, not an allowlist of the five known names: a leftover
 # from an older install, or one renamed driver, is the same `delete pods` hole (#3085
 # ruling; #3502 risk review High). The upstream Spark operator's own identities
-# (`spark-operator-*`, installed into this namespace by `make install-spark-operator`)
-# are the one explicit exclusion, anchored to the object name so a group named
-# `spark-operator-group` cannot hide behind it — they run the operator, not a group's code.
+# (`spark-operator-controller` and `spark-operator-webhook`, installed into this namespace
+# by `make install-spark-operator`) are the only exclusions, enumerated by exact object name:
+# a name-prefix exclusion would hide a renamed driver such as `spark-operator-driver`
+# (#3502 re-review Low). They run the operator, not a group's code.
 # Per-group `spark-cluster-driver-<group>` leftovers are also caught. Today only the
 # operator's reconcile removes them, for the clusters it reconciles; #3520 adds the same
 # deletion to `make install-spark`. An inert binding to a deleted shared Role is still a
 # leftover the gate names rather than hides.
 for kind in sa role rolebinding; do
   if ! names="$(kubectl -n "$NS" get "$kind" -o name 2>"$err")"; then
-    echo "UNVERIFIED (cannot list $kind in $NS): $(tail -n 1 "$err")"
-    exit 3
+    unverified "UNVERIFIED (cannot list $kind in $NS): $(tail -n 1 "$err")"
   fi
-  matching="$(printf '%s\n' "$names" | grep -E 'spark-|airflow-spark-submitter' | grep -vE '/spark-operator-' || true)"
+  matching="$(printf '%s\n' "$names" | grep -E 'spark-|airflow-spark-submitter' | grep -vE '/(spark-operator-controller|spark-operator-webhook)$' || true)"
   if [ -n "$matching" ]; then
     echo "✗ $(printf '%s\n' "$matching" | grep -c . || true) spark ${kind}(s) remain in namespace $NS:"
     printf '%s\n' "$matching"
@@ -64,8 +77,7 @@ done
 # collapsing the two would let a forbidden or broken API call skip five checks and still
 # exit 0 (#3502 re-review Medium).
 if ! api="$(kubectl api-resources --api-group=admissionregistration.k8s.io -o name 2>"$err")"; then
-  echo "UNVERIFIED (cannot list API resources): $(tail -n 1 "$err")"
-  exit 3
+  unverified "UNVERIFIED (cannot list API resources): $(tail -n 1 "$err")"
 fi
 guards=0
 if printf '%s\n' "$api" | grep -qx 'validatingadmissionpolicies.admissionregistration.k8s.io'; then
@@ -75,18 +87,20 @@ else
 fi
 
 if [ "$guards" = "1" ]; then
-  # Every platform-namespace spark guard binding must be gone: the suffixed ones
-  # (`spark-*-${NS}`, the cluster pair included, which the cleanup deletes too) and the
-  # four unsuffixed pre-#3085 bindings (`spark-{batch,stream}-{executor-pods,configmaps}`),
-  # which the operator cleanup and #3520 now delete. An allowlist of the batch/stream pair
-  # printed "none remains" over real leftovers (#3502 re-review Mediums). The
-  # compute-namespace copies carry the `-compute` suffix, so they match neither pattern and
-  # are asserted separately below.
+  # Every platform-namespace spark guard binding must be gone: the suffixed ones for this
+  # instance (`spark-{batch,stream,cluster}-{executor-pods,configmaps}-${NS}`, the cluster
+  # pair included, which the cleanup deletes too) and the four unsuffixed pre-#3085 bindings
+  # (`spark-{batch,stream}-{executor-pods,configmaps}`), which the operator cleanup and #3520
+  # now delete. The policy prefixes are enumerated, not `spark-.*-${NS}`: a second
+  # PlatformInstance in `foo-${NS}` owns `spark-stream-executor-pods-foo-${NS}`, which a
+  # wildcard would FAIL here for the wrong instance (#3502 re-review Low). An allowlist of
+  # the batch/stream pair printed "none remains" over real leftovers (#3502 re-review
+  # Mediums). The compute-namespace copies carry the `-${COMPUTE}` suffix, so they match
+  # neither pattern and are asserted separately below.
   if ! bindings="$(kubectl get validatingadmissionpolicybinding -o name 2>"$err")"; then
-    echo "UNVERIFIED (cannot list validatingadmissionpolicybinding): $(tail -n 1 "$err")"
-    exit 3
+    unverified "UNVERIFIED (cannot list validatingadmissionpolicybinding): $(tail -n 1 "$err")"
   fi
-  pattern="spark-.*-${NS}\$|/(spark-(batch|stream)-(executor-pods|configmaps))\$"
+  pattern="/(spark-(batch|stream|cluster)-(executor-pods|configmaps))-${NS}\$|/(spark-(batch|stream)-(executor-pods|configmaps))\$"
   left="$(printf '%s\n' "$bindings" | grep -cE "$pattern" || true)"
   if [ "$left" != "0" ]; then
     echo "✗ $left platform-namespace spark guard binding(s) remain:"
@@ -101,8 +115,7 @@ if [ "$guards" = "1" ]; then
   # failed" (UNVERIFIED with the server message, never a silent missing binding).
   for binding in "spark-stream-executor-pods-${COMPUTE}" "spark-stream-configmaps-${COMPUTE}" "spark-batch-executor-pods-${COMPUTE}" "spark-batch-configmaps-${COMPUTE}"; do
     if ! found="$(kubectl get validatingadmissionpolicybinding "$binding" --ignore-not-found -o name 2>"$err")"; then
-      echo "UNVERIFIED (cannot read guard binding $binding): $(tail -n 1 "$err")"
-      exit 3
+      unverified "UNVERIFIED (cannot read guard binding $binding): $(tail -n 1 "$err")"
     fi
     if [ -n "$found" ]; then
       echo "✓ guard binding $binding exists"
@@ -119,8 +132,7 @@ fi
 # compute, and silence would skip that proof on a fresh install (#3085 ruling). A failed
 # list is UNVERIFIED, not an empty namespace.
 if ! sa_names="$(kubectl -n "$COMPUTE" get sa -o name 2>"$err")"; then
-  echo "UNVERIFIED (cannot list ServiceAccounts in $COMPUTE): $(tail -n 1 "$err")"
-  exit 3
+  unverified "UNVERIFIED (cannot list ServiceAccounts in $COMPUTE): $(tail -n 1 "$err")"
 fi
 identities="$(printf '%s\n' "$sa_names" | sed 's#^serviceaccount/##' | grep -E '^(spark-|airflow-)' || true)"
 if [ -z "$identities" ]; then
