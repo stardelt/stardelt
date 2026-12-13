@@ -5916,6 +5916,18 @@ test.describe('format', () => {
     expect(sqlTableRef('sales', 'my table', 'finance')).toBe('finance.sales."my table"')
     expect(sqlTableRef('sales', 'orders', 'x"y')).toBe('"x""y".sales.orders')
   })
+  test('relativeTime names a future time instead of just now', () => {
+    // The /pipelines Next run column formats a future timestamp with this helper;
+    // clamping it to `just now` hid every cron-scheduled row's next run (#3483).
+    const now = 1_786_000_000_000
+    expect(relativeTime(now, now)).toBe('just now')
+    expect(relativeTime(now - 44_000, now)).toBe('just now')
+    expect(relativeTime(now - 5 * 60_000, now)).toBe('5 min ago')
+    expect(relativeTime(now + 20_000, now)).toBe('in 20 s')
+    expect(relativeTime(now + 5 * 60_000, now)).toBe('in 5 min')
+    expect(relativeTime(now + 22 * 3_600_000, now)).toBe('in 22 h')
+    expect(relativeTime(now + 3 * 86_400_000, now)).toBe('in 3 d')
+  })
 })
 
 test.describe('warehouses', () => {

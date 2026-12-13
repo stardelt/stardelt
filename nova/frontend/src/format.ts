@@ -230,13 +230,20 @@ export function formatCount(n: number): string {
   return n.toLocaleString()
 }
 
-/** `just now`, `5 min ago`, `3 h ago`, `2 d ago`. */
+/** `just now`, `5 min ago`, `3 h ago`, `2 d ago`; a future time reads `in 22 h` style. */
 export function relativeTime(ms: number, now: number = Date.now()): string {
-  const s = Math.max(0, Math.round((now - ms) / 1000))
-  if (s < 45) return 'just now'
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`
-  return `${Math.round(s / 86400)} d ago`
+  const ahead = Math.round((ms - now) / 1000)
+  if (ahead <= 0) {
+    const s = Math.max(0, -ahead)
+    if (s < 45) return 'just now'
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`
+    return `${Math.round(s / 86400)} d ago`
+  }
+  if (ahead < 45) return `in ${ahead} s`
+  if (ahead < 3600) return `in ${Math.max(1, Math.round(ahead / 60))} min`
+  if (ahead < 86400) return `in ${Math.round(ahead / 3600)} h`
+  return `in ${Math.round(ahead / 86400)} d`
 }
 
 /** Where a query came from, in words. Unknown clients keep the name they sent. */
