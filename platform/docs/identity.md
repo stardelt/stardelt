@@ -5,13 +5,16 @@ Part of the [stardelt-platform](../README.md) manual.
 stardelt has two identity modes (contract: `docs/architecture/identity` in stardelt-docs):
 an **external** OIDC provider (Entra ID, Okta, a corporate Keycloak) or the **platform** IdP,
 Keycloak, that every building block authenticates against. Either way the platform publishes
-the same ConfigMap, `stardelt-identity`, with `issuerUrl`, `tokenEndpoint`, `groupClaim`
-(`groups`) and `adminGroup` (`stardelt-admins`). The platforms' own installer adds `authMode`,
-`publicUrl`, `trinoUrl` (the coordinator's in-cluster TLS endpoint, which exists under exactly the
-same condition — see "TLS on the coordinator"), `mcpEnabled` and `mcpAudience`. The components read
-them from that ConfigMap (Nova takes `authMode`, `publicUrl`, `mcpEnabled` and `mcpAudience`), so
-changing one is a ConfigMap patch followed by a restart of the Deployment, not `kubectl set env`
-(see "Turning on sign-in"). `tokenEndpoint` is the provider's OAuth2
+the same ConfigMap, `stardelt-identity`, with `issuerUrl`, `tokenEndpoint`,
+`tokenEndpointInCluster`, `jwksUri`, `groupClaim` (`groups`) and `adminGroup`
+(`stardelt-admins`). A pipeline task pod reads the in-cluster key (the Keycloak Service); a
+component outside the cluster reads `tokenEndpoint`. The platforms' own installer adds
+`authMode`, `publicUrl`, `trinoUrl` (the coordinator's in-cluster TLS endpoint, which exists
+under exactly the same condition — see "TLS on the coordinator"), `mcpEnabled` and
+`mcpAudience`. The components read them from that ConfigMap (Nova takes `authMode`,
+`publicUrl`, `mcpEnabled` and `mcpAudience`), so changing one is a ConfigMap patch followed by
+a restart of the Deployment, not `kubectl set env` (see "Turning on sign-in").
+`tokenEndpoint` is the provider's OAuth2
 client-credentials endpoint, resolved once here so no component builds the realm path itself:
 `platform` derives it from the Keycloak this platform deploys, `external` takes it from
 `identity.tokenEndpoint` (the `token_endpoint` of `<issuerUrl>/.well-known/openid-configuration`).

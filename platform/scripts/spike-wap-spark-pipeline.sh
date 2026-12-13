@@ -249,8 +249,7 @@ if [ -z "$engine_pod" ]; then
 fi
 L "engine=$engine_pod connect=$CONNECT_URL"
 
-token_url="$(kubectl -n "$NS" get cm stardelt-identity -o jsonpath='{.data.tokenEndpoint}')"
-[ -n "$token_url" ] || { echo "ConfigMap stardelt-identity has no tokenEndpoint" >&2; exit 1; }
+token_url="$(kubectl -n "$NS" get cm stardelt-identity -o jsonpath='{.data.tokenEndpointInCluster}')"; [ -n "$token_url" ] || { echo "ConfigMap stardelt-identity has no tokenEndpointInCluster" >&2; exit 1; }
 kubectl -n "$NS" get secret "$PRINCIPAL_SECRET" -o jsonpath='{.data.client-id}' \
   | base64 -d > "$tmp/client-id" || { echo "Secret $PRINCIPAL_SECRET has no client-id" >&2; exit 1; }
 kubectl -n "$NS" get secret "$PRINCIPAL_SECRET" -o jsonpath='{.data.client-secret}' \
