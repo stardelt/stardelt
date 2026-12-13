@@ -84,6 +84,15 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp > "$RUNNER_TEMP/diag/events.txt" 2>&1 || true
           kubectl -n "$NAMESPACE" get platforminstance,lakehouse -o yaml > "$RUNNER_TEMP/diag/instance.yaml" 2>&1 || true
           kubectl -n "$NAMESPACE" logs deploy/stardelt-operator --tail=2000 > "$RUNNER_TEMP/diag/operator.log" 2>&1 || true
+          for c in $(kubectl -n "$NAMESPACE" get cluster -o jsonpath='{.items[*].metadata.name}'); do
+            kubectl -n "$NAMESPACE" describe cluster "$c" > "$RUNNER_TEMP/diag/cnpg-$c-describe.txt" 2>&1 || true
+            for p in $(kubectl -n "$NAMESPACE" get pods -o name -l "cnpg.io/cluster=$c"); do
+              kubectl -n "$NAMESPACE" logs "$p" --all-containers --prefix --tail=2000 > "$RUNNER_TEMP/diag/$(basename "$p").log" 2>&1 || true
+            done
+          done
+          kubectl -n "$NAMESPACE" get pods -o name | grep -E 'initdb|bootstrap' | while read -r p; do
+            kubectl -n "$NAMESPACE" logs "$p" --all-containers --prefix --tail=2000 > "$RUNNER_TEMP/diag/$(basename "$p").log" 2>&1 || true
+          done
           free -m > "$RUNNER_TEMP/diag/free.txt"
           cp "$RUNNER_TEMP/verify.txt" "$RUNNER_TEMP/diag/" 2>/dev/null || true
       - uses: actions/upload-artifact@v7
