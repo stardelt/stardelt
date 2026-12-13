@@ -243,6 +243,24 @@ class ChartTest(unittest.TestCase):
                          "the external IdP ranges are the peers of the appended rule")
         self.assertEqual([port_tuple(p) for p in idp["ports"]], [("TCP", 443)])
 
+    def test_unsafe_external_idp_ranges_are_refused(self):
+        external = (
+            "--set", "airflow.enabled=true",
+            "--set", "identity.mode=external",
+            "--set", "identity.issuerUrl=https://login.example.com/tenant/v2.0",
+            "--set", "identity.tokenEndpoint=https://login.example.com/tenant/v2.0/token",
+            "--set", "identity.jwksUri=https://login.example.com/tenant/v2.0/keys",
+            "--set", "identity.apiAudience=api://stardelt",
+        )
+        for cidr in ("0.0.0.0/0", "169.254.169.254/32", "192.168.0.0/15"):
+            out, _ = render(*external, "--set", f"identity.tokenEndpointCidrs={{{cidr}}}")
+            self.assertNotEqual(out.returncode, 0, f"{cidr} must be refused")
+            self.assertIn("tokenEndpointCidrs", out.stdout + out.stderr, cidr)
+        nine = ",".join(f"10.{i}.0.0/16" for i in range(9))
+        out, _ = render(*external, "--set", f"identity.tokenEndpointCidrs={{{nine}}}")
+        self.assertNotEqual(out.returncode, 0, "more than eight CIDRs must be refused")
+        self.assertIn("at most 8", out.stdout + out.stderr)
+
     def test_no_airflow_means_no_policy(self):
         out, docs = render("--set", "airflow.enabled=false")
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
