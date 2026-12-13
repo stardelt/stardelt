@@ -26,6 +26,7 @@ case "$*" in
       rolebinding.rbac.authorization.k8s.io/spark-cluster-driver-inert \\
       serviceaccount/spark-operator-controller ;;
   *"api-resources"*)
+      if [ "${SHIM_API_FAIL:-0}" = 1 ]; then echo "shim: discovery failed" >&2; exit 1; fi
       printf '%s\\n' validatingadmissionpolicies.admissionregistration.k8s.io
       if [ "${SHIM_NO_GUARD_API:-0}" != 1 ]; then
         printf '%s\\n' validatingadmissionpolicybindings.admissionregistration.k8s.io
@@ -97,6 +98,13 @@ class Cleanup(unittest.TestCase):
         done, calls = run(**{"SHIM_NO_GUARD_API": "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("no Spark driver identity is left in stardelt", done.stdout)
+        self.assertFalse([c for c in calls if "validatingadmissionpolicybinding" in c], calls)
+
+    def test_a_failed_discovery_is_an_error_not_a_skip(self):
+        done, calls = run(**{"SHIM_API_FAIL": "1"})
+        self.assertEqual(done.returncode, 3, "a failed discovery must not read as 'not served'")
+        self.assertIn("cannot list the admissionregistration API resources", done.stderr)
+        self.assertNotIn("no Spark driver identity is left", done.stdout)
         self.assertFalse([c for c in calls if "validatingadmissionpolicybinding" in c], calls)
 
 
