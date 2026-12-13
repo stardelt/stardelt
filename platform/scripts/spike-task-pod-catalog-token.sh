@@ -390,7 +390,7 @@ print(json.dumps({
                 {"name": "STARDELT_CATALOG_TOKEN_FILE", "value":
                     "/var/run/secrets/stardelt-catalog/token"},
                 {"name": "PIPELINE_TOKEN_URL", "valueFrom": {"configMapKeyRef": {
-                    "name": "stardelt-identity", "key": "tokenEndpoint"}}},
+                    "name": "stardelt-identity", "key": "tokenEndpointInCluster"}}},
                 {"name": "PIPELINE_CLIENT_ID", "valueFrom": {"secretKeyRef": {
                     "name": sa, "key": "client-id"}}},
                 {"name": "PIPELINE_CLIENT_SECRET", "valueFrom": {"secretKeyRef": {
