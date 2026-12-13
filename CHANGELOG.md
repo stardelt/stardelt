@@ -19,7 +19,7 @@ Not yet checked: the fresh server's end-to-end journey (a query, a refused secon
 
 ### Known limitations
 
-- A Spark driver can delete any pod in the platform namespace. Every group's `SparkCluster` driver, and the batch and stream drivers of pipelines and streams, share one Role there with `pods: create, delete`, so a member who may run Spark code can stop platform services such as Nova, Keycloak or Trino by deleting their pods. It cannot read Secrets, exec into pods, or create a pod that runs as anything but the `spark-executor` ServiceAccount with the stardelt Spark image, and it cannot read another group's tables. The public demo cannot reach it (#2896). Spark drivers move to a namespace of their own in 0.0.7 (#1112).
+- Every Spark driver runs in `stardelt-compute` and can no longer reach platform pods: the platform-namespace driver Roles and their bindings are gone, and the release gate proves it (`verify-spark-namespace`). Upgrading restarts clusters and streams once; a moved cluster's catalog grants lag at most two minutes (#1112, stardelt/stardelt#3085).
 
 ## v0.0.4
 

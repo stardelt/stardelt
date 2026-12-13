@@ -110,6 +110,7 @@ export default function Streams() {
           )}
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
+              <caption className="sr-only">Streams that read a topic into a table.</caption>
               <thead>
                 <tr className="border-b border-border text-left text-text-dim">
                   <th className="py-2 pr-3 font-medium">Name</th>
@@ -117,7 +118,7 @@ export default function Streams() {
                   <th className="py-2 pr-3 font-medium">Source</th>
                   <th className="py-2 pr-3 font-medium">Sink</th>
                   <th className="py-2 pr-3 font-medium">Last error</th>
-                  <th className="py-2 font-medium">Job</th>
+                  <th className="py-2 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -149,13 +150,13 @@ export default function Streams() {
                       )}
                     </td>
                     <td className="py-2 pr-3">
-                      {s.source_connection} · {s.source_topic}
+                      {s.source_connection ? `${s.source_connection} · ${s.source_topic}` : s.source_topic}
                     </td>
                     <td className="py-2 pr-3">
                       <div>
                         {s.sink_catalog}.{s.sink_table}
                       </div>
-                      <div className="text-xs text-text-dim">{s.sink_mode}</div>
+                      {s.sink_mode && <div className="text-xs text-text-dim">{s.sink_mode}</div>}
                     </td>
                     <td className="py-2 pr-3 text-bad text-xs break-words">{s.last_error ?? '—'}</td>
                     <td className="py-2">

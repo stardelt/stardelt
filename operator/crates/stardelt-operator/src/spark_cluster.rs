@@ -882,6 +882,40 @@ pub async fn reconcile_spark_cluster(
             prune_driver_identity(&ctx.client, &clusters, &namespace, &name, group).await?;
             prune_driver_identity(&ctx.client, &clusters, &compute, &name, group).await?;
         }
+        // The last cluster's finalize also removes the shared `spark-cluster-driver`
+        // identity in the platform namespace (#1112 slice 7): person-owned clusters all
+        // run as it, and it must not linger once nothing uses it. Not-found is the
+        // steady state.
+        let remaining = clusters.list(&Default::default()).await?;
+        if remaining.items.iter().all(|other| other.name_any() == name) {
+            match Api::<ServiceAccount>::namespaced(ctx.client.clone(), &namespace)
+                .delete(crate::spark::CLUSTER_DRIVER, &Default::default())
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e),
+            }
+            match Api::<k8s_openapi::api::rbac::v1::Role>::namespaced(
+                ctx.client.clone(),
+                &namespace,
+            )
+            .delete(crate::spark::CLUSTER_DRIVER, &Default::default())
+            .await
+            {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e),
+            }
+            match Api::<RoleBinding>::namespaced(ctx.client.clone(), &namespace)
+                .delete(crate::spark::CLUSTER_DRIVER, &Default::default())
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
         // The per-cluster workload objects in the compute namespace carry no owner reference
         // (a namespaced owner in another namespace is rejected), so the finalizer removes
         // them by name (stardelt/stardelt#3083 slice 5b). The platform alias Service carries

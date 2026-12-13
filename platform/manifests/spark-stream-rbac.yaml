@@ -1,58 +1,18 @@
-# The StreamApp driver identity, RBAC half (platform#1210 option B, platform#1298).
+# The StreamApp driver policies (#1112 slice 7).
 #
-# Why a second driver identity exists at all: an Iceberg executor refreshes the
+# The stream driver identity (`spark-stream-driver` ServiceAccount, Role and RoleBinding)
+# lives in `stardelt-compute`: it is applied there by the operator
+# (`operator/crates/stardelt-operator/src/provision.rs::apply_driver_runtime`) and rendered
+# by `manifests/spark-compute-rbac.yaml`. This file keeps only the two cluster-scoped
+# `ValidatingAdmissionPolicy` objects it is bounded by; the per-namespace bindings live in
+# `manifests/spark-compute-guards.yaml` and the operator's compute-namespace applies.
+#
+# Why a second driver policy exists at all: an Iceberg executor refreshes the
 # catalog token itself, so a StreamApp's executor pods must read the stream's
 # catalog ServicePrincipal Secret `sp-pipeline-*` (the operator sets
-# `spark.kubernetes.executor.secretKeyRef.CATALOG_CLIENT_SECRET`). The shared
-# `spark-connect` driver runs arbitrary user code and must never gain that right
-# (option A, rejected). A StreamApp's driver runs only stardelt's own
-# `stream_job.py`, so it gets its own ServiceAccount, Role and admission policy;
-# that is what makes the `sp-pipeline-*` read safe.
-#
-# The rules below are `spark-batch-driver`'s (manifests/spark-batch-rbac.yaml)
-# verb for verb — pods plus one ConfigMap, nothing else, and no Secret access for
-# the driver itself.
-#
-# The ConfigMap half of that Role is bounded by `spark-stream-configmaps` below,
-# as the batch and SparkCluster drivers' are: without it `create`/`delete` on `configmaps` would
-# reach `trino-catalog`, `stardelt-identity`, `spark-confmap-janitor-script` and
-# every other ConfigMap in the namespace.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: spark-stream-driver
-  namespace: stardelt
-  labels: { app.kubernetes.io/part-of: stardelt }
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: spark-stream-driver
-  namespace: stardelt
-  labels: { app.kubernetes.io/part-of: stardelt }
-rules:
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "watch", "create", "delete", "deletecollection"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "create", "delete"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: spark-stream-driver
-  namespace: stardelt
-  labels: { app.kubernetes.io/part-of: stardelt }
-subjects:
-  - kind: ServiceAccount
-    name: spark-stream-driver
-    namespace: stardelt
-roleRef:
-  kind: Role
-  name: spark-stream-driver
-  apiGroup: rbac.authorization.k8s.io
----
+# `spark.kubernetes.executor.secretKeyRef.CATALOG_CLIENT_SECRET`). The stream policy below
+# is the batch policy's shape with the Secret rules widened to `sp-pipeline-*` for this
+# driver only. The ConfigMap half is bounded by `spark-stream-configmaps` below.
 # The executor allow-list is the Connect policy's, with the Secret rules widened
 # to `sp-pipeline-*` (the stream's catalog ServicePrincipal) for this driver only.
 apiVersion: admissionregistration.k8s.io/v1
@@ -101,19 +61,6 @@ spec:
     - expression: "object.spec.containers.all(c, !has(c.envFrom) || c.envFrom.all(e, !has(e.secretRef) || e.secretRef.name == 'stardelt-s3-creds' || e.secretRef.name.startsWith('sp-pipeline-')))"
       message: "a StreamApp executor may read only Secret stardelt-s3-creds and sp-pipeline-* (envFrom)"
 ---
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
-metadata:
-  name: spark-stream-executor-pods
-  labels: { app.kubernetes.io/part-of: stardelt }
-spec:
-  policyName: spark-stream-executor-pods
-  validationActions: [Deny]
-  matchResources:
-    namespaceSelector:
-      matchLabels:
-        kubernetes.io/metadata.name: stardelt
----
 # What ConfigMaps the StreamApp driver may create or delete. A StreamApp driver writes one
 # `spark-<app>-conf-map` per application (same shape as the Connect session and batch
 # ConfigMaps), so the name filter and the two verbs are the Connect policy's.
@@ -136,16 +83,3 @@ spec:
   validations:
     - expression: "request.name.startsWith('spark-') && request.name.endsWith('-conf-map')"
       message: "the StreamApp driver may create or delete only its own spark-*-conf-map ConfigMaps"
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
-metadata:
-  name: spark-stream-configmaps
-  labels: { app.kubernetes.io/part-of: stardelt }
-spec:
-  policyName: spark-stream-configmaps
-  validationActions: [Deny]
-  matchResources:
-    namespaceSelector:
-      matchLabels:
-        kubernetes.io/metadata.name: stardelt

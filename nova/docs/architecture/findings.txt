@@ -15,7 +15,7 @@ F-size frontend files over 800 lines: 7
   components/ScheduleDialog.tsx 1508
   components/ConnectionDialogs.tsx 1187
   routes/AdminCatalogs.tsx 1162
-  routes/Catalog.tsx 1101
+  routes/Catalog.tsx 1120
   routes/Query.tsx 1079
 Undeclared .rs files (dead): none
 OpenAPI: served /api operations not in nova.json: 3

@@ -309,12 +309,14 @@ test.describe('published notebooks', () => {
     await context.close()
   })
 
-  test('a missing notebook store is stated and the JupyterHub entries stay', async ({ browser }) => {
+  test('a missing notebook store is stated and the JupyterHub entry stays', async ({ browser }) => {
     const { context, page } = await open(browser, { listStatus: 503 })
     const section = page.getByRole('region', { name: 'Published notebooks' })
     await expect(section.getByRole('alert')).toHaveText('The notebook store is not configured.')
     await expect(section.getByRole('button', { name: 'Retry' })).toHaveCount(0)
-    await expect(page.getByRole('link', { name: 'My server' })).toBeVisible()
+    // One set of hub links (#3484): the loose `My server` row is gone, the workspace
+    // card keeps the way in.
+    await expect(page.getByRole('link', { name: 'My server' })).toHaveCount(0)
     await expect(page.getByRole('link', { name: 'Open JupyterLab ↗' })).toBeVisible()
     await context.close()
   })

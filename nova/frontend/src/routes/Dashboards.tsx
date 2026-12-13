@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, errorMessage } from '../api'
 import { isAdmin } from '../roles'
-import { EmbedBadge, EmbedNotice } from '../components/EmbedNotice'
+import { EmbedNotice } from '../components/EmbedNotice'
 import { StatusBadge } from '../components/StatusBadge'
 import { safeHttpUrl, statusLabel } from '../format'
 import { buttonVariants } from '@/components/ui/button'
@@ -60,13 +60,10 @@ export default function Dashboards() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <EmbedBadge embed={superset?.embed} />
-          {(!superset?.embed || superset.embed.state === 'unknown') && (
-            <StatusBadge
-              tone={deployed ? 'ok' : 'neutral'}
-              label={statusLabel(superset?.status ?? 'unknown')}
-            />
-          )}
+          <StatusBadge
+            tone={deployed ? 'ok' : 'neutral'}
+            label={statusLabel(superset?.status ?? 'unknown')}
+          />
           {src && <a href={src} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}>Open in new tab ↗</a>}
         </div>
       </header>

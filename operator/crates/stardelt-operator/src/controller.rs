@@ -1736,6 +1736,7 @@ async fn delete_platform(
 ) -> Result<Action, kube::Error> {
     let name = instance.name_any();
     let namespace = instance.spec.namespace.clone();
+    let compute = crate::spark::compute_namespace(&namespace);
 
     if instance.spec.dry_run {
         tracing::info!(
@@ -1813,6 +1814,10 @@ async fn delete_platform(
         crate::spark::stream_config_map_guard_binding(&namespace),
         crate::spark::batch_pod_guard_binding(&namespace),
         crate::spark::batch_config_map_guard_binding(&namespace),
+        crate::spark::stream_pod_guard_binding(&compute),
+        crate::spark::stream_config_map_guard_binding(&compute),
+        crate::spark::batch_pod_guard_binding(&compute),
+        crate::spark::batch_config_map_guard_binding(&compute),
         crate::nova::pod_label_binding(&namespace),
         crate::nova::replica_set_label_binding(&namespace),
     ] {
@@ -4809,6 +4814,10 @@ mod tests {
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-stardelt".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-executor-pods-stardelt-compute".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-stream-configmaps-stardelt-compute".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-executor-pods-stardelt-compute".to_string(),
+                "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/spark-batch-configmaps-stardelt-compute".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/nova-pod-label-pods-stardelt".to_string(),
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/nova-pod-label-replicasets-stardelt".to_string(),
             ]

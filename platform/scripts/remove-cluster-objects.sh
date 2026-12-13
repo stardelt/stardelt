@@ -97,6 +97,7 @@ for sa in spark-stream-driver spark-batch-driver airflow-spark-submitter; do
   remove_ns role "$sa"
   remove_ns rolebinding "$sa"
 done
+remove namespace "$NAMESPACE-compute"
 
 # Nova's token reviewer (stardelt/stardelt#2489): one pair per namespace.
 remove clusterrolebinding "nova-agent-token-reviewer-$NAMESPACE"

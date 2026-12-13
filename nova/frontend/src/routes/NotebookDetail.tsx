@@ -11,6 +11,8 @@ import { renderNotebook } from '../notebookHtml'
 import { RunStateBadge, formatWhen, runDuration } from './Pipelines'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { cn } from 'cn'
+import { useMe } from '../hooks'
+import { isAdmin } from '../roles'
 
 /** Where a version came from (#819): `commit abc1234 · <repository>`, or that it was published
  * by hand. Only an `https://` repository becomes a link — the value is a publisher's claim, so
@@ -55,6 +57,10 @@ function VersionSource({ source, page = false }: { source: NotebookSource | null
  */
 export default function NotebookDetail() {
   const { group = '', name = '' } = useParams()
+  // A viewer of a shared notebook reads it but does not schedule it (#3108): the schedule runs
+  // as the group's principal, which only a member (or an administrator) may use.
+  const me = useMe()
+  const member = isAdmin(me.data) || (me.data?.groups ?? []).includes(group)
   const versions = useQuery({
     queryKey: ['notebook-versions', group, name],
     queryFn: () => api.notebookVersions(group, name),
@@ -129,7 +135,8 @@ export default function NotebookDetail() {
           <Button
             type="button"
             className="py-1.5"
-            disabled={versions.isLoading || !latest}
+            disabled={versions.isLoading || !latest || !member}
+            aria-describedby={member ? undefined : 'schedule-members-only'}
             onClick={() => {
               if (!latest) return
               setPicked(latest.objectVersion)
@@ -139,6 +146,11 @@ export default function NotebookDetail() {
             Schedule latest
           </Button>
           <Link to="/notebooks" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}>Back to notebooks</Link>
+          {!member && me.data && (
+            <p id="schedule-members-only" className="basis-full text-xs text-text-mute">
+              Only members of {group} schedule this notebook: its runs use that group's pipeline principal.
+            </p>
+          )}
         </div>
       </header>
 

@@ -1,8 +1,9 @@
-"""The compute namespace's driver RBAC and guard bindings (#1112 slice 4).
+"""The compute namespace's driver RBAC and guard bindings (#1112 slice 7).
 
-`manifests/spark-compute-rbac.yaml` is the namespaced half of `spark-batch-rbac.yaml` and
-`spark-stream-rbac.yaml` in `stardelt-compute`; `manifests/spark-compute-guards.yaml` binds the
-four batch and stream guards there. The platform namespace keeps its copies until #1112 slice 7.
+`manifests/spark-compute-rbac.yaml` holds the driver identities in `stardelt-compute`;
+`manifests/spark-batch-rbac.yaml` and `manifests/spark-stream-rbac.yaml` keep only the
+cluster-scoped guard policies, and `manifests/spark-compute-guards.yaml` binds the four
+batch and stream guards there. No driver Role remains in the platform namespace.
 """
 
 import copy
@@ -40,28 +41,33 @@ def load_docs(path):
 
 
 class SparkComputeRbac(unittest.TestCase):
-    def test_every_namespaced_driver_object_has_its_compute_twin(self):
-        expected = {}
+    def test_batch_and_stream_hold_no_namespaced_objects(self):
         for path in (BATCH_RBAC, STREAM_RBAC):
-            for doc in load_docs(path):
-                if doc.get("kind") not in NAMESPACED_KINDS:
-                    continue
-                twin = copy.deepcopy(doc)
-                twin["metadata"]["namespace"] = COMPUTE_NAMESPACE
-                for subject in twin.get("subjects", []) or []:
-                    if subject.get("name") == "airflow-worker":
-                        continue
-                    if "namespace" in subject:
-                        subject["namespace"] = COMPUTE_NAMESPACE
-                expected[(twin["kind"], twin["metadata"]["name"])] = twin
+            kinds = [d.get("kind") for d in load_docs(path)]
+            for kind in NAMESPACED_KINDS:
+                self.assertNotIn(kind, kinds, f"{path.name} still holds {kind}")
+
+    def test_compute_holds_the_eight_driver_identities(self):
         actual = {
             (d["kind"], d["metadata"]["name"]): d
             for d in load_docs(COMPUTE_RBAC)
             if d.get("kind") in NAMESPACED_KINDS
         }
-        self.assertEqual(sorted(actual), sorted(expected))
-        for key, want in expected.items():
-            self.assertEqual(actual[key], want, f"{key} differs from its platform-namespace source")
+        self.assertEqual(
+            sorted(actual),
+            sorted([
+                ("Role", "airflow-spark-submitter"),
+                ("RoleBinding", "airflow-spark-submitter"),
+                ("ServiceAccount", "spark-batch-driver"),
+                ("Role", "spark-batch-driver"),
+                ("RoleBinding", "spark-batch-driver"),
+                ("ServiceAccount", "spark-stream-driver"),
+                ("Role", "spark-stream-driver"),
+                ("RoleBinding", "spark-stream-driver"),
+            ]),
+        )
+        for (_kind, _name), doc in actual.items():
+            self.assertEqual(doc["metadata"].get("namespace"), COMPUTE_NAMESPACE)
 
     def test_the_airflow_worker_stays_in_the_platform_namespace(self):
         binding = next(

@@ -53,8 +53,13 @@ def applied_manifest_files():
     Only files an apply names are scanned: `manifests/openbao-group-policies-script.yaml`
     declares a filled ConfigMap but is never applied (it is input to a `create ... --from-file`),
     so applying it is not a risk. A file that no apply names cannot empty anything.
+
+    Slice 7 (#1112): the janitor manifest is applied only through a `sed ... | kubectl
+    apply -f -` pipe rewriting its namespace to `stardelt-compute`, so piped references
+    count as applied too.
     """
     pattern = re.compile(r"apply\s+(?:-\S+\s+)*-f\s+manifests/([A-Za-z0-9._-]+)")
+    piped = re.compile(r"manifests/([A-Za-z0-9._-]+\.yaml).*?\|\s*kubectl apply")
     files = set()
     sources = [MAKEFILE, *sorted(SCRIPTS.glob("*.sh"))]
     for source in sources:
@@ -63,6 +68,15 @@ def applied_manifest_files():
             candidate = REPO_ROOT / "manifests" / match.group(1)
             if candidate.is_file():
                 files.add(candidate)
+        for match in piped.finditer(text):
+            candidate = REPO_ROOT / "manifests" / match.group(1)
+            if candidate.is_file():
+                files.add(candidate)
+    make_text = MAKEFILE.read_text(encoding="utf-8", errors="replace")
+    for match in piped.finditer(make_text):
+        candidate = REPO_ROOT / "manifests" / match.group(1)
+        if candidate.is_file():
+            files.add(candidate)
     return files
 
 
@@ -82,7 +96,11 @@ class JanitorInstall(unittest.TestCase):
         block = re.search(r"^install-spark:.*?(?=^\S|\Z)", text, re.S | re.M)
         self.assertIsNotNone(block, "the install-spark target is missing")
         body = block.group(0)
-        apply_at = body.find("apply -f manifests/spark-confmap-janitor.yaml")
+        # Slice 7 (#1112): the janitor runs only in stardelt-compute, applied through a
+        # sed pipe that rewrites its namespace; the bare platform-namespace apply is gone.
+        self.assertNotIn("apply -f manifests/spark-confmap-janitor.yaml", body,
+                         "the platform-namespace janitor apply is back")
+        apply_at = body.find("manifests/spark-confmap-janitor.yaml")
         fill_at = body.find("spark-confmap-janitor-config")
         self.assertGreaterEqual(apply_at, 0, "install-spark does not apply the janitor manifest")
         self.assertGreaterEqual(fill_at, 0, "install-spark does not fill the janitor script")
@@ -91,6 +109,8 @@ class JanitorInstall(unittest.TestCase):
             fill_at,
             "the manifest apply must come before the script is filled, or it empties it",
         )
+        self.assertIn("NAMESPACE=stardelt-compute", body,
+                      "the janitor fill targets the platform namespace instead of stardelt-compute")
 
     def test_no_applied_manifest_carries_a_filled_configmap(self):
         filled = filled_configmap_names()
