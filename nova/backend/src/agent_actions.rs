@@ -54,6 +54,28 @@ pub(crate) const PLAN_TOOLS: &[&str] = &[
     "notebook_save",
     "dashboard_apply",
 ];
+/// The API operations a plan step may name by `operationId` (#3100 slice 5, first part), each
+/// with its class from `nova/openapi/agent-classes.json`: the person's own buttons that take no
+/// request body. A step runs the operation through Nova's API router as the approver, so the
+/// handler decides exactly as for the person's click. Nothing `destructive` is here;
+/// `catalog_metrics_refresh` is `metadata` and lives on the administrator's router, so a step
+/// gets the same 403 an administrator-only click gives to anyone else.
+pub(crate) const PLAN_OPERATIONS: &[(&str, &str)] = &[
+    ("catalog_metrics_refresh", "metadata"),
+    ("compute_start", "execute"),
+    ("compute_stop", "execute"),
+    ("destinations_test", "execute"),
+    ("pipelines_backfill_cancel", "execute"),
+    ("pipelines_pause", "data"),
+    ("pipelines_resume", "data"),
+    ("pipelines_run_retry", "data"),
+    ("pipelines_run_stop", "execute"),
+    ("samples_load", "data"),
+    ("warehouses_start", "execute"),
+    ("workspace_start", "execute"),
+    ("workspace_stop", "execute"),
+];
+
 /// How long a proposal waits for its person (D3).
 pub(crate) const TTL_MINUTES: i64 = 15;
 /// What the person reads when the proposal waited too long (D4).
@@ -392,6 +414,9 @@ async fn check_step(
             arguments_sha256,
         });
     }
+    if let Some(operation) = raw.get("operation").and_then(Value::as_str) {
+        return api_step(state, operation, raw);
+    }
     if let Some(tool) = raw.get("tool").and_then(Value::as_str) {
         if !PLAN_TOOLS.contains(&tool) {
             return Err(NOT_PLANNABLE.to_string());
@@ -476,6 +501,127 @@ fn metadata_step(
         target,
         arguments_sha256,
     })
+}
+
+/// The method an operation of `PLAN_OPERATIONS` is served with (each has exactly one).
+fn method_of(operation: &str) -> Option<axum::http::Method> {
+    use axum::http::Method;
+    [Method::POST, Method::PUT, Method::PATCH, Method::DELETE]
+        .into_iter()
+        .find(|method| crate::mcp::path_of(method, operation).is_some())
+}
+
+/// An API step (#3100 slice 5): `{"operation": "<operationId>", "path": {…}, "query": {…}}`.
+/// The URI is built now, so a missing parameter is refused before the plan is stored, and the
+/// card names it as `METHOD /api/…`. A `metadata` operation is refused in production, as every
+/// metadata step is; the handler checks the person's rights when the step runs.
+fn api_step(state: &Arc<AppState>, operation: &str, raw: &Value) -> Result<PlanStep, String> {
+    let Some((name, class)) = PLAN_OPERATIONS
+        .iter()
+        .find(|(name, _)| *name == operation)
+        .copied()
+    else {
+        return Err(NOT_PLANNABLE.to_string());
+    };
+    if class == "metadata" && state.stage_kind == "prod" {
+        return Err(format!(
+            "{name} cannot be planned in production: a person makes this change"
+        ));
+    }
+    let method = method_of(name).ok_or_else(|| NOT_PLANNABLE.to_string())?;
+    let arguments = json!({
+        "path": raw.get("path").cloned().unwrap_or_else(|| json!({})),
+        "query": raw.get("query").cloned().unwrap_or_else(|| json!({})),
+    });
+    let uri = crate::mcp::operation_uri(&method, name, &arguments)?;
+    let arguments_sha256 = sha256_hex(&serde_json::to_vec(&arguments).unwrap_or_default());
+    Ok(PlanStep {
+        kind: "api".to_string(),
+        sql: None,
+        tool: Some(name.to_string()),
+        arguments: Some(arguments),
+        class: class.to_string(),
+        target: Some(format!("{method} {uri}")),
+        arguments_sha256,
+    })
+}
+
+/// Run one API step as the approver through Nova's own API router, with the audit layer the
+/// browser's request passes through. Answers `(step status, detail, audit tool, audit status)`.
+async fn run_api(
+    state: &Arc<AppState>,
+    caller: Option<Principal>,
+    step: &PlanStep,
+) -> (&'static str, Value, &'static str, &'static str) {
+    let operation = step.tool.as_deref().unwrap_or_default();
+    let Some((name, _)) = PLAN_OPERATIONS
+        .iter()
+        .find(|(name, _)| *name == operation)
+        .copied()
+    else {
+        return ("failed", json!({"error": NOT_PLANNABLE}), "api", "error");
+    };
+    let arguments = step.arguments.clone().unwrap_or_else(|| json!({}));
+    let uri = method_of(name)
+        .ok_or_else(|| NOT_PLANNABLE.to_string())
+        .and_then(|method| {
+            crate::mcp::operation_uri(&method, name, &arguments).map(|uri| (method, uri))
+        });
+    let (method, uri) = match uri {
+        Ok(found) => found,
+        Err(sentence) => return ("failed", json!({"error": sentence}), name, "error"),
+    };
+    let Ok(mut request) = axum::http::Request::builder()
+        .method(method)
+        .uri(&uri)
+        .body(axum::body::Body::empty())
+    else {
+        return (
+            "failed",
+            json!({"error": "the step's parameters do not make a valid request"}),
+            name,
+            "error",
+        );
+    };
+    request
+        .extensions_mut()
+        .insert(crate::ask::tool_principal(caller.as_ref(), state));
+    // `app()` serves both routers under `/api`; the contract's paths carry that prefix.
+    // `catalog_metrics_refresh` is mounted in `admin_router()` only, and its gate there is
+    // `auth::require_admin` — so the step passes the same gate the button does: an
+    // administrator's step runs, anyone else's answers 403 `forbidden`. `tool_principal` has
+    // already put a `Principal` in the extensions, which is what `require_admin` reads. In
+    // `dev` mode (`state.auth_dev`) `main` merges `admin_router()` with no gate, so the step
+    // does the same. The audit layer stays inside the gate, as in `main`: a refusal is logged
+    // by `require_admin`, not by `audit::record_mutations`.
+    let mut admin = crate::admin_router()
+        .route_layer(axum::middleware::from_fn(crate::audit::record_mutations));
+    if !state.auth_dev {
+        admin = admin.route_layer(axum::middleware::from_fn(crate::auth::require_admin));
+    }
+    let router = axum::Router::new()
+        .nest(
+            "/api",
+            crate::api_router()
+                .route_layer(axum::middleware::from_fn(crate::audit::record_mutations))
+                .merge(admin),
+        )
+        .with_state(state.clone());
+    let response = match tower::ServiceExt::oneshot(router, request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
+    let (status, body) = body_of(response).await;
+    if status.is_success() {
+        ("ran", body, name, "ok")
+    } else {
+        let sentence = body
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{name} answered {status}"));
+        ("failed", json!({"error": sentence}), name, "error")
+    }
 }
 
 /// One `EXPLAIN` as the caller: the engine's sentence when it does not plan. Nothing is run.
@@ -686,7 +832,7 @@ pub(crate) async fn approve(
         let (status, detail, audit_tool, audit_status) =
             run_step(&state, principal.clone(), step, &id.to_string()).await;
         // Every step that ran writes one `mcp_call` row, with the approval id (#2877).
-        if step.class != "metadata"
+        if !(step.kind == "tool" && step.class == "metadata")
             && let Some(pool) = state.db.as_ref()
         {
             let record = crate::mcp_audit::CallRecord {
@@ -754,7 +900,7 @@ async fn approve_refusal(
     caller: Option<&Principal>,
     step: &PlanStep,
 ) -> Option<String> {
-    if step.kind == "tool" && step.class == "metadata" {
+    if (step.kind == "tool" && step.class == "metadata") || step.kind == "api" {
         return None;
     }
     if step.kind == "sql" {
@@ -840,6 +986,8 @@ async fn run_step(
                 .to_string();
             ("failed", json!({"error": sentence}), "sql", "error")
         }
+    } else if step.kind == "api" {
+        run_api(state, caller, step).await
     } else {
         if step.class == "metadata" {
             return run_metadata(state, caller, step, approval_id).await;
@@ -1775,6 +1923,131 @@ mod tests {
         assert_eq!(
             err,
             "dashboard_apply cannot be planned in production: a person makes this change"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_api_operation_is_a_plan_step_named_by_its_method_and_path() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({"operation": "pipelines_pause", "path": {"namespace": "stardelt", "name": "shop-1-bronze"}});
+        let step = check_step(&state, &who, &raw, "pause the shop")
+            .await
+            .expect("an api step");
+        assert_eq!(step.kind, "api");
+        assert_eq!(step.class, "data");
+        assert_eq!(step.tool.as_deref(), Some("pipelines_pause"));
+        assert_eq!(
+            step.target.as_deref(),
+            Some("POST /api/pipelines/stardelt/shop-1-bronze/pause")
+        );
+        let missing = json!({"operation": "pipelines_pause", "path": {"namespace": "stardelt"}});
+        let err = check_step(&state, &who, &missing, "why")
+            .await
+            .expect_err("name is missing");
+        assert_eq!(
+            err,
+            "pipelines_pause needs the path parameter name (POST /api/pipelines/{namespace}/{name}/pause)"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_operation_outside_the_list_is_not_plannable() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        for operation in [
+            "pipelines_delete",
+            "table_rollback",
+            "admin_compute_delete",
+            "query_run",
+            "me",
+            "",
+        ] {
+            let raw = json!({"operation": operation});
+            let err = check_step(&state, &who, &raw, "why")
+                .await
+                .expect_err("refused");
+            assert_eq!(err, NOT_PLANNABLE, "{operation}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_metadata_operation_is_refused_in_production() {
+        let mut state = crate::router_tests::test_state_with_db(None);
+        Arc::get_mut(&mut state).expect("a fresh state").stage_kind = "prod";
+        let who = principal("alice");
+        let raw = json!({"operation": "catalog_metrics_refresh"});
+        let err = check_step(&state, &who, &raw, "refresh")
+            .await
+            .expect_err("refused in prod");
+        assert!(err.contains("cannot be planned in production"), "{err}");
+        // A data operation is planned in production, as pipeline_start is.
+        let raw = json!({"operation": "pipelines_resume", "path": {"namespace": "stardelt", "name": "shop"}});
+        assert!(check_step(&state, &who, &raw, "resume").await.is_ok());
+    }
+
+    #[test]
+    fn every_plan_operation_matches_the_contract() {
+        let classes: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../openapi/",
+            "agent-classes.json"
+        )))
+        .unwrap();
+        for (operation, class) in PLAN_OPERATIONS {
+            let entry = &classes["operations"][operation];
+            assert_eq!(entry["class"], *class, "{operation}");
+            assert_eq!(entry["exposed"], true, "{operation}");
+            assert!(
+                method_of(operation).is_some(),
+                "{operation} has no write method"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_api_step_runs_through_the_handler_as_the_approver() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let raw = json!({"operation": "pipelines_pause", "path": {"namespace": "stardelt", "name": "shop-1-bronze"}});
+        let step = check_step(&state, &principal("alice"), &raw, "pause")
+            .await
+            .expect("an api step");
+        let (status, detail, tool, audit) =
+            run_step(&state, Some(principal("alice")), &step, "a1").await;
+        // The handler's own extractor (`SignedIn`) read the approver's principal and refused
+        // it for having no token: the step reached the handler through the router, as a click.
+        assert_eq!(
+            (status, tool, audit),
+            ("failed", "pipelines_pause", "error"),
+            "{detail}"
+        );
+        assert_eq!(detail["error"], "sign in again", "{detail}");
+    }
+
+    #[tokio::test]
+    async fn an_admin_operation_needs_an_administrator() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let raw = json!({"operation": "catalog_metrics_refresh"});
+        let step = check_step(&state, &principal("alice"), &raw, "refresh")
+            .await
+            .expect("an api step");
+        // `catalog_metrics_refresh` lives in `admin_router()`: the non-admin approver is
+        // refused by the same layer that refuses the button, not by the handler.
+        let (status, detail, tool, audit) =
+            run_step(&state, Some(principal("alice")), &step, "a1").await;
+        assert_eq!(
+            (status, tool, audit),
+            ("failed", "catalog_metrics_refresh", "error")
+        );
+        assert_eq!(detail["error"], "forbidden", "{detail}");
+        let mut root = principal("root");
+        root.identity.is_admin = true;
+        let (status, detail, tool, audit) = run_step(&state, Some(root), &step, "a2").await;
+        // `202`: the round itself runs in the background and finds no database here.
+        assert_eq!(
+            (status, tool, audit),
+            ("ran", "catalog_metrics_refresh", "ok"),
+            "{detail}"
         );
     }
 

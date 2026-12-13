@@ -78,7 +78,7 @@ pub(crate) fn not_available(name: &str) -> String {
     }
 }
 /// How the model is told what `propose_actions` does (#2877, #3263).
-const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}} with that tool's arguments. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
+const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}} with that tool's arguments, and the person's own buttons as {\"operation\": \"<operationId>\", \"path\": {…}} (pause, resume, retry or stop a pipeline run, start or stop compute, a warehouse or the workspace, load a sample, test a destination, refresh the catalog metrics). Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
 /// The parameters of `propose_actions`.
 fn propose_parameters() -> Value {
     json!({
@@ -100,6 +100,15 @@ fn propose_parameters() -> Value {
                             "type": "string",
                             "description": "The MCP tool for a tool step: pipeline_start, table_documentation_update, eval_create, notebook_save or dashboard_apply.",
                             "enum": ["pipeline_start", "table_documentation_update", "eval_create", "notebook_save", "dashboard_apply"],
+                        },
+                        "operation": {
+                            "type": "string",
+                            "description": "For an API step instead of sql or tool: the operation the person's button calls.",
+                            "enum": crate::agent_actions::PLAN_OPERATIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+                        },
+                        "path": {
+                            "type": "object",
+                            "description": "An API step's path parameters by name, for example {\"namespace\": \"stardelt\", \"name\": \"shop-1-bronze\"}; look them up with platform_read or pipeline_runs first.",
                         },
                         "arguments": {
                             "type": "object",
