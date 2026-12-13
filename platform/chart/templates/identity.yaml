@@ -41,6 +41,7 @@ metadata:
 data:
   issuerUrl: {{ include "stardelt.issuerUrl" . | quote }}
   tokenEndpoint: {{ include "stardelt.tokenEndpoint" . | quote }}
+  tokenEndpointInCluster: {{ include "stardelt.tokenEndpointInCluster" . | quote }}
   jwksUri: {{ include "stardelt.jwksUri" . | quote }}
   {{- if eq $mode "external" }}
   apiAudience: {{ .Values.identity.apiAudience | quote }}
