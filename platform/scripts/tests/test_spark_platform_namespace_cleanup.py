@@ -24,7 +24,7 @@ def install_spark_recipe():
     while recipe.endswith("\\"):
         index += 1
         recipe = recipe[:-1] + lines[index].strip()
-    return recipe.replace("$$", "$")
+    return recipe.replace("$$", "$").replace("$(NAMESPACE)", "stardelt")
 
 
 SHIM = """#!/usr/bin/env bash
@@ -32,16 +32,22 @@ echo "$*" >> "$KUBECTL_LOG"
 case "$*" in
   *"get pods"*)
       if [ "${SHIM_DRIVERS_FAIL:-0}" = 1 ]; then echo "shim: driver list failed" >&2; exit 1; fi
-      printf '%s' "$SHIM_DRIVERS" ;;
+      case "$*" in
+        *"sparkoperator.k8s.io/connect-name"*) printf '%s' "${SHIM_CONNECT:-}" ;;
+        *) printf '%s' "$SHIM_DRIVERS" ;;
+      esac ;;
   *"get serviceaccount,role,rolebinding"*)
       if [ "${SHIM_LIST_FAIL:-0}" = 1 ]; then echo "shim: list failed" >&2; exit 1; fi
+      if [ "${SHIM_NO_LEFTOVERS:-0}" = 1 ]; then exit 0; fi
       printf '%s\\n' \\
       serviceaccount/spark-cluster-driver-demo \\
       role.rbac.authorization.k8s.io/spark-cluster-driver-roleonly \\
       rolebinding.rbac.authorization.k8s.io/spark-cluster-driver-demo \\
       rolebinding.rbac.authorization.k8s.io/spark-cluster-driver-inert \\
       rolebinding.rbac.authorization.k8s.io/spark-cluster-driver-team.data \\
-      serviceaccount/spark-operator-controller ;;
+      serviceaccount/spark-connect-driver \\
+      serviceaccount/spark-operator-controller \\
+      role.rbac.authorization.k8s.io/spark-operator-webhook ;;
   *"api-resources"*)
       if [ "${SHIM_API_FAIL:-0}" = 1 ]; then echo "shim: discovery failed" >&2; exit 1; fi
       printf '%s\\n' validatingadmissionpolicies.admissionregistration.k8s.io
@@ -74,7 +80,8 @@ class Cleanup(unittest.TestCase):
             for name in ("spark-batch-driver", "spark-stream-driver", "spark-cluster-driver",
                          "spark-confmap-janitor", "spark-executor", "airflow-spark-submitter",
                          "spark-cluster-driver-demo", "spark-cluster-driver-inert",
-                         "spark-cluster-driver-roleonly", "spark-cluster-driver-team.data"):
+                         "spark-cluster-driver-roleonly", "spark-cluster-driver-team.data",
+                         "spark-connect-driver"):
                 self.assertIn(f" {name} ", f" {line} ", f"{kind} {name} is not deleted: {line}")
             self.assertNotIn("spark-operator", line, "the Spark operator's own identity stays")
             self.assertTrue(line.endswith("--ignore-not-found"), line)
@@ -121,6 +128,23 @@ class Cleanup(unittest.TestCase):
         self.assertNotIn("are gone from stardelt", done.stdout)
         self.assertFalse([c for c in calls if " delete " in f" {c} "], calls)
 
+    def test_a_fresh_install_with_no_leftovers_still_deletes_the_names(self):
+        # The idempotent re-run: an empty list must not expand to an empty `delete`, and the
+        # six shared names are always passed (--ignore-not-found makes a second run a no-op).
+        done, calls = run(**{"SHIM_NO_LEFTOVERS": "1"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for kind in ("serviceaccount", "role", "rolebinding"):
+            line = next(c for c in calls if c.startswith(f"-n stardelt delete {kind} "))
+            self.assertIn(" spark-batch-driver ", f" {line} ")
+            self.assertIn(" airflow-spark-submitter ", f" {line} ")
+            self.assertTrue(line.endswith("--ignore-not-found"), line)
+
+    def test_it_refuses_for_a_connect_server_with_only_the_connect_name_label(self):
+        done, calls = run(**{"SHIM_CONNECT": "pod/spc-old-server\n"})
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("upgrade the operator first", done.stderr)
+        self.assertFalse([c for c in calls if " delete " in f" {c} "], calls)
+
     def test_a_failed_driver_list_stops_before_any_delete(self):
         done, calls = run(**{"SHIM_DRIVERS_FAIL": "1"})
         self.assertNotEqual(done.returncode, 0)
@@ -138,7 +162,8 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(done.returncode, 3, "a failed discovery must not read as 'not served'")
         self.assertIn("cannot list the admissionregistration API resources", done.stderr)
         self.assertNotIn("are gone from stardelt", done.stdout)
-        self.assertFalse([c for c in calls if "validatingadmissionpolicybinding" in c], calls)
+        self.assertFalse([c for c in calls if " delete " in f" {c} "],
+                         "discovery runs before the first delete, so nothing is half-cleaned")
 
     def test_install_spark_reports_a_refusal_as_a_skip_and_a_breakage_as_a_failure(self):
         # The wrapper's contract: exit 2 (a driver still runs) is a skip the install survives;
@@ -147,10 +172,15 @@ class Cleanup(unittest.TestCase):
             with self.subTest(cleanup_exit=status), tempfile.TemporaryDirectory() as tmp:
                 script = Path(tmp) / "scripts" / "spark-platform-namespace-cleanup.sh"
                 script.parent.mkdir()
-                script.write_text(f"#!/usr/bin/env bash\nexit {status}\n")
+                script.write_text(
+                    f'#!/usr/bin/env bash\nprintf %s "$NAMESPACE" > "$SHIM_NS"\nexit {status}\n')
                 script.chmod(0o755)
+                seen = Path(tmp) / "ns"
                 done = subprocess.run(["bash", "-c", install_spark_recipe()], cwd=tmp,
-                                      capture_output=True, text=True, timeout=60)
+                                      capture_output=True, text=True, timeout=60,
+                                      env=dict(os.environ, SHIM_NS=str(seen)))
+                self.assertEqual(seen.read_text(), "stardelt",
+                                 "the recipe must pass the platform namespace to the script")
                 if survives:
                     self.assertEqual(done.returncode, 0, done.stderr)
                     self.assertIn("platform-namespace Spark cleanup skipped", done.stdout)

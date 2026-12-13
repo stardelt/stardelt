@@ -56,7 +56,16 @@ fi
 # still UNVERIFIED, never "nothing there".
 compute_cronjobs='{"items":[]}'
 compute_jobs='{"items":[]}'
-if kubectl get namespace "$COMPUTE" >/dev/null 2>&1; then
+# Only a NotFound answer means "the Compute tier is not installed". Every other failure
+# (forbidden, timeout, connection refused) is UNVERIFIED: collapsing it into the empty
+# default would report PASS having never read the janitor's Jobs, which is the health signal
+# this check exists for (the same rule as `verify-spark-namespace.sh`'s discovery call).
+if ! probe="$(kubectl get namespace "$COMPUTE" -o name 2>&1)"; then
+  if ! printf '%s' "$probe" | grep -q 'NotFound'; then
+    echo "UNVERIFIED (cannot read namespace $COMPUTE: $probe)"
+    exit 3
+  fi
+else
   if ! compute_cronjobs="$(kubectl -n "$COMPUTE" get cronjobs -o json 2>&1)"; then
     echo "UNVERIFIED (cannot list cronjobs in $COMPUTE: $compute_cronjobs)"
     exit 3

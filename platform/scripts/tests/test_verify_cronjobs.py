@@ -48,8 +48,16 @@ case "$verb" in
 esac
 case "$resource" in
   namespace)
-    # `get namespace <compute>` when the test says the Compute tier is not installed.
-    if [ -n "${FAKE_NO_COMPUTE_NS:-}" ] && [ "${args[2]-}" = "$compute" ]; then exit 1; fi ;;
+    # `get namespace <compute>`: NotFound when the test says the Compute tier is not
+    # installed, a forbidden answer when it says the probe itself fails.
+    if [ "${args[2]-}" = "$compute" ]; then
+      if [ -n "${FAKE_NO_COMPUTE_NS:-}" ]; then
+        echo "Error from server (NotFound): namespaces \"$compute\" not found" >&2; exit 1
+      fi
+      if [ -n "${FAKE_NAMESPACE_FAIL:-}" ]; then
+        echo "Error from server (Forbidden): namespaces \"$compute\" is forbidden" >&2; exit 1
+      fi
+    fi ;;
   cronjobs)
     if [ "$ns" = "$compute" ]; then cat "$FAKE_CRONJOBS_COMPUTE"; else cat "$FAKE_CRONJOBS"; fi ;;
   jobs)
@@ -281,6 +289,19 @@ class VerifyCronJobs(unittest.TestCase):
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertIn("PASS (1 CronJobs: every newest Job succeeded, is running, or is suspended)",
                       done.stdout)
+
+    def test_an_unreadable_compute_namespace_is_unverified_not_a_pass(self):
+        # Only NotFound means "no Compute tier". Forbidden or a timeout must not skip the
+        # janitor's Jobs and still print PASS.
+        done = self.run_script(
+            [cronjob("access-sync")],
+            [job("access-sync-29914038", "access-sync", "2026-11-16T15:34:00Z", succeeded=1)],
+            FAKE_NAMESPACE_FAIL="1",
+        )
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("UNVERIFIED", done.stdout)
+        self.assertNotIn("PASS", done.stdout)
+        self.assertIn("Forbidden", done.stdout)
 
     def test_an_unreadable_compute_jobs_list_is_unverified(self):
         done = self.run_script(
