@@ -27,7 +27,8 @@
 #     bash scripts/verify-spark-janitor.sh
 #
 # Environment:
-#   NS                  namespace, default NAMESPACE, then stardelt
+#   NS                  platform namespace, default NAMESPACE, then stardelt. The janitor and
+#                       the driver maps are read in `<NS>-compute` (since #1112 slice 7).
 #   JANITOR_VERIFY_LOG  judge this log file instead of running the Job
 #
 # Exit 0 = PASS, 1 = FAIL, 3 = UNVERIFIED (no kubectl, no running SparkCluster driver, no
@@ -35,6 +36,10 @@
 set -euo pipefail
 
 NS="${NS:-${NAMESPACE:-stardelt}}"
+# The janitor and the drivers whose maps it judges live in the compute namespace since #1112
+# slice 7; the platform-namespace copies are pre-slice-7 leftovers that the upgrade deletes.
+# `NS` stays the platform namespace the caller names, as in `verify-compute.sh`.
+COMPUTE="${NS}-compute"
 LOG="${JANITOR_VERIFY_LOG:-}"
 NAME_RE='spark-exec-[0-9a-f]{16}-conf-map'
 
@@ -118,11 +123,11 @@ command -v kubectl >/dev/null 2>&1 || { echo "UNVERIFIED (kubectl not found)"; e
 # A group `SparkCluster`'s driver pod, labelled by the Spark operator (a `spc-<name>-server`
 # pod): it owns the executor ConfigMap the janitor judges. A person-owned cluster carries the
 # same label, so either subject counts.
-driver="$(kubectl -n "$NS" get pods -l sparkoperator.k8s.io/connect-name \
+driver="$(kubectl -n "$COMPUTE" get pods -l sparkoperator.k8s.io/connect-name \
   -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
 [ -n "${driver:-}" ] || { echo "UNVERIFIED (no running SparkCluster driver — a group cluster owns the map)"; exit 3; }
 
-map_count="$(kubectl -n "$NS" get configmap \
+map_count="$(kubectl -n "$COMPUTE" get configmap \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
   | grep -cE "^${NAME_RE}$")" || map_count=0
 [ "${map_count:-0}" -ge 1 ] || { echo "UNVERIFIED (no spark-exec-*-conf-map to judge)"; exit 3; }
@@ -171,14 +176,14 @@ job="janitor-verify-$(date -u +%H%M%S)"
 tmp="$(mktemp "${TMPDIR:-/tmp}/verify-spark-janitor.XXXXXX")"
 spec_file="$tmp.job.json"
 cleanup() {
-  kubectl -n "$NS" delete job "$job" --ignore-not-found >/dev/null 2>&1 || true
+  kubectl -n "$COMPUTE" delete job "$job" --ignore-not-found >/dev/null 2>&1 || true
   rm -f "$tmp" "$spec_file"
 }
 trap cleanup EXIT
 
 rc=0
-kubectl -n "$NS" get cronjob spark-confmap-janitor -o json \
-  | python3 -c "$JOB_PY" "$job" "$NS" >"$spec_file" || rc=$?
+kubectl -n "$COMPUTE" get cronjob spark-confmap-janitor -o json \
+  | python3 -c "$JOB_PY" "$job" "$COMPUTE" >"$spec_file" || rc=$?
 case "$rc" in
   0) ;;
   2)
@@ -186,19 +191,19 @@ case "$rc" in
     verdict
     exit 1
     ;;
-  *) echo "UNVERIFIED (cannot read cronjob/spark-confmap-janitor in $NS)"; exit 3 ;;
+  *) echo "UNVERIFIED (cannot read cronjob/spark-confmap-janitor in $COMPUTE)"; exit 3 ;;
 esac
 
-kubectl -n "$NS" apply -f "$spec_file" >/dev/null
+kubectl -n "$COMPUTE" apply -f "$spec_file" >/dev/null
 pass_rule "dry run" "job/$job carries JANITOR_DRY_RUN=1 JANITOR_MAX_AGE_SECONDS=1"
 
-if ! kubectl -n "$NS" wait --for=condition=complete "job/$job" --timeout=180s >/dev/null; then
+if ! kubectl -n "$COMPUTE" wait --for=condition=complete "job/$job" --timeout=180s >/dev/null; then
   fail_rule "log" "job/$job did not complete"
   verdict
   exit 1
 fi
 
-if ! kubectl -n "$NS" logs "job/$job" >"$tmp"; then
+if ! kubectl -n "$COMPUTE" logs "job/$job" >"$tmp"; then
   fail_rule "log" "job/$job has no log"
   verdict
   exit 1
