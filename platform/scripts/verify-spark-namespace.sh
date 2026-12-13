@@ -32,49 +32,72 @@ failures=0
 # List one kind, or exit 3 when the API call itself fails. `grep -c` exits 1 on zero
 # matches, so the `|| true` after it keeps the script alive under `set -euo pipefail`
 # (D4, #507) — but only around the count, never around the kubectl call.
-# `spark-operator-*` (the upstream Spark operator's own identities) never matches: the
-# pattern names the driver/executor/janitor/submitter identities only, and every one of
-# them runs in the compute namespace since slice 7.
+# Every `spark-*` identity fails, not an allowlist of the five known names: a leftover
+# from an older install, or one renamed driver, is the same `delete pods` hole (#3085
+# ruling; #3502 risk review High). The upstream Spark operator's own identities
+# (`spark-operator-*`, installed into this namespace by `make install-spark`) are the one
+# explicit exclusion — they run the operator, not a group's or pipeline's code.
+# Per-group `spark-cluster-driver-<group>` leftovers are also caught; `make install-spark`
+# removes them (#3520), and an inert binding to a deleted shared Role is still a leftover
+# the gate names rather than hides.
 for kind in sa role rolebinding; do
   if ! names="$(kubectl -n "$NS" get "$kind" -o name 2>"$err")"; then
     echo "UNVERIFIED (cannot list $kind in $NS): $(tail -n 1 "$err")"
     exit 3
   fi
-  left="$(printf '%s\n' "$names" | grep -cE 'spark-(batch-driver|stream-driver|cluster-driver|executor|confmap-janitor)|airflow-spark-submitter' || true)"
-  if [ "$left" != "0" ]; then
-    echo "✗ $left spark ${kind}(s) remain in namespace $NS:"
-    printf '%s\n' "$names" | grep -E 'spark-(batch-driver|stream-driver|cluster-driver|executor|confmap-janitor)|airflow-spark-submitter' || true
+  matching="$(printf '%s\n' "$names" | grep -E 'spark-|airflow-spark-submitter' | grep -vE 'spark-operator-' || true)"
+  if [ -n "$matching" ]; then
+    echo "✗ $(printf '%s\n' "$matching" | grep -c . || true) spark ${kind}(s) remain in namespace $NS:"
+    printf '%s\n' "$matching"
     failures=$((failures + 1))
   else
     echo "✓ no spark driver/executor/janitor/submitter ${kind} remains in namespace $NS"
   fi
 done
 
-# The four platform-namespace guard bindings must be gone (the compute-namespace copies
-# carry the `-compute` suffix and are asserted below).
-if ! bindings="$(kubectl get validatingadmissionpolicybinding -o name 2>"$err")"; then
-  echo "UNVERIFIED (cannot list validatingadmissionpolicybinding): $(tail -n 1 "$err")"
-  exit 3
-fi
-left="$(printf '%s\n' "$bindings" | grep -cE "spark-(batch|stream)-(executor-pods|configmaps)-${NS}\$" || true)"
-if [ "$left" != "0" ]; then
-  echo "✗ $left platform-namespace spark guard binding(s) remain:"
-  printf '%s\n' "$bindings" | grep -E "spark-(batch|stream)-(executor-pods|configmaps)-${NS}\$" || true
-  failures=$((failures + 1))
-else
-  echo "✓ no platform-namespace spark guard binding remains"
+# The admission guards need ValidatingAdmissionPolicy (admissionregistration.k8s.io/v1,
+# Kubernetes 1.30+). `make install-spark` skips them on an older cluster, so this gate
+# must skip them too instead of turning a supported install into a permanent UNVERIFIED
+# (#3502 risk review Low).
+guards=1
+if ! kubectl api-resources --api-group=admissionregistration.k8s.io -o name 2>/dev/null \
+    | grep -qx 'validatingadmissionpolicies.admissionregistration.k8s.io'; then
+  guards=0
+  echo "note: ValidatingAdmissionPolicy API is not served — the nine guard checks are skipped"
 fi
 
-# The four compute-namespace guard bindings must exist: the guards moved, they were not
-# just deleted.
-for binding in "spark-stream-executor-pods-${COMPUTE}" "spark-stream-configmaps-${COMPUTE}" "spark-batch-executor-pods-${COMPUTE}" "spark-batch-configmaps-${COMPUTE}"; do
-  if kubectl get validatingadmissionpolicybinding "$binding" >/dev/null 2>&1; then
-    echo "✓ guard binding $binding exists"
-  else
-    echo "✗ guard binding $binding is missing"
-    failures=$((failures + 1))
+if [ "$guards" = "1" ]; then
+  # The four platform-namespace guard bindings must be gone (the compute-namespace copies
+  # carry the `-compute` suffix and are asserted below).
+  if ! bindings="$(kubectl get validatingadmissionpolicybinding -o name 2>"$err")"; then
+    echo "UNVERIFIED (cannot list validatingadmissionpolicybinding): $(tail -n 1 "$err")"
+    exit 3
   fi
-done
+  left="$(printf '%s\n' "$bindings" | grep -cE "spark-(batch|stream)-(executor-pods|configmaps)-${NS}\$" || true)"
+  if [ "$left" != "0" ]; then
+    echo "✗ $left platform-namespace spark guard binding(s) remain:"
+    printf '%s\n' "$bindings" | grep -E "spark-(batch|stream)-(executor-pods|configmaps)-${NS}\$" || true
+    failures=$((failures + 1))
+  else
+    echo "✓ no platform-namespace spark guard binding remains"
+  fi
+
+  # The four compute-namespace guard bindings must exist: the guards moved, they were not
+  # just deleted. `--ignore-not-found` separates "absent" (a FAIL) from "the API call
+  # failed" (UNVERIFIED with the server message, never a silent missing binding).
+  for binding in "spark-stream-executor-pods-${COMPUTE}" "spark-stream-configmaps-${COMPUTE}" "spark-batch-executor-pods-${COMPUTE}" "spark-batch-configmaps-${COMPUTE}"; do
+    if ! found="$(kubectl get validatingadmissionpolicybinding "$binding" --ignore-not-found -o name 2>"$err")"; then
+      echo "UNVERIFIED (cannot read guard binding $binding): $(tail -n 1 "$err")"
+      exit 3
+    fi
+    if [ -n "$found" ]; then
+      echo "✓ guard binding $binding exists"
+    else
+      echo "✗ guard binding $binding is missing"
+      failures=$((failures + 1))
+    fi
+  done
+fi
 
 # Every compute-namespace driver, executor, janitor and submitter identity must be
 # refused `delete pods` and `deletecollection pods` in the platform namespace. An empty
@@ -100,7 +123,8 @@ else
       if [ "$answer" = "no" ]; then
         echo "✓ ${sa} cannot ${verb} pods in $NS"
       else
-        echo "✗ ${sa} can-i ${verb} pods in $NS: ${answer:-no answer}"
+        detail="$(tail -n 1 "$err")"
+        echo "✗ ${sa} can-i ${verb} pods in $NS: ${answer:-no answer}${detail:+ ($detail)}"
         failures=$((failures + 1))
       fi
     done
