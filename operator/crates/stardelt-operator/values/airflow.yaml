@@ -357,9 +357,10 @@ extraEnv: |
   # Scheduled pipelines (platform#118, phase J0): the loader DAG in the image
   # (stardelt-demos dags/pipeline_loader.py) runs `sql` tasks on the query engine as the
   # service-account client `pipeline-runner` (scripts/keycloak-sync-pipeline-runner-client.sh).
-  # The token endpoint comes from the identity contract key `tokenEndpoint` (#611), never a
-  # literal realm path. All optional: without the identity install the variables are simply
-  # absent and a pipeline task fails with a clear message instead of the pod failing to start.
+  # The token endpoint comes from the identity contract key `tokenEndpointInCluster`
+  # (#611, #3103) — the in-cluster endpoint, never a literal realm path. All optional: without
+  # the identity install the variables are simply absent and a pipeline task fails with a
+  # clear message instead of the pod failing to start.
   - name: PIPELINE_TRINO_URL
     valueFrom:
       configMapKeyRef:
@@ -373,7 +374,7 @@ extraEnv: |
     valueFrom:
       configMapKeyRef:
         name: stardelt-identity
-        key: tokenEndpoint
+        key: tokenEndpointInCluster
         optional: true
   - name: PIPELINE_CLIENT_ID
     value: pipeline-runner

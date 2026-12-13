@@ -48,6 +48,18 @@ Usage: include "stardelt.appHost" (list $ "trino" "trino")
 {{- end -}}
 {{- end -}}
 
+{{/* The token endpoint a workload inside the cluster exchanges client credentials at: the
+platform Keycloak's own Service for `platform`, the provider's `tokenEndpoint` for
+`external`. A task mints its token here so its egress needs no private address (#3103). */}}
+{{- define "stardelt.tokenEndpointInCluster" -}}
+{{- $mode := include "stardelt.identityMode" . -}}
+{{- if eq $mode "platform" -}}
+{{- printf "http://keycloak.%s.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/token" .Release.Namespace -}}
+{{- else -}}
+{{- .Values.identity.tokenEndpoint | default "" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* JWKS URL a component without discovery reads: in-cluster Keycloak for `platform`, the
 provider's `jwksUri` for `external`. */}}
 {{- define "stardelt.jwksUri" -}}

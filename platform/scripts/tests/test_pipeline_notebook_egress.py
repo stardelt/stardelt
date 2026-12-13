@@ -37,9 +37,6 @@ SELECTOR = {"key": "app.kubernetes.io/name",
             "values": ["pipeline-notebook", "pipeline-spark-pipeline", "pipeline-python",
                        "pipeline-dbt"]}
 PUBLIC_EXCEPT = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.169.254/32"]
-# The private ranges: DNS (53) and HTTPS (443) only — the IdP's token endpoint when the cluster
-# resolves its public name in-cluster (#3103).
-PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
 
 def missing_subcharts():
@@ -138,10 +135,22 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(block["cidr"], "0.0.0.0/0")
         self.assertEqual(block["except"], PUBLIC_EXCEPT)
 
-        https = rules[6]
-        self.assertEqual(to_peers(https), [{"ipBlock": {"cidr": cidr}} for cidr in PRIVATE])
-        self.assertEqual([port_tuple(p) for p in https["ports"]], [("TCP", 443)],
-                         "a private address is reached on HTTPS only (#3103)")
+        idp = rules[6]
+        self.assertEqual(to_peers(idp), [{"podSelector": {"matchLabels": {
+            "app.kubernetes.io/name": "keycloak"}}}],
+            "the task mints its token at Keycloak's own pods (#3103)")
+        self.assertEqual([port_tuple(p) for p in idp["ports"]], [("TCP", 8080)],
+                         "the in-cluster token endpoint is Keycloak's Service on 8080 (#3103)")
+
+    def test_no_private_address_on_any_port_but_dns(self):
+        rules = policies(self.documents)[0]["spec"]["egress"]
+        for index, rule in enumerate(rules[1:], start=1):
+            for peer in to_peers(rule):
+                block = peer.get("ipBlock")
+                if block is None:
+                    continue
+                self.assertEqual(block["cidr"], "0.0.0.0/0",
+                                 f"egress rule {index} reaches a private address: {peer}")
 
     def test_no_rule_opens_every_namespace(self):
         for index, rule in enumerate(policies(self.documents)[0]["spec"]["egress"]):

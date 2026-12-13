@@ -193,6 +193,22 @@ pub fn token_endpoint(spec: &PlatformInstanceSpec) -> Result<Option<String>, Ide
     Ok(Some(endpoint))
 }
 
+/// The token endpoint a workload inside the cluster exchanges client credentials at: the
+/// platform Keycloak's own Service for `platform`, so the request never leaves the cluster
+/// (`KC_HOSTNAME` keeps the token's `iss` the public issuer); the provider's `tokenEndpoint`
+/// for `external`.
+pub fn token_endpoint_in_cluster(
+    spec: &PlatformInstanceSpec,
+) -> Result<Option<String>, IdentityError> {
+    match spec.identity.mode {
+        IdentityMode::Platform => Ok(Some(format!(
+            "http://keycloak.{}.svc.cluster.local:8080/realms/{}/protocol/openid-connect/token",
+            spec.namespace, PLATFORM_REALM
+        ))),
+        _ => token_endpoint(spec),
+    }
+}
+
 /// The JWKS URL a component without discovery reads: derived in-cluster for `platform`,
 /// given for `external`.
 pub fn jwks_uri(spec: &PlatformInstanceSpec) -> Result<Option<String>, IdentityError> {
@@ -275,10 +291,14 @@ pub fn contract(
     let Some(jwks) = jwks_uri(spec)? else {
         return Ok(None);
     };
+    let Some(in_cluster) = token_endpoint_in_cluster(spec)? else {
+        return Ok(None);
+    };
     let domain = base_domain(spec)?;
     let mut data = BTreeMap::from([
         ("issuerUrl".to_string(), issuer),
         ("tokenEndpoint".to_string(), endpoint),
+        ("tokenEndpointInCluster".to_string(), in_cluster),
         ("jwksUri".to_string(), jwks),
         (
             "groupClaim".to_string(),
@@ -712,6 +732,33 @@ mod tests {
             err(&spec(no_endpoint, Some("d.example.com"))),
             "external mode needs tokenEndpoint"
         );
+    }
+
+    #[test]
+    fn contract_publishes_the_in_cluster_token_endpoint_for_both_modes() {
+        let platform = spec(
+            IdentitySpec {
+                mode: IdentityMode::Platform,
+                ..IdentitySpec::default()
+            },
+            Some("data.example.com"),
+        );
+        let data = contract(&platform).unwrap().unwrap();
+        assert_eq!(
+            data["tokenEndpointInCluster"],
+            "http://keycloak.stardelt.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/token"
+        );
+        assert_eq!(
+            data["tokenEndpoint"],
+            "https://id.data.example.com/realms/stardelt/protocol/openid-connect/token"
+        );
+
+        let external_instance = spec(
+            external("https://idp.example.com"),
+            Some("data.example.com"),
+        );
+        let data = contract(&external_instance).unwrap().unwrap();
+        assert_eq!(data["tokenEndpointInCluster"], data["tokenEndpoint"]);
     }
 
     #[test]

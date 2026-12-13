@@ -4,8 +4,9 @@ Every component that talks to the IdP with client credentials needs the OAuth2 t
 endpoint, and every component that validates a token without discovery needs the JWKS URL.
 If each one concatenated `<issuer>/protocol/openid-connect/token` itself, an external provider
 (whose endpoints are not under the issuer) would break every consumer at once. So the chart
-resolves them once and publishes them as `tokenEndpoint` and `jwksUri` in ConfigMap
-`stardelt-identity`: derived from the Keycloak for `identity.mode: platform`, given as
+resolves them once and publishes them as `tokenEndpoint`, `tokenEndpointInCluster` and
+`jwksUri` in ConfigMap `stardelt-identity`: derived from the Keycloak for
+`identity.mode: platform`, given as
 `identity.tokenEndpoint` / `identity.jwksUri` for `external` — where a render without either
 must fail rather than publish an empty key. An external install also publishes the audience it
 issues tokens for (`apiAudience`), because the actor's audience is not Keycloak's
@@ -94,6 +95,20 @@ class IdentityContractTest(unittest.TestCase):
         out = render(*EXTERNAL)
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         self.assertEqual(contract(out)["tokenEndpoint"],
+                         "https://login.example.com/tenant/v2.0/token")
+
+    def test_platform_mode_derives_the_in_cluster_token_endpoint(self):
+        out = render("--set", "identity.mode=platform", "--set", "platform.baseDomain=example.com")
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertEqual(
+            contract(out)["tokenEndpointInCluster"],
+            "http://keycloak.stardelt.svc.cluster.local:8080/realms/stardelt"
+            "/protocol/openid-connect/token")
+
+    def test_external_mode_uses_the_token_endpoint_in_cluster_too(self):
+        out = render(*EXTERNAL)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertEqual(contract(out)["tokenEndpointInCluster"],
                          "https://login.example.com/tenant/v2.0/token")
 
     def test_external_mode_publishes_the_jwks_url_and_the_audience(self):

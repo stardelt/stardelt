@@ -1494,7 +1494,7 @@ mod tests {
         // #611: the pipeline runner's token endpoint comes from the identity contract.
         let extra_env = values["extraEnv"].as_str().expect("extraEnv");
         assert!(
-            extra_env.contains("key: tokenEndpoint"),
+            extra_env.contains("key: tokenEndpointInCluster"),
             "PIPELINE_TOKEN_URL must come from the identity contract"
         );
         assert!(

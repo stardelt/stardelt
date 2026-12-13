@@ -491,9 +491,9 @@ pub fn seaweedfs_internal(namespace: &str) -> NetworkPolicy {
 }
 
 /// Egress from every task pod that runs a person's code — `notebook`, `spark-pipeline`, `python` and `dbt` (stardelt-platform#1100's
-/// "Then" item 3): it runs a person's code, so it reaches the query engine, the S3 gateway, DNS
-/// and the public internet and HTTPS (443) on a private address — the identity provider
-/// when the cluster resolves it in-cluster (#3103) — and no other private port. Mirrors
+/// "Then" item 3): it runs a person's code, so it reaches the query engine, the S3 gateway, DNS,
+/// the public internet and the platform IdP's own pods on 8080 for its token (#3103) — and no
+/// other private port. Mirrors
 /// stardelt-platform/manifests/pipeline-notebook-egress.yaml (measured there before the
 /// ticket was written: without it, a pod with these labels reached nova-pg:5432 and
 /// openfga-pg:5432).
@@ -506,9 +506,6 @@ pub const PIPELINE_SPARK_PIPELINE_LABEL: &str = "pipeline-spark-pipeline";
 pub const PIPELINE_PYTHON_LABEL: &str = "pipeline-python";
 /// The label the pipeline loader puts on a `dbt` task pod (`DbtPodOperator`, #11, #1894).
 pub const PIPELINE_DBT_LABEL: &str = "pipeline-dbt";
-
-/// The private ranges a pipeline pod reaches only on DNS (53) and HTTPS (443).
-const PRIVATE_RANGES: [&str; 3] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
 
 pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
     // The compute namespace (stardelt/stardelt#1112 slice 2): the group Spark Connect
@@ -636,24 +633,12 @@ pub fn pipeline_notebook_egress(namespace: &str) -> NetworkPolicy {
                     }]),
                     ports: None,
                 },
-                // HTTPS to a private address (#3103): the identity provider's token endpoint when
-                // the cluster resolves its public name in-cluster (a DNS rewrite to the ingress
-                // controller, split-horizon DNS) or when the IdP has a private address. Port 443
-                // only: no platform database, catalog or API port listens there.
+                // The platform IdP's token endpoint (`tokenEndpointInCluster`): Keycloak's own
+                // pods on 8080 in this namespace. A task mints its token there, never through a
+                // private address on 443 (#3103).
                 NetworkPolicyEgressRule {
-                    to: Some(
-                        PRIVATE_RANGES
-                            .iter()
-                            .map(|cidr| NetworkPolicyPeer {
-                                ip_block: Some(IPBlock {
-                                    cidr: (*cidr).to_string(),
-                                    except: None,
-                                }),
-                                ..NetworkPolicyPeer::default()
-                            })
-                            .collect(),
-                    ),
-                    ports: Some(vec![port(443)]),
+                    to: Some(vec![peer(&[("app.kubernetes.io/name", "keycloak")])]),
+                    ports: Some(vec![port(8080)]),
                 },
             ]),
         }),
@@ -1520,38 +1505,24 @@ mod tests {
     }
 
     #[test]
-    fn pipeline_notebook_egress_reaches_private_addresses_on_https_only() {
+    fn pipeline_notebook_egress_reaches_the_platform_idp_and_no_private_https() {
         let policy = pipeline_notebook_egress("data");
         let rules = policy.spec.unwrap().egress.unwrap();
-        let https = rules.last().unwrap();
+        let idp = rules.last().unwrap();
         assert_eq!(
-            https.ports.as_ref().unwrap(),
+            idp.to.as_ref().unwrap(),
+            &vec![peer(&[("app.kubernetes.io/name", "keycloak")])]
+        );
+        assert_eq!(
+            idp.ports.as_ref().unwrap(),
             &vec![NetworkPolicyPort {
-                port: Some(IntOrString::Int(443)),
+                port: Some(IntOrString::Int(8080)),
                 end_port: None,
                 protocol: Some("TCP".to_string()),
             }]
         );
-        let cidrs: Vec<(String, bool)> = https
-            .to
-            .as_ref()
-            .unwrap()
-            .iter()
-            .map(|peer| {
-                let block = peer.ip_block.as_ref().unwrap();
-                (block.cidr.clone(), block.except.is_none())
-            })
-            .collect();
-        assert_eq!(
-            cidrs,
-            vec![
-                ("10.0.0.0/8".to_string(), true),
-                ("172.16.0.0/12".to_string(), true),
-                ("192.168.0.0/16".to_string(), true),
-            ]
-        );
-        // No other rule reaches a private address on a port other than DNS.
-        for rule in &rules[..rules.len() - 1] {
+        // No rule reaches a private address on a port other than DNS.
+        for rule in &rules {
             for peer in rule.to.as_ref().unwrap() {
                 if let Some(block) = &peer.ip_block
                     && block.cidr != "0.0.0.0/0"
