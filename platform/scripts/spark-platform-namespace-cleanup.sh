@@ -10,7 +10,7 @@
 #
 # Exit 0 = done (or nothing to do), 2 = refused: a Spark driver or Connect server still runs
 # in the platform namespace and needs these Roles until the operator moves it to
-# `<namespace>-compute`.
+# `<namespace>-compute`, 3 = the API server could not be listed (the leftovers are unknown).
 set -euo pipefail
 NAMESPACE="${NAMESPACE:-stardelt}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -30,10 +30,16 @@ if [ -n "$drivers" ]; then
   exit 2
 fi
 
-# The shared identities, and every per-group `spark-cluster-driver-<group>` (#1100).
+# The shared identities, and every per-group `spark-cluster-driver-<group>` (#1100). Both
+# kinds are listed in one `kubectl get` held in a variable, so a failed or partial list
+# aborts the cleanup: a process substitution hides its status and would read as "nothing to
+# delete". The prefix class carries digits (`rolebinding.rbac.authorization.k8s.io/…`);
+# without them an inert per-group RoleBinding whose ServiceAccount is gone survives while
+# this script reports success — `verify-spark-namespace.sh` names such a binding, not hides it.
 names=(spark-batch-driver spark-stream-driver spark-cluster-driver spark-confmap-janitor spark-executor airflow-spark-submitter)
-mapfile -t groups < <(kubectl -n "$NAMESPACE" get serviceaccount,rolebinding -o name \
-  | sed -n 's#^[a-z.]*/\(spark-cluster-driver-[a-z0-9-]*\)$#\1#p' | sort -u)
+leftovers="$(kubectl -n "$NAMESPACE" get serviceaccount,rolebinding -o name)"
+mapfile -t groups < <(printf '%s\n' "$leftovers" \
+  | sed -n 's#^[a-z0-9.]*/\(spark-cluster-driver-[a-z0-9-]*\)$#\1#p' | sort -u)
 for kind in serviceaccount role rolebinding; do
   run -n "$NAMESPACE" delete "$kind" "${names[@]}" "${groups[@]}" --ignore-not-found
 done
@@ -44,11 +50,22 @@ run -n "$NAMESPACE" delete cronjob spark-confmap-janitor --ignore-not-found
 run -n "$NAMESPACE" delete configmap spark-confmap-janitor spark-confmap-janitor-script --ignore-not-found
 
 # The guard bindings of the platform namespace: the unsuffixed pre-#3085 ones and the
-# `<policy>-<namespace>` ones. The `-compute` copies stay.
-bindings=()
-for policy in spark-batch-executor-pods spark-batch-configmaps spark-stream-executor-pods \
-  spark-stream-configmaps spark-cluster-executor-pods spark-cluster-configmaps; do
-  bindings+=("$policy" "$policy-$NAMESPACE")
-done
-run delete validatingadmissionpolicybinding "${bindings[@]}" --ignore-not-found
+# `<policy>-<namespace>` ones. The `-compute` copies stay. ValidatingAdmissionPolicy is
+# admissionregistration.k8s.io/v1, Kubernetes 1.30+, and `install-spark` also installs on
+# an older cluster without the guards (`Makefile`): there the type does not exist, and
+# `--ignore-not-found` does not cover that error (kubectl exits 1 on "the server doesn't
+# have a resource type"), so this step runs only where the API is served. A discovery call
+# that fails is an error, never "not served": skipping could leave a binding behind.
+if ! api="$(kubectl api-resources --api-group=admissionregistration.k8s.io -o name)"; then
+  echo "spark-platform-namespace-cleanup: cannot list the admissionregistration API resources" >&2
+  exit 3
+fi
+if grep -qx validatingadmissionpolicybindings.admissionregistration.k8s.io <<<"$api"; then
+  bindings=()
+  for policy in spark-batch-executor-pods spark-batch-configmaps spark-stream-executor-pods \
+    spark-stream-configmaps spark-cluster-executor-pods spark-cluster-configmaps; do
+    bindings+=("$policy" "$policy-$NAMESPACE")
+  done
+  run delete validatingadmissionpolicybinding "${bindings[@]}" --ignore-not-found
+fi
 echo "spark-platform-namespace-cleanup: no Spark driver identity is left in $NAMESPACE"
