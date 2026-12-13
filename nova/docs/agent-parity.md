@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 24 |
-| excluded | 88 |
+| excluded | 48 |
 | not exposed | 54 |
-| tool | 33 |
+| tool | 73 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -28,12 +28,12 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `agent_pods_ask` | `POST /api/agent-pods/{name}/ask` | execute | no | — | — | no | not exposed | — |
 | `agent_pods_create` | `POST /api/agent-pods` | execute | no | startAgentPod | — | no | not exposed | — |
 | `agent_pods_heartbeat` | `POST /api/agent-pods/{name}/heartbeat` | metadata | no | — | — | no | not exposed | — |
-| `agent_pods_list` | `GET /api/agent-pods` | read | yes | agentPods | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `agent_pods_list` | `GET /api/agent-pods` | read | yes | agentPods | platform_read | no | tool | — |
 | `agent_pods_stop` | `DELETE /api/agent-pods/{name}` | execute | no | stopAgentPod | — | no | not exposed | — |
-| `apps_detail` | `GET /api/apps/{id}` | read | yes | app | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `apps_embeds` | `GET /api/embeds` | read | yes | embeds | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `apps_links` | `GET /api/apps/links` | read | yes | links | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `apps_list` | `GET /api/apps` | read | yes | apps | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `apps_detail` | `GET /api/apps/{id}` | read | yes | app | platform_read | no | tool | — |
+| `apps_embeds` | `GET /api/embeds` | read | yes | embeds | platform_read | no | tool | — |
+| `apps_links` | `GET /api/apps/links` | read | yes | links | platform_read | no | tool | — |
+| `apps_list` | `GET /api/apps` | read | yes | apps | platform_read | no | tool | — |
 | `ask_action_approve` | `POST /api/ask/actions/{id}/approve` | data | no | askActionApprove | — | yes | not exposed | — |
 | `ask_action_reject` | `POST /api/ask/actions/{id}/reject` | metadata | no | askActionReject | — | yes | not exposed | — |
 | `ask_actions_list` | `GET /api/ask/actions` | read | no | askActions | — | yes | not exposed | — |
@@ -51,7 +51,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `catalog_eval_create` | `POST /api/catalog/evals` | metadata | yes | createEval | eval_create | yes | tool | — |
 | `catalog_eval_list` | `GET /api/catalog/evals` | read | yes | evals | evals | yes | tool | — |
 | `catalog_health_list` | `GET /api/catalog/health` | read | yes | catalogHealth | tables_at_risk | yes | tool | — |
-| `catalog_metrics_get` | `GET /api/catalog/metrics` | read | yes | catalogMetrics | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `catalog_metrics_get` | `GET /api/catalog/metrics` | read | yes | catalogMetrics | platform_read | yes | tool | — |
 | `catalog_metrics_refresh` | `POST /api/catalog/metrics/refresh` | metadata | yes | refreshCatalogMetrics | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `catalog_products` | `GET /api/catalog/products` | read | yes | dataProducts | data_products | yes | tool | — |
 | `catalog_search` | `GET /api/catalog/search` | read | yes | — | catalog_search | yes | tool | — |
@@ -66,7 +66,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `connections_group_break_glass` | `POST /api/connections/group/{group}/{name}/break-glass` | admin | no | breakGlassRead | — | yes | not exposed | — |
 | `connections_group_delete` | `DELETE /api/connections/group/{group}/{name}` | admin | no | — | — | yes | not exposed | — |
 | `connections_group_rotate` | `PUT /api/connections/group/{group}/{name}/secret` | admin | no | — | — | yes | not exposed | — |
-| `connections_list` | `GET /api/connections` | read | yes | connections | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `connections_list` | `GET /api/connections` | read | yes | connections | platform_read | yes | tool | — |
 | `connections_managed_break_glass` | `POST /api/connections/managed/{name}/break-glass` | admin | no | — | — | yes | not exposed | — |
 | `connections_managed_delete` | `DELETE /api/connections/managed/{name}` | admin | no | — | — | yes | not exposed | — |
 | `connections_managed_rotate` | `PUT /api/connections/managed/{name}/secret` | admin | no | — | — | yes | not exposed | — |
@@ -77,8 +77,8 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `dashboards_export` | `GET /api/dashboards/{id}/export` | read | yes | — | dashboard_read | yes | tool | — |
 | `dashboards_import` | `POST /api/dashboards/import` | data | yes | — | — | yes | cli | — |
 | `dashboards_list` | `GET /api/dashboards` | read | yes | — | dashboards_list | yes | tool | — |
-| `deployments_get` | `GET /api/deployments/{id}` | read | yes | deployment | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `deployments_list` | `GET /api/deployments` | read | yes | deploymentRecords | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `deployments_get` | `GET /api/deployments/{id}` | read | yes | deployment | platform_read | yes | tool | — |
+| `deployments_list` | `GET /api/deployments` | read | yes | deploymentRecords | platform_read | yes | tool | — |
 | `deployments_plan` | `POST /api/deployments/plan` | read | yes | — | — | yes | cli | — |
 | `deployments_record` | `POST /api/deployments` | data | yes | — | — | yes | cli | — |
 | `deployments_rollback` | `POST /api/deployments/{id}/rollback` | destructive | yes | deploymentRollback | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
@@ -93,78 +93,78 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `export_dashboard` | `GET /api/admin/dashboards/{id}/export` | admin | no | — | — | no | not exposed | — |
 | `health` | `GET /api/health` | read | yes | — | platform_status | yes | tool | — |
 | `ingest_upload` | `POST /api/ingest/upload` | data | yes | upload | — | no | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `jobs_list` | `GET /api/jobs` | read | yes | jobs | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `lineage_columns` | `GET /api/lineage/columns` | read | yes | lineageColumns | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `jobs_list` | `GET /api/jobs` | read | yes | jobs | platform_read | no | tool | — |
+| `lineage_columns` | `GET /api/lineage/columns` | read | yes | lineageColumns | platform_read | yes | tool | — |
 | `lineage_graph` | `GET /api/lineage` | read | yes | lineage | lineage_get | yes | tool | — |
-| `lineage_read_tables` | `GET /api/lineage/read-tables` | read | yes | readTables | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `lineage_read_tables` | `GET /api/lineage/read-tables` | read | yes | readTables | platform_read | yes | tool | — |
 | `lineage_run_detail` | `GET /api/lineage/runs/{run_id}` | read | yes | — | — | yes | cli | — |
-| `me` | `GET /api/me` | read | yes | me | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `me` | `GET /api/me` | read | yes | me | platform_read | yes | tool | — |
 | `metric_definitions_create` | `POST /api/catalog/tables/{ns}/{tbl}/metrics` | metadata | yes | createMetricDefinition | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `metric_definitions_delete` | `DELETE /api/metrics/{id}` | metadata | yes | deleteMetricDefinition | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `metric_definitions_list` | `GET /api/catalog/tables/{ns}/{tbl}/metrics` | read | yes | metricDefinitions | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `metric_definitions_list` | `GET /api/catalog/tables/{ns}/{tbl}/metrics` | read | yes | metricDefinitions | platform_read | yes | tool | — |
 | `migrations_apply` | `POST /api/migrations/apply` | data | yes | — | — | yes | cli | — |
 | `migrations_approve` | `POST /api/migrations/approve` | admin | no | — | — | yes | not exposed | — |
 | `migrations_plan` | `POST /api/migrations/plan` | read | yes | — | — | yes | cli | — |
 | `model_endpoint_probe` | `POST /api/model-endpoints/{name}/probe` | admin | no | probeModelEndpoint | — | no | not exposed | — |
-| `model_endpoints_list` | `GET /api/model-endpoints` | read | yes | modelEndpoints | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `model_endpoints_list` | `GET /api/model-endpoints` | read | yes | modelEndpoints | platform_read | yes | tool | — |
 | `model_proxy_chat` | `POST /api/models/{endpoint}/v1/chat/completions` | execute | no | — | — | yes | not exposed | — |
 | `model_proxy_models` | `GET /api/models/{endpoint}/v1/models` | read | no | — | — | yes | not exposed | — |
 | `namespaces_create` | `POST /api/catalog/namespaces` | data | yes | createNamespace | — | no | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `namespaces_list` | `GET /api/catalog/namespaces` | read | yes | namespaces | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `namespaces_list` | `GET /api/catalog/namespaces` | read | yes | namespaces | platform_read | yes | tool | — |
 | `notebooks_content` | `GET /api/notebooks/{group}/{name}/content` | read | yes | notebookContent | notebook_read | yes | tool | — |
 | `notebooks_delete` | `DELETE /api/notebooks/{group}/{name}` | destructive | no | — | — | yes | not exposed | — |
 | `notebooks_list` | `GET /api/notebooks` | read | yes | notebooks | notebooks_list | yes | tool | — |
-| `notebooks_parameters` | `GET /api/notebooks/{group}/{name}/parameters` | read | yes | notebookParameters | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `notebooks_parameters` | `GET /api/notebooks/{group}/{name}/parameters` | read | yes | notebookParameters | platform_read | yes | tool | — |
 | `notebooks_publish` | `PUT /api/notebooks/{group}/{name}` | metadata | no | — | notebook_save | yes | tool | — |
-| `notebooks_usage` | `GET /api/notebooks/{group}/{name}/usage` | read | yes | notebookUsage | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `notebooks_versions` | `GET /api/notebooks/{group}/{name}/versions` | read | yes | notebookVersions | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `notebooks_usage` | `GET /api/notebooks/{group}/{name}/usage` | read | yes | notebookUsage | platform_read | yes | tool | — |
+| `notebooks_versions` | `GET /api/notebooks/{group}/{name}/versions` | read | yes | notebookVersions | platform_read | yes | tool | — |
 | `nova_update_check` | `POST /api/update-check` | admin | no | updateCheck | — | no | not exposed | — |
-| `nova_version` | `GET /api/version` | read | yes | version | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `nova_version` | `GET /api/version` | read | yes | version | platform_read | yes | tool | — |
 | `openapi_document` | `GET /api/openapi.json` | read | no | — | — | yes | not exposed | — |
 | `pipeline_files_delete` | `DELETE /api/pipeline-files/{group}/{name}` | destructive | no | — | — | yes | not exposed | — |
 | `pipeline_files_publish` | `POST /api/pipeline-files/{group}/{name}` | metadata | no | — | — | yes | not exposed | — |
 | `pipelines_backfill_cancel` | `DELETE /api/pipelines/{namespace}/{name}/backfills/{id}` | execute | yes | cancelBackfill | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_backfill_start` | `POST /api/pipelines/{namespace}/{name}/backfills` | data | yes | startBackfill | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `pipelines_backfill_state` | `GET /api/pipelines/{namespace}/{name}/backfills/{id}` | read | yes | backfillState | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_backfill_state` | `GET /api/pipelines/{namespace}/{name}/backfills/{id}` | read | yes | backfillState | platform_read | yes | tool | — |
 | `pipelines_check` | `POST /api/pipelines/check` | read | yes | checkStatement | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `pipelines_create` | `POST /api/pipelines` | data | yes | createPipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_delete` | `DELETE /api/pipelines/{namespace}/{name}` | destructive | yes | deletePipeline | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
-| `pipelines_get` | `GET /api/pipelines/{namespace}/{name}` | read | yes | pipeline | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_get` | `GET /api/pipelines/{namespace}/{name}` | read | yes | pipeline | platform_read | yes | tool | — |
 | `pipelines_list` | `GET /api/pipelines` | read | yes | pipelines | pipeline_list | yes | tool | — |
 | `pipelines_pause` | `POST /api/pipelines/{namespace}/{name}/pause` | data | yes | pausePipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_preview_schedule` | `POST /api/pipelines/preview-schedule` | read | yes | previewSchedule | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `pipelines_principals` | `GET /api/pipelines/principals` | read | yes | pipelinePrincipals | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_principals` | `GET /api/pipelines/principals` | read | yes | pipelinePrincipals | platform_read | yes | tool | — |
 | `pipelines_resume` | `POST /api/pipelines/{namespace}/{name}/resume` | data | yes | resumePipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_run_approve` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/approve` | data | no | approvePipelineRun | — | yes | not exposed | — |
-| `pipelines_run_checks` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/checks` | read | yes | pipelineRunChecks | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_run_checks` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/checks` | read | yes | pipelineRunChecks | platform_read | yes | tool | — |
 | `pipelines_run_get` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}` | read | yes | pipelineRun | pipeline_run | yes | tool | — |
-| `pipelines_run_queries` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/queries` | read | yes | pipelineRunQueries | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_run_queries` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/queries` | read | yes | pipelineRunQueries | platform_read | yes | tool | — |
 | `pipelines_run_reject` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/reject` | data | no | rejectPipelineRun | — | yes | not exposed | — |
 | `pipelines_run_retry` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/retry` | data | yes | retryPipelineRun | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_run_stop` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/stop` | execute | yes | stopPipelineRun | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_run_task_logs` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/tasks/{task_id}/logs` | read | yes | pipelineLog | pipeline_task_log | yes | tool | — |
 | `pipelines_run_task_notebook` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/tasks/{task_id}/notebook` | read | yes | — | — | yes | cli | — |
 | `pipelines_run_trigger` | `POST /api/pipelines/{namespace}/{name}/runs` | data | yes | startPipelineRun | pipeline_start | yes | tool | — |
-| `pipelines_spec` | `GET /api/pipelines/{namespace}/{name}/spec` | read | yes | pipelineSpec | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_spec` | `GET /api/pipelines/{namespace}/{name}/spec` | read | yes | pipelineSpec | platform_read | yes | tool | — |
 | `pipelines_update` | `PUT /api/pipelines/{namespace}/{name}` | data | yes | updatePipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_validate` | `POST /api/pipelines/validate` | read | yes | validatePipeline | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `proposals_count` | `GET /api/proposals/count` | read | yes | — | — | yes | cli | — |
-| `query_log_detail` | `GET /api/query-log/{id}` | read | yes | queryLogDetail | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `query_log_detail` | `GET /api/query-log/{id}` | read | yes | queryLogDetail | platform_read | yes | tool | — |
 | `query_log_export` | `GET /api/admin/query-log/export` | admin | no | — | — | yes | not exposed | — |
 | `query_log_history` | `GET /api/query-log/{id}/history` | read | yes | queryLogHistory | query_log_history | yes | tool | — |
 | `query_log_list` | `GET /api/query-log` | read | yes | queryLog | query_log_list | yes | tool | — |
 | `query_log_profile` | `GET /api/query-log/{id}/profile` | read | yes | queryLogProfile | query_log_profile | yes | tool | — |
-| `query_log_repeated` | `GET /api/query-log/repeated` | read | yes | repeatedQueries | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `query_log_usage` | `GET /api/query-log/usage` | read | yes | queryUsage | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `query_log_repeated` | `GET /api/query-log/repeated` | read | yes | repeatedQueries | platform_read | yes | tool | — |
+| `query_log_usage` | `GET /api/query-log/usage` | read | yes | queryUsage | platform_read | yes | tool | — |
 | `query_run` | `POST /api/query` | data | yes | query | sql_explain, sql_read | yes | tool | — |
 | `runs_list` | `GET /api/runs` | read | yes | runs | pipeline_runs | yes | tool | — |
 | `samples_load` | `POST /api/samples/{name}` | data | yes | loadSample | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `saved_queries_create` | `POST /api/saved-queries` | metadata | yes | saveQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `saved_queries_list` | `GET /api/saved-queries` | read | yes | savedQueries | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `saved_queries_list` | `GET /api/saved-queries` | read | yes | savedQueries | platform_read | yes | tool | — |
 | `saved_queries_remove` | `DELETE /api/saved-queries/{id}` | metadata | yes | deleteSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `saved_queries_share` | `POST /api/saved-queries/{id}/share` | metadata | yes | shareSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `saved_queries_unshare` | `DELETE /api/saved-queries/{id}/share/{group}` | metadata | yes | unshareSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `service_principals_list` | `GET /api/service-principals` | read | yes | servicePrincipals | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `service_principals_list` | `GET /api/service-principals` | read | yes | servicePrincipals | platform_read | yes | tool | — |
 | `settings_list` | `GET /api/settings` | admin | no | settings | — | no | not exposed | — |
 | `settings_put` | `PUT /api/settings/{key}` | admin | no | putSetting | — | no | not exposed | — |
 | `settings_remove` | `DELETE /api/settings/{key}` | admin | no | deleteSetting | — | no | not exposed | — |
@@ -175,7 +175,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `statements_list` | `GET /api/statements` | read | yes | — | — | yes | cli | — |
 | `statements_submit` | `POST /api/statements` | data | yes | — | — | yes | cli | — |
 | `streams_delete` | `DELETE /api/streams/{namespace}/{name}` | destructive | yes | deleteStream | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
-| `streams_list` | `GET /api/streams` | read | yes | streams | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `streams_list` | `GET /api/streams` | read | yes | streams | platform_read | yes | tool | — |
 | `streams_patch` | `PATCH /api/streams/{namespace}/{name}` | data | yes | setStreamState | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `streams_put` | `PUT /api/streams/{namespace}/{name}` | data | yes | saveStream | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `streams_validate` | `POST /api/streams/validate` | read | yes | validateStream | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
@@ -186,12 +186,12 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `table_documentation_update` | `PUT /api/catalog/tables/{ns}/{tbl}/documentation` | metadata | yes | putTableDocs | table_documentation_update | yes | tool | — |
 | `table_freshness_get` | `GET /api/catalog/tables/{ns}/{tbl}/health` | read | yes | tableFreshness | table_health | yes | tool | — |
 | `table_freshness_update` | `PUT /api/catalog/tables/{ns}/{tbl}/health` | metadata | yes | putTableFreshness | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `table_history` | `GET /api/catalog/tables/{ns}/{tbl}/history` | read | yes | tableHistory | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `table_history` | `GET /api/catalog/tables/{ns}/{tbl}/history` | read | yes | tableHistory | platform_read | yes | tool | — |
 | `table_metadata` | `GET /api/catalog/tables/{ns}/{tbl}` | read | yes | tableMeta | catalog_describe | yes | tool | — |
 | `table_rollback` | `POST /api/catalog/tables/{ns}/{tbl}/rollback` | destructive | yes | rollback | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
-| `tables_list` | `GET /api/catalog/namespaces/{ns}/tables` | read | yes | tables | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `tables_list` | `GET /api/catalog/namespaces/{ns}/tables` | read | yes | tables | platform_read | yes | tool | — |
 | `tables_transfer` | `POST /api/transfer` | data | yes | transfer | — | no | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `trino_cluster` | `GET /api/trino/cluster` | read | yes | trinoCluster | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `trino_cluster` | `GET /api/trino/cluster` | read | yes | trinoCluster | platform_read | no | tool | — |
 | `verified_queries_check` | `POST /api/verified-queries/{id}/check` | read | yes | checkVerifiedQuery | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `verified_queries_check_all` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` | read | yes | checkAllVerifiedQueries | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `verified_queries_create` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries` | metadata | yes | createVerifiedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
@@ -199,17 +199,17 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `verified_queries_list` | `GET /api/catalog/tables/{ns}/{tbl}/verified-queries` | read | yes | verifiedQueries | verified_queries | yes | tool | — |
 | `volume_files_delete` | `DELETE /api/volumes/{name}/files/{path}` | destructive | yes | — | — | yes | cli | — |
 | `volume_files_download` | `GET /api/volumes/{name}/files/{path}` | read | yes | — | — | yes | cli | — |
-| `volume_files_list` | `GET /api/volumes/{name}/list` | read | yes | volumeList | — | yes | excluded | a volume file MCP tool is a later #3100 read-gap ticket (#3100, until 2027-03-31) |
+| `volume_files_list` | `GET /api/volumes/{name}/list` | read | yes | volumeList | platform_read | yes | tool | — |
 | `volume_files_presign` | `POST /api/volumes/{name}/presign` | data | no | — | — | yes | not exposed | — |
 | `volume_files_presigned_download` | `GET /api/volumes/{name}/presigned/{token}` | read | no | — | — | yes | not exposed | — |
 | `volume_files_presigned_upload` | `PUT /api/volumes/{name}/presigned/{token}` | data | no | — | — | yes | not exposed | — |
 | `volume_files_upload` | `PUT /api/volumes/{name}/files/{path}` | data | yes | — | — | yes | cli | — |
 | `volumes_list` | `GET /api/volumes` | read | yes | volumes | volumes_list | yes | tool | — |
-| `warehouse_info` | `GET /api/catalog/warehouse` | read | yes | warehouse | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `warehouses_list` | `GET /api/warehouses` | read | yes | warehouses | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `warehouse_info` | `GET /api/catalog/warehouse` | read | yes | warehouse | platform_read | yes | tool | — |
+| `warehouses_list` | `GET /api/warehouses` | read | yes | warehouses | platform_read | yes | tool | — |
 | `warehouses_start` | `POST /api/warehouses/{name}/start` | execute | yes | warehouseStart | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `workloads_list` | `GET /api/workloads` | read | yes | workloads | — | no | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `workspace_get` | `GET /api/workspace` | read | yes | workspace | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `workloads_list` | `GET /api/workloads` | read | yes | workloads | platform_read | no | tool | — |
+| `workspace_get` | `GET /api/workspace` | read | yes | workspace | platform_read | yes | tool | — |
 | `workspace_start` | `POST /api/workspace/start` | execute | yes | startWorkspace | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `workspace_stop` | `POST /api/workspace/stop` | execute | yes | stopWorkspace | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 
