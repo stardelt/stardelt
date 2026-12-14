@@ -418,6 +418,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         {showHistory ? (
           <AgentHistory
             conversations={conversations}
+            currentId={conversation}
             error={history.error}
             onOpen={(c) => void openConversation(c)}
           />

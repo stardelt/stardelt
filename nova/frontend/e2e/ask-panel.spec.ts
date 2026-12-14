@@ -719,19 +719,19 @@ test('a spent budget is a calm notice, not an error', async ({ page }) => {
   await expect(panel.locator('[role="status"]')).toHaveCount(1)
 })
 
-test('History lists conversations, pinned first, with their turn count', async ({ page }) => {
+test('History lists conversations, pinned first, with title-only rows', async ({ page }) => {
   await stub(page)
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
   await panel.getByRole('button', { name: 'History' }).click()
   const rows = panel.locator('#ask-history [data-testid=history-open]')
   await expect(rows).toHaveCount(2)
-  await expect(rows.nth(0)).toContainText('How many orders came in this week?')
-  await expect(rows.nth(0)).toContainText('2 turns')
-  await expect(rows.nth(1)).toContainText('What did the shop read yesterday?')
-  await expect(rows.nth(1)).toContainText('1 turn')
-  // The line is the turn count and when it last changed, not a dropped check line (#2466).
-  await expect(rows.nth(0)).not.toContainText('—')
+  await expect(rows.nth(0)).toHaveText('How many orders came in this week?')
+  await expect(rows.nth(0)).toHaveAttribute('title', /^How many orders came in this week\? — 2 turns, /)
+  await expect(rows.nth(1)).toHaveText('What did the shop read yesterday?')
+  await expect(rows.nth(1)).toHaveAttribute('title', /^What did the shop read yesterday\? — 1 turn, /)
+  // The row is the title only; turns and when it changed are the tooltip (#3610).
+  await expect(panel.locator('#ask-history [data-testid=history-row]').nth(0)).not.toContainText('turns')
 })
 
 test('history lists conversations and opening one restores every turn', async ({ page }) => {
@@ -925,25 +925,95 @@ test('a person pins a conversation and deletes one, after one inline question', 
   await page.keyboard.press('Control+J')
   const panel = page.locator('#ask-panel')
   await panel.getByRole('button', { name: 'History' }).click()
-  const rows = panel.locator('#ask-history > div')
+  const rows = panel.locator('#ask-history [data-testid=history-row]')
   await expect(rows).toHaveCount(2)
 
-  // The pin is a sibling of the row's open button: it pins, it does not open the conversation.
-  await rows.nth(0).getByRole('button', { name: 'Pin' }).click()
+  // The pin is behind the row's menu: it pins, it does not open the conversation.
+  await rows.nth(0).getByRole('button', { name: 'Conversation actions' }).click()
+  await page.getByRole('menuitem', { name: 'Pin' }).click()
   await expect.poll(() => pinned).toEqual({ path: '/api/ask/conversations/2/pin', body: { pinned: true } })
   await expect(panel.locator('#ask-history')).toBeVisible()
 
   // Delete asks once in the row; Cancel deletes nothing.
   const second = rows.nth(1)
-  await second.getByRole('button', { name: 'Delete', exact: true }).click()
-  await expect(second.getByText('Delete this conversation?')).toBeVisible()
-  await second.getByRole('button', { name: 'Cancel' }).click()
-  await expect(second.getByText('Delete this conversation?')).toHaveCount(0)
+  await second.getByRole('button', { name: 'Conversation actions' }).click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  await expect(panel.getByText('Delete this conversation?')).toBeVisible()
+  await panel.getByRole('button', { name: 'Cancel' }).click()
+  await expect(panel.getByText('Delete this conversation?')).toHaveCount(0)
   expect(deleted).toBe('')
 
-  await second.getByRole('button', { name: 'Delete', exact: true }).click()
-  await second.getByRole('button', { name: 'Delete', exact: true }).click()
+  await second.getByRole('button', { name: 'Conversation actions' }).click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  await panel.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect.poll(() => deleted).toBe('/api/ask/conversations/1')
+})
+
+test('history groups conversations by day and marks the open one', async ({ page }) => {
+  const daysAgo = (days: number) => {
+    const day = new Date()
+    day.setDate(day.getDate() - days)
+    return day.toISOString()
+  }
+  const conversations = [
+    { id: 4, title: 'Pinned question', turns: 1, updatedAt: daysAgo(20), pinned: true },
+    { id: 2, title: 'Today question', turns: 2, updatedAt: daysAgo(0), pinned: false },
+    { id: 3, title: 'Yesterday question', turns: 1, updatedAt: daysAgo(1), pinned: false },
+    { id: 5, title: 'Ten days ago question', turns: 1, updatedAt: daysAgo(10), pinned: false },
+  ]
+  await stub(page, { conversations: route => json(route, conversations) })
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await panel.getByRole('button', { name: 'History' }).click()
+  await expect(panel.locator('#ask-history h3')).toHaveText([
+    'Pinned', 'Today', 'Yesterday', 'Previous 30 days',
+  ])
+  await expect(panel.locator('#ask-history h3').filter({ hasText: 'Previous 7 days' })).toHaveCount(0)
+
+  // Open the Today row: the panel closes History, and opening it again marks that row.
+  await panel.locator('#ask-history [data-testid=history-open]')
+    .filter({ hasText: 'Today question' }).click()
+  await expect(panel.locator('#ask-history')).toHaveCount(0)
+  await panel.getByRole('button', { name: 'History' }).click()
+  await expect(
+    panel.locator('#ask-history [data-testid=history-open]').filter({ hasText: 'Today question' }),
+  ).toHaveAttribute('aria-current', 'true')
+})
+
+test('history filter appears past eight conversations', async ({ page }) => {
+  const make = (count: number) => Array.from({ length: count }, (_, i) => ({
+    id: i + 1,
+    title: i < 2 ? `Revenue question ${i + 1}` : `Question ${i + 1}`,
+    turns: 1,
+    updatedAt: new Date().toISOString(),
+    pinned: false,
+  }))
+  let conversations = make(9)
+  await stub(page, { conversations: route => json(route, conversations) })
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await panel.getByRole('button', { name: 'History' }).click()
+  const rows = panel.locator('#ask-history [data-testid=history-row]')
+  const titles = panel.locator('#ask-history [data-testid=history-open]')
+  await expect(rows).toHaveCount(9)
+  const filter = panel.getByRole('textbox', { name: 'Filter conversations' })
+  await expect(filter).toBeVisible()
+  await expect(filter).toHaveAttribute('placeholder', 'Filter')
+  await filter.fill('REVENUE')
+  await expect(rows).toHaveCount(2)
+  await expect(titles.nth(0)).toHaveText('Revenue question 1')
+  await expect(titles.nth(1)).toHaveText('Revenue question 2')
+  await filter.fill('no such conversation')
+  await expect(rows).toHaveCount(0)
+  await expect(panel.getByText('No conversation matches.')).toBeVisible()
+
+  conversations = make(8)
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent: ask about your data' }).click()
+  await expect(panel).toBeVisible()
+  await panel.getByRole('button', { name: 'History' }).click()
+  await expect(panel.locator('#ask-history [data-testid=history-row]')).toHaveCount(8)
+  await expect(panel.getByRole('textbox', { name: 'Filter conversations' })).toHaveCount(0)
 })
 
 test('a person with no history is told so', async ({ page }) => {
@@ -963,7 +1033,7 @@ test('a history that cannot be read shows the API sentence, never an empty list'
   await expect(panel.locator('#ask-history').getByText('No questions yet.')).toHaveCount(0)
 })
 
-test('a long History title is cut, not drawn under the buttons', async ({ page }) => {
+test('a long History title is cut, not drawn under the actions menu', async ({ page }) => {
   // A 120-character title: wider than the row at any width the panel allows (#2514).
   const title = ('Which pipelines failed last night? ' + 'Their steps and what they reported. '.repeat(3)).slice(0, 120)
   await stub(page, {
@@ -973,16 +1043,17 @@ test('a long History title is cut, not drawn under the buttons', async ({ page }
   await view(page, 'dark', 1440, 900)
   const panel = page.locator('#ask-panel')
   await panel.getByRole('button', { name: 'History' }).click()
-  const row = panel.locator('#ask-history > div').first()
-  const heading = row.locator('[data-testid=history-open] span').first()
-  const cut = await heading.boundingBox()
-  const pin = await row.getByRole('button', { name: 'Pin' }).boundingBox()
+  const row = panel.locator('#ask-history [data-testid=history-row]').first()
+  const open = row.locator('[data-testid=history-open]')
+  const cut = await open.boundingBox()
+  const actions = await row.getByRole('button', { name: 'Conversation actions' }).boundingBox()
   expect(cut).not.toBeNull()
-  expect(pin).not.toBeNull()
-  // The title is cut inside the row, not drawn under the Pin button.
-  expect(cut!.x + cut!.width).toBeLessThanOrEqual(pin!.x)
-  // The whole title is still there, as the tooltip.
-  await expect(heading).toHaveAttribute('title', title)
+  expect(actions).not.toBeNull()
+  // The title is cut inside the row, not drawn under the actions menu.
+  expect(cut!.x + cut!.width).toBeLessThanOrEqual(actions!.x)
+  // The whole title is still there, as the tooltip, with its turns and when it changed.
+  const tooltip = await open.getAttribute('title')
+  expect(tooltip?.startsWith(`${title} — 2 turns, `)).toBe(true)
 })
 
 test('an answer is marked as verified on one of its sources', async ({ page }) => {
