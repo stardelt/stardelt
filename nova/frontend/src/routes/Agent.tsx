@@ -249,6 +249,7 @@ export default function Agent() {
     return (
       <AgentHistory
         conversations={conversations}
+        currentId={conversation}
         error={history.error}
         onOpen={(c) => void openConversation(c)}
       />

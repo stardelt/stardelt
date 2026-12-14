@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 
-// The shadcn migration's visual baselines (stardelt/stardelt#2614 phase 0a): thirteen screens,
+// The shadcn migration's visual baselines (stardelt/stardelt#2614 phase 0a): fourteen screens,
 // four themes. Every later slice of #2614 must show its pixel change here, in its own PR.
 const THEMES = ['dark', 'graphite', 'light', 'silver'] as const
 
@@ -48,6 +48,22 @@ async function stubShell(page: Page) {
     // A list is what a collection endpoint answers, and what a `.filter`/`.length` screen tolerates.
     return json(route, [])
   })
+}
+
+/** A conversation in every History group, as the fixed clock reads on 2026-11-14T12:00:00Z. */
+const HISTORY = [
+  { id: 1, title: 'Compare sales across regions', turns: 2, updatedAt: '2026-11-01T09:00:00Z', pinned: true },
+  { id: 6, title: 'Which pipelines failed last night?', turns: 3, updatedAt: '2026-11-14T11:30:00Z', pinned: false },
+  { id: 5, title: 'How many orders came in this week?', turns: 2, updatedAt: '2026-11-13T18:00:00Z', pinned: false },
+  { id: 4, title: 'What did the shop read yesterday?', turns: 1, updatedAt: '2026-11-10T09:00:00Z', pinned: false },
+  { id: 3, title: 'Top customers by revenue', turns: 4, updatedAt: '2026-10-30T09:00:00Z', pinned: false },
+  { id: 2, title: 'Monthly stock movements', turns: 1, updatedAt: '2026-09-20T09:00:00Z', pinned: false },
+]
+
+/** The shell with a History list in every date group (#3610). */
+async function stubHistory(page: Page) {
+  await stubShell(page)
+  await page.route('**/api/ask/conversations', (route) => json(route, HISTORY))
 }
 
 /** Two catalogs, so `/products` renders the switcher (`CatalogSelect` needs two or more). */
@@ -196,7 +212,10 @@ const SCREENS: Screen[] = [
   { name: 'run-page', stub: stubRun, open: async (p) => {
       await p.goto(`/pipelines/${NS}/${NAME}/runs/${encodeURIComponent(RUN_ID)}`)
     } },
-  { name: 'agent-page', open: async (p) => { await p.goto('/agent') } },
+  { name: 'agent-page', stub: stubHistory, open: async (p) => {
+      await p.goto('/agent')
+      await expect(p.getByTestId('agent-history').locator('[data-testid=history-row]')).toHaveCount(HISTORY.length)
+    } },
   { name: 'preferences', open: async (p) => { await p.goto('/preferences') } },
   // The connections dialog: the component dialogs are the generated Dialog (phase 1 slice 6b).
   { name: 'dialog', target: (p) => p.getByRole('dialog'), open: async (p) => {
@@ -213,6 +232,14 @@ const SCREENS: Screen[] = [
       await expect(p.getByRole('button', { name: 'Agent: ask about your data' })).toBeVisible()
       await p.keyboard.press('Control+J')
       await expect(p.locator('#ask-panel')).toBeVisible()
+    } },
+  { name: 'ask-panel-history', stub: stubHistory, target: (p) => p.locator('#ask-panel'), open: async (p) => {
+      await p.goto('/')
+      await expect(p.getByRole('button', { name: 'Agent: ask about your data' })).toBeVisible()
+      await p.keyboard.press('Control+J')
+      await expect(p.locator('#ask-panel')).toBeVisible()
+      await p.locator('#ask-panel').getByRole('button', { name: 'History' }).click()
+      await expect(p.locator('#ask-history [data-testid=history-row]')).toHaveCount(HISTORY.length)
     } },
   { name: 'command-palette', target: (p) => p.getByRole('dialog'), open: async (p) => {
       await p.goto('/')
