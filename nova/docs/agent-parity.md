@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 23 |
-| excluded | 41 |
+| excluded | 35 |
 | not exposed | 54 |
-| tool | 81 |
+| tool | 87 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -126,13 +126,13 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipelines_backfill_cancel` | `DELETE /api/pipelines/{namespace}/{name}/backfills/{id}` | execute | yes | cancelBackfill | propose_actions | yes | tool | — |
 | `pipelines_backfill_start` | `POST /api/pipelines/{namespace}/{name}/backfills` | data | yes | startBackfill | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_backfill_state` | `GET /api/pipelines/{namespace}/{name}/backfills/{id}` | read | yes | backfillState | platform_read | yes | tool | — |
-| `pipelines_check` | `POST /api/pipelines/check` | read | yes | checkStatement | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_check` | `POST /api/pipelines/check` | read | yes | checkStatement | platform_read | yes | tool | — |
 | `pipelines_create` | `POST /api/pipelines` | data | yes | createPipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_delete` | `DELETE /api/pipelines/{namespace}/{name}` | destructive | yes | deletePipeline | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
 | `pipelines_get` | `GET /api/pipelines/{namespace}/{name}` | read | yes | pipeline | platform_read | yes | tool | — |
 | `pipelines_list` | `GET /api/pipelines` | read | yes | pipelines | pipeline_list | yes | tool | — |
 | `pipelines_pause` | `POST /api/pipelines/{namespace}/{name}/pause` | data | yes | pausePipeline | propose_actions | yes | tool | — |
-| `pipelines_preview_schedule` | `POST /api/pipelines/preview-schedule` | read | yes | previewSchedule | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_preview_schedule` | `POST /api/pipelines/preview-schedule` | read | yes | previewSchedule | platform_read | yes | tool | — |
 | `pipelines_principals` | `GET /api/pipelines/principals` | read | yes | pipelinePrincipals | platform_read | yes | tool | — |
 | `pipelines_resume` | `POST /api/pipelines/{namespace}/{name}/resume` | data | yes | resumePipeline | propose_actions | yes | tool | — |
 | `pipelines_run_approve` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/approve` | data | no | approvePipelineRun | — | yes | not exposed | — |
@@ -147,7 +147,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipelines_run_trigger` | `POST /api/pipelines/{namespace}/{name}/runs` | data | yes | startPipelineRun | pipeline_start | yes | tool | — |
 | `pipelines_spec` | `GET /api/pipelines/{namespace}/{name}/spec` | read | yes | pipelineSpec | platform_read | yes | tool | — |
 | `pipelines_update` | `PUT /api/pipelines/{namespace}/{name}` | data | yes | updatePipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `pipelines_validate` | `POST /api/pipelines/validate` | read | yes | validatePipeline | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `pipelines_validate` | `POST /api/pipelines/validate` | read | yes | validatePipeline | platform_read | yes | tool | — |
 | `proposals_count` | `GET /api/proposals/count` | read | yes | proposalCount | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `query_log_detail` | `GET /api/query-log/{id}` | read | yes | queryLogDetail | platform_read | yes | tool | — |
 | `query_log_export` | `GET /api/admin/query-log/export` | admin | no | — | — | yes | not exposed | — |
@@ -178,7 +178,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `streams_list` | `GET /api/streams` | read | yes | streams | platform_read | yes | tool | — |
 | `streams_patch` | `PATCH /api/streams/{namespace}/{name}` | data | yes | setStreamState | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `streams_put` | `PUT /api/streams/{namespace}/{name}` | data | yes | saveStream | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `streams_validate` | `POST /api/streams/validate` | read | yes | validateStream | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `streams_validate` | `POST /api/streams/validate` | read | yes | validateStream | platform_read | yes | tool | — |
 | `superset_dashboard_apply` | `POST /api/superset/dashboards/apply` | metadata | yes | — | dashboard_apply | yes | tool | — |
 | `superset_dashboard_plan` | `POST /api/superset/dashboards/plan` | read | yes | — | — | yes | cli | — |
 | `superset_dashboards_list` | `GET /api/superset/dashboards` | read | yes | — | superset_dashboards | yes | tool | — |
@@ -192,8 +192,8 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `tables_list` | `GET /api/catalog/namespaces/{ns}/tables` | read | yes | tables | platform_read | yes | tool | — |
 | `tables_transfer` | `POST /api/transfer` | data | yes | transfer | — | no | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `trino_cluster` | `GET /api/trino/cluster` | read | yes | trinoCluster | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
-| `verified_queries_check` | `POST /api/verified-queries/{id}/check` | read | yes | checkVerifiedQuery | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `verified_queries_check_all` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` | read | yes | checkAllVerifiedQueries | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `verified_queries_check` | `POST /api/verified-queries/{id}/check` | read | yes | checkVerifiedQuery | platform_read | yes | tool | — |
+| `verified_queries_check_all` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` | read | yes | checkAllVerifiedQueries | platform_read | yes | tool | — |
 | `verified_queries_create` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries` | metadata | yes | createVerifiedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `verified_queries_delete` | `DELETE /api/verified-queries/{id}` | metadata | yes | deleteVerifiedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `verified_queries_list` | `GET /api/catalog/tables/{ns}/{tbl}/verified-queries` | read | yes | verifiedQueries | verified_queries | yes | tool | — |

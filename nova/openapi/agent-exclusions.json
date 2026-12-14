@@ -80,11 +80,6 @@
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
-    "pipelines_check": {
-      "expires": "2027-03-31",
-      "reason": "read gap: an MCP tool comes in #3100 slice 4",
-      "ticket": "#3100"
-    },
     "pipelines_create": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
@@ -95,19 +90,9 @@
       "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
       "ticket": "#3100"
     },
-    "pipelines_preview_schedule": {
-      "expires": "2027-03-31",
-      "reason": "read gap: an MCP tool comes in #3100 slice 4",
-      "ticket": "#3100"
-    },
     "pipelines_update": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "pipelines_validate": {
-      "expires": "2027-03-31",
-      "reason": "read gap: an MCP tool comes in #3100 slice 4",
       "ticket": "#3100"
     },
     "proposals_count": {
@@ -155,11 +140,6 @@
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
-    "streams_validate": {
-      "expires": "2027-03-31",
-      "reason": "read gap: an MCP tool comes in #3100 slice 4",
-      "ticket": "#3100"
-    },
     "table_freshness_update": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
@@ -178,16 +158,6 @@
     "trino_cluster": {
       "expires": "2027-03-31",
       "reason": "read gap: an administrator page is served by admin_router, outside platform_read (#3512)",
-      "ticket": "#3100"
-    },
-    "verified_queries_check": {
-      "expires": "2027-03-31",
-      "reason": "read gap: an MCP tool comes in #3100 slice 4",
-      "ticket": "#3100"
-    },
-    "verified_queries_check_all": {
-      "expires": "2027-03-31",
-      "reason": "read gap: an MCP tool comes in #3100 slice 4",
       "ticket": "#3100"
     },
     "verified_queries_create": {
