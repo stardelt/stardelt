@@ -698,7 +698,7 @@ sign-in, never a fallback to `dev`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `NOVA_OIDC_ISSUER` | — (required) | Issuer URL; discovery at `/.well-known/openid-configuration` must report the same issuer. Entra: `https://login.microsoftonline.com/<tenant-id>/v2.0`; Keycloak: `https://id.<baseDomain>/realms/stardelt`. `https` only (plain `http` only for localhost). |
+| `NOVA_OIDC_ISSUER` | — (required) | Issuer URL; discovery at `/.well-known/openid-configuration` must report the same issuer. Entra: `https://login.microsoftonline.com/<tenant-id>/v2.0`; Keycloak: `https://id.<baseDomain>/realms/stardelt`. `https` only (plain `http` only for localhost and `*.svc.cluster.local`; an ingress-off platform publishes `http://keycloak.<namespace>.svc.cluster.local:8080/realms/stardelt`). |
 | `NOVA_OIDC_CLIENT_ID` | — (required) | Registered (confidential) client id |
 | `NOVA_OIDC_CLIENT_SECRET` | — (required) | Client secret |
 | `NOVA_PUBLIC_URL` | — (required) | Nova's external origin, e.g. `https://nova.example.com`. Redirect URI is `<NOVA_PUBLIC_URL>/api/auth/callback`; post-logout redirect is `<NOVA_PUBLIC_URL>/` — register both at the IdP. Cookies are `Secure` when this is `https`. |
