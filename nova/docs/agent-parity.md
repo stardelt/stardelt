@@ -224,4 +224,5 @@ None.
 - `searchAllTables`
 - `volumeUpload`
 - `volumeDelete`
+- `volumeText`
 - `runNotebook`

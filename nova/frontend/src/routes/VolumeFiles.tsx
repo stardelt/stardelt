@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useId, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, errorMessage, volumeFileUrl, type VolumeEntry } from '../api'
 import { EmptyState } from '../components/EmptyState'
@@ -67,6 +67,7 @@ export default function VolumeFiles() {
     },
   })
   const [deleting, setDeleting] = useState<string | null>(null)
+  const [previewing, setPreviewing] = useState<VolumeEntry | null>(null)
   const [newFolder, setNewFolder] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const canWrite = verbs.includes('write')
@@ -217,6 +218,11 @@ export default function VolumeFiles() {
                     <td className="td px-3">{folder || !entry.lastModified ? '—' : formatTime(entry.lastModified)}</td>
                     <td className="td px-3 text-right">
                       <div className="inline-flex items-center gap-1">
+                      {!folder && verbs.includes('read') && previewKind(entry.path) && (
+                        <Button variant="ghost" size="xs" onClick={() => setPreviewing(entry)} aria-label={`Preview ${leaf(entry.path)}`}>
+                          Preview
+                        </Button>
+                      )}
                       {!folder && (
                         <Button variant="ghost" size="xs" onClick={() => void copyPath(entry.path)} aria-label={`Copy the path of ${leaf(entry.path)}`}>
                           Copy path
@@ -254,6 +260,8 @@ export default function VolumeFiles() {
           {listing.isFetchingNextPage ? 'Loading…' : 'Load more'}
         </Button>
       )}
+
+      {previewing && <PreviewDialog volume={name} entry={previewing} onClose={() => setPreviewing(null)} />}
 
       {deleting && (
         <DeleteFileDialog
@@ -351,6 +359,121 @@ function DeleteFileDialog({ volume, path, onClose, onDeleted }: {
             {remove.isPending ? 'Deleting…' : 'Delete'}
           </Button>
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * What the preview can show, by the lower-cased extension: the gateway's inline allowlist
+ * (`served_type` in `nova/backend/src/volume_files.rs`). Anything else is only downloaded.
+ */
+type PreviewKind = 'text' | 'csv' | 'json' | 'image'
+
+function previewKind(path: string): PreviewKind | null {
+  const dot = path.lastIndexOf('.')
+  const ext = dot > path.lastIndexOf('/') ? path.slice(dot + 1).toLowerCase() : ''
+  if (ext === 'txt' || ext === 'log' || ext === 'md') return 'text'
+  if (ext === 'csv') return 'csv'
+  if (ext === 'json') return 'json'
+  if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'gif' || ext === 'webp') return 'image'
+  return null
+}
+
+/** The largest text file the preview reads; a bigger one says so and offers the download. */
+const PREVIEW_MAX_BYTES = 1024 * 1024
+/** The rows and lines the preview shows. */
+const PREVIEW_ROWS = 50
+const PREVIEW_LINES = 200
+
+/** One CSV line as fields: commas split, double quotes group, `""` is one quote. */
+function csvFields(line: string): string[] {
+  const out: string[] = []
+  let field = ''
+  let quoted = false
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (quoted) {
+      if (c === '"' && line[i + 1] === '"') { field += '"'; i++ }
+      else if (c === '"') quoted = false
+      else field += c
+    } else if (c === '"') quoted = true
+    else if (c === ',') { out.push(field); field = '' }
+    else field += c
+  }
+  out.push(field)
+  return out
+}
+
+/** The preview of one file: an image as itself, text as lines, CSV as a table, JSON indented. */
+function PreviewDialog({ volume, entry, onClose }: { volume: string; entry: VolumeEntry; onClose: () => void }) {
+  const titleId = useId()
+  const kind = previewKind(entry.path)
+  const tooLarge = kind !== 'image' && entry.size > PREVIEW_MAX_BYTES
+  const text = useQuery({
+    queryKey: ['volume-preview', volume, entry.path],
+    queryFn: () => api.volumeText(volume, entry.path),
+    enabled: kind !== 'image' && !tooLarge,
+    retry: false,
+  })
+  const shown = useMemo(() => {
+    if (!text.data) return null
+    if (kind === 'json') {
+      try {
+        return JSON.stringify(JSON.parse(text.data), null, 2).split('\n').slice(0, PREVIEW_LINES).join('\n')
+      } catch {
+        return text.data.split('\n').slice(0, PREVIEW_LINES).join('\n')
+      }
+    }
+    return text.data.split('\n').slice(0, PREVIEW_LINES).join('\n')
+  }, [text.data, kind])
+  const rows = useMemo(
+    () => (kind === 'csv' && text.data ? text.data.split(/\r?\n/).filter((l) => l !== '').slice(0, PREVIEW_ROWS + 1).map(csvFields) : []),
+    [text.data, kind],
+  )
+  const href = volumeFileUrl(volume, entry.path)
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent aria-labelledby={titleId} showCloseButton={false} className="sm:max-w-[min(56rem,calc(100vw-2rem))] gap-0 p-0">
+        <div className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="px-5 pt-5">
+            <DialogTitle id={titleId} className="text-lg font-semibold break-all">{leaf(entry.path)}</DialogTitle>
+            <p className="text-xs text-text-mute">
+              {formatBytes(entry.size)}
+              {entry.lastModified ? ` · ${formatTime(entry.lastModified)}` : ''}
+            </p>
+          </DialogHeader>
+          <div className="min-h-0 overflow-auto px-5 py-4 text-sm">
+            {kind === 'image' && <img src={href} alt={leaf(entry.path)} className="max-h-[60vh] max-w-full" />}
+            {tooLarge && (
+              <p className="text-text-dim">
+                This file is larger than {formatBytes(PREVIEW_MAX_BYTES)}, too large to preview. Download it instead.
+              </p>
+            )}
+            {text.isLoading && <p className="text-text-mute">Loading…</p>}
+            {text.isError && <ErrorBox error={text.error} />}
+            {kind === 'csv' && rows.length > 0 && (
+              <table className="w-full text-xs">
+                <caption className="sr-only">The first {PREVIEW_ROWS} rows of {leaf(entry.path)}.</caption>
+                <thead>
+                  <tr>{rows[0].map((cell, i) => <th key={i} scope="col" className="px-2 py-1.5 text-left font-medium text-text-dim">{cell}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {rows.slice(1).map((row, r) => (
+                    <tr key={r}>{row.map((cell, i) => <td key={i} className="border-t border-border px-2 py-1 font-mono">{cell}</td>)}</tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {kind !== 'csv' && kind !== 'image' && shown !== null && (
+              <pre className="whitespace-pre-wrap break-all font-mono text-xs" data-testid="volume-preview-text">{shown}</pre>
+            )}
+          </div>
+          <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+            <a href={href} download={leaf(entry.path)} className="text-sm text-text-dim hover:text-text">Download</a>
+            <Button type="button" variant="raised" onClick={onClose}>Close</Button>
+          </DialogFooter>
+        </div>
       </DialogContent>
     </Dialog>
   )
