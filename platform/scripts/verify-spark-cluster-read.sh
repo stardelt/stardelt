@@ -17,6 +17,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 NS="${NS:-${NAMESPACE:-stardelt}}"
 CLUSTER="${CLUSTER:-demo}"
+COMPUTE="${NS}-compute"
 POD=spike-spark-cluster-read
 RUNTIME=spark-4.1-py3.13
 HOST="spc-${CLUSTER}-server.${NS}.svc.cluster.local"
@@ -69,7 +70,9 @@ print("R2 runtime-auth=%s" % (" ".join(keys) if keys else "none"))
 fi
 
 # R3 — what the operator rendered for the driver: the token's audience and its mount path.
-if ! connect_json="$(kubectl -n "$NS" get sparkconnect "spc-${CLUSTER}" -o json 2>&1)"; then
+# The SparkConnect object lives in ${NS}-compute since #3083 slice 5, and $NS keeps only the
+# alias Service spc-<cluster>-server that a client dials.
+if ! connect_json="$(kubectl -n "$COMPUTE" get sparkconnect "spc-${CLUSTER}" -o json 2>&1)"; then
   echo "R3 token-audience=UNVERIFIED ($(printf '%s\n' "$connect_json" | tail -n 1))"
 else
   printf '%s' "$connect_json" | python3 -c '
@@ -97,7 +100,7 @@ fi
 # catalog base's `/catalog/v1/whoami` is 404, measured 2026-11-22.
 MANAGEMENT="${CATALOG%/catalog}"
 driver_pod="spc-${CLUSTER}-server"
-if ! whoami_out="$(kubectl -n "$NS" exec "$driver_pod" -- python3 -c '
+if ! whoami_out="$(kubectl -n "$COMPUTE" exec "$driver_pod" -- python3 -c '
 import json, sys, urllib.error, urllib.request
 management, token_file = sys.argv[1], sys.argv[2]
 with open(token_file) as handle:
@@ -118,7 +121,7 @@ else
   printf '%s\n' "$whoami_out" | grep -m1 '^R4 ' || echo "R4 principal=UNVERIFIED (no answer)"
 fi
 
-expected_principal="system:serviceaccount:${NS}:spark-cluster-driver-${CLUSTER}"
+expected_principal="system:serviceaccount:${COMPUTE}:spark-cluster-driver-${CLUSTER}"
 if printf '%s\n' "$whoami_out" | grep -Fqx "R4 principal=${expected_principal}"; then
   pass "R4 the driver's token is ${expected_principal}"
 else

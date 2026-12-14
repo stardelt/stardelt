@@ -44,6 +44,7 @@ SCHEMA="${SCHEMA:-verify_spark_pipeline}"
 TABLE="${TABLE:-range_ten}"
 GROUP="${GROUP:-demo}"
 CLUSTER="${CLUSTER:-$GROUP}"
+COMPUTE="${NS}-compute"
 PRINCIPAL_SECRET="${PRINCIPAL_SECRET:-sp-pipeline-$GROUP}"
 PRINCIPAL_SA="${PRINCIPAL_SA:-sp-pipeline-$GROUP}"
 CONNECT_URL="${CONNECT_URL:-sc://spc-$CLUSTER-server.$NS.svc.cluster.local:15002}"
@@ -178,7 +179,9 @@ for tool in kubectl curl jq python3 base64; do
 done
 
 # --- the group cluster's server, the principal, the identity endpoint ---------------------
-if ! kubectl -n "$NS" get sparkconnect "spc-$CLUSTER" >/dev/null 2>&1; then
+# The SparkConnect object lives in ${NS}-compute since #3083 slice 5, and $NS keeps only the
+# alias Service spc-<cluster>-server that a client dials.
+if ! kubectl -n "$COMPUTE" get sparkconnect "spc-$CLUSTER" >/dev/null 2>&1; then
   echo "verify-spark-pipeline: UNVERIFIED (SparkCluster $CLUSTER has no Connect server — is it Running?)"
   exit 3
 fi
@@ -193,7 +196,7 @@ if [ -z "$token_url" ]; then
 fi
 
 # --- step 2: the image under test comes from the cluster, not a literal -------------------
-IMAGE="$(kubectl -n "$NS" get sparkconnect "spc-$CLUSTER" -o jsonpath='{.spec.image}')"
+IMAGE="$(kubectl -n "$COMPUTE" get sparkconnect "spc-$CLUSTER" -o jsonpath='{.spec.image}')"
 case "$IMAGE" in
   *@sha256:*) : ;;
   *) echo "verify-spark-pipeline: UNVERIFIED (the Connect server for cluster $CLUSTER runs $IMAGE, no digest)"; exit 3 ;;
