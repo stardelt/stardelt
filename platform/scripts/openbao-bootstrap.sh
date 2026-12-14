@@ -21,6 +21,9 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# shellcheck source=lib/issuer-url.sh disable=SC1091
+. scripts/lib/issuer-url.sh
+
 NAMESPACE="${NAMESPACE:-stardelt}"
 POD="${POD:-openbao-0}"
 CONTAINER="${CONTAINER:-openbao}"
@@ -98,7 +101,9 @@ fi
 
 # 4. JWT auth against the platform identity provider.
 ISSUER="${ISSUER_URL:-$("${K[@]}" get configmap stardelt-identity -o jsonpath='{.data.issuerUrl}' 2>/dev/null || true)}"
-case "$ISSUER" in https://*) ;; *) fail "no https issuer: ConfigMap stardelt-identity has no issuerUrl (run make install-identity) and ISSUER_URL is not set" ;; esac
+[ -n "$ISSUER" ] || fail "no https issuer: ConfigMap stardelt-identity has no issuerUrl (run make install-identity) and ISSUER_URL is not set"
+issuer_is_https_or_cluster_url "$ISSUER" \
+  || fail "refusing issuer '$ISSUER': https is required (plain http is accepted only for localhost and *.svc.cluster.local)"
 if bao_root auth list -format=json < /dev/null | python3 -c 'import sys,json;sys.exit(0 if "jwt/" in json.load(sys.stdin) else 1)'; then
   echo "› jwt auth: present"
 else
