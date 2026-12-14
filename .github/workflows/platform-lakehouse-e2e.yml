@@ -170,7 +170,12 @@ jobs:
     if: (failure() || cancelled()) && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Step 5 wrote `{issues: write}`, but `gh run list` and the artifacts lookup are the
+    # Actions API: without `actions: read` the installation token answers 403 "Resource not
+    # accessible by integration" and this job never opens the issue (`ci-gate.yml` grants
+    # `checks: read` for the same reason).
     permissions:
+      actions: read
       issues: write
     # No checkout here; the workflow's `defaults.run.working-directory: platform` would not exist.
     defaults:
