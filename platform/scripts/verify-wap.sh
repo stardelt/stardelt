@@ -186,9 +186,9 @@ if ! kubectl -n "$NS" get secret "$PRINCIPAL_SECRET" >/dev/null 2>&1; then
   echo "verify-wap: UNVERIFIED (the demo principal is not installed — make demo-access)"
   exit 3
 fi
-token_url="$(kubectl -n "$NS" get cm stardelt-identity -o jsonpath='{.data.tokenEndpoint}' 2>/dev/null || true)"
+token_url="$(kubectl -n "$NS" get cm stardelt-identity -o jsonpath='{.data.tokenEndpointInCluster}' 2>/dev/null || true)"
 if [ -z "$token_url" ]; then
-  echo "verify-wap: UNVERIFIED (ConfigMap stardelt-identity has no tokenEndpoint — make install-identity)"
+  echo "verify-wap: UNVERIFIED (ConfigMap stardelt-identity has no tokenEndpointInCluster — make install-identity)"
   exit 3
 fi
 # #1007: the loader resolves a warehouse's prefix before it builds a table route. Without it the
