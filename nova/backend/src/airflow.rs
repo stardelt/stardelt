@@ -368,6 +368,13 @@ fn jwt_lifetime(jwt: &str) -> Option<Duration> {
     Some(Duration::from_secs(exp.saturating_sub(now)))
 }
 
+/// Airflow answers a bearer it cannot verify with `403 {"detail":"Invalid JWT token"}` and a
+/// missing one with `401`: both mean the cached token is stale, not that the caller lacks a
+/// right. The token is stateless, so only a new sign-in clears either.
+fn stale_token(status: u16, body: &Value) -> bool {
+    status == 401 || (status == 403 && detail_text(body).as_deref() == Some("Invalid JWT token"))
+}
+
 /// The `detail` of an Airflow error document, as one sentence. A `422` carries a list of
 /// objects (`loc`, `msg`), everything else a string.
 fn detail_text(body: &Value) -> Option<String> {
@@ -496,23 +503,24 @@ impl AirflowClient {
         *self.token.lock().await = None;
     }
 
-    /// Send one request and read its JSON body. A `401` means the cached token is no longer
+    /// Send one request and read its JSON body. A stale token ([`stale_token`]: a `401`, or
+    /// Airflow's `403 {"detail":"Invalid JWT token"}`) means the cached token is no longer
     /// accepted (Airflow has no refresh): drop it, sign in again and repeat the call once. A
-    /// second `401` is a refusal, never a loop.
+    /// second stale answer is a refusal, never a loop.
     async fn send<F>(&self, build: F) -> Result<Value, AirflowError>
     where
         F: Fn(&str) -> reqwest::RequestBuilder,
     {
         let token = self.token().await?;
         let (status, body) = self.perform(build(token.expose())).await?;
-        if status != 401 {
+        if !stale_token(status, &body) {
             self.accept(status, &body, token.expose())?;
             return Ok(body);
         }
         self.forget_token().await;
         let token = self.token().await?;
         let (status, body) = self.perform(build(token.expose())).await?;
-        if status == 401 {
+        if stale_token(status, &body) {
             self.forget_token().await;
             return Err(AirflowError::Refused("Airflow refused the token".into()));
         }
@@ -1002,6 +1010,23 @@ mod fake {
         )
     }
 
+    /// Airflow's measured answer to a bearer it cannot verify: `403`, not the `401` the client
+    /// was first written against.
+    fn invalid_jwt() -> Refusal {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "detail": "Invalid JWT token" })),
+        )
+    }
+
+    /// Airflow's own refusal: the caller lacks the right, the token is fine.
+    fn forbidden() -> Refusal {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "detail": "Permission denied" })),
+        )
+    }
+
     /// The spike's minimal DAG list entry, including the fields Nova ignores.
     pub(super) fn dag() -> Value {
         json!({
@@ -1087,6 +1112,11 @@ mod fake {
         pub(super) calls: Vec<(String, Option<Value>)>,
         /// How many more `401` answers to serve before accepting the token.
         pub(super) unauthorized: usize,
+        /// How many more `403 {"detail":"Invalid JWT token"}` answers to serve before
+        /// accepting the token.
+        pub(super) invalid_token: usize,
+        /// How many more `403 {"detail":"Permission denied"}` answers to serve.
+        pub(super) forbidden: usize,
         /// How many more `422` answers to serve on a trigger.
         pub(super) rejected: usize,
         /// When set, the `msg` of a `422` repeats it — a talkative upstream.
@@ -1126,12 +1156,22 @@ mod fake {
         state.calls.push((format!("{method} {}", line(uri)), body));
     }
 
-    /// The fake's permission check: a spent `401` budget answers `401`, a wrong or missing
-    /// bearer answers `401` too. Airflow's real answer is the same in both cases.
+    /// The fake's permission check: a spent `401` budget answers `401`; a spent
+    /// `invalid_token` budget answers the measured `403 {"detail":"Invalid JWT token"}`; a
+    /// spent `forbidden` budget answers `403 {"detail":"Permission denied"}`; a wrong or
+    /// missing bearer answers the measured `403 {"detail":"Invalid JWT token"}`.
     fn authorize(state: &mut Fake, headers: &HeaderMap) -> Result<(), Refusal> {
         if state.unauthorized > 0 {
             state.unauthorized -= 1;
             return Err(refused());
+        }
+        if state.invalid_token > 0 {
+            state.invalid_token -= 1;
+            return Err(invalid_jwt());
+        }
+        if state.forbidden > 0 {
+            state.forbidden -= 1;
+            return Err(forbidden());
         }
         let expected = format!("Bearer {}", state.token);
         if headers
@@ -1139,7 +1179,7 @@ mod fake {
             .and_then(|v| v.to_str().ok())
             != Some(expected.as_str())
         {
-            return Err(refused());
+            return Err(invalid_jwt());
         }
         Ok(())
     }
@@ -1491,6 +1531,34 @@ mod tests {
             fake.lock().unwrap().logins,
             2,
             "one retry after the first 401, never a loop"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_403_invalid_token_signs_in_again_once() {
+        let (client, _cfg, fake) = fake::start().await;
+        fake.lock().unwrap().invalid_token = 1; // one 403 {"detail":"Invalid JWT token"}
+        let dag = client.dag("stardelt__spike-j1").await.unwrap();
+        assert_eq!(dag.dag_id, "stardelt__spike-j1");
+        assert_eq!(
+            fake.lock().unwrap().logins,
+            2,
+            "the 403 costs exactly one new sign-in"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_permission_403_is_refused_without_a_new_login() {
+        let (client, _cfg, fake) = fake::start().await;
+        fake.lock().unwrap().forbidden = 1; // one 403 {"detail":"Permission denied"}
+        match client.dag("stardelt__spike-j1").await {
+            Err(AirflowError::Refused(m)) => assert!(m.contains("Permission denied"), "{m}"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        assert_eq!(
+            fake.lock().unwrap().logins,
+            1,
+            "a right refusal is not a stale token"
         );
     }
 
