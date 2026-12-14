@@ -122,8 +122,13 @@ in_cluster_endpoint() {
 # when `in_cluster_endpoint` names `svc/keycloak` — an `external` instance names its own
 # provider there and is reached as it is.
 keycloak_forward() {
-  if [ -n "$kc_forward_pid" ] && kill -0 "$kc_forward_pid" 2>/dev/null; then
+  # A live pid is not enough: the forward can die while J2/J3 run, and `kill -0` also
+  # answers for an unreaped child. Probe the realm before trusting it.
+  if curl -fs --max-time 3 -o /dev/null http://127.0.0.1:18089/realms/stardelt; then
     return 0
+  fi
+  if [ -n "$kc_forward_pid" ] && kill -0 "$kc_forward_pid" 2>/dev/null; then
+    kill "$kc_forward_pid" 2>/dev/null || true
   fi
   kubectl -n "$NAMESPACE" port-forward svc/keycloak 18089:8080 >/dev/null 2>&1 &
   kc_forward_pid=$!
@@ -169,7 +174,7 @@ phase_identity() {
   case "$endpoint" in
     *"//keycloak.${NAMESPACE}.svc.cluster.local:"*)
       if ! keycloak_forward; then
-        bad identity '"port-forward to svc/keycloak exited immediately"'
+        bad identity '"port-forward to svc/keycloak did not answer"'
         return 0
       fi
       endpoint="http://127.0.0.1:18089/$(realm_path "$endpoint")"
@@ -444,7 +449,7 @@ phase_refusal() {
   case "$(in_cluster_endpoint)" in
     *"//keycloak.${NAMESPACE}.svc.cluster.local:"*)
       if ! keycloak_forward; then
-        bad refuse '"port-forward to svc/keycloak exited immediately"'
+        bad refuse '"port-forward to svc/keycloak did not answer"'
         return 0
       fi
       endpoint="http://127.0.0.1:18089/$(realm_path "$endpoint")"
