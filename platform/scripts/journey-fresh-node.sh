@@ -48,6 +48,7 @@ tmp="$(mktemp -d)"
 chmod 700 "$tmp"
 forward_pid=""
 s3_forward_pid=""
+kc_forward_pid=""
 # shellcheck disable=SC2329  # called by the trap below
 cleanup() {
   if [ -n "$forward_pid" ] && kill -0 "$forward_pid" 2>/dev/null; then
@@ -55,6 +56,9 @@ cleanup() {
   fi
   if [ -n "$s3_forward_pid" ] && kill -0 "$s3_forward_pid" 2>/dev/null; then
     kill "$s3_forward_pid" 2>/dev/null || true
+  fi
+  if [ -n "$kc_forward_pid" ] && kill -0 "$kc_forward_pid" 2>/dev/null; then
+    kill "$kc_forward_pid" 2>/dev/null || true
   fi
   if [ "$KEEP" != 1 ] && command -v kubectl >/dev/null 2>&1; then
     kubectl -n "$NAMESPACE" delete "serviceprincipal/${PRINCIPAL}" --ignore-not-found >/dev/null 2>&1 || true
@@ -110,16 +114,36 @@ PY
 
 # --- J1: a machine identity ---------------------------------------------------------------
 phase_identity() {
-  local endpoint subject secret client_id_file secret_file token_file rows
+  local endpoint host_path subject secret client_id_file secret_file token_file rows
   if ! command -v kubectl >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
     unknown identity '"kubectl and curl are needed"'
     return 0
   fi
-  endpoint="$(kubectl -n "$NAMESPACE" get configmap stardelt-identity -o jsonpath='{.data.tokenEndpoint}' 2>/dev/null || true)"
+  # The public tokenEndpoint sits under the instance's base domain — `*.invalid` on the CI
+  # instance (RFC 2606), so it never resolves on the machine running this. The in-cluster
+  # endpoint is the one Airflow, Nova and the task pods use; carry its path over a forward.
+  endpoint="$(kubectl -n "$NAMESPACE" get configmap stardelt-identity -o jsonpath='{.data.tokenEndpointInCluster}' 2>/dev/null || true)"
   if [ -z "$endpoint" ]; then
     unknown identity '"this instance has no identity provider (ConfigMap stardelt-identity has no tokenEndpoint)"'
     return 0
   fi
+  kubectl -n "$NAMESPACE" port-forward svc/keycloak 18089:8080 >/dev/null 2>&1 &
+  kc_forward_pid=$!
+  local attempt=0
+  while [ "$attempt" -lt 30 ]; do
+    if curl -s --max-time 3 -o /dev/null http://127.0.0.1:18089/realms/stardelt; then
+      break
+    fi
+    if ! kill -0 "$kc_forward_pid" 2>/dev/null; then
+      bad identity '"port-forward to svc/keycloak exited immediately"'
+      return 0
+    fi
+    sleep 0.5
+    attempt=$((attempt + 1))
+  done
+  host_path="${endpoint#*://}"
+  host_path="${host_path#*/}"
+  endpoint="http://127.0.0.1:18089/${host_path}"
 
   if ! kubectl -n "$NAMESPACE" apply -f - >/dev/null 2>"$tmp/apply.err" <<EOF
 apiVersion: stardelt.io/v1alpha1
@@ -131,6 +155,14 @@ spec:
 EOF
   then
     bad identity "\"the ServicePrincipal was refused: $(head -c 200 "$tmp/apply.err")\""
+    return 0
+  fi
+  # The principal is Ready only when its Secret exists, and the controller does not talk to the
+  # identity provider (principal.rs:1-4): without the client the wait below answers
+  # ClientNotSetUp. J4 creates its second client with the same script.
+  if ! NAMESPACE="$NAMESPACE" NAME="$PRINCIPAL" GROUP="$GROUP" \
+    bash "$PLATFORM_DIR/scripts/keycloak-sync-principal.sh" >"$tmp/principal-sync.log" 2>&1; then
+    bad identity "\"the principal's client could not be created: $(tail -c 300 "$tmp/principal-sync.log")\""
     return 0
   fi
   if ! kubectl -n "$NAMESPACE" wait --for=condition=Ready "serviceprincipal/${PRINCIPAL}" --timeout=120s >/dev/null 2>&1; then
