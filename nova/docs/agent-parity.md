@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 24 |
-| excluded | 53 |
+| excluded | 40 |
 | not exposed | 54 |
-| tool | 68 |
+| tool | 81 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -52,15 +52,15 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `catalog_eval_list` | `GET /api/catalog/evals` | read | yes | evals | evals | yes | tool | — |
 | `catalog_health_list` | `GET /api/catalog/health` | read | yes | catalogHealth | tables_at_risk | yes | tool | — |
 | `catalog_metrics_get` | `GET /api/catalog/metrics` | read | yes | catalogMetrics | platform_read | yes | tool | — |
-| `catalog_metrics_refresh` | `POST /api/catalog/metrics/refresh` | metadata | yes | refreshCatalogMetrics | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `catalog_metrics_refresh` | `POST /api/catalog/metrics/refresh` | metadata | yes | refreshCatalogMetrics | propose_actions | yes | tool | — |
 | `catalog_products` | `GET /api/catalog/products` | read | yes | dataProducts | data_products | yes | tool | — |
 | `catalog_search` | `GET /api/catalog/search` | read | yes | — | catalog_search | yes | tool | — |
 | `catalogs_list` | `GET /api/catalog/catalogs` | read | yes | catalogs | catalog_list, my_access | yes | tool | — |
 | `column_description_update` | `PUT /api/catalog/tables/{ns}/{tbl}/columns/{column}/description` | metadata | yes | putColumnDoc | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `compute_ensure` | `POST /api/compute/ensure` | execute | yes | ensureCompute | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `compute_list` | `GET /api/compute` | read | yes | compute | compute_list | yes | tool | — |
-| `compute_start` | `POST /api/compute/{name}/start` | execute | yes | startCompute | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `compute_stop` | `POST /api/compute/{name}/stop` | execute | yes | stopCompute | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `compute_start` | `POST /api/compute/{name}/start` | execute | yes | startCompute | propose_actions | yes | tool | — |
+| `compute_stop` | `POST /api/compute/{name}/stop` | execute | yes | stopCompute | propose_actions | yes | tool | — |
 | `connections_break_glass_log` | `GET /api/connections/break-glass-log` | admin | no | — | — | yes | not exposed | — |
 | `connections_create` | `POST /api/connections` | admin | no | createConnection | — | yes | not exposed | — |
 | `connections_group_break_glass` | `POST /api/connections/group/{group}/{name}/break-glass` | admin | no | breakGlassRead | — | yes | not exposed | — |
@@ -85,7 +85,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `destinations_create` | `POST /api/destinations` | admin | no | createDestination | — | yes | not exposed | — |
 | `destinations_list` | `GET /api/destinations` | read | yes | destinations | destinations_list | yes | tool | — |
 | `destinations_remove` | `DELETE /api/destinations/{id}` | admin | no | deleteDestination | — | yes | not exposed | — |
-| `destinations_test` | `POST /api/destinations/{id}/test` | execute | yes | testDestination | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `destinations_test` | `POST /api/destinations/{id}/test` | execute | yes | testDestination | propose_actions | yes | tool | — |
 | `eval_delete` | `DELETE /api/evals/{id}` | metadata | yes | deleteEval | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `eval_run_create` | `POST /api/evals/{id}/runs` | execute | yes | runEval | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `eval_run_list` | `GET /api/evals/{id}/runs` | read | yes | — | — | yes | cli | — |
@@ -123,7 +123,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `openapi_document` | `GET /api/openapi.json` | read | no | — | — | yes | not exposed | — |
 | `pipeline_files_delete` | `DELETE /api/pipeline-files/{group}/{name}` | destructive | no | — | — | yes | not exposed | — |
 | `pipeline_files_publish` | `POST /api/pipeline-files/{group}/{name}` | metadata | no | — | — | yes | not exposed | — |
-| `pipelines_backfill_cancel` | `DELETE /api/pipelines/{namespace}/{name}/backfills/{id}` | execute | yes | cancelBackfill | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `pipelines_backfill_cancel` | `DELETE /api/pipelines/{namespace}/{name}/backfills/{id}` | execute | yes | cancelBackfill | propose_actions | yes | tool | — |
 | `pipelines_backfill_start` | `POST /api/pipelines/{namespace}/{name}/backfills` | data | yes | startBackfill | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_backfill_state` | `GET /api/pipelines/{namespace}/{name}/backfills/{id}` | read | yes | backfillState | platform_read | yes | tool | — |
 | `pipelines_check` | `POST /api/pipelines/check` | read | yes | checkStatement | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
@@ -131,17 +131,17 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipelines_delete` | `DELETE /api/pipelines/{namespace}/{name}` | destructive | yes | deletePipeline | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
 | `pipelines_get` | `GET /api/pipelines/{namespace}/{name}` | read | yes | pipeline | platform_read | yes | tool | — |
 | `pipelines_list` | `GET /api/pipelines` | read | yes | pipelines | pipeline_list | yes | tool | — |
-| `pipelines_pause` | `POST /api/pipelines/{namespace}/{name}/pause` | data | yes | pausePipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `pipelines_pause` | `POST /api/pipelines/{namespace}/{name}/pause` | data | yes | pausePipeline | propose_actions | yes | tool | — |
 | `pipelines_preview_schedule` | `POST /api/pipelines/preview-schedule` | read | yes | previewSchedule | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `pipelines_principals` | `GET /api/pipelines/principals` | read | yes | pipelinePrincipals | platform_read | yes | tool | — |
-| `pipelines_resume` | `POST /api/pipelines/{namespace}/{name}/resume` | data | yes | resumePipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `pipelines_resume` | `POST /api/pipelines/{namespace}/{name}/resume` | data | yes | resumePipeline | propose_actions | yes | tool | — |
 | `pipelines_run_approve` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/approve` | data | no | approvePipelineRun | — | yes | not exposed | — |
 | `pipelines_run_checks` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/checks` | read | yes | pipelineRunChecks | platform_read | yes | tool | — |
 | `pipelines_run_get` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}` | read | yes | pipelineRun | pipeline_run | yes | tool | — |
 | `pipelines_run_queries` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/queries` | read | yes | pipelineRunQueries | platform_read | yes | tool | — |
 | `pipelines_run_reject` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/reject` | data | no | rejectPipelineRun | — | yes | not exposed | — |
-| `pipelines_run_retry` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/retry` | data | yes | retryPipelineRun | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `pipelines_run_stop` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/stop` | execute | yes | stopPipelineRun | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `pipelines_run_retry` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/retry` | data | yes | retryPipelineRun | propose_actions | yes | tool | — |
+| `pipelines_run_stop` | `POST /api/pipelines/{namespace}/{name}/runs/{run_id}/stop` | execute | yes | stopPipelineRun | propose_actions | yes | tool | — |
 | `pipelines_run_task_logs` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/tasks/{task_id}/logs` | read | yes | pipelineLog | pipeline_task_log | yes | tool | — |
 | `pipelines_run_task_notebook` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/tasks/{task_id}/notebook` | read | yes | — | — | yes | cli | — |
 | `pipelines_run_trigger` | `POST /api/pipelines/{namespace}/{name}/runs` | data | yes | startPipelineRun | pipeline_start | yes | tool | — |
@@ -158,7 +158,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `query_log_usage` | `GET /api/query-log/usage` | read | yes | queryUsage | platform_read | yes | tool | — |
 | `query_run` | `POST /api/query` | data | yes | query | sql_explain, sql_read | yes | tool | — |
 | `runs_list` | `GET /api/runs` | read | yes | runs | pipeline_runs | yes | tool | — |
-| `samples_load` | `POST /api/samples/{name}` | data | yes | loadSample | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `samples_load` | `POST /api/samples/{name}` | data | yes | loadSample | propose_actions | yes | tool | — |
 | `saved_queries_create` | `POST /api/saved-queries` | metadata | yes | saveQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `saved_queries_list` | `GET /api/saved-queries` | read | yes | savedQueries | platform_read | yes | tool | — |
 | `saved_queries_remove` | `DELETE /api/saved-queries/{id}` | metadata | yes | deleteSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
@@ -207,11 +207,11 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `volumes_list` | `GET /api/volumes` | read | yes | volumes | volumes_list | yes | tool | — |
 | `warehouse_info` | `GET /api/catalog/warehouse` | read | yes | warehouse | platform_read | yes | tool | — |
 | `warehouses_list` | `GET /api/warehouses` | read | yes | warehouses | platform_read | yes | tool | — |
-| `warehouses_start` | `POST /api/warehouses/{name}/start` | execute | yes | warehouseStart | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `warehouses_start` | `POST /api/warehouses/{name}/start` | execute | yes | warehouseStart | propose_actions | yes | tool | — |
 | `workloads_list` | `GET /api/workloads` | read | yes | workloads | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
 | `workspace_get` | `GET /api/workspace` | read | yes | workspace | platform_read | yes | tool | — |
-| `workspace_start` | `POST /api/workspace/start` | execute | yes | startWorkspace | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `workspace_stop` | `POST /api/workspace/stop` | execute | yes | stopWorkspace | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `workspace_start` | `POST /api/workspace/start` | execute | yes | startWorkspace | propose_actions | yes | tool | — |
+| `workspace_stop` | `POST /api/workspace/stop` | execute | yes | stopWorkspace | propose_actions | yes | tool | — |
 
 ## UI calls with no operation in the contract
 

@@ -103,6 +103,12 @@ def matrix(nova: Path, python_ops: Path, today: datetime.date):
     # The tool names in `tools()`: the `"name"` lines at 12 spaces (python/tests/test_skill.py reads them so).
     mcp_tools = re.findall(r'^ {12}"name": "([a-z_]+)"', mcp_rs, re.M)
     calls, unknown = ui_calls((nova / "frontend/src/api.ts").read_text(encoding="utf-8"))
+    # The API operations an Agent-mode plan step may name (`PLAN_OPERATIONS` in agent_actions.rs,
+    # #3100 slice 5): covered by the plan tool `propose_actions`, which is no MCP tool.
+    actions = nova / "backend/src/agent_actions.rs"
+    actions_rs = actions.read_text(encoding="utf-8") if actions.exists() else ""
+    block = actions_rs.split("PLAN_OPERATIONS: &[(&str, &str)] = &[", 1)[1].split("];", 1)[0] if "PLAN_OPERATIONS" in actions_rs else ""
+    plan_ops = re.findall(r'^    \("([a-z_]+)", "[a-z]+"\),$', block, re.M)
 
     problems = []
     for tool in sorted(set(mcp_tools) - set(tool_map)):
@@ -115,6 +121,10 @@ def matrix(nova: Path, python_ops: Path, today: datetime.date):
             if oid not in ops:
                 problems.append(f"openapi/agent-tools.json maps {tool} to {oid}, which is not an operation")
             by_tool.setdefault(oid, []).append(tool)
+    for oid in plan_ops:
+        if oid not in ops:
+            problems.append(f"agent_actions.rs PLAN_OPERATIONS names {oid}, which is not an operation")
+        by_tool.setdefault(oid, []).append("propose_actions")
     by_key = {(method, template(path)): oid for oid, (method, path) in ops.items()}
     ui: dict[str, list[str]] = {}
     unmatched = []
