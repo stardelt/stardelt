@@ -424,7 +424,7 @@ a ticket is listed in `frontend/e2e/known.ts`; a new finding fails the run. CI r
 ```bash
 make image
 # or
-docker build -t ghcr.io/stardelt/nova:dev --build-context crds=../operator/crates/stardelt-crds -f image/Dockerfile .
+docker build -t ghcr.io/stardelt/nova:dev --build-arg NOVA_COMMIT=$(git rev-parse HEAD) --build-context crds=../operator/crates/stardelt-crds --build-context skill=../python/stardelt -f image/Dockerfile .
 ```
 
 The multi-stage `image/Dockerfile` produces a `debian:bookworm-slim` image
@@ -443,6 +443,7 @@ The backend is configured entirely through environment variables:
 | `NOVA_INTERNAL_ADDR` | — (off) | Second, internal-only listener that receives the engine's query events and OpenLineage events (e.g. `0.0.0.0:8081`). Opened only when `NOVA_EVENTS_TOKEN` is set too; with the address alone a warning is logged and no second port opens. The routes exist on this listener only — never on the public port, never through the Ingress |
 | `NOVA_EVENTS_TOKEN` | — (required with the address) | Shared bearer token the engine presents on `POST /internal/trino-events` and `POST /internal/lineage` (env from the `nova-events` Secret). Wrong or missing token = `401`; full queue = `503`; accepted = `204`. Compared in constant time and never logged |
 | `NOVA_STATIC_DIR` | `/app/static` | Directory containing the compiled frontend assets |
+| `NOVA_COMMIT` | `unknown` | The commit recorded in the image and answered as `commit` by `GET /api/version`. `make image` sets it from `git rev-parse HEAD`; an image built without `--build-arg NOVA_COMMIT` answers `unknown`. Not read from the pod spec or any Secret |
 | `NOVA_TRINO_URL` | `http://trino.stardelt.svc.cluster.local:8080` | Trino coordinator base URL. The platform's installer points this at the coordinator's in-cluster HTTPS endpoint (`https://trino.<ns>.svc.cluster.local:8443`) once an IdP is installed — see `NOVA_TRINO_CA_PEM` |
 | `NOVA_TRINO_CA_PEM` | — (empty) | PEM of a CA to **add** to the TLS roots the upstream client trusts (the platform's internal CA for the coordinator certificate, from the `trino-ca` Secret). Empty = only the public WebPKI roots; never a replacement, and verification is never disabled |
 | `NOVA_LAKEKEEPER_URL` | `http://lakekeeper.stardelt.svc.cluster.local:8181` | Lakekeeper REST catalog base URL |
