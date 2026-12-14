@@ -111,11 +111,18 @@ bootstrap), converges the access-sync and then runs the verify targets
 (`verify-trino-auth`, `verify-catalog-permissions`, `verify-backups-all`). It
 is safe to run twice.
 
-`make trino` on its own checks the identity contract before it renders: if ConfigMap
-`stardelt-identity` lacks `tokenEndpoint` or `trinoUrl` it runs `scripts/identity-bootstrap.sh`
-once (the repository's base domain is the Makefile's `BASE_DOMAIN`). A `make trino` on an
-install that predates a new contract key therefore repairs the ConfigMap instead of leaving
-the coordinator in `CrashLoopBackOff` (`Environment variable is not set: CATALOG_TOKEN_URL`).
+`make trino` and `make step-airflow` check the identity contract before they render. When
+ConfigMap `stardelt-identity` lacks one of the keys they read, they patch **only that key**:
+`tokenEndpointInCluster` is the identity provider's own `tokenEndpoint` on an install with an
+external provider and the Keycloak Service URL otherwise, `trinoUrl` is the query engine's
+in-cluster URL. Every other entry, the install's public host included, stays as it is.
+
+Only a key that cannot be derived falls back to `scripts/identity-bootstrap.sh`, which rewrites
+the contract as a whole. Its base domain is then the live `publicUrl`/`issuerUrl`, not the
+Makefile's `BASE_DOMAIN`, so a partial upgrade never moves the install to another host. A `make
+trino` on an install that predates a new contract key therefore repairs the ConfigMap instead of
+leaving the coordinator in `CrashLoopBackOff` (`Environment variable is not set:
+CATALOG_TOKEN_URL`).
 
 Prove that for yourself — the gate snapshots every object of the platform,
 runs the flow again and compares:
