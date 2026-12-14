@@ -34,8 +34,8 @@ export default function Accelerations() {
         <div className="min-w-0">
           <h1 className="text-2xl font-bold tracking-tight">Accelerations</h1>
           <p className="mt-1 text-sm text-text-dim">
-            Statements you repeat, worst first. A table refreshed by a scheduled pipeline
-            makes the expensive ones cheap.
+            Statements you repeat, slowest total time first. A table refreshed by a scheduled
+            pipeline makes the expensive ones cheap.
           </p>
         </div>
         <label className="flex items-center gap-2 text-sm text-text-dim">
@@ -54,8 +54,24 @@ export default function Accelerations() {
       {list.isLoading && !list.data && <p className="text-sm text-text-mute">Loading…</p>}
       {list.isError && <ErrorBox error={list.error} onRetry={() => void list.refetch()} />}
 
+      {/* The page's own two sentences, not the API's `suggestion` (written for the CLI and MCP):
+          the code reads as code, and the page does not explain what it does not do (#3109). */}
       {list.data && (
-        <p className="card p-4 text-sm text-text-dim">{list.data.suggestion}</p>
+        <p className="card p-4 text-sm text-text-dim">
+          To make one cheap, add a <code className="font-mono text-xs">sql</code> task to a
+          scheduled pipeline that runs{' '}
+          <code className="font-mono text-xs">CREATE OR REPLACE TABLE … AS SELECT …</code> on
+          the schedule you run the query today, and read that table instead. Copy SQL gives you
+          the statement to start from.{' '}
+          <a
+            href="https://stardelt.io/docs/guides/query-acceleration/"
+            target="_blank"
+            rel="noreferrer"
+            className="text-accent hover:underline"
+          >
+            How it works →
+          </a>
+        </p>
       )}
 
       {list.data && statements.length === 0 && (
@@ -71,9 +87,9 @@ export default function Accelerations() {
               <tr className="text-left text-xs text-text-mute">
                 <th className="py-1 pr-3 font-medium">Statement</th>
                 <th className="py-1 pr-3 font-medium text-right">Runs</th>
-                <th className="py-1 pr-3 font-medium text-right">Total</th>
-                <th className="py-1 pr-3 font-medium text-right">Average</th>
-                <th className="py-1 font-medium" />
+                <th className="py-1 pr-3 font-medium text-right">Total time</th>
+                <th className="py-1 pr-3 font-medium text-right">Average time</th>
+                <th className="py-1 font-medium"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
