@@ -63,6 +63,11 @@ pub fn validate(spec: &PlatformInstanceSpec) -> Result<(), IdentityError> {
             ));
         }
     }
+    if identity.mode == IdentityMode::None && identity.issuer_url.is_some() {
+        return Err(IdentityError(
+            "mode none has no identity provider; leave identity.issuerUrl out".into(),
+        ));
+    }
     if identity.mode != IdentityMode::External {
         if !identity.token_endpoint_cidrs.is_empty() {
             return Err(IdentityError(
@@ -78,11 +83,18 @@ pub fn validate(spec: &PlatformInstanceSpec) -> Result<(), IdentityError> {
                     .into(),
             ));
         }
-        if identity.mode == IdentityMode::Platform && identity.token_endpoint.is_some() {
-            return Err(IdentityError(
-                "identity.mode platform derives the token endpoint from the issuer; leave identity.tokenEndpoint out"
-                    .into(),
-            ));
+        if identity.mode == IdentityMode::Platform {
+            // The explicit override is the "administrator brings their own ingress" shape: it
+            // must name the realm so `KC_HOSTNAME` and the issuer can be split from one value.
+            if let Some(url) = identity.issuer_url.as_deref() {
+                platform_issuer_host(url)?;
+            }
+            if identity.token_endpoint.is_some() {
+                return Err(IdentityError(
+                    "identity.mode platform derives the token endpoint from the issuer; leave identity.tokenEndpoint out"
+                        .into(),
+                ));
+            }
         }
         if identity.jwks_uri.is_some() {
             return Err(IdentityError(
@@ -202,14 +214,62 @@ pub(crate) fn is_private_cidr(cidr: &str) -> bool {
         && u32::from(address) & (u32::MAX << (32 - prefix_number)) == u32::from(address)
 }
 
-/// The issuer URL components must trust: derived for `platform`, given for `external`.
+/// The scheme and host of the platform's Keycloak: the one derivation of the identity-provider
+/// address. [`issuer_url`] appends the realm and `keycloak::env_config_map` uses it as
+/// `KC_HOSTNAME`.
+///
+/// 1. `identity.issuerUrl` set: that URL, `https://` only and ending in `/realms/stardelt`;
+/// 2. else `ingress.enabled`: `https://id.<baseDomain>`;
+/// 3. else: the in-cluster Service, `http://keycloak.<namespace>.svc.cluster.local:8080`.
+pub fn keycloak_host(spec: &PlatformInstanceSpec) -> Result<String, IdentityError> {
+    if spec.identity.mode != IdentityMode::Platform {
+        return Err(IdentityError(
+            "the platform's Keycloak runs only with identity.mode platform".into(),
+        ));
+    }
+    if let Some(url) = spec.identity.issuer_url.as_deref() {
+        return platform_issuer_host(url);
+    }
+    if spec.ingress.enabled {
+        return Ok(format!("https://id.{}", base_domain(spec)?));
+    }
+    Ok(format!(
+        "http://keycloak.{}.svc.cluster.local:8080",
+        spec.namespace
+    ))
+}
+
+/// The host of an explicit platform-mode `identity.issuerUrl`: `https://` (after trimming
+/// whitespace and a trailing slash) and ending in `/realms/stardelt`. The administrator bringing
+/// their own ingress names the issuer; `KC_HOSTNAME` is this value.
+fn platform_issuer_host(url: &str) -> Result<String, IdentityError> {
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| IdentityError("identity.issuerUrl must be an https:// URL".into()))?;
+    let realm = format!("/realms/{PLATFORM_REALM}");
+    let host = rest.strip_suffix(&realm).ok_or_else(|| {
+        IdentityError(format!(
+            "identity.issuerUrl in platform mode must end in /realms/{PLATFORM_REALM}"
+        ))
+    })?;
+    if host.is_empty() || host.contains('/') || host.chars().any(char::is_whitespace) {
+        return Err(IdentityError(
+            "identity.issuerUrl must be an https:// URL".into(),
+        ));
+    }
+    Ok(format!("https://{host}"))
+}
+
+/// The issuer URL components must trust: one derivation for `platform` (see
+/// [`keycloak_host`]), the given URL for `external`.
 pub fn issuer_url(spec: &PlatformInstanceSpec) -> Result<Option<String>, IdentityError> {
     match spec.identity.mode {
         IdentityMode::None => Ok(None),
-        IdentityMode::Platform => {
-            let domain = base_domain(spec)?;
-            Ok(Some(format!("https://id.{domain}/realms/{PLATFORM_REALM}")))
-        }
+        IdentityMode::Platform => Ok(Some(format!(
+            "{}/realms/{PLATFORM_REALM}",
+            keycloak_host(spec)?
+        ))),
         IdentityMode::External => {
             let url = spec.identity.issuer_url.as_deref().ok_or_else(|| {
                 IdentityError("identity.mode external needs identity.issuerUrl".into())
@@ -246,8 +306,8 @@ pub fn token_endpoint(spec: &PlatformInstanceSpec) -> Result<Option<String>, Ide
 
 /// The token endpoint a workload inside the cluster exchanges client credentials at: the
 /// platform Keycloak's own Service for `platform`, so the request never leaves the cluster
-/// (`KC_HOSTNAME` keeps the token's `iss` the public issuer); the provider's `tokenEndpoint`
-/// for `external`.
+/// (`KC_HOSTNAME` keeps the token's `iss` the issuer the contract publishes); the provider's
+/// `tokenEndpoint` for `external`.
 pub fn token_endpoint_in_cluster(
     spec: &PlatformInstanceSpec,
 ) -> Result<Option<String>, IdentityError> {
@@ -441,6 +501,7 @@ mod tests {
     fn spec(identity: IdentitySpec, base_domain: Option<&str>) -> PlatformInstanceSpec {
         serde_json::from_value(serde_json::json!({
             "identity": identity,
+            "ingress": { "enabled": true },
             "baseDomain": base_domain,
         }))
         .expect("a PlatformInstanceSpec")
@@ -720,6 +781,106 @@ mod tests {
         assert_eq!(data["adminGroup"], "stardelt-admins");
     }
 
+    /// Rule 2: no ingress, no explicit issuer — the address that answers inside the cluster.
+    #[test]
+    fn the_platform_mode_without_ingress_derives_the_in_cluster_issuer() {
+        let s: PlatformInstanceSpec = serde_json::from_value(serde_json::json!({
+            "namespace": "data",
+            "baseDomain": "data.example.com",
+            "identity": { "mode": "platform" },
+        }))
+        .expect("a PlatformInstanceSpec");
+        let data = contract(&s).unwrap().unwrap();
+        assert_eq!(
+            data["issuerUrl"],
+            "http://keycloak.data.svc.cluster.local:8080/realms/stardelt"
+        );
+        assert_eq!(
+            data["tokenEndpoint"],
+            "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/token"
+        );
+        assert_eq!(data["tokenEndpointInCluster"], data["tokenEndpoint"]);
+        assert_eq!(
+            data["jwksUri"],
+            "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/certs"
+        );
+        assert_eq!(
+            keycloak_host(&s).unwrap(),
+            "http://keycloak.data.svc.cluster.local:8080"
+        );
+    }
+
+    /// Rule 3: the administrator brings their own ingress and names the issuer; the realm is
+    /// split off for `KC_HOSTNAME`.
+    #[test]
+    fn the_platform_mode_takes_an_explicit_issuer() {
+        let s: PlatformInstanceSpec = serde_json::from_value(serde_json::json!({
+            "namespace": "data",
+            "baseDomain": "data.example.com",
+            "identity": {
+                "mode": "platform",
+                "issuerUrl": " https://sso.example.org/realms/stardelt/ ",
+            },
+        }))
+        .expect("a PlatformInstanceSpec");
+        assert_eq!(validate(&s), Ok(()));
+        assert_eq!(keycloak_host(&s).unwrap(), "https://sso.example.org");
+        let data = contract(&s).unwrap().unwrap();
+        assert_eq!(data["issuerUrl"], "https://sso.example.org/realms/stardelt");
+        assert_eq!(
+            data["tokenEndpoint"],
+            "https://sso.example.org/realms/stardelt/protocol/openid-connect/token"
+        );
+        assert_eq!(
+            data["tokenEndpointInCluster"],
+            "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/token",
+            "workloads still exchange credentials at the in-cluster Service"
+        );
+    }
+
+    #[test]
+    fn a_platform_issuer_must_be_https_and_name_the_realm() {
+        let platform = |url: &str| {
+            spec(
+                IdentitySpec {
+                    mode: IdentityMode::Platform,
+                    issuer_url: Some(url.into()),
+                    ..IdentitySpec::default()
+                },
+                Some("d.example.com"),
+            )
+        };
+        assert_eq!(
+            err(&platform("http://id.example.com/realms/stardelt")),
+            "identity.issuerUrl must be an https:// URL"
+        );
+        for url in [
+            "https://id.example.com",
+            "https://id.example.com/realms/other",
+        ] {
+            assert_eq!(
+                err(&platform(url)),
+                "identity.issuerUrl in platform mode must end in /realms/stardelt"
+            );
+        }
+        assert_eq!(
+            validate(&platform("https://id.example.com/realms/stardelt")),
+            Ok(())
+        );
+
+        let none = spec(
+            IdentitySpec {
+                issuer_url: Some("https://idp.example.com".into()),
+                ..IdentitySpec::default()
+            },
+            Some("d.example.com"),
+        );
+        assert_eq!(
+            err(&none),
+            "mode none has no identity provider; leave identity.issuerUrl out"
+        );
+    }
+
     #[test]
     fn contract_points_nova_at_the_tls_endpoint() {
         let s: PlatformInstanceSpec = serde_json::from_value(serde_json::json!({
@@ -940,6 +1101,7 @@ mod tests {
         for message in [
             "platform mode creates its own clients: leave provider, apiAudience and clients out",
             "external mode needs issuerUrl",
+            "identity.issuerUrl must be an https:// URL",
             "external mode needs jwksUri",
             "external mode needs apiAudience",
             "external mode needs a nova client",

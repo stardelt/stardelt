@@ -27,6 +27,7 @@ use k8s_openapi::{
     },
 };
 use kube::api::ObjectMeta;
+use sha2::{Digest, Sha256};
 
 use crate::{
     crd::{IdentityLdap, IdentityLdapTls, PlatformInstanceSpec},
@@ -344,15 +345,14 @@ pub fn realm_config_map(spec: &PlatformInstanceSpec) -> Result<ConfigMap, Identi
     })
 }
 
-/// The environment of the Deployment: `KC_HOSTNAME` pins the issuer to `https://id.<domain>`.
+/// The environment of the Deployment: `KC_HOSTNAME` is [`identity::keycloak_host`], the one
+/// derivation of the issuer host (explicit `identity.issuerUrl`, `https://id.<baseDomain>` with
+/// ingress, or the in-cluster Service without it).
 pub fn env_config_map(spec: &PlatformInstanceSpec) -> Result<ConfigMap, IdentityError> {
-    let domain = identity::base_domain(spec)?;
+    let host = identity::keycloak_host(spec)?;
     Ok(ConfigMap {
         metadata: meta(ENV_CONFIG_MAP, &spec.namespace),
-        data: Some(BTreeMap::from([(
-            "KC_HOSTNAME".to_string(),
-            format!("https://id.{domain}"),
-        )])),
+        data: Some(BTreeMap::from([("KC_HOSTNAME".to_string(), host)])),
         ..ConfigMap::default()
     })
 }
@@ -582,8 +582,20 @@ fn container(ldap: Option<&IdentityLdap>) -> Container {
     }
 }
 
-/// The Keycloak Deployment. Single replica: `KC_CACHE=local`, no clustering.
-pub fn deployment(namespace: &str, ldap: Option<&IdentityLdap>) -> Deployment {
+/// Hex sha256 of the issuer host: the pod template annotation that rolls the Deployment when
+/// `KC_HOSTNAME` changes (`checksum/hostname`, as the platform chart renders it). The config map
+/// is read through `envFrom`, which Kubernetes does not restart pods for, so the checksum is what
+/// makes a new host reach the running Keycloak.
+pub fn hostname_checksum(host: &str) -> String {
+    Sha256::digest(host.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The Keycloak Deployment. Single replica: `KC_CACHE=local`, no clustering. `host` is
+/// [`identity::keycloak_host`]: it also sets the `checksum/hostname` annotation.
+pub fn deployment(namespace: &str, ldap: Option<&IdentityLdap>, host: &str) -> Deployment {
     Deployment {
         metadata: ObjectMeta {
             labels: Some(workload_labels()),
@@ -602,6 +614,10 @@ pub fn deployment(namespace: &str, ldap: Option<&IdentityLdap>) -> Deployment {
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     labels: Some(workload_labels()),
+                    annotations: Some(BTreeMap::from([(
+                        "checksum/hostname".to_string(),
+                        hostname_checksum(host),
+                    )])),
                     ..ObjectMeta::default()
                 }),
                 spec: Some(PodSpec {
@@ -651,10 +667,14 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "namespace": "stardelt",
             "identity": { "mode": "platform" },
+            "ingress": { "enabled": true },
             "baseDomain": base_domain,
         }))
         .expect("a PlatformInstanceSpec")
     }
+
+    /// The issuer host of `spec(Some("data.example.com"))` with ingress on.
+    const HOST: &str = "https://id.data.example.com";
 
     #[test]
     fn the_realm_config_map_has_the_substituted_template_under_its_documented_key() {
@@ -988,11 +1008,86 @@ mod tests {
             cm.metadata.labels.as_ref().unwrap()["app.kubernetes.io/part-of"],
             "stardelt"
         );
+        assert_eq!(cm.data.expect("data")["KC_HOSTNAME"], HOST);
+        assert!(
+            env_config_map(&spec(None)).is_err(),
+            "ingress on needs baseDomain"
+        );
+    }
+
+    /// The three rules of `identity::keycloak_host`, through the ConfigMap Keycloak reads.
+    #[test]
+    fn the_env_config_map_follows_each_keycloak_host_rule() {
+        let from_json = |value: serde_json::Value| -> PlatformInstanceSpec {
+            serde_json::from_value(value).expect("a PlatformInstanceSpec")
+        };
+        let hostname = |spec: &PlatformInstanceSpec| {
+            env_config_map(spec)
+                .expect("a ConfigMap")
+                .data
+                .expect("data")["KC_HOSTNAME"]
+                .clone()
+        };
+        // Ingress on: the public name under `id.`.
         assert_eq!(
-            cm.data.expect("data")["KC_HOSTNAME"],
+            hostname(&from_json(serde_json::json!({
+                "namespace": "stardelt",
+                "identity": { "mode": "platform" },
+                "ingress": { "enabled": true },
+                "baseDomain": "data.example.com",
+            }))),
             "https://id.data.example.com"
         );
-        assert!(env_config_map(&spec(None)).is_err());
+        // Ingress off: the in-cluster Service, and no baseDomain is needed for it.
+        assert_eq!(
+            hostname(&from_json(serde_json::json!({
+                "namespace": "data",
+                "identity": { "mode": "platform" },
+            }))),
+            "http://keycloak.data.svc.cluster.local:8080"
+        );
+        // An explicit issuer: the administrator's ingress, trimmed, realm removed.
+        assert_eq!(
+            hostname(&from_json(serde_json::json!({
+                "namespace": "stardelt",
+                "identity": {
+                    "mode": "platform",
+                    "issuerUrl": " https://sso.example.org/realms/stardelt/ ",
+                },
+                "baseDomain": "data.example.com",
+            }))),
+            "https://sso.example.org"
+        );
+    }
+
+    /// The pod template must roll when the host changes: Keycloak reads `KC_HOSTNAME` through
+    /// `envFrom`, which a ConfigMap update does not restart pods for.
+    #[test]
+    fn the_deployment_checksums_the_issuer_hostname() {
+        let deployment = deployment("stardelt", None, HOST);
+        let annotations = deployment
+            .spec
+            .template
+            .metadata
+            .as_ref()
+            .unwrap()
+            .annotations
+            .clone()
+            .expect("pod annotations");
+        let checksum = &annotations["checksum/hostname"];
+        assert_eq!(checksum, &hostname_checksum(HOST));
+        assert_eq!(
+            checksum, "35bdf8d619e17184975e8fe8175998a834a3e1f3c182f353870b470a77dc7dd7",
+            "the annotation is the hex sha256 of the host"
+        );
+        assert_ne!(
+            checksum,
+            &hostname_checksum("http://keycloak.stardelt.svc.cluster.local:8080")
+        );
+        assert_eq!(
+            hostname_checksum(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     #[test]
@@ -1030,7 +1125,7 @@ mod tests {
 
     #[test]
     fn the_deployment_mirrors_the_platform_manifest() {
-        let deployment = deployment("stardelt", None);
+        let deployment = deployment("stardelt", None, HOST);
         assert_eq!(deployment.metadata.name.as_deref(), Some("keycloak"));
         assert_eq!(deployment.metadata.namespace.as_deref(), Some("stardelt"));
         let (container, pod) = pod(&deployment);
@@ -1049,6 +1144,19 @@ mod tests {
             assert_eq!(labels["app.kubernetes.io/name"], "keycloak");
             assert_eq!(labels["app.kubernetes.io/part-of"], "stardelt");
         }
+        assert_eq!(
+            deployment
+                .spec
+                .template
+                .metadata
+                .as_ref()
+                .unwrap()
+                .annotations
+                .as_ref()
+                .expect("pod annotations")["checksum/hostname"],
+            hostname_checksum(HOST),
+            "the pod template carries the host checksum from chart/templates/keycloak.yaml"
+        );
         let spec = deployment.spec.clone();
         assert_eq!(spec.replicas, Some(1));
         assert_eq!(
@@ -1155,7 +1263,7 @@ mod tests {
 
     #[test]
     fn the_deployment_reads_every_secret_the_realm_needs() {
-        let (container, _) = pod(&deployment("stardelt", None));
+        let (container, _) = pod(&deployment("stardelt", None, HOST));
         let env = container.env.expect("env");
         let named: Vec<(&str, Option<&str>)> = env
             .iter()
@@ -1548,7 +1656,7 @@ mod tests {
     #[test]
     fn the_keycloak_container_reads_the_bind_secret_only_when_ldap_is_set() {
         let bind = ldap();
-        let (container, _) = pod(&deployment("stardelt", Some(&bind)));
+        let (container, _) = pod(&deployment("stardelt", Some(&bind), HOST));
         let env = container.env.expect("env");
         let selector = |name: &str| {
             env.iter()
@@ -1568,7 +1676,7 @@ mod tests {
             Some(("corp-directory".into(), "bind-dn".into()))
         );
 
-        let (plain, _) = pod(&deployment("stardelt", None));
+        let (plain, _) = pod(&deployment("stardelt", None, HOST));
         let names: Vec<String> = plain
             .env
             .expect("env")

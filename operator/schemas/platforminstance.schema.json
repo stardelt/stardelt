@@ -117,7 +117,7 @@
               "type": "string"
             },
             "issuerUrl": {
-              "description": "OIDC issuer URL, `https://` only. Required for `external`; for `platform` it is derived\nfrom `baseDomain` and must be left out.",
+              "description": "OIDC issuer URL, `https://` only. Required for `external`, where it is the provider's\nissuer. Optional for `platform`: set it when an ingress the operator does not manage\nfronts Keycloak. It must end in `/realms/stardelt`, which is split off for\n`KC_HOSTNAME`. Left out, `platform` derives the issuer: `https://id.<baseDomain>` with\n`ingress.enabled`, else the in-cluster Service\n`http://keycloak.<namespace>.svc.cluster.local:8080`.",
               "nullable": true,
               "type": "string"
             },
@@ -262,6 +262,10 @@
             {
               "message": "external mode needs issuerUrl",
               "rule": "self.mode != 'external' || has(self.issuerUrl)"
+            },
+            {
+              "message": "identity.issuerUrl must be an https:// URL",
+              "rule": "!has(self.issuerUrl) || self.issuerUrl.startsWith('https://')"
             },
             {
               "message": "external mode needs tokenEndpoint",
@@ -692,10 +696,6 @@
         {
           "message": "identity.mode external needs identity.issuerUrl, an https:// URL",
           "rule": "!has(self.identity) || !has(self.identity.mode) || self.identity.mode != 'external' || (has(self.identity.issuerUrl) && self.identity.issuerUrl.startsWith('https://'))"
-        },
-        {
-          "message": "identity.mode platform derives the issuer from baseDomain; leave identity.issuerUrl out",
-          "rule": "!has(self.identity) || !has(self.identity.mode) || self.identity.mode != 'platform' || !has(self.identity.issuerUrl)"
         },
         {
           "message": "identity.mode platform derives the token endpoint from the issuer; leave identity.tokenEndpoint out",

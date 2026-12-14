@@ -200,7 +200,9 @@ pub enum IdentityMode {
     /// No sign-in: every component keeps its development default. Only for an unreachable stack.
     #[default]
     None,
-    /// The platform installs and configures Keycloak (realm `stardelt`) at `id.<baseDomain>`.
+    /// The platform installs and configures Keycloak (realm `stardelt`) at `id.<baseDomain>`
+    /// with `ingress.enabled`, else at the in-cluster Service (or at `identity.issuerUrl` when
+    /// set).
     Platform,
     /// An existing OIDC provider; `issuerUrl` is required.
     External,
@@ -340,6 +342,10 @@ fn default_ldap_password_key() -> String {
         "message": "external mode needs issuerUrl"
     },
     {
+        "rule": "!has(self.issuerUrl) || self.issuerUrl.startsWith('https://')",
+        "message": "identity.issuerUrl must be an https:// URL"
+    },
+    {
         "rule": "self.mode != 'external' || has(self.tokenEndpoint)",
         "message": "external mode needs tokenEndpoint"
     },
@@ -379,8 +385,12 @@ fn default_ldap_password_key() -> String {
 pub struct IdentitySpec {
     #[serde(default)]
     pub mode: IdentityMode,
-    /// OIDC issuer URL, `https://` only. Required for `external`; for `platform` it is derived
-    /// from `baseDomain` and must be left out.
+    /// OIDC issuer URL, `https://` only. Required for `external`, where it is the provider's
+    /// issuer. Optional for `platform`: set it when an ingress the operator does not manage
+    /// fronts Keycloak. It must end in `/realms/stardelt`, which is split off for
+    /// `KC_HOSTNAME`. Left out, `platform` derives the issuer: `https://id.<baseDomain>` with
+    /// `ingress.enabled`, else the in-cluster Service
+    /// `http://keycloak.<namespace>.svc.cluster.local:8080`.
     #[serde(default, rename = "issuerUrl", skip_serializing_if = "Option::is_none")]
     pub issuer_url: Option<String>,
     /// `external` only: the provider's OAuth2 token endpoint — `token_endpoint` in
@@ -703,10 +713,6 @@ fn group_list_schema(_: &mut schemars::generate::SchemaGenerator) -> schemars::S
     {
         "rule": "!has(self.identity) || !has(self.identity.mode) || self.identity.mode != 'external' || (has(self.identity.issuerUrl) && self.identity.issuerUrl.startsWith('https://'))",
         "message": "identity.mode external needs identity.issuerUrl, an https:// URL"
-    },
-    {
-        "rule": "!has(self.identity) || !has(self.identity.mode) || self.identity.mode != 'platform' || !has(self.identity.issuerUrl)",
-        "message": "identity.mode platform derives the issuer from baseDomain; leave identity.issuerUrl out"
     },
     {
         "rule": "!has(self.identity) || !has(self.identity.mode) || self.identity.mode != 'platform' || !has(self.identity.tokenEndpoint)",
