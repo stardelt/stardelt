@@ -81,6 +81,7 @@ pub(crate) fn not_available(name: &str) -> String {
 const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}} with that tool's arguments, and the person's own buttons as {\"operation\": \"<operationId>\", \"path\": {…}} (pause, resume, retry or stop a pipeline run, start or stop compute, a warehouse or the workspace, load a sample, test a destination, refresh the catalog metrics). Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
 /// The parameters of `propose_actions`.
 fn propose_parameters() -> Value {
+    let dashboard = crate::mcp::dashboard_apply_schema()["properties"]["dashboard"].clone();
     json!({
         "type": "object",
         "properties": {
@@ -112,11 +113,16 @@ fn propose_parameters() -> Value {
                         },
                         "arguments": {
                             "type": "object",
-                            "description": "The tool's own arguments, for example {\"pipeline\": \"demo/shop-1-bronze\"} or {\"catalog\": \"bronze\", \"namespace\": \"shop\", \"table\": \"customers\", \"description\": \"…\"}",
+                            "description": "The tool's own arguments, for example {\"pipeline\": \"demo/shop-1-bronze\"} or {\"catalog\": \"bronze\", \"namespace\": \"shop\", \"table\": \"customers\", \"description\": \"…\"}. For dashboard_apply: {\"dashboard\": {\"kind\": \"Dashboard\", \"title\": \"…\", \"slug\": \"…\", \"datasets\": [{\"name\": \"daily\", \"table\": \"gold.shop.daily_revenue\"}], \"charts\": [{\"name\": \"Revenue\", \"dataset\": \"daily\", \"type\": \"line\", \"x\": \"order_date\", \"metrics\": [\"SUM(revenue)\"]}], \"layout\": [[\"Revenue\"]]}, \"reason\": \"…\"}",
                             "properties": {
                                 "pipeline": {
                                     "type": "string",
                                     "description": "The pipeline as <namespace>/<name>.",
+                                },
+                                "dashboard": dashboard,
+                                "reason": {
+                                    "type": "string",
+                                    "description": "dashboard_apply only: one sentence, why the dashboard is created or changed",
                                 },
                             },
                         },
@@ -763,6 +769,24 @@ mod tests {
             .and_then(Value::as_array)
             .expect("the tool enum");
         assert!(tools.contains(&json!("dashboard_apply")), "{propose}");
+    }
+
+    #[test]
+    fn propose_parameters_carry_the_dashboard_file_format() {
+        let parameters = propose_parameters();
+        let arguments = &parameters["properties"]["steps"]["items"]["properties"]["arguments"];
+        assert_eq!(
+            arguments["properties"]["dashboard"],
+            crate::mcp::dashboard_apply_schema()["properties"]["dashboard"],
+            "the model must see the dashboard file format"
+        );
+        let description = arguments["description"]
+            .as_str()
+            .expect("the arguments description");
+        assert!(
+            description.contains("\"kind\": \"Dashboard\""),
+            "the example must show a dashboard file: {description}"
+        );
     }
 
     #[test]

@@ -924,7 +924,7 @@ pub(crate) fn tools() -> Value {
 /// The input of `dashboard_apply`: the dashboard file (`python/stardelt/dashboard_spec.py`, the
 /// format `superset_spec.rs` reads) and a reason. Its own function, so the `json!` literal of
 /// [`tools()`] stays within the macro recursion limit.
-fn dashboard_apply_schema() -> Value {
+pub(crate) fn dashboard_apply_schema() -> Value {
     let names = json!({ "type": "array", "items": { "type": "string" } });
     json!({
         "type": "object",
