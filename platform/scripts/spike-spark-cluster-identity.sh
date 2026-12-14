@@ -28,6 +28,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 NS="${NS:-${NAMESPACE:-stardelt}}"
+COMPUTE="${NS}-compute"
 NAME=spike-identity
 POD="spc-${NAME}-server"
 CONTAINER=spark-kubernetes-driver
@@ -95,11 +96,11 @@ if [ "$phase" != Running ]; then
 fi
 
 # 1. The cluster and the identity the server pod runs as.
-sa="$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.spec.serviceAccountName}' 2>/dev/null || true)"
+sa="$(kubectl -n "$COMPUTE" get pod "$POD" -o jsonpath='{.spec.serviceAccountName}' 2>/dev/null || true)"
 echo "I1 cluster=$NAME phase=$phase server=$POD sa=${sa:-absent}"
 
 # 2. The projected catalog-token volume, read from the SparkConnect the operator rendered.
-if ! i2="$(kubectl -n "$NS" get sparkconnect "spc-${NAME}" -o json 2>/dev/null | python3 -c '
+if ! i2="$(kubectl -n "$COMPUTE" get sparkconnect "spc-${NAME}" -o json 2>/dev/null | python3 -c '
 import json, sys
 spec = ((json.load(sys.stdin).get("spec") or {}).get("server") or {}).get("template") or {}
 spec = spec.get("spec") or {}
@@ -200,7 +201,7 @@ print("id=" + (str(principal) if principal else "absent"))
 PY
 
 probe=""
-if probe="$(kubectl -n "$NS" exec "$POD" -c "$CONTAINER" -- python3 -c "$PROBE" 2>/dev/null)"; then
+if probe="$(kubectl -n "$COMPUTE" exec "$POD" -c "$CONTAINER" -- python3 -c "$PROBE" 2>/dev/null)"; then
   :
 else
   probe=""

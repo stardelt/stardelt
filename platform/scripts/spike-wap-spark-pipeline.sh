@@ -38,8 +38,10 @@
 # range(10);`. The empty table Q2 and Q3 branch from comes from a provisioning copy of the same
 # graph with `WHERE false`; a materialized view is replaced by the next run.
 #
-# The engine is the platform's own Spark Connect server, `spark-connect` in `stardelt`: the
-# values a group's `SparkCluster` runs (`platform/chart/files/spark-runtimes.json`,
+# The engine is the platform's own Spark Connect server for the group: the operator renders
+# `SparkConnect spc-<group>` from the group's `SparkCluster` into `<ns>-compute`, and the task
+# pod dials the platform namespace's `spc-<group>-server` alias. The values that cluster runs
+# (`platform/chart/files/spark-runtimes.json`,
 # `operator/crates/stardelt-operator/values/spark.yaml`) set `spark.sql.extensions`, and
 # without them Spark refuses every branch write ("Must enable Iceberg extensions…", #820 Q1 —
 # measured again here on the demo sandbox's `local[2]` engine, which has none). The pod
@@ -69,8 +71,9 @@ TABLE=range_ten
 BRANCH=audit_spike
 BUCKET=lakehouse
 GROUP="${GROUP:-demo}"
+COMPUTE="${NS}-compute"
 PRINCIPAL_SECRET="sp-pipeline-$GROUP"
-CONNECT_HOST="spark-connect.$NS.svc.cluster.local"
+CONNECT_HOST="spc-${GROUP}-server.$NS.svc.cluster.local"
 CONNECT_URL="sc://$CONNECT_HOST:15002"
 RUN_TIMEOUT="${RUN_TIMEOUT:-300}"
 TTL_MS="${TTL_MS:-604800000}"
@@ -241,10 +244,10 @@ if [ -z "$image" ]; then
 fi
 L "image=$image"
 
-engine_pod="$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=spark-connect \
+engine_pod="$(kubectl -n "$COMPUTE" get pod -l sparkoperator.k8s.io/connect-name="spc-${GROUP}" \
   -o jsonpath='{.items[?(@.status.phase=="Running")].metadata.name}' 2>/dev/null || true)"
 if [ -z "$engine_pod" ]; then
-  echo "no Running spark-connect pod in $NS" >&2
+  echo "no Running server pod for sparkoperator.k8s.io/connect-name=spc-${GROUP} in $COMPUTE" >&2
   exit 1
 fi
 L "engine=$engine_pod connect=$CONNECT_URL"
