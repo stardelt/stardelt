@@ -67,6 +67,8 @@ jobs:
           kubectl apply --server-side --force-conflicts -f ../operator/chart/crds/
       - name: Apply the lakehouse-only instance
         run: kubectl apply -f ci/lakehouse-instance.yaml
+      - name: Add Helm repositories
+        run: make _helm-repos
       - name: Readiness (verify-fresh-node.sh)
         id: verify
         run: |

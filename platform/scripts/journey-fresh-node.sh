@@ -353,6 +353,14 @@ EOF
     bad write "\"catalog/journey is not GrantsReady: $(kubectl -n "$NAMESPACE" get catalog/journey -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}' 2>/dev/null)\""
     return 0
   fi
+  # The Catalog has its Lakekeeper warehouse and grants, but Trino gets a catalog of that
+  # name only when the release is re-rendered (docs/catalogs.md, "More catalogs: Trino and
+  # the bridge"). `make catalogs` runs access-sync, refreshes the bridge mapping and re-runs
+  # `make trino` with `render-catalogs.sh trino-args`; `--wait` returns after the rollout.
+  if ! make -C "$PLATFORM_DIR" catalogs NAMESPACE="$NAMESPACE" >"$tmp/catalogs.log" 2>&1; then
+    bad write "\"make catalogs did not add journey to Trino: $(tail -c 300 "$tmp/catalogs.log")\""
+    return 0
+  fi
   schema='create schema if not exists journey.e2e'
   table='create table if not exists journey.e2e.exit_test (id bigint)'
   if ! trino_sql "$tmp/access-token" "$schema" >/dev/null; then
