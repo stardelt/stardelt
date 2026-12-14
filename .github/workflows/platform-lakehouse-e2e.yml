@@ -220,10 +220,19 @@ jobs:
             echo "Opened by the \`report-nightly\` job of \`.github/workflows/platform-lakehouse-e2e.yml\` (#3437)."
           } >"$body"
 
-          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --search "lakehouse-e2e nightly red" \
-            --state open --limit 1 --json number --jq '.[0].number // empty')"
+          # The lookup is scoped to this job's own title (and the `bug` label): the ticket's
+          # `--search "lakehouse-e2e nightly red"` matched #3437, #2883 and #16, so the first red
+          # pair would have commented on an unrelated issue and never opened this one.
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --search 'in:title "nightly red twice in a row"' \
+            --label bug --state open --limit 1 --json number --jq '.[0].number // empty')"
           if [ -n "$open" ]; then
-            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+            comment="$RUNNER_TEMP/comment-body.md"
+            {
+              echo "Another red night: $run_url (red; the previous night $prev_url was \`$prev_conclusion\`)."
+              echo
+              echo "Diagnostics: $diagnostics (\`lakehouse-e2e-diagnostics\`)."
+            } >"$comment"
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file "$comment"
             echo "commented on #$open" >> "$GITHUB_STEP_SUMMARY"
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --label bug --label P1 --label area/platform \
