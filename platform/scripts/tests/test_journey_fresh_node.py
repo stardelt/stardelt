@@ -176,6 +176,59 @@ class CatalogConvergence(unittest.TestCase):
         self.assertLess(grants_ready, catalogs, "make catalogs must run after GrantsReady")
         self.assertLess(catalogs, schema, "make catalogs must run before the first statement")
 
+    def test_phase_write_guards_make_catalogs_on_the_operator_path(self):
+        text = SCRIPT.read_text()
+        start = text.index("phase_write() {")
+        end = text.index("# --- X1: the way out", start)
+        lines = text[start:end].splitlines()
+        guard = next(
+            (
+                i
+                for i, line in enumerate(lines)
+                if line.lstrip().startswith("if ")
+                and "platforminstances.stardelt.io" in line
+            ),
+            None,
+        )
+        catalogs = next(
+            (i for i, line in enumerate(lines) if 'make -C "$PLATFORM_DIR" catalogs' in line),
+            None,
+        )
+        self.assertIsNotNone(guard, "phase_write must check platforminstances.stardelt.io")
+        self.assertIsNotNone(catalogs, "phase_write still has the make catalogs call")
+        self.assertLess(guard, catalogs, "the PlatformInstance check must guard make catalogs")
+        indent = lambda line: len(line) - len(line.lstrip())
+        self.assertGreater(
+            indent(lines[catalogs]),
+            indent(lines[guard]),
+            "make catalogs must be nested under the PlatformInstance guard",
+        )
+
+    def test_phase_write_retries_the_first_statement_after_reopening_forward(self):
+        text = SCRIPT.read_text()
+        start = text.index("phase_write() {")
+        end = text.index("# --- X1: the way out", start)
+        phase_write = text[start:end]
+        lines = phase_write.splitlines()
+        schema = phase_write.index("schema='create schema if not exists journey.e2e'")
+        self.assertIn("SECONDS + 180", phase_write, "the retry budget is 180 s")
+        retry = phase_write.index("while ", schema)
+        forward = phase_write.index("trino_forward", retry)
+        statement = phase_write.index('trino_sql "$tmp/access-token" "$schema"', retry)
+        self.assertLess(forward, statement, "the retry loop reopens the forward before the statement")
+        self.assertIn("sleep 3", phase_write[retry:])
+        self.assertIn("create schema journey.e2e did not answer:", phase_write[retry:])
+        while_line = next(line for line in lines if "while " in line and "SECONDS" in line)
+        indent = lambda line: len(line) - len(line.lstrip())
+        statement_line = next(
+            line for line in lines if 'trino_sql "$tmp/access-token" "$schema"' in line
+        )
+        self.assertGreater(
+            indent(statement_line),
+            indent(while_line),
+            "the first statement is inside the retry loop",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

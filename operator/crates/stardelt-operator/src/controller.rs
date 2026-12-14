@@ -42,10 +42,10 @@ use serde_json::json;
 use crate::connection::reconcile_connection;
 use crate::crd::Profile;
 use crate::crd::{
-    AgentPod, Catalog, ComponentStatus, ComponentValues, Condition, Connection, DeletionPolicy,
-    DeployStage, IdentityMode, Lakehouse, LakehouseStatus, Pipeline, PlatformInstance,
-    PlatformInstanceSpec, PlatformInstanceStatus, SecretsMode, ServicePrincipal, SparkCluster,
-    StorageImpl, StreamApp, ValuesSource,
+    AgentPod, Catalog, CatalogGrant, ComponentStatus, ComponentValues, Condition, Connection,
+    DataVerb, DeletionPolicy, DeployStage, IdentityMode, Lakehouse, LakehouseStatus, Pipeline,
+    PlatformInstance, PlatformInstanceSpec, PlatformInstanceStatus, SecretsMode, ServicePrincipal,
+    SparkCluster, StorageImpl, StreamApp, ValuesSource,
 };
 use crate::helm::{
     CommandHelmRunner, HelmRelease, HelmRunner, is_deployed, is_owned, last_deployed_revision,
@@ -213,6 +213,11 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
         Api::<Connection>::all(client.clone()),
         watcher::Config::default(),
         |connection: Connection| lakehouse_of_connection(&connection),
+    )
+    .watches(
+        Api::<Catalog>::all(client.clone()),
+        watcher::Config::default(),
+        |catalog: Catalog| lakehouse_of_catalog(&catalog),
     )
     .run(
         |obj, ctx| crate::metrics::timed("lakehouse", reconcile_lakehouse(obj, ctx)),
@@ -433,6 +438,13 @@ fn lakehouse_of_connection(connection: &Connection) -> Option<ObjectRef<Lakehous
         .map(|namespace| ObjectRef::new("main").within(&namespace))
 }
 
+/// The Lakehouse a Catalog belongs to: `lakehouseRef` names it in the Catalog's namespace.
+fn lakehouse_of_catalog(catalog: &Catalog) -> Option<ObjectRef<Lakehouse>> {
+    catalog
+        .namespace()
+        .map(|namespace| ObjectRef::new(&catalog.spec.lakehouse_ref.name).within(&namespace))
+}
+
 /// Apply every CRD this operator serves, server-side, before the controllers watch them
 /// (operator#606). `chart/crds/` stays for a fresh `helm install`, where the kinds must exist
 /// before this pod can run; both paths are idempotent server-side applies.
@@ -643,6 +655,47 @@ struct SourceCatalog {
     database: String,
 }
 
+/// One Ready `Catalog` the operator renders into Trino: its name and its grants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CatalogDomain {
+    name: String,
+    grants: Vec<CatalogGrant>,
+}
+
+/// Every `Catalog` in `namespace` whose status phase is `Ready`, sorted by name so the
+/// release fingerprint is stable. `warehouse` is the static platform catalog and is skipped;
+/// a hand-written Catalog that fails the CRD's rules is logged and skipped, as with
+/// `source_catalogs`.
+async fn catalog_domains(
+    client: &kube::Client,
+    namespace: &str,
+) -> Result<Vec<CatalogDomain>, String> {
+    let catalogs = kube::Api::<Catalog>::namespaced(client.clone(), namespace)
+        .list(&kube::api::ListParams::default())
+        .await
+        .map_err(|e| format!("catalogs in {namespace}: {e}"))?;
+    let mut domains = Vec::new();
+    for catalog in catalogs.items {
+        let name = catalog.metadata.name.clone().unwrap_or_default();
+        if catalog.status.as_ref().map(|status| status.phase.as_str()) != Some("Ready") {
+            continue;
+        }
+        if name == "warehouse" {
+            continue;
+        }
+        if let Err(message) = catalog.spec.validate(&name) {
+            tracing::warn!(catalog = %name, %message, "Catalog is not valid; skipped");
+            continue;
+        }
+        domains.push(CatalogDomain {
+            name,
+            grants: catalog.spec.grants,
+        });
+    }
+    domains.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(domains)
+}
+
 /// Every `Connection` in `namespace` marked `readableAsCatalog`, sorted by name so the
 /// release fingerprint is stable. Slice 1 of #1895: the CRD rule on the field already holds
 /// scope `group`, type `postgresql` and `config.database`; a hand-written resource that
@@ -778,6 +831,122 @@ fn add_source_catalogs(
     Ok(())
 }
 
+/// The identity overlay's `warehouse` catalog properties with its warehouse name replaced.
+fn catalog_properties(warehouse: &str, name: &str) -> Result<String, String> {
+    const FROM: &str = "iceberg.rest-catalog.warehouse=warehouse";
+    let to = format!("iceberg.rest-catalog.warehouse={name}");
+    let mut rendered = String::with_capacity(warehouse.len() + name.len());
+    let mut replaced = false;
+    for segment in warehouse.split_inclusive('\n') {
+        let (line, newline) = match segment.strip_suffix('\n') {
+            Some(line) => (line, "\n"),
+            None => (segment, ""),
+        };
+        if line == FROM {
+            rendered.push_str(&to);
+            rendered.push_str(newline);
+            replaced = true;
+        } else {
+            rendered.push_str(segment);
+        }
+    }
+    if !replaced {
+        return Err(format!("the Trino warehouse catalog has no `{FROM}` line"));
+    }
+    Ok(rendered)
+}
+
+/// Add Ready `Catalog` resources to Trino's effective values: one Iceberg catalog per domain
+/// (the identity overlay's `warehouse` block with its warehouse name replaced) and the file
+/// access-control rules that close the catalog to everyone but the granted groups.
+///
+/// Accepted limitation of file rules: Trino's file access control has only
+/// `allow: all | read-only | none`, so `write`/`create`/`manage` collapse to `all` and
+/// `browse`/`select` to `read-only`. `spec.owner` alone grants no Trino access: ownership is
+/// `manage_grants` in Lakekeeper and does not imply `select`. Full verb precision waits for the
+/// OPA bridge slice.
+fn add_catalog_domains(
+    values: &mut serde_json::Value,
+    domains: &[CatalogDomain],
+) -> Result<(), String> {
+    if domains.is_empty() {
+        return Ok(());
+    }
+    let warehouse = values["catalogs"]["warehouse"]
+        .as_str()
+        .ok_or_else(|| "the Trino values have no warehouse catalog".to_string())?
+        .to_string();
+    let catalog_map = values
+        .get_mut("catalogs")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| "the Trino values have no catalogs map".to_string())?;
+    let mut blocks = Vec::new();
+    for domain in domains {
+        catalog_map.insert(
+            domain.name.clone(),
+            serde_json::json!(catalog_properties(&warehouse, &domain.name)?),
+        );
+        let mut groups: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
+        for grant in &domain.grants {
+            let broad = matches!(
+                grant.verb,
+                DataVerb::Write | DataVerb::Create | DataVerb::Manage
+            );
+            *groups.entry(grant.group.as_str()).or_insert(false) |= broad;
+        }
+        let mut entries = Vec::new();
+        for (group, broad) in groups {
+            entries.push(serde_json::json!({
+                "catalog": domain.name,
+                "group": group,
+                "allow": if broad { "all" } else { "read-only" }
+            }));
+        }
+        entries.push(serde_json::json!({"catalog": domain.name, "allow": "none"}));
+        blocks.push(entries);
+    }
+
+    let rules_text = values["accessControl"]["rules"]["rules.json"]
+        .as_str()
+        .ok_or_else(|| "the Trino identity overlay has no file access-control rules".to_string())?;
+    let mut rules: serde_json::Value = serde_json::from_str(rules_text)
+        .map_err(|e| format!("the Trino file access-control rules are not JSON: {e}"))?;
+    let entries = rules
+        .get_mut("catalogs")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| "the Trino file access-control rules have no catalogs list".to_string())?;
+    let _catch_all = entries
+        .iter()
+        .rposition(|rule| rule == &serde_json::json!({"allow": "all"}))
+        .ok_or_else(|| {
+            "the Trino file access-control rules have no catch-all entry; refusing to render \
+             a catalog it would open"
+                .to_string()
+        })?;
+    let admins = entries
+        .iter()
+        .position(|rule| rule == &serde_json::json!({"group": "stardelt-admins", "allow": "all"}))
+        .ok_or_else(|| {
+            "the Trino file access-control rules have no stardelt-admins entry; refusing to \
+             render a catalog it would close to administrators"
+                .to_string()
+        })?;
+    // Immediately after the administrators' allow-all: administrators keep access, and a
+    // group not in `spec.grants` is refused by the catalog's own `allow: none` rule before
+    // `system` and the catch-all.
+    let mut insert_at = admins + 1;
+    for block in blocks {
+        let count = block.len();
+        entries.splice(insert_at..insert_at, block);
+        insert_at += count;
+    }
+    values["accessControl"]["rules"]["rules.json"] = serde_json::json!(
+        serde_json::to_string(&rules)
+            .map_err(|e| format!("the Trino file access-control rules do not serialize: {e}"))?
+    );
+    Ok(())
+}
+
 /// The effective values for one component: golden defaults, then the external
 /// document, then the CR's inline `values` (see [`crate::values`] for the full
 /// order; `set` is handed to Helm as `--set` and wins on Helm's side).
@@ -843,6 +1012,8 @@ async fn resolve_component_values(
             .ok_or_else(|| "trino values need a namespace to read its connections".to_string())?;
         let catalogs = source_catalogs(&ctx.client, namespace).await?;
         add_source_catalogs(&mut values, &catalogs)?;
+        let domains = catalog_domains(&ctx.client, namespace).await?;
+        add_catalog_domains(&mut values, &domains)?;
     }
     // The effective values are otherwise invisible until something is applied, which makes
     // "why did it plan that?" unanswerable from the cluster. Debug rather than info: this is
@@ -3059,23 +3230,40 @@ mod tests {
         })
     }
 
+    /// One Ready Catalog JSON value for the catalog-domain rendering tests.
+    fn ready_catalog(name: &str, grants: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": name, "namespace": "stardelt" },
+            "spec": {
+                "lakehouseRef": { "name": "main" },
+                "owner": "stardelt-users",
+                "grants": grants
+            },
+            "status": { "phase": "Ready" }
+        })
+    }
+
     /// A kube client whose DeploymentList items come from `primary` or
     /// `fallback`, chosen by the label selector of the request; the
     /// StatefulSetList is always empty. Every request URL is recorded.
     fn mock_client(primary: &str, fallback: &str) -> (Client, Arc<Mutex<Vec<String>>>) {
-        mock_client_with(primary, fallback, "[]")
+        mock_client_with(primary, fallback, "[]", "[]")
     }
 
-    /// `mock_client` plus the Connection list the Trino values read (#1895 slice B).
+    /// `mock_client` plus the Connection and Catalog lists the Trino values read (#1895 slice B).
     fn mock_client_with(
         primary: &str,
         fallback: &str,
         connections: &str,
+        catalogs: &str,
     ) -> (Client, Arc<Mutex<Vec<String>>>) {
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
         let recorder = requests.clone();
         let (primary, fallback) = (primary.to_string(), fallback.to_string());
         let connections = connections.to_string();
+        let catalogs = catalogs.to_string();
         let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
             let path = request.uri().path().to_string();
             let query = request.uri().query().unwrap_or_default().to_string();
@@ -3089,6 +3277,8 @@ mod tests {
                     "ConnectionList",
                     connections.clone(),
                 )
+            } else if path.ends_with("/catalogs") {
+                ("stardelt.io/v1alpha1", "CatalogList", catalogs.clone())
             } else if path.ends_with("deployments") {
                 let items = if query.contains("release%3D") {
                     fallback.clone()
@@ -5845,7 +6035,7 @@ metadata:
     async fn a_readable_connection_becomes_a_read_only_source_catalog() {
         let conn = readable_connection("crm-db", "analytics");
         let connections = serde_json::to_string(&vec![conn]).unwrap();
-        let (client, _requests) = mock_client_with("[]", "[]", &connections);
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, "[]");
         let ctx = Context::new(client, helm_stub());
         let values = ComponentValues::default();
         let mut overrides = overrides_context(&values);
@@ -5905,7 +6095,7 @@ metadata:
         let mut conn = readable_connection("crm-db", "analytics");
         conn["spec"]["readableAsCatalog"] = serde_json::json!(false);
         let connections = serde_json::to_string(&vec![conn]).unwrap();
-        let (client, _requests) = mock_client_with("[]", "[]", &connections);
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, "[]");
         let ctx = Context::new(client, helm_stub());
         let values = ComponentValues::default();
         let mut overrides = overrides_context(&values);
@@ -5919,7 +6109,7 @@ metadata:
         let env = trino["env"].as_array().expect("env");
         assert!(!env.iter().any(|e| e["name"] == "CONN_CRM_DB_USER"));
         // rules string equals the identity file's (no readable connection)
-        let (client2, _) = mock_client_with("[]", "[]", "[]");
+        let (client2, _) = mock_client_with("[]", "[]", "[]", "[]");
         let ctx2 = Context::new(client2, helm_stub());
         let trino2 = resolve_component_values(&ctx2, &overrides, "trino")
             .await
@@ -5935,7 +6125,7 @@ metadata:
         let mut conn = readable_connection("crm-db", "analytics");
         conn["spec"]["config"]["database"] = serde_json::json!("analytics?x=1");
         let connections = serde_json::to_string(&vec![conn]).unwrap();
-        let (client, _requests) = mock_client_with("[]", "[]", &connections);
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, "[]");
         let ctx = Context::new(client, helm_stub());
         let values = ComponentValues::default();
         let mut overrides = overrides_context(&values);
@@ -5948,7 +6138,7 @@ metadata:
         let env = trino["env"].as_array().expect("env");
         assert!(!env.iter().any(|e| e["name"] == "CONN_CRM_DB_USER"));
         // rules string equals the one rendered with no connection
-        let (client2, _) = mock_client_with("[]", "[]", "[]");
+        let (client2, _) = mock_client_with("[]", "[]", "[]", "[]");
         let ctx2 = Context::new(client2, helm_stub());
         let trino2 = resolve_component_values(&ctx2, &overrides, "trino")
             .await
@@ -5963,7 +6153,7 @@ metadata:
     async fn a_lakehouse_without_identity_renders_no_source_catalogs() {
         let conn = readable_connection("crm-db", "analytics");
         let connections = serde_json::to_string(&vec![conn]).unwrap();
-        let (client, _requests) = mock_client_with("[]", "[]", &connections);
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, "[]");
         let ctx = Context::new(client, helm_stub());
         let values = ComponentValues::default();
         let mut overrides = overrides_context(&values);
@@ -6076,6 +6266,308 @@ metadata:
                 serde_json::json!({"allow": "all"}),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_ready_catalog_becomes_a_trino_catalog_with_file_rules() {
+        let catalog = ready_catalog(
+            "journey",
+            json!([
+                {"group": "writers", "verb": "write"},
+                {"group": "writers", "verb": "create"},
+                {"group": "readers", "verb": "select"}
+            ]),
+        );
+        let catalogs = serde_json::to_string(&vec![catalog]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", "[]", &catalogs);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let warehouse = trino["catalogs"]["warehouse"].as_str().expect("warehouse");
+        let journey = trino["catalogs"]["journey"].as_str().expect("catalog");
+        assert_eq!(
+            journey,
+            warehouse.replace(
+                "iceberg.rest-catalog.warehouse=warehouse",
+                "iceberg.rest-catalog.warehouse=journey"
+            ),
+            "every property except the warehouse name is copied byte-for-byte"
+        );
+        assert!(journey.contains("iceberg.rest-catalog.warehouse=journey"));
+        assert!(journey.contains("iceberg.rest-catalog.vended-credentials-enabled=false"));
+        assert!(journey.contains(
+            "iceberg.rest-catalog.oauth2.credential=${ENV:CATALOG_CLIENT_ID}:${ENV:CATALOG_CLIENT_SECRET}"
+        ));
+        assert!(
+            journey.contains("iceberg.rest-catalog.oauth2.server-uri=${ENV:CATALOG_TOKEN_URL}")
+        );
+        assert!(journey.contains("s3.endpoint=http://seaweedfs-s3:8333"));
+        assert!(journey.contains("fs.cache.enabled=true"));
+
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+        let rules = rules["catalogs"].as_array().expect("catalog rules");
+        let admins = rules
+            .iter()
+            .position(|r| r == &json!({"group": "stardelt-admins", "allow": "all"}))
+            .expect("admins rule");
+        let system = rules
+            .iter()
+            .position(|r| r["catalog"] == "system")
+            .expect("system rule");
+        let readers = rules
+            .iter()
+            .position(|r| {
+                r == &json!({"catalog": "journey", "group": "readers", "allow": "read-only"})
+            })
+            .expect("read-only rule");
+        let writers = rules
+            .iter()
+            .position(|r| r == &json!({"catalog": "journey", "group": "writers", "allow": "all"}))
+            .expect("allow rule");
+        let none = rules
+            .iter()
+            .position(|r| r == &json!({"catalog": "journey", "allow": "none"}))
+            .expect("none rule");
+        assert_eq!(
+            readers,
+            admins + 1,
+            "groups are sorted and follow the admins"
+        );
+        assert_eq!(writers, admins + 2);
+        assert_eq!(none, admins + 3);
+        assert!(
+            none < system,
+            "the none rule appears before the system rule"
+        );
+        assert_eq!(rules.last().unwrap(), &json!({"allow": "all"}));
+    }
+
+    #[tokio::test]
+    async fn a_catalog_that_is_not_ready_renders_no_trino_catalog() {
+        let mut catalog = ready_catalog("journey", json!([{"group": "readers", "verb": "select"}]));
+        catalog["status"]["phase"] = json!("Provisioning");
+        let catalogs = serde_json::to_string(&vec![catalog]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", "[]", &catalogs);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalogs = trino["catalogs"].as_object().expect("catalogs");
+        assert!(!catalogs.contains_key("journey"));
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+        assert!(
+            !rules["catalogs"]
+                .as_array()
+                .expect("catalog rules")
+                .iter()
+                .any(|r| r["catalog"] == "journey")
+        );
+        let (client2, _) = mock_client_with("[]", "[]", "[]", "[]");
+        let ctx2 = Context::new(client2, helm_stub());
+        let trino2 = resolve_component_values(&ctx2, &overrides, "trino")
+            .await
+            .expect("values");
+        assert_eq!(
+            trino["accessControl"]["rules"]["rules.json"],
+            trino2["accessControl"]["rules"]["rules.json"]
+        );
+    }
+
+    #[tokio::test]
+    async fn warehouse_invalid_and_reserved_catalog_names_are_skipped() {
+        let catalogs = serde_json::to_string(&vec![
+            ready_catalog("warehouse", json!([{"group": "readers", "verb": "select"}])),
+            ready_catalog("tpch", json!([{"group": "readers", "verb": "select"}])),
+            ready_catalog("Bad_Name", json!([{"group": "readers", "verb": "select"}])),
+        ])
+        .unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", "[]", &catalogs);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let rendered = trino["catalogs"].as_object().expect("catalogs");
+        assert_eq!(
+            rendered.len(),
+            1,
+            "only the static warehouse catalog remains"
+        );
+        assert!(rendered.contains_key("warehouse"));
+        assert!(!rendered.contains_key("tpch"));
+        assert!(!rendered.contains_key("Bad_Name"));
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+        let rules = rules["catalogs"].as_array().expect("catalog rules");
+        for name in ["warehouse", "tpch", "Bad_Name"] {
+            assert!(
+                !rules.iter().any(|r| r["catalog"] == name),
+                "skipped catalog {name} rendered a rule"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn source_catalog_rules_still_lead_catalog_domain_rules() {
+        let conn = readable_connection("crm-db", "analytics");
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let catalog = ready_catalog("journey", json!([{"group": "writers", "verb": "write"}]));
+        let catalogs = serde_json::to_string(&vec![catalog]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, &catalogs);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+        let rules = rules["catalogs"].as_array().expect("catalog rules");
+        assert_eq!(
+            rules[0],
+            json!({"catalog": "src_crm_db", "group": "analytics", "allow": "read-only"})
+        );
+        assert_eq!(rules[1], json!({"catalog": "src_crm_db", "allow": "none"}));
+        assert_eq!(
+            rules[2],
+            json!({"group": "stardelt-admins", "allow": "all"})
+        );
+        assert_eq!(
+            rules[3],
+            json!({"catalog": "journey", "group": "writers", "allow": "all"})
+        );
+        assert_eq!(rules[4], json!({"catalog": "journey", "allow": "none"}));
+        let system = rules
+            .iter()
+            .position(|r| r["catalog"] == "system")
+            .expect("system rule");
+        assert!(4 < system);
+        for rule in &rules[..system] {
+            if rule.get("group").is_some() {
+                continue;
+            }
+            assert_ne!(rule["allow"], "all");
+            assert!(!rule["catalog"].as_str().unwrap_or("").contains("system"));
+        }
+        assert_eq!(rules.last().unwrap(), &json!({"allow": "all"}));
+    }
+
+    #[test]
+    fn catalog_domains_refuse_a_rules_document_they_cannot_edit() {
+        let domains = vec![CatalogDomain {
+            name: "journey".to_string(),
+            grants: vec![CatalogGrant {
+                group: "readers".to_string(),
+                verb: DataVerb::Select,
+            }],
+        }];
+        let warehouse = "connector.name=iceberg\niceberg.rest-catalog.warehouse=warehouse\n";
+
+        // not JSON
+        let mut values = serde_json::json!({
+            "catalogs": { "warehouse": warehouse },
+            "accessControl": { "rules": { "rules.json": "not json" } }
+        });
+        let err = add_catalog_domains(&mut values, &domains).unwrap_err();
+        assert!(err.contains("are not JSON"), "err: {err}");
+
+        // no catch-all
+        let rules = json!({"catalogs": [{"group": "stardelt-admins", "allow": "all"}]});
+        let mut values2 = serde_json::json!({
+            "catalogs": { "warehouse": warehouse },
+            "accessControl": { "rules": { "rules.json": serde_json::to_string(&rules).unwrap() } }
+        });
+        let err2 = add_catalog_domains(&mut values2, &domains).unwrap_err();
+        assert!(err2.contains("catch-all"), "err: {err2}");
+
+        // no admins entry
+        let rules = json!({"catalogs": [
+            {"catalog": "system", "allow": "read-only"},
+            {"allow": "all"}
+        ]});
+        let mut values3 = serde_json::json!({
+            "catalogs": { "warehouse": warehouse },
+            "accessControl": { "rules": { "rules.json": serde_json::to_string(&rules).unwrap() } }
+        });
+        let err3 = add_catalog_domains(&mut values3, &domains).unwrap_err();
+        assert!(err3.contains("stardelt-admins"), "err: {err3}");
+
+        // valid document renders the catalog and inserts its rule after admins
+        let rules = json!({"catalogs": [
+            {"group": "stardelt-admins", "allow": "all"},
+            {"catalog": "system", "allow": "read-only"},
+            {"allow": "all"}
+        ]});
+        let mut values4 = serde_json::json!({
+            "catalogs": { "warehouse": warehouse },
+            "accessControl": { "rules": { "rules.json": serde_json::to_string(&rules).unwrap() } }
+        });
+        add_catalog_domains(&mut values4, &domains).expect("ok");
+        let rules: serde_json::Value = serde_json::from_str(
+            values4["accessControl"]["rules"]["rules.json"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            rules["catalogs"],
+            json!([
+                {"group": "stardelt-admins", "allow": "all"},
+                {"catalog": "journey", "group": "readers", "allow": "read-only"},
+                {"catalog": "journey", "allow": "none"},
+                {"catalog": "system", "allow": "read-only"},
+                {"allow": "all"}
+            ])
+        );
+    }
+
+    #[test]
+    fn a_catalog_wakes_its_lakehouse() {
+        let catalog: Catalog = serde_json::from_value(json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": "journey", "namespace": "stardelt" },
+            "spec": {
+                "lakehouseRef": { "name": "main" },
+                "owner": "stardelt-users"
+            }
+        }))
+        .expect("deserialize");
+        assert_eq!(
+            lakehouse_of_catalog(&catalog),
+            Some(ObjectRef::new("main").within("stardelt"))
+        );
+        let catalog2: Catalog = serde_json::from_value(json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": "journey" },
+            "spec": {
+                "lakehouseRef": { "name": "main" },
+                "owner": "stardelt-users"
+            }
+        }))
+        .expect("deserialize");
+        assert_eq!(lakehouse_of_catalog(&catalog2), None);
     }
 
     #[test]
