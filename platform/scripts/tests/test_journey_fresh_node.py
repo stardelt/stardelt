@@ -149,5 +149,33 @@ class MaintenancePrincipal(unittest.TestCase):
         self.assertIn('delete "serviceprincipal/pipeline-${GROUP}"', text)
 
 
+class CatalogConvergence(unittest.TestCase):
+    """J3 converges Catalog/journey into Trino and the bridge before its first statement (#3632)."""
+
+    def test_phase_write_runs_make_catalogs_between_grants_ready_and_the_schema(self):
+        text = SCRIPT.read_text()
+        start = text.index("phase_write() {")
+        end = text.index("# --- X1: the way out", start)
+        phase_write = text[start:end]
+        lines = phase_write.splitlines()
+        grants_ready = next(
+            (i for i, line in enumerate(lines) if "wait --for=condition=GrantsReady catalog/journey" in line),
+            None,
+        )
+        catalogs = next(
+            (i for i, line in enumerate(lines) if 'make -C "$PLATFORM_DIR" catalogs' in line),
+            None,
+        )
+        schema = next(
+            (i for i, line in enumerate(lines) if "schema='create schema if not exists journey.e2e'" in line),
+            None,
+        )
+        self.assertIsNotNone(grants_ready, "phase_write must wait for GrantsReady")
+        self.assertIsNotNone(catalogs, 'phase_write must run make -C "$PLATFORM_DIR" catalogs')
+        self.assertIsNotNone(schema, "phase_write must create schema journey.e2e")
+        self.assertLess(grants_ready, catalogs, "make catalogs must run after GrantsReady")
+        self.assertLess(catalogs, schema, "make catalogs must run before the first statement")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -146,6 +146,33 @@ keycloak_forward() {
   return 1
 }
 
+# One port-forward to Trino, for J1, J3 and J4; cleanup() kills it. A live pid is not
+# enough: `make catalogs` rolls the Trino pods when the catalog set changes, so the forward
+# dies and the next statement needs a new one. Probe before trusting it.
+trino_forward() {
+  if curl -sk --max-time 3 -o /dev/null https://127.0.0.1:18443/v1/info; then
+    return 0
+  fi
+  if [ -n "$forward_pid" ] && kill -0 "$forward_pid" 2>/dev/null; then
+    kill "$forward_pid" 2>/dev/null || true
+    wait "$forward_pid" 2>/dev/null || true
+  fi
+  kubectl -n "$NAMESPACE" port-forward svc/trino 18443:8443 >/dev/null 2>&1 &
+  forward_pid=$!
+  local attempt=0
+  while [ "$attempt" -lt 30 ]; do
+    if curl -sk --max-time 3 -o /dev/null https://127.0.0.1:18443/v1/info; then
+      return 0
+    fi
+    if ! kill -0 "$forward_pid" 2>/dev/null; then
+      return 1
+    fi
+    sleep 0.5
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
 # The part of a URL after the host, so a realm path survives the rewrite below.
 realm_path() {
   local rest="${1#*://}"
@@ -233,20 +260,10 @@ if "access_token" not in answer:
 sys.stdout.write(answer["access_token"])
 PY
 
-  kubectl -n "$NAMESPACE" port-forward svc/trino 18443:8443 >/dev/null 2>&1 &
-  forward_pid=$!
-  local attempt=0
-  while [ "$attempt" -lt 30 ]; do
-    if curl -sk --max-time 3 -o /dev/null https://127.0.0.1:18443/v1/info; then
-      break
-    fi
-    if ! kill -0 "$forward_pid" 2>/dev/null; then
-      bad identity '"port-forward to svc/trino exited immediately"'
-      return 0
-    fi
-    sleep 0.5
-    attempt=$((attempt + 1))
-  done
+  if ! trino_forward; then
+    bad identity '"port-forward to svc/trino did not answer"'
+    return 0
+  fi
 
   if ! rows="$(trino_sql "$tmp/access-token" 'select current_user')"; then
     bad identity '"the Trino statement did not answer"'
@@ -351,6 +368,19 @@ EOF
   fi
   if ! kubectl -n "$NAMESPACE" wait --for=condition=GrantsReady catalog/journey --timeout=180s >/dev/null 2>&1; then
     bad write "\"catalog/journey is not GrantsReady: $(kubectl -n "$NAMESPACE" get catalog/journey -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}' 2>/dev/null)\""
+    return 0
+  fi
+  # The Catalog has its Lakekeeper warehouse and grants, but Trino gets a catalog of that
+  # name only when the release is re-rendered (docs/catalogs.md, "More catalogs: Trino and
+  # the bridge"). `make catalogs` runs access-sync, refreshes the bridge mapping and re-runs
+  # `make trino` with `render-catalogs.sh trino-args`; `--wait` returns after the rollout.
+  if ! make -C "$PLATFORM_DIR" catalogs NAMESPACE="$NAMESPACE" >"$tmp/catalogs.log" 2>&1; then
+    bad write "\"make catalogs did not add journey to Trino: $(tail -c 300 "$tmp/catalogs.log")\""
+    return 0
+  fi
+  # `make catalogs` rolls the Trino pods, which drops J1's port-forward; reopen before J3/J4.
+  if ! trino_forward; then
+    bad write '"port-forward to svc/trino did not answer after make catalogs"'
     return 0
   fi
   schema='create schema if not exists journey.e2e'
