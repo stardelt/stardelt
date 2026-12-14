@@ -169,6 +169,18 @@ class AgentParityTest(unittest.TestCase):
         finally:
             tree.close()
 
+    def test_a_body_plan_operation_is_covered_by_propose_actions(self):
+        tree = Tree(exclusions=EXCLUDE_ALL)
+        try:
+            (tree.nova / "backend/src/agent_actions.rs").write_text(
+                'pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[\n    ("things_put", "metadata"),\n];\n'
+            )
+            rows, _, _, problems = tree.run()
+            self.assertEqual(status_of(rows, "things_put"), "tool")
+            self.assertIn("exclusion for things_put, which propose_actions now covers: remove it", problems)
+        finally:
+            tree.close()
+
     def test_an_unexposed_operation_is_never_a_gap(self):
         tree = Tree(exposed_save=False, exclusions={k: v for k, v in EXCLUDE_ALL.items() if k != "things_put"})
         try:

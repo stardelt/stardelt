@@ -76,6 +76,27 @@ pub(crate) const PLAN_OPERATIONS: &[(&str, &str)] = &[
     ("workspace_stop", "execute"),
 ];
 
+/// The plan operations that take a JSON request body (#3100 slice 5b): the six metadata
+/// writes of the person's own annotations. A step for one carries `body`, checked against
+/// the operation's request schema before it is proposed.
+pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
+    ("column_description_update", "metadata"),
+    ("metric_definitions_create", "metadata"),
+    ("saved_queries_create", "metadata"),
+    ("saved_queries_share", "metadata"),
+    ("table_freshness_update", "metadata"),
+    ("verified_queries_create", "metadata"),
+];
+
+/// One plannable operation and its class, from either list.
+fn plan_operation(operation: &str) -> Option<(&'static str, &'static str)> {
+    PLAN_OPERATIONS
+        .iter()
+        .chain(PLAN_BODY_OPERATIONS)
+        .copied()
+        .find(|(name, _)| *name == operation)
+}
+
 /// How long a proposal waits for its person (D3).
 pub(crate) const TTL_MINUTES: i64 = 15;
 /// What the person reads when the proposal waited too long (D4).
@@ -503,7 +524,8 @@ fn metadata_step(
     })
 }
 
-/// The method an operation of `PLAN_OPERATIONS` is served with (each has exactly one).
+/// The method an operation of `PLAN_OPERATIONS` or `PLAN_BODY_OPERATIONS` is served with (each
+/// has exactly one).
 fn method_of(operation: &str) -> Option<axum::http::Method> {
     use axum::http::Method;
     [Method::POST, Method::PUT, Method::PATCH, Method::DELETE]
@@ -511,16 +533,14 @@ fn method_of(operation: &str) -> Option<axum::http::Method> {
         .find(|method| crate::mcp::path_of(method, operation).is_some())
 }
 
-/// An API step (#3100 slice 5): `{"operation": "<operationId>", "path": {…}, "query": {…}}`.
-/// The URI is built now, so a missing parameter is refused before the plan is stored, and the
-/// card names it as `METHOD /api/…`. A `metadata` operation is refused in production, as every
-/// metadata step is; the handler checks the person's rights when the step runs.
+/// An API step (#3100 slice 5): `{"operation": "<operationId>", "path": {…}, "query": {…}}`,
+/// plus `body` for the operations of `PLAN_BODY_OPERATIONS`. The URI is built now, so a missing
+/// parameter is refused before the plan is stored, and the body is checked against the
+/// operation's request schema; the card names it as `METHOD /api/…`. A `metadata` operation is
+/// refused in production, as every metadata step is; the handler checks the person's rights
+/// when the step runs.
 fn api_step(state: &Arc<AppState>, operation: &str, raw: &Value) -> Result<PlanStep, String> {
-    let Some((name, class)) = PLAN_OPERATIONS
-        .iter()
-        .find(|(name, _)| *name == operation)
-        .copied()
-    else {
+    let Some((name, class)) = plan_operation(operation) else {
         return Err(NOT_PLANNABLE.to_string());
     };
     if class == "metadata" && state.stage_kind == "prod" {
@@ -528,11 +548,33 @@ fn api_step(state: &Arc<AppState>, operation: &str, raw: &Value) -> Result<PlanS
             "{name} cannot be planned in production: a person makes this change"
         ));
     }
+    let takes_body = PLAN_BODY_OPERATIONS
+        .iter()
+        .any(|(name, _)| *name == operation);
+    let body = match raw.get("body") {
+        Some(body) => {
+            if !takes_body {
+                return Err(format!("{name} does not take a body"));
+            }
+            crate::mcp::validate_request_body(name, body)
+                .map_err(|sentence| format!("{name}: {sentence}"))?;
+            Some(body.clone())
+        }
+        None if takes_body => {
+            return Err(format!(
+                "{name} needs a body: call operation_schema with {name:?} for its shape"
+            ));
+        }
+        None => None,
+    };
     let method = method_of(name).ok_or_else(|| NOT_PLANNABLE.to_string())?;
-    let arguments = json!({
+    let mut arguments = json!({
         "path": raw.get("path").cloned().unwrap_or_else(|| json!({})),
         "query": raw.get("query").cloned().unwrap_or_else(|| json!({})),
     });
+    if let Some(body) = body {
+        arguments["body"] = body;
+    }
     let uri = crate::mcp::operation_uri(&method, name, &arguments)?;
     let arguments_sha256 = sha256_hex(&serde_json::to_vec(&arguments).unwrap_or_default());
     Ok(PlanStep {
@@ -554,11 +596,7 @@ async fn run_api(
     step: &PlanStep,
 ) -> (&'static str, Value, &'static str, &'static str) {
     let operation = step.tool.as_deref().unwrap_or_default();
-    let Some((name, _)) = PLAN_OPERATIONS
-        .iter()
-        .find(|(name, _)| *name == operation)
-        .copied()
-    else {
+    let Some((name, _)) = plan_operation(operation) else {
         return ("failed", json!({"error": NOT_PLANNABLE}), "api", "error");
     };
     let arguments = step.arguments.clone().unwrap_or_else(|| json!({}));
@@ -571,11 +609,15 @@ async fn run_api(
         Ok(found) => found,
         Err(sentence) => return ("failed", json!({"error": sentence}), name, "error"),
     };
-    let Ok(mut request) = axum::http::Request::builder()
-        .method(method)
-        .uri(&uri)
-        .body(axum::body::Body::empty())
-    else {
+    let body = arguments.get("body").cloned();
+    let mut builder = axum::http::Request::builder().method(method).uri(&uri);
+    if body.is_some() {
+        builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
+    }
+    let payload = body
+        .map(|body| axum::body::Body::from(body.to_string()))
+        .unwrap_or_else(axum::body::Body::empty);
+    let Ok(mut request) = builder.body(payload) else {
         return (
             "failed",
             json!({"error": "the step's parameters do not make a valid request"}),
@@ -1957,6 +1999,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_api_step_needs_and_checks_a_body_operations_body() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({
+            "operation": "column_description_update",
+            "path": {"ns": "shop", "tbl": "customers", "column": "email"},
+        });
+        let err = check_step(&state, &who, &raw, "describe the column")
+            .await
+            .expect_err("a body operation needs its body");
+        assert_eq!(
+            err,
+            "column_description_update needs a body: call operation_schema with \"column_description_update\" for its shape"
+        );
+        // The contract's required key is checked before anything is stored.
+        let raw = json!({
+            "operation": "table_freshness_update",
+            "path": {"ns": "shop", "tbl": "customers"},
+            "body": {"graceMinutes": 30},
+        });
+        let err = check_step(&state, &who, &raw, "promise 06:00")
+            .await
+            .expect_err("by is required");
+        assert_eq!(err, "table_freshness_update: the body has no by");
+        // A property's type, including the contract's type list `["string", "null"]`.
+        let raw = json!({
+            "operation": "table_freshness_update",
+            "path": {"ns": "shop", "tbl": "customers"},
+            "body": {"by": 600},
+        });
+        let err = check_step(&state, &who, &raw, "promise 06:00")
+            .await
+            .expect_err("by is not a string");
+        assert_eq!(err, "table_freshness_update: by has the wrong type");
+        let raw = json!({
+            "operation": "table_freshness_update",
+            "path": {"ns": "shop", "tbl": "customers"},
+            "body": {"by": null},
+        });
+        assert!(
+            check_step(&state, &who, &raw, "remove the promise")
+                .await
+                .is_ok(),
+            "null removes the promise and the type list allows it"
+        );
+        // An operation of the other list takes no body.
+        let raw = json!({
+            "operation": "pipelines_pause",
+            "path": {"namespace": "stardelt", "name": "shop-1-bronze"},
+            "body": {},
+        });
+        let err = check_step(&state, &who, &raw, "pause the shop")
+            .await
+            .expect_err("pipelines_pause takes no body");
+        assert_eq!(err, "pipelines_pause does not take a body");
+        // A valid body is stored in the step's arguments, and the hash covers it.
+        let raw = json!({
+            "operation": "metric_definitions_create",
+            "path": {"ns": "shop", "tbl": "customers"},
+            "body": {"name": "daily_revenue", "description": "Revenue per day", "expression": "SUM(revenue)"},
+        });
+        let step = check_step(&state, &who, &raw, "add the metric")
+            .await
+            .expect("a body step");
+        assert_eq!(step.class, "metadata");
+        assert_eq!(
+            step.target.as_deref(),
+            Some("POST /api/catalog/tables/shop/customers/metrics")
+        );
+        assert_eq!(
+            step.arguments.as_ref().expect("arguments")["body"]["name"],
+            json!("daily_revenue")
+        );
+        let other = json!({
+            "operation": "metric_definitions_create",
+            "path": {"ns": "shop", "tbl": "customers"},
+            "body": {"name": "weekly_revenue", "description": "Revenue per day", "expression": "SUM(revenue)"},
+        });
+        let other = check_step(&state, &who, &other, "add the metric")
+            .await
+            .expect("a body step");
+        assert_ne!(
+            step.arguments_sha256, other.arguments_sha256,
+            "the hash includes the body"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_api_step_sends_a_body_operations_body() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let raw = json!({
+            "operation": "saved_queries_create",
+            "body": {"title": "daily revenue", "sql": "SELECT 1"},
+        });
+        let step = check_step(&state, &principal("alice"), &raw, "save the query")
+            .await
+            .expect("a body step");
+        let (status, detail, tool, audit) =
+            run_step(&state, Some(principal("alice")), &step, "a1").await;
+        // The handler's own `ApiJson` extractor parsed the body, so the request reached the
+        // handler and it refused for the reason it has no database: 503, not a 400/422.
+        assert_eq!(
+            (status, tool, audit),
+            ("failed", "saved_queries_create", "error"),
+            "{detail}"
+        );
+        assert!(
+            detail["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("this needs Nova's database"),
+            "{detail}"
+        );
+    }
+
+    #[tokio::test]
     async fn an_operation_outside_the_list_is_not_plannable() {
         let state = crate::router_tests::test_state_with_db(None);
         let who = principal("alice");
@@ -1999,13 +2157,19 @@ mod tests {
             "agent-classes.json"
         )))
         .unwrap();
-        for (operation, class) in PLAN_OPERATIONS {
+        for (operation, class) in PLAN_OPERATIONS.iter().chain(PLAN_BODY_OPERATIONS) {
             let entry = &classes["operations"][operation];
             assert_eq!(entry["class"], *class, "{operation}");
             assert_eq!(entry["exposed"], true, "{operation}");
             assert!(
                 method_of(operation).is_some(),
                 "{operation} has no write method"
+            );
+        }
+        for (operation, _) in PLAN_BODY_OPERATIONS {
+            assert!(
+                crate::mcp::request_schema(operation).is_some(),
+                "{operation} has no JSON request body in the contract"
             );
         }
     }
