@@ -372,23 +372,39 @@ EOF
   fi
   # The Catalog has its Lakekeeper warehouse and grants, but Trino gets a catalog of that
   # name only when the release is re-rendered (docs/catalogs.md, "More catalogs: Trino and
-  # the bridge"). `make catalogs` runs access-sync, refreshes the bridge mapping and re-runs
-  # `make trino` with `render-catalogs.sh trino-args`; `--wait` returns after the rollout.
-  if ! make -C "$PLATFORM_DIR" catalogs NAMESPACE="$NAMESPACE" >"$tmp/catalogs.log" 2>&1; then
-    bad write "\"make catalogs did not add journey to Trino: $(tail -c 300 "$tmp/catalogs.log")\""
-    return 0
-  fi
-  # `make catalogs` rolls the Trino pods, which drops J1's port-forward; reopen before J3/J4.
-  if ! trino_forward; then
-    bad write '"port-forward to svc/trino did not answer after make catalogs"'
-    return 0
+  # the bridge"). On the platform path (no PlatformInstance) `make catalogs` is the
+  # convergence: it runs access-sync, refreshes the bridge mapping and re-runs `make trino`
+  # with `render-catalogs.sh trino-args`; `--wait` returns after the rollout. On the operator
+  # path the operator's Catalog watch and Trino release apply Catalog/journey instead.
+  if [ -z "$(kubectl get platforminstances.stardelt.io -A -o name 2>/dev/null || true)" ]; then
+    if ! make -C "$PLATFORM_DIR" catalogs NAMESPACE="$NAMESPACE" >"$tmp/catalogs.log" 2>&1; then
+      bad write "\"make catalogs did not add journey to Trino: $(tail -c 300 "$tmp/catalogs.log")\""
+      return 0
+    fi
   fi
   schema='create schema if not exists journey.e2e'
-  table='create table if not exists journey.e2e.exit_test (id bigint)'
-  if ! trino_sql "$tmp/access-token" "$schema" >/dev/null; then
-    bad write '"create schema journey.e2e did not answer"'
+  # The release roll briefly drops J1's port-forward and answers `Catalog 'journey' not
+  # found` until the new coordinator is ready: reopen and retry the first statement.
+  local deadline=$((SECONDS + 180))
+  local last_error=""
+  local schema_ok=0
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if trino_forward; then
+      if trino_sql "$tmp/access-token" "$schema" >/dev/null 2>"$tmp/schema.err"; then
+        schema_ok=1
+        break
+      fi
+      last_error="$(tail -c 300 "$tmp/schema.err")"
+    else
+      last_error='port-forward to svc/trino did not answer'
+    fi
+    sleep 3
+  done
+  if [ "$schema_ok" -ne 1 ]; then
+    bad write "\"create schema journey.e2e did not answer: ${last_error}\""
     return 0
   fi
+  table='create table if not exists journey.e2e.exit_test (id bigint)'
   if ! trino_sql "$tmp/access-token" "$table" >/dev/null; then
     bad write '"create table journey.e2e.exit_test did not answer"'
     return 0
