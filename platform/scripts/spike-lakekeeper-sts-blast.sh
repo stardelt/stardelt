@@ -4,8 +4,8 @@
 #
 # #259 measured that Lakekeeper vends a table-scoped credential for `demo` on `gold`, and
 # restored the profile. This one flips `gold`, keeps it flipped for one run, and measures in
-# that window: a writer's vended credential (Q20), Trino's reads and writes (Q21), the shared
-# Spark server (Q22), the catalog's own maintenance (Q23), then the restore (Q24).
+# that window: a writer's vended credential (Q20), Trino's reads and writes (Q21), the demo
+# group's server (Q22), the catalog's own maintenance (Q23), then the restore (Q24).
 #
 # The harness is the one of `scripts/spike-lakekeeper-vending.sh` (#292), reused: same
 # bootstrap, management calls, profile flip/restore, `s3sig`, port-forwards, 0700 temp dir and
@@ -42,6 +42,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 
 NS="${NS:-stardelt}"
+GROUP="${GROUP:-demo}"
 WAREHOUSE="${WAREHOUSE:-gold}"
 SCRATCH_NS="${SCRATCH_NS:-scratch}"
 WRITER_TABLE="${WRITER_TABLE:-sts_probe}"
@@ -407,7 +408,7 @@ else
   echo "Q20-gold: vended=$vended writer=$writer (put=$put, $vend_ns.$vend_table)"
 fi
 
-# --- question 22: the shared Spark server ---------------------------------------------------------
+# --- question 22: the demo group's server ---------------------------------------------------------
 client_digest="$(grep -m1 -E '^[[:space:]]*tag:[[:space:]]*"dev@sha256:[0-9a-f]{64}"' helm-values/jupyterhub.yaml \
   | sed -E 's/.*"dev@(sha256:[0-9a-f]{64})".*/\1/')"
 # One print for every path: the answer line exists exactly once in this file.
@@ -488,6 +489,7 @@ metadata:
     app: jupyterhub
     release: jupyterhub
     component: singleuser-server
+    stardelt.io/group.${GROUP}: "true"
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
@@ -499,7 +501,7 @@ spec:
         - name: HOME
           value: /tmp
         - name: SPARK_REMOTE
-          value: sc://spark-connect.${NS}.svc.cluster.local:15002
+          value: sc://spc-${GROUP}-server.${NS}.svc.cluster.local:15002
         - name: TRINO_TOKEN
           valueFrom:
             secretKeyRef: { name: ${POD}-token, key: token }
