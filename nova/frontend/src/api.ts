@@ -1327,6 +1327,17 @@ async function putBytes(path: string, body: Blob): Promise<void> {
   }
 }
 
+/** A GET whose answer is text, not JSON (a volume file's preview); a failure carries the API's sentence. */
+async function getText(path: string): Promise<string> {
+  const r = await send(path)
+  checkAuth(path, r)
+  if (!r.ok) {
+    console.debug('api', path, r.status)
+    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+  }
+  return r.text()
+}
+
 /** A DELETE whose answer carries a body (a cancelled backfill answers `BackfillView`). */
 async function jdelete<T>(path: string): Promise<T> {
   const r = await send(path, { method: 'DELETE' })
@@ -1939,6 +1950,8 @@ export const api = {
   volumeUpload: (name: string, path: string, file: Blob) => putBytes(volumeFileUrl(name, path), file),
   /** Delete one file of the volume (#92 slice c); `404` when it is not there. */
   volumeDelete: (name: string, path: string) => jdel(volumeFileUrl(name, path)),
+  /** One volume file as text, for the preview (#93 slice 4); the caller checks the size first. */
+  volumeText: (name: string, path: string) => getText(volumeFileUrl(name, path)),
   /** One notebook's published versions, newest first, at most 50. */
   notebookVersions: (group: string, name: string) =>
     jget<NotebookVersion[]>(`/api/notebooks/${seg(group)}/${seg(name)}/versions`),
