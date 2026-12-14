@@ -67,6 +67,10 @@ jobs:
           build-contexts: |
             crds=operator/crates/stardelt-crds
             skill=python/stardelt
+          # What the running image answers at /api/version. On main this is the pushed
+          # commit; on a pull request it is the merge ref, which is honest for a throwaway
+          # image.
+          build-args: NOVA_COMMIT=${{ github.sha }}
           push: ${{ github.event_name != 'pull_request' }}
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}
