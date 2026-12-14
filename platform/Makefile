@@ -390,6 +390,13 @@ verify-airflow-actions: _context ## Prove Nova's Airflow service user can run, p
 verify-airflow-runs: _context ## Every unpaused DAG's newest run: state, age, and a failure names the DAG
 	@NS=$(NAMESPACE) bash scripts/verify-airflow-runs.sh
 
+.PHONY: rotate-airflow-jwt verify-airflow-jwt
+rotate-airflow-jwt: _context ## Rotate the Airflow JWT secret and roll both consumers together
+	@NS=$(NAMESPACE) bash scripts/rotate-airflow-jwt.sh
+
+verify-airflow-jwt: _context ## The Airflow api-server and scheduler hold the Secret's JWT key
+	@NS=$(NAMESPACE) bash scripts/verify-airflow-jwt.sh
+
 .PHONY: verify-pegelonline
 verify-pegelonline: _context ## The PEGELONLINE example live: the applied Pipeline, its three checks, the view (#1995)
 	@NS=$(NAMESPACE) bash scripts/verify-pegelonline.sh
