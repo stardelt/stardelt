@@ -583,17 +583,22 @@ async fn run_api(
             "error",
         );
     };
-    request
-        .extensions_mut()
-        .insert(crate::ask::tool_principal(caller.as_ref(), state));
+    // The click's request carries a `Principal` only when someone signed in. In dev mode
+    // `approve` has no caller and `main` mounts no `Extension<Principal>`, so the step leaves
+    // it absent too: `SignedIn` takes the dev administrator, as the click does, and the audit
+    // layer records `actor = "dev"` (`nova/backend/src/audit.rs:54-63`).
+    if let Some(who) = caller {
+        request.extensions_mut().insert(who);
+    }
     // `app()` serves both routers under `/api`; the contract's paths carry that prefix.
     // `catalog_metrics_refresh` is mounted in `admin_router()` only, and its gate there is
     // `auth::require_admin` — so the step passes the same gate the button does: an
-    // administrator's step runs, anyone else's answers 403 `forbidden`. `tool_principal` has
-    // already put a `Principal` in the extensions, which is what `require_admin` reads. In
-    // `dev` mode (`state.auth_dev`) `main` merges `admin_router()` with no gate, so the step
-    // does the same. The audit layer stays inside the gate, as in `main`: a refusal is logged
-    // by `require_admin`, not by `audit::record_mutations`.
+    // administrator's step runs, anyone else's answers 403 `forbidden`. `approve` only accepts
+    // a browser session (`session_only`), so in `oidc` mode the caller's `Principal` is in the
+    // extensions, which is what `require_admin` reads. In `dev` mode (`state.auth_dev`) `main`
+    // merges `admin_router()` with no gate, so the step does the same. The audit layer stays
+    // inside the gate, as in `main`: a refusal is logged by `require_admin`, not by
+    // `audit::record_mutations`.
     let mut admin = crate::admin_router()
         .route_layer(axum::middleware::from_fn(crate::audit::record_mutations));
     if !state.auth_dev {
@@ -2022,6 +2027,26 @@ mod tests {
             "{detail}"
         );
         assert_eq!(detail["error"], "sign in again", "{detail}");
+    }
+
+    #[tokio::test]
+    async fn a_dev_api_step_acts_as_the_dev_administrator() {
+        let mut state = crate::router_tests::test_state_with_db(None);
+        Arc::get_mut(&mut state).expect("a fresh state").auth_dev = true;
+        let raw = json!({"operation": "pipelines_pause", "path": {"namespace": "stardelt", "name": "shop-1-bronze"}});
+        let who = crate::ask::tool_principal(None, &state);
+        let step = check_step(&state, &who, &raw, "pause")
+            .await
+            .expect("an api step");
+        // In dev mode the click carries no `Principal` extension and `SignedIn` takes the dev
+        // fallback; the step must do the same rather than carry a tokenless session.
+        let (status, detail, tool, audit) = run_step(&state, None, &step, "a1").await;
+        assert_ne!(detail["error"], "sign in again", "{detail}");
+        assert_eq!(
+            (tool, audit),
+            ("pipelines_pause", "error"),
+            "{status} {detail}"
+        );
     }
 
     #[tokio::test]
