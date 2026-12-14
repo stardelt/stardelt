@@ -165,8 +165,8 @@ jobs:
     name: Open or update the nightlies issue after two red nights
     needs: [lakehouse]
     # #3445: a job that hits `timeout-minutes` concludes `cancelled`, and `failure()` alone would
-    # skip this job on exactly the timeout nights. Only the nightly lane opens an issue: a red
-    # push run on main is reported by the next night, not as its own issue.
+    # skip this job on exactly the timeout nights. Only scheduled nights are counted: a red push
+    # run on main is not the nightly lane and opens no issue of its own.
     if: (failure() || cancelled()) && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10

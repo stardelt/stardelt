@@ -112,38 +112,69 @@ else:
 PY
 }
 
-# --- J1: a machine identity ---------------------------------------------------------------
-phase_identity() {
-  local endpoint host_path subject secret client_id_file secret_file token_file rows
-  if ! command -v kubectl >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
-    unknown identity '"kubectl and curl are needed"'
-    return 0
-  fi
-  # The public tokenEndpoint sits under the instance's base domain — `*.invalid` on the CI
-  # instance (RFC 2606), so it never resolves on the machine running this. The in-cluster
-  # endpoint is the one Airflow, Nova and the task pods use; carry its path over a forward.
-  endpoint="$(kubectl -n "$NAMESPACE" get configmap stardelt-identity -o jsonpath='{.data.tokenEndpointInCluster}' 2>/dev/null || true)"
-  if [ -z "$endpoint" ]; then
-    unknown identity '"this instance has no identity provider (ConfigMap stardelt-identity has no tokenEndpoint)"'
+# The identity contract's in-cluster token endpoint (empty when the instance has no IdP).
+in_cluster_endpoint() {
+  kubectl -n "$NAMESPACE" get configmap stardelt-identity \
+    -o jsonpath='{.data.tokenEndpointInCluster}' 2>/dev/null || true
+}
+
+# One port-forward to the platform Keycloak, for J1 and J4; cleanup() kills it. Only called
+# when `in_cluster_endpoint` names `svc/keycloak` — an `external` instance names its own
+# provider there and is reached as it is.
+keycloak_forward() {
+  if [ -n "$kc_forward_pid" ] && kill -0 "$kc_forward_pid" 2>/dev/null; then
     return 0
   fi
   kubectl -n "$NAMESPACE" port-forward svc/keycloak 18089:8080 >/dev/null 2>&1 &
   kc_forward_pid=$!
   local attempt=0
   while [ "$attempt" -lt 30 ]; do
-    if curl -s --max-time 3 -o /dev/null http://127.0.0.1:18089/realms/stardelt; then
-      break
+    if curl -fs --max-time 3 -o /dev/null http://127.0.0.1:18089/realms/stardelt; then
+      return 0
     fi
     if ! kill -0 "$kc_forward_pid" 2>/dev/null; then
-      bad identity '"port-forward to svc/keycloak exited immediately"'
-      return 0
+      return 1
     fi
     sleep 0.5
     attempt=$((attempt + 1))
   done
-  host_path="${endpoint#*://}"
-  host_path="${host_path#*/}"
-  endpoint="http://127.0.0.1:18089/${host_path}"
+  return 1
+}
+
+# The part of a URL after the host, so a realm path survives the rewrite below.
+realm_path() {
+  local rest="${1#*://}"
+  case "$rest" in
+    */*) printf '%s' "${rest#*/}" ;;
+    *) printf '' ;;
+  esac
+}
+
+# --- J1: a machine identity ---------------------------------------------------------------
+phase_identity() {
+  local endpoint subject secret client_id_file secret_file token_file rows
+  if ! command -v kubectl >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+    unknown identity '"kubectl and curl are needed"'
+    return 0
+  fi
+  # The public tokenEndpoint sits under the instance's base domain — `*.invalid` on the CI
+  # instance (RFC 2606), so it never resolves on the machine running this. When the instance
+  # runs its own Keycloak, carry the in-cluster endpoint's path over a forward; J4 mints the
+  # same way. An `external` instance names its provider here and is used as it is.
+  endpoint="$(in_cluster_endpoint)"
+  if [ -z "$endpoint" ]; then
+    unknown identity '"this instance has no identity provider (ConfigMap stardelt-identity has no tokenEndpoint)"'
+    return 0
+  fi
+  case "$endpoint" in
+    *"//keycloak.${NAMESPACE}.svc.cluster.local:"*)
+      if ! keycloak_forward; then
+        bad identity '"port-forward to svc/keycloak exited immediately"'
+        return 0
+      fi
+      endpoint="http://127.0.0.1:18089/$(realm_path "$endpoint")"
+      ;;
+  esac
 
   if ! kubectl -n "$NAMESPACE" apply -f - >/dev/null 2>"$tmp/apply.err" <<EOF
 apiVersion: stardelt.io/v1alpha1
@@ -157,9 +188,9 @@ EOF
     bad identity "\"the ServicePrincipal was refused: $(head -c 200 "$tmp/apply.err")\""
     return 0
   fi
-  # The principal is Ready only when its Secret exists, and the controller does not talk to the
-  # identity provider (principal.rs:1-4): without the client the wait below answers
-  # ClientNotSetUp. J4 creates its second client with the same script.
+  # The principal is Ready only when its Secret exists. The operator creates the client on an
+  # instance it manages in platform mode, but not on a lab or an external install; the script
+  # converges the same client either way. J4 creates its second client with the same script.
   if ! NAMESPACE="$NAMESPACE" NAME="$PRINCIPAL" GROUP="$GROUP" \
     bash "$PLATFORM_DIR/scripts/keycloak-sync-principal.sh" >"$tmp/principal-sync.log" 2>&1; then
     bad identity "\"the principal's client could not be created: $(tail -c 300 "$tmp/principal-sync.log")\""
@@ -407,6 +438,18 @@ phase_refusal() {
   chmod 600 "$tmp"/outsider-client-id "$tmp"/outsider-client-secret "$tmp"/outsider-token-url
   local endpoint
   endpoint="$(cat "$tmp/outsider-token-url")"
+  # The Secret carries the realm's public token URL (keycloak-sync-principal.sh) — the
+  # instance's base domain, which on CI is RFC 2606 `.invalid`. Mint through the forward J1
+  # opened when the instance runs its own Keycloak; an external provider is used as it is.
+  case "$(in_cluster_endpoint)" in
+    *"//keycloak.${NAMESPACE}.svc.cluster.local:"*)
+      if ! keycloak_forward; then
+        bad refuse '"port-forward to svc/keycloak exited immediately"'
+        return 0
+      fi
+      endpoint="http://127.0.0.1:18089/$(realm_path "$endpoint")"
+      ;;
+  esac
   if ! curl -sS -o "$tmp/outsider-token.json" --max-time 20 -X POST "$endpoint" \
     --data-urlencode "grant_type=client_credentials" \
     --data-urlencode "client_id@$tmp/outsider-client-id" \
