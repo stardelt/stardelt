@@ -137,16 +137,21 @@ images:
 identity:
   # Who authenticates users (docs: architecture/identity, the identity contract).
   #   none     — nothing deployed, no ConfigMap; components keep their dev auth.
-  #   platform — deploy Keycloak (realm `stardelt`) at id.<platform.baseDomain>
-  #              (or ingress.hosts.keycloak) with its own CNPG Postgres, and
-  #              publish ConfigMap `stardelt-identity`. Needs platform.baseDomain
-  #              and the CNPG operator (cloudnative-pg above, or an existing one).
+  #   platform — deploy Keycloak (realm `stardelt`) with its own CNPG Postgres,
+  #              and publish ConfigMap `stardelt-identity`. The issuer is
+  #              https://id.<platform.baseDomain> (or ingress.hosts.keycloak)
+  #              when ingress.enabled, http://keycloak.<namespace>.svc.cluster.local:8080
+  #              when ingress.enabled is false, or identity.issuerUrl when set.
+  #              Needs platform.baseDomain and the CNPG operator (cloudnative-pg
+  #              above, or an existing one).
   #   external — bring your own OIDC provider (Entra ID, Okta, a corporate
   #              Keycloak): deploys nothing, only publishes `stardelt-identity`
   #              from issuerUrl below. Register the clients there yourself.
   mode: none
-  # Required for `external`; ignored for `platform` (derived from the host:
-  # https://id.<baseDomain>/realms/stardelt).
+  # Required for `external`. For `platform`, optional: the public issuer when an
+  # administrator brings their own ingress (https:// only, must end
+  # /realms/stardelt); unset, platform derives the ingress host or the in-cluster
+  # Service.
   issuerUrl: ""
   # `external` only: the provider's OAuth2 token endpoint — `token_endpoint` in
   # <issuerUrl>/.well-known/openid-configuration. Required for `external`: neither Helm nor

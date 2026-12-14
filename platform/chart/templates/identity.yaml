@@ -30,6 +30,14 @@
 {{- if not .Values.platform.baseDomain }}
 {{- fail "identity.mode=platform needs platform.baseDomain (Keycloak at id.<baseDomain>, client redirects on the app subdomains)" }}
 {{- end }}
+{{- with .Values.identity.issuerUrl }}
+{{- if not (hasPrefix "https://" .) }}
+{{- fail "identity.issuerUrl must be an https:// URL" }}
+{{- end }}
+{{- if not (hasSuffix "/realms/stardelt" .) }}
+{{- fail "identity.issuerUrl in platform mode must end in /realms/stardelt" }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if ne $mode "none" }}
 # The identity contract every building block reads (docs: architecture/identity).
