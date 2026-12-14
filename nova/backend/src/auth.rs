@@ -213,6 +213,15 @@ fn is_loopback(u: &Url) -> bool {
     )
 }
 
+/// Plain `http` is accepted only for a loopback host or a Kubernetes Service DNS name in
+/// the cluster domain (`*.svc.cluster.local`) — the issuer an ingress-off platform
+/// publishes (`http://keycloak.<namespace>.svc.cluster.local:8080/realms/stardelt`).
+fn allows_plain_http(u: &Url) -> bool {
+    is_loopback(u)
+        || u.host_str()
+            .is_some_and(|host| host.ends_with(".svc.cluster.local"))
+}
+
 impl AuthMode {
     pub fn from_env() -> Result<Self, String> {
         Self::from_lookup(|k| std::env::var(k).ok())
@@ -243,10 +252,10 @@ impl AuthMode {
         let issuer_url =
             Url::parse(&issuer).map_err(|e| format!("NOVA_OIDC_ISSUER is not a URL: {e}"))?;
         if issuer_url.scheme() != "https"
-            && !(issuer_url.scheme() == "http" && is_loopback(&issuer_url))
+            && !(issuer_url.scheme() == "http" && allows_plain_http(&issuer_url))
         {
             return Err(
-                "NOVA_OIDC_ISSUER must be https:// (plain http is only accepted for localhost)"
+                "NOVA_OIDC_ISSUER must be https:// (plain http is only accepted for localhost and *.svc.cluster.local)"
                     .into(),
             );
         }
@@ -728,7 +737,7 @@ impl Discovery {
                 self.issuer, configured_issuer
             )));
         }
-        let insecure_ok = Url::parse(&self.issuer).is_ok_and(|u| is_loopback(&u));
+        let insecure_ok = Url::parse(&self.issuer).is_ok_and(|u| allows_plain_http(&u));
         for (name, ep) in [
             ("authorization_endpoint", &self.authorization_endpoint),
             ("token_endpoint", &self.token_endpoint),
@@ -3353,6 +3362,20 @@ mod tests {
         assert!(with("NOVA_SESSION_SECRET", "short").is_err());
         assert!(with("NOVA_OIDC_ISSUER", "http://id.example.com/realms/stardelt").is_err());
         assert!(with("NOVA_OIDC_ISSUER", "http://localhost:8081/realms/stardelt").is_ok());
+        assert!(
+            with(
+                "NOVA_OIDC_ISSUER",
+                "http://keycloak.stardelt.svc.cluster.local:8080/realms/stardelt"
+            )
+            .is_ok()
+        );
+        assert!(
+            with(
+                "NOVA_OIDC_ISSUER",
+                "http://keycloak.stardelt.svc.cluster.local.evil.example/realms/stardelt"
+            )
+            .is_err()
+        );
         assert!(with("NOVA_OIDC_SCOPES", "profile email").is_err());
         assert!(with("NOVA_PUBLIC_URL", "https://nova.example.com/sub").is_err());
     }
@@ -3416,6 +3439,22 @@ mod tests {
             ..d
         };
         assert!(d.validate(ISS).is_err());
+
+        let cluster = Discovery {
+            issuer: "http://keycloak.data.svc.cluster.local:8080/realms/stardelt".into(),
+            authorization_endpoint:
+                "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/auth"
+                    .into(),
+            token_endpoint:
+                "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/token"
+                    .into(),
+            jwks_uri:
+                "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/certs"
+                    .into(),
+            end_session_endpoint: None,
+            token_endpoint_auth_methods_supported: None,
+        };
+        assert!(cluster.validate(&cluster.issuer).is_ok());
     }
 
     // --- token refresh -------------------------------------------------------
