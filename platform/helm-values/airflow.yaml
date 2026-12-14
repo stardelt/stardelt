@@ -97,9 +97,10 @@ workers:
   persistence:
     enabled: false
 
-# Bundled Postgres — single instance, small storage
+# Bundled Postgres — off since platform#3275 slice a: the metadata database is the
+# CNPG Cluster `airflow-pg`. The block and its digest pin stay until the later slice.
 postgresql:
-  enabled: true
+  enabled: false
   image:
     tag: 16.1.0-debian-11-r15@sha256:29e3dd0e7e7a740eabdbae6f82673507d180701a719bbdb6d6308a58cf723e64
   primary:
@@ -108,6 +109,27 @@ postgresql:
     resources:
       requests: { cpu: "50m",  memory: "256Mi" }
       limits:   { cpu: "1",    memory: "512Mi" }
+
+# Metadata database (platform#3275 slice a): the operator-generated CNPG Cluster
+# `airflow-pg` (manifests/airflow-pg.yaml). The Cluster's Secret `airflow-pg-app`
+# holds the complete connection URL in key `uri`; the chart's built-in entries
+# (which read key `connection` from its own metadata Secret) are turned off and the
+# same two variables are declared through top-level `secret` below. No password in
+# this file.
+data:
+  metadataSecretName: airflow-pg-app
+
+enableBuiltInSecretEnvVars:
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: false
+  AIRFLOW_CONN_AIRFLOW_DB: false
+
+secret:
+  - envName: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+    secretName: airflow-pg-app
+    secretKey: uri
+  - envName: AIRFLOW_CONN_AIRFLOW_DB
+    secretName: airflow-pg-app
+    secretKey: uri
 
 # Single-replica + smaller resources for each Airflow component
 apiServer:
@@ -487,6 +509,19 @@ volumeMounts:
 migrateDatabaseJob:
   useHelmHooks: false
   applyCustomEnv: false
+  # applyCustomEnv is false, so standard_airflow_environment skips the two built-in
+  # DB variables (flags false above); declare them here, reading key `uri`.
+  env:
+    - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+      valueFrom:
+        secretKeyRef:
+          name: airflow-pg-app
+          key: uri
+    - name: AIRFLOW_CONN_AIRFLOW_DB
+      valueFrom:
+        secretKeyRef:
+          name: airflow-pg-app
+          key: uri
 
 # The chart has no Secret reference for createUserJob.defaultUser — its args
 # template interpolates the literal `password` value. So the args are replaced
@@ -521,6 +556,18 @@ createUserJob:
         secretKeyRef:
           name: airflow-nova-api
           key: password
+    # applyCustomEnv is false, so standard_airflow_environment skips the two built-in
+    # DB variables (flags false above); declare them here, reading key `uri`.
+    - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+      valueFrom:
+        secretKeyRef:
+          name: airflow-pg-app
+          key: uri
+    - name: AIRFLOW_CONN_AIRFLOW_DB
+      valueFrom:
+        secretKeyRef:
+          name: airflow-pg-app
+          key: uri
   args:
     - "bash"
     - "-c"

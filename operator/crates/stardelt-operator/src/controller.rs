@@ -55,21 +55,22 @@ use crate::objects::{cnpg_cluster_resource, platform_owner};
 use crate::planner::{
     ComponentPlan, chart_repo, chart_version, plan_lakehouse, plan_pillars, plan_platform,
 };
-use crate::prerequisites::{CATALOG_CLUSTER, NOVA_CLUSTER};
+use crate::prerequisites::{AIRFLOW_CLUSTER, CATALOG_CLUSTER, NOVA_CLUSTER, SUPERSET_CLUSTER};
 use crate::principal::reconcile_principal;
 use crate::provision::{
-    ensure_access_sync, ensure_airflow_group_roles, ensure_airflow_rbac, ensure_airflow_secrets,
-    ensure_archive, ensure_barman_cloud, ensure_bootstrap, ensure_catalog_database,
-    ensure_catalog_principals, ensure_discovery, ensure_external_group_stores,
-    ensure_external_store, ensure_group_stores, ensure_identity, ensure_identity_secrets,
-    ensure_ingress, ensure_kafka_broker, ensure_keycloak, ensure_keycloak_pg,
-    ensure_lakekeeper_network_policy, ensure_namespace, ensure_notebook_public_egress,
-    ensure_notebooks_bucket, ensure_nova, ensure_nova_events, ensure_nova_pg, ensure_nova_session,
-    ensure_openbao_init, ensure_openbao_seal_key, ensure_openfga_database,
-    ensure_openfga_network_policy, ensure_pg_dumps, ensure_pipeline_notebook_egress,
-    ensure_s3_secrets, ensure_seaweedfs_network_policy, ensure_secrets_mode, ensure_spark,
-    ensure_superset_group_roles, ensure_superset_rbac, ensure_superset_secrets,
-    ensure_trino_auth_secrets, ensure_trino_config_maps, ensure_trino_tls, ensure_volumes_bucket,
+    ensure_access_sync, ensure_airflow_group_roles, ensure_airflow_pg, ensure_airflow_rbac,
+    ensure_airflow_secrets, ensure_archive, ensure_barman_cloud, ensure_bootstrap,
+    ensure_catalog_database, ensure_catalog_principals, ensure_discovery,
+    ensure_external_group_stores, ensure_external_store, ensure_group_stores, ensure_identity,
+    ensure_identity_secrets, ensure_ingress, ensure_kafka_broker, ensure_keycloak,
+    ensure_keycloak_pg, ensure_lakekeeper_network_policy, ensure_namespace,
+    ensure_notebook_public_egress, ensure_notebooks_bucket, ensure_nova, ensure_nova_events,
+    ensure_nova_pg, ensure_nova_session, ensure_openbao_init, ensure_openbao_seal_key,
+    ensure_openfga_database, ensure_openfga_network_policy, ensure_pg_dumps,
+    ensure_pipeline_notebook_egress, ensure_s3_secrets, ensure_seaweedfs_network_policy,
+    ensure_secrets_mode, ensure_spark, ensure_superset_group_roles, ensure_superset_pg,
+    ensure_superset_rbac, ensure_superset_secrets, ensure_trino_auth_secrets,
+    ensure_trino_config_maps, ensure_trino_tls, ensure_volumes_bucket,
 };
 use crate::stop;
 use crate::values::{deep_merge, effective_values, identity_values, parse_values_document};
@@ -2638,13 +2639,22 @@ async fn reconcile_lakehouse(lh: Arc<Lakehouse>, ctx: Arc<Context>) -> Result<Ac
     Ok(Action::requeue(Duration::from_secs(requeue)))
 }
 
+/// The application databases that hibernate with a stopped `PlatformInstance`.
+const PLATFORM_APPLICATION_CLUSTERS: [&str; 4] = [
+    "keycloak-pg",
+    NOVA_CLUSTER,
+    SUPERSET_CLUSTER,
+    AIRFLOW_CLUSTER,
+];
+
 /// Stop a `PlatformInstance` (operator#64): scale every workload the platform releases rendered
-/// to zero, hibernate the identity and Nova databases and report `Stopped`. The replica counts
+/// to zero, hibernate the four application databases and report `Stopped`. The replica counts
 /// are recorded in [`stop::PREVIOUS_REPLICAS`] the first time, so an unstop restores them.
 ///
-/// The CNPG operator's own release is never stopped: it processes `cnpg.io/hibernation` on
-/// `keycloak-pg`/`nova-pg` and is not in the data path, so it stays at one. CronJobs are not
-/// suspended either (backups, the access sync and the group-role sync keep running).
+/// The CNPG operator's own release is never stopped: it processes `cnpg.io/hibernation` on the
+/// four application clusters (`keycloak-pg`, `nova-pg`, `superset-pg`, `airflow-pg`) and is not
+/// in the data path, so it stays at one. CronJobs are not suspended either (backups, the access
+/// sync and the group-role sync keep running).
 async fn stop_platform(
     ctx: &Context,
     instance: &PlatformInstance,
@@ -2695,7 +2705,7 @@ async fn stop_platform(
     for (kind, workload, _) in &workloads {
         scale_workload(ctx, namespace, kind, workload, 0).await?;
     }
-    set_hibernation(ctx, namespace, &["keycloak-pg", NOVA_CLUSTER], true).await?;
+    set_hibernation(ctx, namespace, &PLATFORM_APPLICATION_CLUSTERS, true).await?;
     write_stopped_platform_status(ctx, instance).await
 }
 
@@ -2718,7 +2728,7 @@ async fn restore_platform(
     restore_workloads(
         ctx,
         namespace,
-        &["keycloak-pg", NOVA_CLUSTER],
+        &PLATFORM_APPLICATION_CLUSTERS,
         &annotation,
         &resource_name("PlatformInstance", &name),
     )
@@ -2926,6 +2936,14 @@ async fn reconcile_platform(
     outcome
         .components
         .push(ensure_barman_cloud(&ctx, &instance.spec).await);
+    // The Superset and Airflow metadata databases (platform#3275 slice a): their pillars apply
+    // the chart releases that read them, and both Clusters name their ObjectStore above.
+    if let Some(database) = ensure_superset_pg(&ctx, &instance.spec).await {
+        outcome.components.push(database);
+    }
+    if let Some(database) = ensure_airflow_pg(&ctx, &instance.spec).await {
+        outcome.components.push(database);
+    }
     // The identity database comes before the contract that points the components at it.
     if let Some(database) = ensure_keycloak_pg(&ctx, &instance.spec).await {
         outcome.components.push(database);
@@ -5907,7 +5925,7 @@ metadata:
             .filter(|body| body["spec"]["replicas"] == json!(0))
             .collect();
         assert_eq!(scaled.len(), 2, "exactly the two recorded workloads");
-        for cluster in ["keycloak-pg", "nova-pg"] {
+        for cluster in ["keycloak-pg", "nova-pg", "superset-pg", "airflow-pg"] {
             let patches = patches_to(&requests, &format!("/clusters/{cluster}"));
             assert_eq!(patches.len(), 1, "{cluster} is hibernated");
             assert_eq!(
@@ -5951,7 +5969,7 @@ metadata:
         let airflow = patches_to(&requests, "/deployments/airflow-scheduler");
         assert_eq!(airflow.len(), 1, "the Deployment is restored once");
         assert_eq!(airflow[0]["spec"]["replicas"], json!(1));
-        for cluster in ["keycloak-pg", "nova-pg"] {
+        for cluster in ["keycloak-pg", "nova-pg", "superset-pg", "airflow-pg"] {
             let patches = patches_to(&requests, &format!("/clusters/{cluster}"));
             let waking: Vec<&serde_json::Value> = patches
                 .iter()

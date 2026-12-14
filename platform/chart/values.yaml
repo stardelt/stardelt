@@ -889,6 +889,22 @@ superset:
   enabled: false
   fullnameOverride: superset
 
+  # Metadata database (platform#3275 slice a): a CNPG Cluster `superset-pg` (database
+  # `superset`). Equivalent to manifests/superset-pg.yaml. The operator generates
+  # Secret `superset-pg-app`; Superset gets DB_PASS from its `password` key. Backups
+  # follow `postgres.backup`. false = no Cluster; the bundled Bitnami subchart (kept
+  # below until the later slice) stays the database.
+  database:
+    enabled: true
+    # Pinned: without `imageName` a Cluster tracks the operator's default image
+    # and starts a major upgrade the next time the operator ships one.
+    image: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28
+    storage:
+      size: 1Gi
+    resources:
+      requests: { cpu: "50m",  memory: "128Mi" }
+      limits:   { cpu: "500m", memory: "256Mi" }
+
   # Use the stardelt-owned image (images/superset/Dockerfile) which has
   # psycopg2-binary + trino pre-installed in /app/.venv/. The chart's default
   # bootstrap is fine; we just leave the marker file.
@@ -1135,6 +1151,23 @@ airflow:
   #
   # May not be enabled together with `superset.enabled` — see the note above.
   enabled: false
+
+  # Metadata database (platform#3275 slice a): a CNPG Cluster `airflow-pg` (database
+  # `airflow`). Equivalent to manifests/airflow-pg.yaml. The operator generates
+  # Secret `airflow-pg-app`; Airflow reads its `uri` key through
+  # AIRFLOW__DATABASE__SQL_ALCHEMY_CONN and AIRFLOW_CONN_AIRFLOW_DB. Backups follow
+  # `postgres.backup`. false = no Cluster; the bundled Bitnami subchart (kept below
+  # until the later slice) stays the database.
+  database:
+    enabled: true
+    # Pinned: without `imageName` a Cluster tracks the operator's default image
+    # and starts a major upgrade the next time the operator ships one.
+    image: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28
+    storage:
+      size: 1Gi
+    resources:
+      requests: { cpu: "50m",  memory: "128Mi" }
+      limits:   { cpu: "500m", memory: "256Mi" }
 
   executor: KubernetesExecutor
 

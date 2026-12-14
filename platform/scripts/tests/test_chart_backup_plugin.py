@@ -28,11 +28,29 @@ class ChartBackupPlugin(unittest.TestCase):
         self.assertIn("method: plugin", template)
         self.assertIn("pluginConfiguration:", template)
 
-    def test_the_four_object_stores_render_before_the_clusters_can_name_them(self):
+    def test_the_six_object_stores_render_before_the_clusters_can_name_them(self):
         template = (CHART / "templates" / "cnpg-objectstore.yaml").read_text()
-        for cluster in ("nova-pg", "lakekeeper-pg", "openfga-pg", "keycloak-pg"):
+        for cluster in (
+            "nova-pg",
+            "lakekeeper-pg",
+            "openfga-pg",
+            "keycloak-pg",
+            "superset-pg",
+            "airflow-pg",
+        ):
             self.assertIn(f'"{cluster}"', template)
         self.assertIn("helm.sh/hook: post-install,post-upgrade", template)
+
+    def test_superset_and_airflow_pg_name_the_plugin_and_not_the_native_store(self):
+        for name, cluster in (
+            ("superset-pg.yaml", "superset-pg"),
+            ("airflow-pg.yaml", "airflow-pg"),
+        ):
+            template = (CHART / "templates" / name).read_text()
+            self.assertNotIn("barmanObjectStore", template, name)
+            self.assertIn(f"barmanObjectName: {cluster}-backups", template, name)
+            self.assertIn("method: plugin", template, name)
+            self.assertIn("pluginConfiguration:", template, name)
 
     def test_the_chart_installs_the_crd_it_uses(self):
         # A sub-chart's crds/ directory is not installed by Helm; this chart renders its
@@ -73,6 +91,18 @@ class ChartBackupPlugin(unittest.TestCase):
                 "{{ .Values.nova.database.image }}",
                 values["nova"]["database"]["image"],
                 "nova-pg.yaml",
+            ),
+            (
+                "superset-pg.yaml",
+                "{{ .Values.superset.database.image }}",
+                values["superset"]["database"]["image"],
+                "superset-pg.yaml",
+            ),
+            (
+                "airflow-pg.yaml",
+                "{{ .Values.airflow.database.image }}",
+                values["airflow"]["database"]["image"],
+                "airflow-pg.yaml",
             ),
         ]
         for template_name, expression, value, manifest_name in cases:

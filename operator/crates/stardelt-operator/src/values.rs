@@ -915,6 +915,9 @@ mod tests {
                 "14.17.0-debian-12-r3@sha256:769d9d755a41e845d00c8eda9bd2c0945ee9c437d64cc215db7a4bd05cd17f17"
             )
         );
+        // platform#3275 slice a: the bundled PostgreSQL stays pinned in the kept block but is
+        // switched off; the metadata database is the CNPG Cluster `superset-pg`.
+        assert_eq!(s["postgresql"]["enabled"], serde_json::json!(false));
         assert_eq!(
             s["redis"]["image"]["tag"],
             serde_json::json!(
@@ -1505,6 +1508,45 @@ mod tests {
             !extra_env.contains("http://keycloak:8080"),
             "no literal Keycloak token URL may remain in the Airflow values"
         );
+        // platform#3275 slice a: the metadata database is the CNPG Cluster `airflow-pg`; the
+        // bundled PostgreSQL stays pinned in its kept block but is switched off.
+        assert_eq!(values["postgresql"]["enabled"], serde_json::json!(false));
+        assert_eq!(values["data"]["metadataSecretName"], "airflow-pg-app");
+        assert_eq!(
+            values["enableBuiltInSecretEnvVars"]["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            values["enableBuiltInSecretEnvVars"]["AIRFLOW_CONN_AIRFLOW_DB"],
+            serde_json::json!(false)
+        );
+        let secret = values["secret"]
+            .as_array()
+            .expect("top-level secret entries");
+        assert_eq!(secret.len(), 2);
+        for (entry, env_name) in secret.iter().zip([
+            "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
+            "AIRFLOW_CONN_AIRFLOW_DB",
+        ]) {
+            assert_eq!(entry["envName"], env_name);
+            assert_eq!(entry["secretName"], "airflow-pg-app");
+            assert_eq!(entry["secretKey"], "uri");
+        }
+        // Both Jobs run with `applyCustomEnv: false` (standard_airflow_environment skips the
+        // built-in DB variables), so both carry the same two entries in their `env` list.
+        for job in ["migrateDatabaseJob", "createUserJob"] {
+            let env = values[job]["env"].as_array().expect("a job env list");
+            for env_name in [
+                "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
+                "AIRFLOW_CONN_AIRFLOW_DB",
+            ] {
+                let matches: Vec<_> = env.iter().filter(|e| e["name"] == env_name).collect();
+                assert_eq!(matches.len(), 1, "{job} declares {env_name} once");
+                let secret_ref = &matches[0]["valueFrom"]["secretKeyRef"];
+                assert_eq!(secret_ref["name"], "airflow-pg-app");
+                assert_eq!(secret_ref["key"], "uri");
+            }
+        }
     }
 
     /// platform#680: Nova's Airflow service user `nova-api` holds `stardelt-nova-operator` —
@@ -1612,6 +1654,23 @@ mod tests {
             "stardelt-oidc-clients"
         );
         assert_eq!(secret["valueFrom"]["secretKeyRef"]["key"], "superset");
+        // platform#3275 slice a: the metadata database is the CNPG Cluster `superset-pg`. The
+        // chart reads host/port/user/name from `database`; DB_PASS comes from its generated
+        // Secret through `extraEnvRaw`, overriding the chart's own `superset-env` Secret.
+        assert_eq!(values["database"]["host"], "superset-pg-rw");
+        assert_eq!(values["database"]["port"], serde_json::json!(5432));
+        assert_eq!(values["database"]["user"], "superset");
+        assert_eq!(values["database"]["name"], "superset");
+        assert_eq!(values["postgresql"]["enabled"], serde_json::json!(false));
+        let db_pass = extra_env
+            .iter()
+            .find(|e| e["name"] == "DB_PASS")
+            .expect("DB_PASS in extraEnvRaw");
+        assert_eq!(
+            db_pass["valueFrom"]["secretKeyRef"]["name"],
+            "superset-pg-app"
+        );
+        assert_eq!(db_pass["valueFrom"]["secretKeyRef"]["key"], "password");
         assert!(text.contains("superset-analyst-role.py"));
         assert!(!text.contains("superset-group-roles.py"));
         let init_script = values["extraConfigs"]["superset_init.sh"].as_str().unwrap();
@@ -1665,6 +1724,8 @@ mod tests {
             values["redis"]["master"]["containerSecurityContext"]["allowPrivilegeEscalation"],
             serde_json::json!(false)
         );
+        // platform#3275 slice a: the metadata database is the CNPG Cluster `superset-pg`.
+        assert_eq!(values["postgresql"]["enabled"], serde_json::json!(false));
     }
 
     #[test]
@@ -1704,6 +1765,8 @@ mod tests {
                 "seccompProfile": {"type": "RuntimeDefault"}
             })
         );
+        // platform#3275 slice a: the metadata database is the CNPG Cluster `airflow-pg`.
+        assert_eq!(values["postgresql"]["enabled"], serde_json::json!(false));
     }
 
     #[test]
@@ -1793,6 +1856,9 @@ mod tests {
                 "16.1.0-debian-11-r15@sha256:29e3dd0e7e7a740eabdbae6f82673507d180701a719bbdb6d6308a58cf723e64"
             )
         );
+        // platform#3275 slice a: the bundled PostgreSQL stays pinned in the kept block but is
+        // switched off; the metadata database is the CNPG Cluster `airflow-pg`.
+        assert_eq!(a["postgresql"]["enabled"], serde_json::json!(false));
     }
 
     #[test]
@@ -1852,6 +1918,14 @@ mod tests {
                 ("AIRFLOW_ADMIN_PASSWORD", "airflow-admin", "password"),
                 ("AIRFLOW_NOVA_API_USERNAME", "airflow-nova-api", "username"),
                 ("AIRFLOW_NOVA_API_PASSWORD", "airflow-nova-api", "password"),
+                // platform#3275 slice a: the two metadata database variables, declared here
+                // because `applyCustomEnv: false` skips the built-in entries.
+                (
+                    "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
+                    "airflow-pg-app",
+                    "uri"
+                ),
+                ("AIRFLOW_CONN_AIRFLOW_DB", "airflow-pg-app", "uri"),
             ]
         );
         let script = job["args"][2].as_str().expect("the script");

@@ -1,12 +1,18 @@
 {{- if .Values.postgres.backup.enabled }}
-{{- /* `nova-pg-backups` follows Nova's database switch, like the Cluster it names. */}}
+{{- /* The additional stores follow each application's database switch, like the Cluster they name. */}}
 {{- $stores := list "lakekeeper-pg" "openfga-pg" "keycloak-pg" }}
 {{- if and .Values.nova.enabled .Values.nova.database.enabled }}
 {{- $stores = append $stores "nova-pg" }}
 {{- end }}
+{{- if and .Values.superset.enabled .Values.superset.database.enabled }}
+{{- $stores = append $stores "superset-pg" }}
+{{- end }}
+{{- if and .Values.airflow.enabled .Values.airflow.database.enabled }}
+{{- $stores = append $stores "airflow-pg" }}
+{{- end }}
 {{- range $cluster := $stores }}
 ---
-# The plugin form of each platform database's backup: the same four objects
+# The plugin form of each platform database's backup: the same six objects
 # manifests/cnpg-objectstore.yaml applies on the Makefile path. Post-install
 # hooks so the ObjectStore CRD the plugin chart renders above is established
 # before the API server sees these (the operator does the same ordering).

@@ -655,12 +655,12 @@ step-cnpg: ## The CloudNative-PG operator (the Postgres clusters need it)
 	  --version $(CNPG_VERSION) \
 	  $(HELM_FLAGS) -f helm-values/cnpg.yaml
 
-step-barman-cloud-plugin: ## The barman-cloud CNPG plugin and the four ObjectStores (platform#192)
+step-barman-cloud-plugin: ## The barman-cloud CNPG plugin and the six ObjectStores (platform#192)
 	@echo "› CloudNativePG barman-cloud plugin"
 	@helm upgrade --install barman-cloud cnpg/plugin-barman-cloud \
 	  --version $(PLUGIN_BARMAN_CLOUD_VERSION) \
 	  $(HELM_FLAGS) -f helm-values/barman-cloud.yaml
-	@echo "› the four backup stores (one per database; no Cluster names one yet)"
+	@echo "› the six backup stores (one per database)"
 	@kubectl apply -f manifests/cnpg-objectstore.yaml
 
 step-cnpg-cluster: ## The catalog's Postgres cluster, its backup guard and the daily base backup
@@ -762,6 +762,10 @@ step-app-secrets: ## The Airflow/Superset Secrets (generated once, kept across i
 
 step-airflow: ## Airflow and the pipeline templates
 	@echo "› Airflow"
+	@echo "› CNPG Cluster (Airflow Postgres)"
+	@kubectl apply -f manifests/airflow-pg.yaml
+	@$(MAKE) --no-print-directory verify-backup-config PG_CLUSTER=airflow-pg
+	@kubectl -n $(NAMESPACE) wait --for=condition=Ready --timeout=300s cluster/airflow-pg
 # The Airflow task template reads `tokenEndpointInCluster`, so repair the ConfigMap before the upgrade.
 	@NAMESPACE=$(NAMESPACE) BASE_DOMAIN=$(BASE_DOMAIN) bash scripts/identity-contract-preflight.sh
 	@kubectl apply -f manifests/airflow-auth-manager.yaml
@@ -781,6 +785,10 @@ step-airflow: ## Airflow and the pipeline templates
 
 step-superset: ## Superset
 	@echo "› Superset"
+	@echo "› CNPG Cluster (Superset Postgres)"
+	@kubectl apply -f manifests/superset-pg.yaml
+	@$(MAKE) --no-print-directory verify-backup-config PG_CLUSTER=superset-pg
+	@kubectl -n $(NAMESPACE) wait --for=condition=Ready --timeout=300s cluster/superset-pg
 	@# The ServiceAccount and the read-only Catalogs Role must exist before the chart's
 	@# init Job runs (it converges the group roles); the CronJob keeps later groups in sync.
 	@kubectl apply -f manifests/superset-group-roles.yaml >/dev/null

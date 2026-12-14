@@ -214,8 +214,8 @@ pub fn group_roles_cron_job(namespace: &str, image: &str) -> CronJob {
                 name: "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN".to_string(),
                 value_from: Some(EnvVarSource {
                     secret_key_ref: Some(SecretKeySelector {
-                        name: "airflow-metadata".to_string(),
-                        key: "connection".to_string(),
+                        name: "airflow-pg-app".to_string(),
+                        key: "uri".to_string(),
                         optional: None,
                     }),
                     ..EnvVarSource::default()
@@ -473,19 +473,18 @@ mod tests {
                 .as_deref(),
             Some("airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager")
         );
-        assert_eq!(
-            env.iter()
-                .find(|e| e.name == "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN")
-                .unwrap()
-                .value_from
-                .as_ref()
-                .unwrap()
-                .secret_key_ref
-                .as_ref()
-                .unwrap()
-                .name,
-            "airflow-metadata"
-        );
+        let db_conn = env
+            .iter()
+            .find(|e| e.name == "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN")
+            .unwrap()
+            .value_from
+            .as_ref()
+            .unwrap()
+            .secret_key_ref
+            .as_ref()
+            .unwrap();
+        assert_eq!(db_conn.name, "airflow-pg-app");
+        assert_eq!(db_conn.key, "uri");
         assert_eq!(
             env.iter()
                 .find(|e| e.name == "AIRFLOW__API__SECRET_KEY")

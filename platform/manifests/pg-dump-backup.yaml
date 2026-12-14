@@ -1,12 +1,16 @@
-# pg_dump backups for the two Bitnami PostgreSQL StatefulSets the charts own.
+# pg_dump backups for Superset's and Airflow's metadata databases.
 #
 # Superset (dashboards, charts, datasets, saved queries) and Airflow (run
-# history, users) keep their state in `superset-postgresql` and
-# `airflow-postgresql`: plain StatefulSets with a 10 Gi PVC, no WAL archiving and
-# no base backup (stardelt-platform#366). CloudNative-PG's `spec.backup` cannot
-# be attached to a Bitnami StatefulSet, so this is a logical dump on a schedule
-# instead: the unit of recovery is one day, and a restore loses the writes after
-# the last dump. That is the stated limit of this mechanism, not an oversight.
+# history, users) used to keep their state in Bitnami StatefulSets
+# (`superset-postgresql` / `airflow-postgresql`) with no WAL archiving and no base
+# backup (stardelt-platform#366). Since platform#3275 slice a their metadata
+# databases are CloudNative-PG Clusters (`superset-pg`, `airflow-pg`;
+# manifests/superset-pg.yaml, airflow-pg.yaml) with the same barman-cloud plugin
+# backups as the platform's other databases. These logical dumps remain until the
+# later slice removes them: the move moves no data, and the dumps are still a
+# readable shelf. The unit of recovery of a dump is one day, and a restore loses
+# the writes after the last dump. That is the stated limit of this mechanism, not
+# an oversight.
 #
 #   kubectl apply -f manifests/pg-dump-backup.yaml      # or: make backups
 #   kubectl -n stardelt create job --from=cronjob/superset-pg-dump superset-pg-dump-now
@@ -59,8 +63,8 @@ spec:
             seccompProfile: { type: RuntimeDefault }
           initContainers:
             - name: pg-dump
-              # A newer client dumps the older server;
-              # the StatefulSet keeps its own Bitnami image.
+              # The CNPG Cluster `superset-pg` runs this same pinned PostgreSQL 18.7
+              # image; the dump client matches its server.
               image: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28
               command: ["/bin/bash", "-ec"]
               args:
@@ -76,7 +80,7 @@ spec:
                   echo "› dumped ${APP} (${PGDATABASE} on ${PGHOST}): ${size} bytes"
               env:
                 - { name: APP,              value: superset }
-                - { name: PGHOST,           value: superset-postgresql }
+                - { name: PGHOST,           value: superset-pg-rw }
                 - { name: PGPORT,           value: "5432" }
                 - { name: PGDATABASE,       value: superset }
                 - { name: PGUSER,           value: superset }
@@ -161,7 +165,7 @@ spec:
             # so `kubectl describe pod` and the pod spec show a path, not a value.
             - name: pg-secret
               secret:
-                secretName: superset-postgresql
+                secretName: superset-pg-app
                 items:
                   - { key: password, path: password }
 ---
@@ -197,8 +201,8 @@ spec:
             seccompProfile: { type: RuntimeDefault }
           initContainers:
             - name: pg-dump
-              # A newer client dumps the older server;
-              # the StatefulSet keeps its own Bitnami image.
+              # The CNPG Cluster `airflow-pg` runs this same pinned PostgreSQL 18.7
+              # image; the dump client matches its server.
               image: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28
               command: ["/bin/bash", "-ec"]
               args:
@@ -213,13 +217,12 @@ spec:
                   [ "$size" -gt 0 ] || { echo "✗ ${APP}: pg_dump wrote an empty file" >&2; exit 1; }
                   echo "› dumped ${APP} (${PGDATABASE} on ${PGHOST}): ${size} bytes"
               env:
-                # Airflow's chart leaves POSTGRES_USER/POSTGRES_DATABASE at their
-                # defaults: role `postgres`, database `postgres`.
+                # The CNPG Cluster `airflow-pg` creates database and owner `airflow`.
                 - { name: APP,              value: airflow }
-                - { name: PGHOST,           value: airflow-postgresql }
+                - { name: PGHOST,           value: airflow-pg-rw }
                 - { name: PGPORT,           value: "5432" }
-                - { name: PGDATABASE,       value: postgres }
-                - { name: PGUSER,           value: postgres }
+                - { name: PGDATABASE,       value: airflow }
+                - { name: PGUSER,           value: airflow }
                 - { name: PGPASSWORD_FILE,  value: /run/pg-secret/password }
               securityContext:
                 allowPrivilegeEscalation: false
@@ -289,6 +292,6 @@ spec:
               emptyDir: {}
             - name: pg-secret
               secret:
-                secretName: airflow-postgresql
+                secretName: airflow-pg-app
                 items:
-                  - { key: postgres-password, path: password }
+                  - { key: password, path: password }

@@ -65,8 +65,8 @@ spec:
                 - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
                   valueFrom:
                     secretKeyRef:
-                      name: airflow-metadata
-                      key: connection
+                      name: airflow-pg-app
+                      key: uri
                 - name: AIRFLOW__API__SECRET_KEY
                   valueFrom:
                     secretKeyRef:
