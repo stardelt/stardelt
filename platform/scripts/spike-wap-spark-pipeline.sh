@@ -47,7 +47,8 @@
 # without them Spark refuses every branch write ("Must enable Iceberg extensions…", #820 Q1 —
 # measured again here on the demo sandbox's `local[2]` engine, which has none). The pod
 # carries the labels of a `spark-pipeline` task pod (`app.kubernetes.io/name:
-# pipeline-spark-pipeline`): the group cluster's ingress admits it on 15002 and
+# pipeline-spark-pipeline` and `stardelt.io/group.<group>: "true"`):
+# `spc-<cluster>-ingress` admits the owner-group label on 15002 and
 # `pipeline-notebook-egress` gives it DNS, the server and the realm's public token endpoint
 # (#977). A spike of the WAP wiring must not measure a refusal that only the lab's demo engine
 # has.
