@@ -49,8 +49,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --from=backend-build /src/target/release/stardelt-nova-backend /usr/local/bin/nova
 COPY --from=ui-build      /src/dist                                /app/static
+# The commit this image was built from, answered by /api/version. Declared inside the
+# stage because a global ARG is not visible to ENV; the default keeps a plain
+# `docker build` (and `make image` without the argument) working.
+ARG NOVA_COMMIT=unknown
 ENV NOVA_BIND_ADDR=0.0.0.0:8080 \
     NOVA_STATIC_DIR=/app/static \
+    NOVA_COMMIT=$NOVA_COMMIT \
     RUST_LOG=info
 EXPOSE 8080
 # Run as non-root (uid 65532, matching the platform's runAsUser/runAsGroup).

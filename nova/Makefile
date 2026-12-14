@@ -35,7 +35,7 @@ build:
 	cd frontend && npm run build
 
 image:
-	docker build -t ghcr.io/stardelt/nova:dev --build-context crds=../operator/crates/stardelt-crds -f image/Dockerfile .
+	docker build -t ghcr.io/stardelt/nova:dev --build-arg NOVA_COMMIT=$$(git rev-parse HEAD) --build-context crds=../operator/crates/stardelt-crds --build-context skill=../python/stardelt -f image/Dockerfile .
 
 clean:
 	cargo clean
