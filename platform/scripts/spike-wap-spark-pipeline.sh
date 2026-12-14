@@ -39,8 +39,9 @@
 # graph with `WHERE false`; a materialized view is replaced by the next run.
 #
 # The engine is the platform's own Spark Connect server for the group: the operator renders
-# `SparkConnect spc-<group>` from the group's `SparkCluster` into `<ns>-compute`, and the task
-# pod dials the platform namespace's `spc-<group>-server` alias. The values that cluster runs
+# `SparkConnect spc-<cluster>` from the group's `SparkCluster` into `<ns>-compute` (the demo
+# cluster is `demo`, owned by group `demo`), and the task pod dials the platform namespace's
+# `spc-<cluster>-server` alias. The values that cluster runs
 # (`platform/chart/files/spark-runtimes.json`,
 # `operator/crates/stardelt-operator/values/spark.yaml`) set `spark.sql.extensions`, and
 # without them Spark refuses every branch write ("Must enable Iceberg extensions…", #820 Q1 —
@@ -331,9 +332,11 @@ kubectl -n "$NS" create configmap "$CM_GRAPH" \
 L "graph=ConfigMap $CM_GRAPH keys=4 (graph.yml, graph_sql.sql, provision.yml, provision_sql.sql); the sql/ tree mounts through items[].path"
 
 # --- the pod ------------------------------------------------------------------------------
-# `app.kubernetes.io/name: pipeline-spark-pipeline` is the task pod's own label: both
-# the group SparkCluster's ingress NetworkPolicy and `pipeline-notebook-egress`
-# select it (#977). The principal's Secret reaches the pod through `secretKeyRef` only.
+# `app.kubernetes.io/name: pipeline-spark-pipeline` is the task pod's own label;
+# `stardelt.io/group.<group>: "true"` is the owner-group label the group SparkCluster's
+# ingress (`spc-<cluster>-ingress`) admits on 15002, and `pipeline-notebook-egress`
+# gives it DNS, the server and the realm's public token endpoint (#977). The principal's
+# Secret reaches the pod through `secretKeyRef` only.
 cat > "$tmp/pod.yaml" <<EOF
 apiVersion: v1
 kind: Pod
@@ -343,6 +346,7 @@ metadata:
   labels:
     app.kubernetes.io/name: pipeline-spark-pipeline
     app.kubernetes.io/part-of: stardelt
+    stardelt.io/group.${GROUP}: "true"
     stardelt.io/spike: s991
 spec:
   restartPolicy: Never
@@ -397,7 +401,7 @@ if ! kubectl -n "$NS" wait --for=condition=Ready "pod/$POD" --timeout=300s >/dev
   kubectl -n "$NS" describe pod "$POD" 2>/dev/null | tail -n 20 >&2 || true
   exit 1
 fi
-L "pod=$POD labels=app.kubernetes.io/name=pipeline-spark-pipeline (the task pod's shape)"
+L "pod=$POD labels=app.kubernetes.io/name=pipeline-spark-pipeline,stardelt.io/group.${GROUP}=true (the task pod's shape)"
 L "versions $(kubectl -n "$NS" exec "$POD" -- bash -c 'sed -n 1p /opt/spark/RELEASE; ls /opt/spark/jars | grep -oE "spark-pipelines_2.13-[0-9.]+" | head -n1' 2>&1 | text)"
 
 # --- the in-pod run script ----------------------------------------------------------------
