@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ApiError, api, errorMessage, type EvalWithLastRun, type NewEval, type NewEvalRun } from '../api'
-import CatalogSelect from '../components/CatalogSelect'
+import CatalogSelect, { useCatalogs } from '../components/CatalogSelect'
 import ErrorBox from '../components/ErrorBox'
 import { formatTime, relativeTime } from '../format'
 import { useMe } from '../hooks'
@@ -44,6 +44,11 @@ export default function Evals() {
   const me = useMe()
   const groups = me.data?.groups ?? []
   const list = useQuery({ queryKey, queryFn: () => api.evals(catalog) })
+  // The API refuses an eval in a catalog the caller may only read (`READ_ONLY_CATALOG` in
+  // `evals.rs`); the catalog list says so up front, so the button is off with the reason (#3109).
+  const catalogs = useCatalogs()
+  const shownCatalog = catalog ?? catalogs.data?.default
+  const readOnly = catalogs.data?.catalogs.find((c) => c.name === shownCatalog)?.canWrite === false
   const rows = list.data ?? []
 
   const [adding, setAdding] = useState(false)
@@ -158,6 +163,11 @@ export default function Evals() {
             Questions with a known answer. After a model, a guide or a schema changes, an eval
             run asks them again and says what changed.
           </p>
+          {readOnly && (
+            <p id="evals-read-only" className="mt-1 text-sm text-text-mute">
+              You may only read {shownCatalog}: adding an eval needs write access to this catalog.
+            </p>
+          )}
           {(() => {
             const ran = rows.filter((row) => row.lastRun !== null)
             if (ran.length === 0) return null
@@ -186,6 +196,8 @@ export default function Evals() {
             <Button
               type="button"
               className="py-1.5 px-3 text-sm"
+              disabled={readOnly}
+              aria-describedby={readOnly ? 'evals-read-only' : undefined}
               onClick={() => {
                 setFormError(null)
                 setAdding(true)
