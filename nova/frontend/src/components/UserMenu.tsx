@@ -1,7 +1,9 @@
 import { Link } from 'react-router-dom'
 import { isAdmin } from '../roles'
 import type { Me } from '../api'
+import { api } from '../api'
 import { useMenuFirstItemFocus } from '../hooks'
+import { THEMES, applyTheme, isTheme, useTheme } from '../theme'
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from 'cn'
 import {
@@ -11,7 +13,12 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuLinkItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
@@ -28,6 +35,15 @@ export default function UserMenu({ me }: { me?: Me }) {
   const email = me?.email ?? null
   const authMode = me?.auth_mode
   const dev = authMode === 'static-dev'
+  const theme = useTheme()
+
+  // The one theme control besides Preferences (#3111): the four themes, the current one checked.
+  // It writes the same two places as Preferences; a missing state store keeps it in this browser.
+  function chooseTheme(value: unknown) {
+    if (!isTheme(value)) return
+    applyTheme(value)
+    void api.putSetting('theme', value).catch(() => {})
+  }
 
   return (
     <DropdownMenu onOpenChange={menu.onOpenChange}>
@@ -61,6 +77,16 @@ export default function UserMenu({ me }: { me?: Me }) {
         </DropdownMenuGroup>
         <DropdownMenuLinkItem closeOnClick render={<Link to="/profile" />}>Profile</DropdownMenuLinkItem>
         <DropdownMenuLinkItem closeOnClick render={<Link to="/preferences" />}>Preferences</DropdownMenuLinkItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>Theme</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent aria-label="Theme">
+            <DropdownMenuRadioGroup value={theme} onValueChange={chooseTheme}>
+              {THEMES.map((t) => (
+                <DropdownMenuRadioItem key={t.id} value={t.id}>{t.label}</DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
         {authMode === 'oidc' && (
           <>
             <DropdownMenuSeparator />
