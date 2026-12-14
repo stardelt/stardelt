@@ -2,7 +2,8 @@ import type { ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
 import { cn } from 'cn'
 import { tabsListVariants } from '@/components/ui/tabs'
-import type { NavSection } from '../nav'
+import { badgeText, type NavBadges, type NavSection } from '../nav'
+import NavCount from './NavCount'
 
 /**
  * The tabs of a navigation section (#2880): one route link per page of the section, the
@@ -10,7 +11,7 @@ import type { NavSection } from '../nav'
  * a tab here changes the URL and has no panel. `trailing` is room for one extra link after
  * the tabs (the IdP's user console in the Admin section, slice 3).
  */
-export default function SectionTabs({ section, trailing }: { section: NavSection; trailing?: ReactNode }) {
+export default function SectionTabs({ section, trailing, badges = {} }: { section: NavSection; trailing?: ReactNode; badges?: NavBadges }) {
   return (
     <nav aria-label={`${section.label} pages`} className="mb-4">
       <div
@@ -32,6 +33,7 @@ export default function SectionTabs({ section, trailing }: { section: NavSection
             }
           >
             {tab.label}
+            <NavCount text={tab.badge ? badgeText(badges[tab.badge]) : null} />
           </NavLink>
         ))}
         {trailing}

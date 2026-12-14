@@ -110,6 +110,11 @@
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
       "ticket": "#3100"
     },
+    "proposals_count": {
+      "expires": "2027-03-31",
+      "reason": "read gap: an MCP tool comes in #3100 slice 4",
+      "ticket": "#3100"
+    },
     "saved_queries_create": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",

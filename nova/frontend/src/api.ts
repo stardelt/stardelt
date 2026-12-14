@@ -728,6 +728,9 @@ export type PublishedNotebook = {
 /** One `Volume` as the caller sees it: its catalog, purpose and the caller's own verbs (#2768, #2862). */
 export type VolumeView = Schema<'VolumeView'>
 
+/** `GET /api/proposals/count`: the proposals waiting for the caller's decision (#3093). */
+export type ProposalCount = Schema<'ProposalCount'>
+
 /** One page of a volume folder: the folders and files directly under the prefix, and the cursor of the next page (#92). */
 export type VolumeListing = Schema<'VolumeListing'>
 /** One file or folder; a folder's `path` ends with `/`. */
@@ -1877,6 +1880,8 @@ export const api = {
   queryLogProfile: (id: string)               => jget<QueryProfile>(`/api/query-log/${seg(id)}/profile`),
   queryLogHistory: (id: string)               => jget<QueryHistory>(`/api/query-log/${seg(id)}/history`),
   pipelines:    ()                            => jget<{ pipelines: PipelineView[] }>('/api/pipelines'),
+  /** How many proposals wait for the caller's decision; the navigation's badge (#3093). */
+  proposalCount: ()                           => jget<ProposalCount>('/api/proposals/count'),
   streams:       ()                            => jget<{ namespace: string; streams: StreamView[] }>('/api/streams'),
   /** Stop or resume one stream; answers the updated view (`spec.stopped`, D42). */
   setStreamState: (namespace: string, name: string, stopped: boolean) =>

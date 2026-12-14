@@ -1,4 +1,4 @@
-import { useMe, useMenuFirstItemFocus } from '../hooks'
+import { useMe, useMenuFirstItemFocus, useNavBadges } from '../hooks'
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -7,7 +7,8 @@ import { bindUser } from '../catalogCache'
 import { Icon } from './Icon'
 import { applyTheme, counterpart, themeLabel, useTheme } from '../theme'
 import { isAdmin } from '../roles'
-import { NAV_SECTIONS, sectionOf, type NavSection } from '../nav'
+import { NAV_SECTIONS, badgeText, sectionBadge, sectionOf, type NavSection } from '../nav'
+import NavCount from './NavCount'
 import AskPanel from './AskPanel'
 import { askEndpointsOf } from './AgentModelPicker'
 import CommandPalette from './CommandPalette'
@@ -151,6 +152,7 @@ export default function Shell() {
   const sectionTabs = section && section.tabs.length > 1 && (!section.admin || admin) ? section : undefined
   // The rows of the sidebar (#2880): one per section, the admin one only for an administrator.
   const visibleSections = NAV_SECTIONS.filter((s) => !s.admin || admin)
+  const badges = useNavBadges()
   const sectionRow = (s: NavSection) => (
     <Link
       key={s.label}
@@ -161,6 +163,7 @@ export default function Shell() {
     >
       <Icon name={s.icon} className="w-4 h-4 shrink-0" />
       <span className={collapsed ? 'md:sr-only' : ''}>{s.label}</span>
+      <NavCount text={badgeText(sectionBadge(s, badges))} className={collapsed ? 'md:hidden' : 'ml-auto'} />
     </Link>
   )
   const [navOpen, setNavOpen] = useState(false)
@@ -465,6 +468,7 @@ export default function Shell() {
             {sectionTabs && (
               <SectionTabs
                 section={sectionTabs}
+                badges={badges}
                 trailing={sectionTabs.admin && me.data?.admin_console_url ? (
                   <a
                     href={me.data.admin_console_url}

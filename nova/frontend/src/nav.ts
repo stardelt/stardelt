@@ -1,7 +1,33 @@
 import type { IconName } from './components/Icon'
 
 /** One page link: a sidebar row while its section is a legacy group, a section tab afterwards (#2880). */
-export type NavTab = { to: string; label: string; icon: IconName; end?: boolean }
+export type NavTab = { to: string; label: string; icon: IconName; end?: boolean; badge?: NavBadge }
+
+/** A number a tab and its section's row can carry (#3093); `useNavBadges` in `hooks.ts` reads them. */
+export type NavBadge = 'proposals'
+
+/** One count per badge, with `capped` when the count is a lower bound (shown as `20+`). */
+export type NavBadges = Partial<Record<NavBadge, { count: number; capped: boolean }>>
+
+/** The text of a badge: nothing for zero or an unknown count. */
+export function badgeText(value: { count: number; capped: boolean } | undefined): string | null {
+  if (!value || value.count <= 0) return null
+  return value.capped ? `${value.count}+` : String(value.count)
+}
+
+/** A section's badge: the sum of its tabs' badges. */
+export function sectionBadge(section: NavSection, badges: NavBadges): { count: number; capped: boolean } | undefined {
+  let count = 0
+  let capped = false
+  for (const tab of section.tabs) {
+    const value = tab.badge ? badges[tab.badge] : undefined
+    if (value) {
+      count += value.count
+      capped ||= value.capped
+    }
+  }
+  return count > 0 ? { count, capped } : undefined
+}
 
 /**
  * A section of the navigation (#2880): one sidebar row that opens `to`, and the tabs its pages share.
@@ -64,7 +90,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { to: '/notebooks', label: 'Notebooks', icon: 'notebook' },
       { to: '/runs', label: 'Runs', icon: 'list' },
       { to: '/streams', label: 'Streams', icon: 'pulse' },
-      { to: '/proposals', label: 'Proposals', icon: 'circle-check' },
+      { to: '/proposals', label: 'Proposals', icon: 'circle-check', badge: 'proposals' },
     ],
   },
   {

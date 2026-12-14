@@ -6,8 +6,8 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 
 | Status | Operations |
 |---|---|
-| cli | 24 |
-| excluded | 40 |
+| cli | 23 |
+| excluded | 41 |
 | not exposed | 54 |
 | tool | 81 |
 
@@ -148,7 +148,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipelines_spec` | `GET /api/pipelines/{namespace}/{name}/spec` | read | yes | pipelineSpec | platform_read | yes | tool | — |
 | `pipelines_update` | `PUT /api/pipelines/{namespace}/{name}` | data | yes | updatePipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `pipelines_validate` | `POST /api/pipelines/validate` | read | yes | validatePipeline | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
-| `proposals_count` | `GET /api/proposals/count` | read | yes | — | — | yes | cli | — |
+| `proposals_count` | `GET /api/proposals/count` | read | yes | proposalCount | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `query_log_detail` | `GET /api/query-log/{id}` | read | yes | queryLogDetail | platform_read | yes | tool | — |
 | `query_log_export` | `GET /api/admin/query-log/export` | admin | no | — | — | yes | not exposed | — |
 | `query_log_history` | `GET /api/query-log/{id}/history` | read | yes | queryLogHistory | query_log_history | yes | tool | — |
