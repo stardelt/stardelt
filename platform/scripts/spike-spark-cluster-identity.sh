@@ -19,7 +19,8 @@
 #   I5 `GET /management/v1/whoami` with that token, inside the driver: status and principal
 #   I6 the owner group's workload identity (ServicePrincipal pipeline-demo) and whether the
 #      driver's ServiceAccount is that same identity; the token's `sub` names its SA
-#   I7 the conclusion
+#   I7 the conclusion: the group's principal, the group's driver SA, the shared driver SA,
+#      unprovisioned or none
 #
 # READ-ONLY IN THE CATALOG. The one call is `/management/v1/whoami`, which creates nothing;
 # `/catalog/v1/config` would *provision* the principal (#538) and is never called. No token,
@@ -160,7 +161,7 @@ echo "I3 runtime-auth rest.auth.type=$auth_type rest.auth.token-file=$auth_file"
 
 # 4./5. Inside the driver: the mounted token's hash and life, and the catalog's answer.
 read -r -d '' PROBE <<'PY' || true
-import base64, hashlib, json, re, time, urllib.error, urllib.request
+import base64, hashlib, json, re, sys, time, urllib.error, urllib.request
 path = "/var/run/secrets/stardelt-catalog/token"
 with open(path, "rb") as handle:
     token = handle.read().decode("utf-8", "replace").strip()
@@ -176,7 +177,7 @@ exp = claims.get("exp")
 print("exp-in=" + (str(int(exp) - int(time.time())) if isinstance(exp, (int, float)) else "absent"))
 print("sub=" + (str(claims.get("sub")) if claims.get("sub") else "absent"))
 request = urllib.request.Request(
-    "http://lakekeeper:8181/management/v1/whoami",
+    "http://" + sys.argv[1] + "/management/v1/whoami",
     headers={"Authorization": "Bearer " + token},
 )
 try:
@@ -201,7 +202,7 @@ print("id=" + (str(principal) if principal else "absent"))
 PY
 
 probe=""
-if probe="$(kubectl -n "$COMPUTE" exec "$POD" -c "$CONTAINER" -- python3 -c "$PROBE" 2>/dev/null)"; then
+if probe="$(kubectl -n "$COMPUTE" exec "$POD" -c "$CONTAINER" -- python3 -c "$PROBE" "lakekeeper.$NS.svc.cluster.local:8181" 2>/dev/null)"; then
   :
 else
   probe=""
@@ -236,10 +237,13 @@ esac
 echo "I6 group-principal=$GROUP workloadIdentity=${wi:-absent} same=$same sub-sa=$sub_sa"
 
 # 7. The conclusion, in the ticket's order.
+driver_sa_uid="$(kubectl -n "$COMPUTE" get sa "$sa" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
 if [ "$principal" != absent ] && [ -n "$wi" ] && [ "$principal" = "$wi" ]; then
   conclusion="the group's principal"
 elif [ "$sub_sa" = spark-cluster-driver ]; then
   conclusion="the shared driver SA"
+elif [ -n "$driver_sa_uid" ] && [ "$principal" = "kubernetes~$driver_sa_uid" ]; then
+  conclusion="the group's driver SA"
 elif [ "$whoami" = 404 ]; then
   conclusion=unprovisioned
 else
