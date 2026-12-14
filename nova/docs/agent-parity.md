@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 23 |
-| excluded | 35 |
+| excluded | 29 |
 | not exposed | 54 |
-| tool | 87 |
+| tool | 93 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -56,7 +56,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `catalog_products` | `GET /api/catalog/products` | read | yes | dataProducts | data_products | yes | tool | — |
 | `catalog_search` | `GET /api/catalog/search` | read | yes | — | catalog_search | yes | tool | — |
 | `catalogs_list` | `GET /api/catalog/catalogs` | read | yes | catalogs | catalog_list, my_access | yes | tool | — |
-| `column_description_update` | `PUT /api/catalog/tables/{ns}/{tbl}/columns/{column}/description` | metadata | yes | putColumnDoc | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `column_description_update` | `PUT /api/catalog/tables/{ns}/{tbl}/columns/{column}/description` | metadata | yes | putColumnDoc | propose_actions | yes | tool | — |
 | `compute_ensure` | `POST /api/compute/ensure` | execute | yes | ensureCompute | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `compute_list` | `GET /api/compute` | read | yes | compute | compute_list | yes | tool | — |
 | `compute_start` | `POST /api/compute/{name}/start` | execute | yes | startCompute | propose_actions | yes | tool | — |
@@ -99,7 +99,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `lineage_read_tables` | `GET /api/lineage/read-tables` | read | yes | readTables | platform_read | yes | tool | — |
 | `lineage_run_detail` | `GET /api/lineage/runs/{run_id}` | read | yes | — | — | yes | cli | — |
 | `me` | `GET /api/me` | read | yes | me | platform_read | yes | tool | — |
-| `metric_definitions_create` | `POST /api/catalog/tables/{ns}/{tbl}/metrics` | metadata | yes | createMetricDefinition | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `metric_definitions_create` | `POST /api/catalog/tables/{ns}/{tbl}/metrics` | metadata | yes | createMetricDefinition | propose_actions | yes | tool | — |
 | `metric_definitions_delete` | `DELETE /api/metrics/{id}` | metadata | yes | deleteMetricDefinition | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `metric_definitions_list` | `GET /api/catalog/tables/{ns}/{tbl}/metrics` | read | yes | metricDefinitions | platform_read | yes | tool | — |
 | `migrations_apply` | `POST /api/migrations/apply` | data | yes | — | — | yes | cli | — |
@@ -159,10 +159,10 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `query_run` | `POST /api/query` | data | yes | query | sql_explain, sql_read | yes | tool | — |
 | `runs_list` | `GET /api/runs` | read | yes | runs | pipeline_runs | yes | tool | — |
 | `samples_load` | `POST /api/samples/{name}` | data | yes | loadSample | propose_actions | yes | tool | — |
-| `saved_queries_create` | `POST /api/saved-queries` | metadata | yes | saveQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `saved_queries_create` | `POST /api/saved-queries` | metadata | yes | saveQuery | propose_actions | yes | tool | — |
 | `saved_queries_list` | `GET /api/saved-queries` | read | yes | savedQueries | platform_read | yes | tool | — |
 | `saved_queries_remove` | `DELETE /api/saved-queries/{id}` | metadata | yes | deleteSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `saved_queries_share` | `POST /api/saved-queries/{id}/share` | metadata | yes | shareSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `saved_queries_share` | `POST /api/saved-queries/{id}/share` | metadata | yes | shareSavedQuery | propose_actions | yes | tool | — |
 | `saved_queries_unshare` | `DELETE /api/saved-queries/{id}/share/{group}` | metadata | yes | unshareSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `service_principals_list` | `GET /api/service-principals` | read | yes | servicePrincipals | platform_read | yes | tool | — |
 | `settings_list` | `GET /api/settings` | admin | no | settings | — | no | not exposed | — |
@@ -185,7 +185,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `table_documentation_get` | `GET /api/catalog/tables/{ns}/{tbl}/documentation` | read | yes | tableDocs | table_documentation | yes | tool | — |
 | `table_documentation_update` | `PUT /api/catalog/tables/{ns}/{tbl}/documentation` | metadata | yes | putTableDocs | table_documentation_update | yes | tool | — |
 | `table_freshness_get` | `GET /api/catalog/tables/{ns}/{tbl}/health` | read | yes | tableFreshness | table_health | yes | tool | — |
-| `table_freshness_update` | `PUT /api/catalog/tables/{ns}/{tbl}/health` | metadata | yes | putTableFreshness | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `table_freshness_update` | `PUT /api/catalog/tables/{ns}/{tbl}/health` | metadata | yes | putTableFreshness | propose_actions | yes | tool | — |
 | `table_history` | `GET /api/catalog/tables/{ns}/{tbl}/history` | read | yes | tableHistory | platform_read | yes | tool | — |
 | `table_metadata` | `GET /api/catalog/tables/{ns}/{tbl}` | read | yes | tableMeta | catalog_describe | yes | tool | — |
 | `table_rollback` | `POST /api/catalog/tables/{ns}/{tbl}/rollback` | destructive | yes | rollback | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
@@ -194,7 +194,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `trino_cluster` | `GET /api/trino/cluster` | read | yes | trinoCluster | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
 | `verified_queries_check` | `POST /api/verified-queries/{id}/check` | read | yes | checkVerifiedQuery | platform_read | yes | tool | — |
 | `verified_queries_check_all` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` | read | yes | checkAllVerifiedQueries | platform_read | yes | tool | — |
-| `verified_queries_create` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries` | metadata | yes | createVerifiedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `verified_queries_create` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries` | metadata | yes | createVerifiedQuery | propose_actions | yes | tool | — |
 | `verified_queries_delete` | `DELETE /api/verified-queries/{id}` | metadata | yes | deleteVerifiedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `verified_queries_list` | `GET /api/catalog/tables/{ns}/{tbl}/verified-queries` | read | yes | verifiedQueries | verified_queries | yes | tool | — |
 | `volume_files_delete` | `DELETE /api/volumes/{name}/files/{path}` | destructive | yes | — | — | yes | cli | — |

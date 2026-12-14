@@ -78,7 +78,7 @@ pub(crate) fn not_available(name: &str) -> String {
     }
 }
 /// How the model is told what `propose_actions` does (#2877, #3263).
-const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}} with that tool's arguments, and the person's own buttons as {\"operation\": \"<operationId>\", \"path\": {…}} (pause, resume, retry or stop a pipeline run, start or stop compute, a warehouse or the workspace, load a sample, test a destination, refresh the catalog metrics). Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
+const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}} with that tool's arguments, and the person's own buttons as {\"operation\": \"<operationId>\", \"path\": {…}} (pause, resume, retry or stop a pipeline run, start or stop compute, a warehouse or the workspace, load a sample, test a destination, refresh the catalog metrics). A button that takes a JSON body carries it as `body`: create a metric, a verified query or a saved query, share a saved query, update a column's description or a table's freshness; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
 /// The parameters of `propose_actions`.
 fn propose_parameters() -> Value {
     let dashboard = crate::mcp::dashboard_apply_schema()["properties"]["dashboard"].clone();
@@ -89,7 +89,7 @@ fn propose_parameters() -> Value {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 5,
-                "description": "The ordered steps. Each is {\"sql\": \"…\"}, {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} or a metadata write as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}}.",
+                "description": "The ordered steps. Each is {\"sql\": \"…\"}, {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} or a metadata write as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}}, or one of the person's buttons as {\"operation\": \"<operationId>\", \"path\": {…}}; a body-carrying operation carries `body`, whose shape operation_schema answers.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -105,11 +105,19 @@ fn propose_parameters() -> Value {
                         "operation": {
                             "type": "string",
                             "description": "For an API step instead of sql or tool: the operation the person's button calls.",
-                            "enum": crate::agent_actions::PLAN_OPERATIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+                            "enum": crate::agent_actions::PLAN_OPERATIONS.iter().chain(crate::agent_actions::PLAN_BODY_OPERATIONS).map(|(name, _)| *name).collect::<Vec<_>>(),
                         },
                         "path": {
                             "type": "object",
                             "description": "An API step's path parameters by name, for example {\"namespace\": \"stardelt\", \"name\": \"shop-1-bronze\"}; look them up with platform_read or pipeline_runs first.",
+                        },
+                        "query": {
+                            "type": "object",
+                            "description": "An API step's query parameters by name",
+                        },
+                        "body": {
+                            "type": "object",
+                            "description": "An API step's JSON request body, required for the six operations that take one; call operation_schema with the operation for its shape",
                         },
                         "arguments": {
                             "type": "object",
@@ -786,6 +794,28 @@ mod tests {
         assert!(
             description.contains("\"kind\": \"Dashboard\""),
             "the example must show a dashboard file: {description}"
+        );
+    }
+
+    #[test]
+    fn propose_parameters_carry_a_body_operations_body() {
+        let parameters = propose_parameters();
+        let item = &parameters["properties"]["steps"]["items"]["properties"];
+        let operations = item["operation"]["enum"]
+            .as_array()
+            .expect("the operation enum");
+        assert!(
+            operations.contains(&json!("saved_queries_create")),
+            "a body operation is not plannable by the model: {parameters}"
+        );
+        assert_eq!(item["body"]["type"], json!("object"), "{parameters}");
+        let description = item["body"]["description"]
+            .as_str()
+            .expect("the body description");
+        assert!(description.contains("operation_schema"), "{description}");
+        assert!(
+            PROPOSE_DESCRIPTION.contains("operation_schema"),
+            "the proposal must point at operation_schema"
         );
     }
 

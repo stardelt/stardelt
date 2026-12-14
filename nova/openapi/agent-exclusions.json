@@ -25,11 +25,6 @@
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
       "ticket": "#3100"
     },
-    "column_description_update": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
     "compute_ensure": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
@@ -56,11 +51,6 @@
       "ticket": "#3100"
     },
     "ingest_upload": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "metric_definitions_create": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
@@ -100,17 +90,7 @@
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
       "ticket": "#3100"
     },
-    "saved_queries_create": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
     "saved_queries_remove": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "saved_queries_share": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
@@ -140,11 +120,6 @@
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
-    "table_freshness_update": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
     "table_rollback": {
       "expires": "2027-03-31",
       "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
@@ -158,11 +133,6 @@
     "trino_cluster": {
       "expires": "2027-03-31",
       "reason": "read gap: an administrator page is served by admin_router, outside platform_read (#3512)",
-      "ticket": "#3100"
-    },
-    "verified_queries_create": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
     "verified_queries_delete": {
