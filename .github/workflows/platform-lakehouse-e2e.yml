@@ -1,11 +1,16 @@
 name: "platform / Lakehouse e2e"
 # A lakehouse-only PlatformInstance installs on a GitHub-hosted runner and passes the fresh-node
-# readiness checks (#2883). Slice 1 runs on demand only and REPORTS the readiness result (the job
-# stays green when the install steps worked); slice 2 makes readiness the gate and adds push and
-# nightly runs, once a run has been green. No pull_request trigger: the `ci gate` waits for every
-# check, and a 40-minute install does not belong in review.
+# readiness checks and the J3/X1 journey (#2883). Slice 1 installed the instance and reported
+# readiness; slice 2 (this file) makes readiness the gate, runs the journey, and runs on push to
+# main and nightly at 04:30 UTC (after the 03:30 holdout window, before the EU morning). No
+# pull_request trigger: the `ci gate` waits for every check, and a 65-minute install does not
+# belong in review.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "30 4 * * *"
 permissions:
   contents: read
 defaults:
@@ -21,7 +26,10 @@ jobs:
   lakehouse:
     name: A lakehouse-only instance installs and is ready
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # 65m measured (install ~5m, two 25m waits in verify-fresh-node.sh, the readiness checks and
+    # the journey); run 48575481665 was cancelled at 50m inside the second wait, so the margin
+    # goes in the job timeout, not in the waits (#3437).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space
@@ -68,7 +76,7 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/verify.txt"
           {
-            echo "## Lakehouse e2e: verify-fresh-node.sh exit ${code} (report only, #2883 slice 1)"
+            echo "## Lakehouse e2e: verify-fresh-node.sh exit ${code} (gate, #2883 slice 2)"
             echo '```'
             cat "$RUNNER_TEMP/verify.txt"
             echo '```'
@@ -88,6 +96,36 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "code=${code}" >> "$GITHUB_OUTPUT"
+          # The gate: a FAIL (1) or UNVERIFIED (3) readiness is the job failing, not a note in a
+          # green run (#2883 slice 2). Diagnostics below stay on `if: always()`.
+          exit "$code"
+      - name: Journey and exit read
+        # Runs only when readiness passed: `journey-fresh-node.sh` needs the instance the
+        # readiness step waited for. The explicit `if` keeps that in the file.
+        if: steps.verify.outcome == 'success'
+        run: |
+          # A wheel from this checkout: phase_client parses the version from the file name and
+          # compares it with `stardelt --version`, so a locally built wheel is self-consistent.
+          python3 -m pip wheel ../python --no-deps -w "$RUNNER_TEMP/wheel"
+          wheel="$(find "$RUNNER_TEMP/wheel" -maxdepth 1 -name 'stardelt-*-py3-none-any.whl' | head -n1)"
+          if [ -z "$wheel" ]; then
+            echo "no stardelt-*-py3-none-any.whl was built in $RUNNER_TEMP/wheel" >&2
+            exit 1
+          fi
+          set +e
+          JOURNEY_WHEEL="$wheel" bash scripts/journey-fresh-node.sh all > "$RUNNER_TEMP/journey.txt" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/journey.txt"
+          {
+            echo "## Lakehouse e2e: journey-fresh-node.sh exit ${code}"
+            echo '```'
+            grep -E '^(✓|journey-fresh-node: PASS)' "$RUNNER_TEMP/journey.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # J1 identity, J3 write and X1 exit read pass, or the run is red: the journey is the
+          # write-and-read proof of #1806 J3/X1, not a report.
+          exit "$code"
       - name: Collect diagnostics
         if: always()
         run: |
@@ -122,3 +160,87 @@ jobs:
         with:
           name: lakehouse-e2e-diagnostics
           path: ${{ runner.temp }}/diag
+
+  report-nightly:
+    name: Open or update the nightlies issue after two red nights
+    needs: [lakehouse]
+    # #3445: a job that hits `timeout-minutes` concludes `cancelled`, and `failure()` alone would
+    # skip this job on exactly the timeout nights. Only scheduled nights are counted: a red push
+    # run on main is not the nightly lane and opens no issue of its own.
+    if: (failure() || cancelled()) && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Step 5 wrote `{issues: write}`, but `gh run list` and the artifacts lookup are the
+    # Actions API: without `actions: read` the installation token answers 403 "Resource not
+    # accessible by integration" and this job never opens the issue (`ci-gate.yml` grants
+    # `checks: read` for the same reason).
+    permissions:
+      actions: read
+      issues: write
+    # No checkout here; the workflow's `defaults.run.working-directory: platform` would not exist.
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Two red nights in a row -> one issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # This run is in progress, so `--status completed` leaves it out: the first row is the
+          # previous night's run.
+          prev="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow platform-lakehouse-e2e.yml \
+            --branch main --event schedule --status completed --limit 1 \
+            --json databaseId,conclusion --jq '.[0] | "\(.databaseId // "") \(.conclusion // "")"')"
+          prev_id="${prev%% *}"
+          prev_conclusion="${prev#* }"
+          # A timeout concludes `cancelled` (run 48575481665 did), so both count as red.
+          case "$prev_conclusion" in
+            failure | cancelled) ;;
+            *)
+              echo "previous scheduled run ${prev_id:-none} concluded ${prev_conclusion:-nothing}: first red night, no issue" \
+                >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+          esac
+
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          prev_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$prev_id"
+          # The diagnostics artifact when it uploaded; the run page otherwise.
+          artifact_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name == "lakehouse-e2e-diagnostics") | .id' 2>/dev/null | head -n1 || true)"
+          diagnostics="$run_url"
+          if [ -n "$artifact_id" ]; then
+            diagnostics="$run_url/artifacts/$artifact_id"
+          fi
+
+          body="$RUNNER_TEMP/issue-body.md"
+          {
+            echo "The \`platform / Lakehouse e2e\` nightly run was red on two nights in a row on \`main\`."
+            echo
+            echo "- previous night: $prev_url (\`$prev_conclusion\`)"
+            echo "- this night: $run_url (red)"
+            echo "- diagnostics: $diagnostics (\`lakehouse-e2e-diagnostics\`)"
+            echo
+            echo "Opened by the \`report-nightly\` job of \`.github/workflows/platform-lakehouse-e2e.yml\` (#3437)."
+          } >"$body"
+
+          # The lookup is scoped to this job's own title (and the `bug` label): the ticket's
+          # `--search "lakehouse-e2e nightly red"` matched #3437, #2883 and #16, so the first red
+          # pair would have commented on an unrelated issue and never opened this one.
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --search 'in:title "nightly red twice in a row"' \
+            --label bug --state open --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -n "$open" ]; then
+            comment="$RUNNER_TEMP/comment-body.md"
+            {
+              echo "Another red night: $run_url (red; the previous night $prev_url was \`$prev_conclusion\`)."
+              echo
+              echo "Diagnostics: $diagnostics (\`lakehouse-e2e-diagnostics\`)."
+            } >"$comment"
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file "$comment"
+            echo "commented on #$open" >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label bug --label P1 --label area/platform \
+              --title "lakehouse-e2e: nightly red twice in a row ($(date -u +%F))" --body-file "$body" \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
