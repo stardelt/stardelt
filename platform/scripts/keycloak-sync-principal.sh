@@ -42,6 +42,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
+# shellcheck source=lib/issuer-url.sh disable=SC1091
+. scripts/lib/issuer-url.sh
+
 NAMESPACE="${NAMESPACE:-stardelt}"
 REALM="${REALM:-stardelt}"
 KIND="${KIND:-principal}"
@@ -119,8 +122,8 @@ done
 # cannot make one variable conditional on another. Deriving the URL here is what keeps
 # the id, the secret and the endpoint in one object that appears or disappears at once;
 # taking it from ConfigMap stardelt-identity would leave "ConfigMap present, Secret
-# missing" as a partial state. The issuer is the platform's public one, the value every
-# component already validates. ISSUER_URL overrides it (tests, an external IdP).
+# missing" as a partial state. The issuer is the platform's public one, or the
+# in-cluster Service when ingress is off. ISSUER_URL overrides it (tests, an external IdP).
 TOKEN_URL=""
 if [ "$KIND" = service ] && [ "$mode" = sync ]; then
   issuer="${ISSUER_URL:-}"
@@ -128,10 +131,12 @@ if [ "$KIND" = service ] && [ "$mode" = sync ]; then
     issuer="$(kubectl -n "$NAMESPACE" get configmap stardelt-identity \
       -o jsonpath='{.data.issuerUrl}' 2>/dev/null || true)"
   fi
-  case "$issuer" in
-    https://*) ;;
-    *) fail "no realm issuer: ConfigMap $NAMESPACE/stardelt-identity has no https issuerUrl (run 'make install-identity') and ISSUER_URL is not set" ;;
-  esac
+  if [ -z "$issuer" ]; then
+    fail "no realm issuer: ConfigMap $NAMESPACE/stardelt-identity has no issuerUrl (run 'make install-identity') and ISSUER_URL is not set"
+  fi
+  if ! issuer_is_https_or_cluster_url "$issuer"; then
+    fail "refusing issuer '$issuer': https is required (plain http is accepted only for localhost and *.svc.cluster.local)"
+  fi
   TOKEN_URL="${issuer%/}/protocol/openid-connect/token"
 fi
 
