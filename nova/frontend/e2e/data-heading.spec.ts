@@ -24,3 +24,23 @@ test('How it works is an h2, so the heading order skips no level', async ({ page
   await expect(page.getByRole('heading', { level: 2, name: 'How it works' })).toBeVisible()
   await expect(page.getByRole('heading', { level: 3, name: 'How it works' })).toHaveCount(0)
 })
+
+test('What this does on the Transfer table tab is an h2 as well (#3504)', async ({ page }) => {
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/me') {
+      return json(route, { user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse', is_admin: false, groups: ['analytics'] })
+    }
+    if (path === '/api/catalog/catalogs') {
+      return json(route, { catalogs: [{ name: 'warehouse', id: '1', canWrite: true, grants: [] }], default: 'warehouse' })
+    }
+    return json(route, {})
+  })
+  await page.goto('/data')
+  await page.getByRole('button', { name: 'Transfer table' }).click()
+
+  await expect(page.getByRole('heading', { level: 1, name: 'Load & transfer' })).toBeVisible()
+  // Before #3504 this element was an h3: level 2 was skipped on this tab too.
+  await expect(page.getByRole('heading', { level: 2, name: 'What this does' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 3, name: 'What this does' })).toHaveCount(0)
+})

@@ -313,7 +313,7 @@ function TransferForm() {
       </div>
 
       <aside className="card p-5 h-fit">
-        <h3 className="text-sm font-semibold mb-2">What this does</h3>
+        <h2 className="text-sm font-semibold mb-2">What this does</h2>
         <p className="text-sm text-text-dim">
           <span className="font-mono text-xs">overwrite</span> recreates the target from the source
           (<span className="font-mono text-xs">CREATE TABLE AS SELECT</span>).{' '}
