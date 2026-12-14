@@ -37,7 +37,7 @@ test('What this does on the Transfer table tab is an h2 as well (#3504)', async 
     return json(route, {})
   })
   await page.goto('/data')
-  await page.getByRole('button', { name: 'Transfer table' }).click()
+  await page.getByRole('tab', { name: 'Transfer table' }).click()
 
   await expect(page.getByRole('heading', { level: 1, name: 'Load & transfer' })).toBeVisible()
   // Before #3504 this element was an h3: level 2 was skipped on this tab too.

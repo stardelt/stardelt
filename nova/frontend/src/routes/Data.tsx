@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, allTables, errorMessage, type UploadResult, type TransferResult, type Catalog } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { rowsLabel } from '../format'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from 'cn'
 
 const SAMPLE_CSV = `vendor_id,pickup_at,dropoff_at,passenger_count,trip_distance,fare_amount,tip_amount,total_amount,payment_type,pickup_borough
@@ -22,8 +23,16 @@ const SAMPLE_JSON = JSON.stringify(
   2,
 )
 
+/** The two modes of the page; `?tab=transfer` opens the second, so a link and a reload keep it (#3109). */
+type Mode = 'load' | 'transfer'
+
+/** The look of the Catalog table page's tabs, without its CSS `capitalize`. */
+const TRIGGER =
+  'px-3 py-1.5 rounded-[8px] text-sm border data-active:bg-accent/15 data-active:border-accent/30 text-text border-border text-text-dim hover:text-text'
+
 export default function Data() {
-  const [tab, setTab] = useState<'load' | 'transfer'>('load')
+  const [params, setParams] = useSearchParams()
+  const tab: Mode = params.get('tab') === 'transfer' ? 'transfer' : 'load'
 
   return (
     <div className="max-w-5xl space-y-6">
@@ -35,36 +44,31 @@ export default function Data() {
         </p>
       </header>
 
-      <div className="flex gap-2">
-        <Tab active={tab === 'load'} onClick={() => setTab('load')} icon="upload" label="Load data" />
-        <Tab active={tab === 'transfer'} onClick={() => setTab('transfer')} icon="arrow" label="Transfer table" />
-      </div>
-
-      {tab === 'load' ? <LoadForm /> : <TransferForm />}
+      <Tabs
+        value={tab}
+        onValueChange={(value) => {
+          const next = new URLSearchParams(params)
+          if (value === 'transfer') next.set('tab', 'transfer')
+          else next.delete('tab')
+          // `replace`, as the query log's Queries | Usage switch: a mode is not a new page in history.
+          setParams(next, { replace: true })
+        }}
+        className="flex flex-col gap-6"
+      >
+        <TabsList aria-label="Load or transfer" activateOnFocus className="flex flex-wrap gap-2">
+          <TabsTrigger value="load" className={TRIGGER}>
+            <Icon name="upload" className="w-4 h-4" />
+            Load data
+          </TabsTrigger>
+          <TabsTrigger value="transfer" className={TRIGGER}>
+            <Icon name="arrow" className="w-4 h-4" />
+            Transfer table
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="load"><LoadForm /></TabsContent>
+        <TabsContent value="transfer"><TransferForm /></TabsContent>
+      </Tabs>
     </div>
-  )
-}
-
-function Tab({ active, onClick, icon, label }: {
-  active: boolean
-  onClick: () => void
-  icon: 'upload' | 'arrow'
-  label: string
-}) {
-  return (
-    <button
-      onClick={onClick}
-      aria-pressed={active}
-      className={[
-        'btn border',
-        active
-          ? 'bg-accent/15 border-accent/30 text-text'
-          : 'border-border bg-bg-elev/40 text-text-dim hover:text-text',
-      ].join(' ')}
-    >
-      <Icon name={icon} className="w-4 h-4" />
-      {label}
-    </button>
   )
 }
 
@@ -128,13 +132,14 @@ function LoadForm() {
               {f.toUpperCase()}
             </button>
           ))}
-          <label className={cn(buttonVariants({ variant: 'raised', className: 'ml-auto cursor-pointer' }))}>
+          <label className={cn(buttonVariants({ variant: 'raised', className: 'ml-auto cursor-pointer focus-within:ring-2 focus-within:ring-ring' }))}>
             <Icon name="upload" className="w-4 h-4" />
             Choose file
             <input
               type="file"
               accept=".csv,.json,text/csv,application/json"
-              className="hidden"
+              // `sr-only`, not `hidden`: a keyboard reaches the picker, and the label shows the focus.
+              className="sr-only"
               onChange={e => {
                 const input = e.currentTarget
                 const file = input.files?.[0]
