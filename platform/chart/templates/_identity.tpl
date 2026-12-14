@@ -28,11 +28,28 @@ Usage: include "stardelt.appHost" (list $ "trino" "trino")
 {{- $mode -}}
 {{- end -}}
 
+{{/*
+Scheme and host of the platform's Keycloak, the one derivation of the IdP address used by
+stardelt.issuerUrl and KC_HOSTNAME: the explicit identity.issuerUrl override without
+/realms/stardelt, else the public ingress host when ingress.enabled, else the in-cluster
+Service.
+*/}}
+{{- define "stardelt.keycloakUrl" -}}
+{{- $override := .Values.identity.issuerUrl | default "" -}}
+{{- if $override -}}
+{{- trimSuffix "/realms/stardelt" $override -}}
+{{- else if .Values.ingress.enabled -}}
+{{- printf "https://%s" (include "stardelt.appHost" (list . "keycloak" "id")) -}}
+{{- else -}}
+{{- printf "http://keycloak.%s.svc.cluster.local:8080" .Release.Namespace -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Issuer URL every component validates tokens against. */}}
 {{- define "stardelt.issuerUrl" -}}
 {{- $mode := include "stardelt.identityMode" . -}}
 {{- if eq $mode "platform" -}}
-{{- printf "https://%s/realms/stardelt" (include "stardelt.appHost" (list . "keycloak" "id")) -}}
+{{- printf "%s/realms/stardelt" (include "stardelt.keycloakUrl" .) -}}
 {{- else -}}
 {{- .Values.identity.issuerUrl | default "" -}}
 {{- end -}}
@@ -42,7 +59,7 @@ Usage: include "stardelt.appHost" (list $ "trino" "trino")
 {{- define "stardelt.tokenEndpoint" -}}
 {{- $mode := include "stardelt.identityMode" . -}}
 {{- if eq $mode "platform" -}}
-{{- printf "https://%s/realms/stardelt/protocol/openid-connect/token" (include "stardelt.appHost" (list . "keycloak" "id")) -}}
+{{- printf "%s/protocol/openid-connect/token" (include "stardelt.issuerUrl" .) -}}
 {{- else -}}
 {{- .Values.identity.tokenEndpoint | default "" -}}
 {{- end -}}

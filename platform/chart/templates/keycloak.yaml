@@ -1,7 +1,7 @@
 {{- if eq (include "stardelt.identityMode" .) "platform" }}
 {{- $kc := .Values.identity.keycloak }}
 {{- $base := .Values.platform.baseDomain }}
-{{- $kcHost := include "stardelt.appHost" (list . "keycloak" "id") }}
+{{- $kcHost := include "stardelt.keycloakUrl" . }}
 # Keycloak — the platform identity provider (identity.mode=platform).
 # Equivalent to manifests/keycloak.yaml + scripts/identity-bootstrap.sh.
 #
@@ -141,7 +141,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels: { app.kubernetes.io/part-of: stardelt }
 data:
-  KC_HOSTNAME: {{ printf "https://%s" $kcHost | quote }}
+  KC_HOSTNAME: {{ $kcHost | quote }}
 ---
 # CloudNative-PG Cluster for Keycloak's own state. The operator generates
 # `keycloak-pg-app` (username/password).

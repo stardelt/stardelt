@@ -55,6 +55,19 @@ def contract(out):
     raise AssertionError(f"no stardelt-identity ConfigMap in the render: {out.stdout[-2000:]}")
 
 
+def render_keycloak(*settings):
+    """The `keycloak-env` ConfigMap's data from a render of `templates/keycloak.yaml`."""
+    cmd = [HELM, "template", "stardelt", "chart", "-n", "stardelt",
+           "--show-only", "templates/keycloak.yaml", *settings]
+    out = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+    if out.returncode != 0:
+        raise AssertionError(out.stderr[-2000:])
+    for doc in yaml.safe_load_all(out.stdout):
+        if doc and doc.get("kind") == "ConfigMap" and doc["metadata"]["name"] == "keycloak-env":
+            return doc["data"]
+    raise AssertionError(f"no keycloak-env ConfigMap in the render: {out.stdout[-2000:]}")
+
+
 EXTERNAL = (
     "--set", "identity.mode=external",
     "--set", "identity.issuerUrl=https://login.example.com/tenant/v2.0",
@@ -80,7 +93,65 @@ class IdentityContractTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         self.assertEqual(
             contract(out)["tokenEndpoint"],
+            "http://keycloak.stardelt.svc.cluster.local:8080/realms/stardelt"
+            "/protocol/openid-connect/token")
+        self.assertEqual(contract(out)["tokenEndpoint"], contract(out)["tokenEndpointInCluster"])
+
+    def test_platform_mode_with_ingress_derives_the_public_issuer_and_token_endpoint(self):
+        out = render("--set", "identity.mode=platform",
+                     "--set", "platform.baseDomain=example.com",
+                     "--set", "ingress.enabled=true")
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertEqual(contract(out)["issuerUrl"], "https://id.example.com/realms/stardelt")
+        self.assertEqual(
+            contract(out)["tokenEndpoint"],
             "https://id.example.com/realms/stardelt/protocol/openid-connect/token")
+
+    def test_platform_mode_passes_an_issuer_url_override_through(self):
+        out = render("--set", "identity.mode=platform",
+                     "--set", "platform.baseDomain=example.com",
+                     "--set", "identity.issuerUrl=https://id.example.com/realms/stardelt")
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        self.assertEqual(contract(out)["issuerUrl"], "https://id.example.com/realms/stardelt")
+        self.assertEqual(
+            contract(out)["tokenEndpoint"],
+            "https://id.example.com/realms/stardelt/protocol/openid-connect/token")
+
+    def test_platform_mode_refuses_a_non_https_issuer_url(self):
+        out = render("--set", "identity.mode=platform",
+                     "--set", "platform.baseDomain=example.com",
+                     "--set", "identity.issuerUrl=http://id.example.com/realms/stardelt")
+        self.assertNotEqual(out.returncode, 0, "platform issuerUrl must be https://")
+        self.assertIn("identity.issuerUrl must be an https:// URL", out.stdout + out.stderr)
+
+    def test_platform_mode_refuses_an_issuer_url_without_the_realm(self):
+        out = render("--set", "identity.mode=platform",
+                     "--set", "platform.baseDomain=example.com",
+                     "--set", "identity.issuerUrl=https://id.example.com/realms/other")
+        self.assertNotEqual(out.returncode, 0,
+                            "platform issuerUrl must end in /realms/stardelt")
+        self.assertIn("identity.issuerUrl", out.stdout + out.stderr)
+        self.assertIn("/realms/stardelt", out.stdout + out.stderr)
+
+    def test_platform_mode_keycloak_hostname_is_the_issuer_without_the_realm(self):
+        cases = (
+            ("in-cluster (ingress off)", [],
+             "http://keycloak.stardelt.svc.cluster.local:8080"),
+            ("ingress on", ["--set", "ingress.enabled=true"], "https://id.example.com"),
+            ("issuer override",
+             ["--set", "identity.issuerUrl=https://id.example.com/realms/stardelt"],
+             "https://id.example.com"),
+        )
+        for label, extra, expected in cases:
+            with self.subTest(label):
+                settings = ("--set", "identity.mode=platform",
+                            "--set", "platform.baseDomain=example.com", *extra)
+                out = render(*settings)
+                self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+                issuer = contract(out)["issuerUrl"]
+                host = render_keycloak(*settings)["KC_HOSTNAME"]
+                self.assertEqual(host, expected)
+                self.assertEqual(issuer, f"{host}/realms/stardelt")
 
     def test_platform_mode_derives_the_in_cluster_jwks_url(self):
         out = render("--set", "identity.mode=platform", "--set", "platform.baseDomain=example.com")
