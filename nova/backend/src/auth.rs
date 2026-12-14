@@ -218,8 +218,21 @@ fn is_loopback(u: &Url) -> bool {
 /// publishes (`http://keycloak.<namespace>.svc.cluster.local:8080/realms/stardelt`).
 fn allows_plain_http(u: &Url) -> bool {
     is_loopback(u)
-        || u.host_str()
-            .is_some_and(|host| host.ends_with(".svc.cluster.local"))
+        || u.host_str().is_some_and(|host| {
+            let host = host.strip_suffix('.').unwrap_or(host);
+            host.ends_with(".svc.cluster.local")
+        })
+}
+
+fn validate_discovery_endpoint(name: &str, ep: &str) -> Result<(), AuthError> {
+    let u = Url::parse(ep)
+        .map_err(|_| AuthError::Misconfigured(format!("discovery {name} is not a URL")))?;
+    if u.scheme() != "https" && !(u.scheme() == "http" && allows_plain_http(&u)) {
+        return Err(AuthError::Misconfigured(format!(
+            "discovery {name} is not https (plain http is only accepted for localhost and *.svc.cluster.local)"
+        )));
+    }
+    Ok(())
 }
 
 impl AuthMode {
@@ -737,19 +750,11 @@ impl Discovery {
                 self.issuer, configured_issuer
             )));
         }
-        let insecure_ok = Url::parse(&self.issuer).is_ok_and(|u| allows_plain_http(&u));
-        for (name, ep) in [
-            ("authorization_endpoint", &self.authorization_endpoint),
-            ("token_endpoint", &self.token_endpoint),
-            ("jwks_uri", &self.jwks_uri),
-        ] {
-            let u = Url::parse(ep)
-                .map_err(|_| AuthError::Misconfigured(format!("discovery {name} is not a URL")))?;
-            if u.scheme() != "https" && !(insecure_ok && u.scheme() == "http") {
-                return Err(AuthError::Misconfigured(format!(
-                    "discovery {name} is not https"
-                )));
-            }
+        validate_discovery_endpoint("authorization_endpoint", &self.authorization_endpoint)?;
+        validate_discovery_endpoint("token_endpoint", &self.token_endpoint)?;
+        validate_discovery_endpoint("jwks_uri", &self.jwks_uri)?;
+        if let Some(end_session_endpoint) = &self.end_session_endpoint {
+            validate_discovery_endpoint("end_session_endpoint", end_session_endpoint)?;
         }
         Ok(())
     }
@@ -3455,6 +3460,96 @@ mod tests {
             token_endpoint_auth_methods_supported: None,
         };
         assert!(cluster.validate(&cluster.issuer).is_ok());
+    }
+
+    #[test]
+    fn discovery_refuses_off_cluster_plain_http_endpoints() {
+        let cluster = Discovery {
+            issuer: "http://keycloak.data.svc.cluster.local:8080/realms/stardelt".into(),
+            authorization_endpoint:
+                "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/auth"
+                    .into(),
+            token_endpoint:
+                "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/token"
+                    .into(),
+            jwks_uri:
+                "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/protocol/openid-connect/certs"
+                    .into(),
+            end_session_endpoint: None,
+            token_endpoint_auth_methods_supported: None,
+        };
+        assert!(cluster.validate(&cluster.issuer).is_ok());
+
+        let bad_auth = Discovery {
+            authorization_endpoint: "http://plain.example/authorize".into(),
+            ..cluster.clone()
+        };
+        assert!(bad_auth.validate(&cluster.issuer).is_err());
+
+        let bad_token = Discovery {
+            token_endpoint: "http://plain.example/token".into(),
+            ..cluster.clone()
+        };
+        assert!(bad_token.validate(&cluster.issuer).is_err());
+
+        let bad_jwks = Discovery {
+            jwks_uri: "http://plain.example/jwks".into(),
+            ..cluster.clone()
+        };
+        assert!(bad_jwks.validate(&cluster.issuer).is_err());
+
+        let off_cluster_logout = Discovery {
+            end_session_endpoint: Some("http://plain.example/logout".into()),
+            ..cluster.clone()
+        };
+        assert!(off_cluster_logout.validate(&cluster.issuer).is_err());
+
+        let cluster_logout = Discovery {
+            end_session_endpoint: Some(
+                "http://keycloak.data.svc.cluster.local:8080/realms/stardelt/logout".into(),
+            ),
+            ..cluster.clone()
+        };
+        assert!(cluster_logout.validate(&cluster.issuer).is_ok());
+
+        let https_logout = Discovery {
+            end_session_endpoint: Some("https://id.example.com/logout".into()),
+            ..cluster.clone()
+        };
+        assert!(https_logout.validate(&cluster.issuer).is_ok());
+
+        let invalid_logout = Discovery {
+            end_session_endpoint: Some("not a url".into()),
+            ..cluster.clone()
+        };
+        match invalid_logout.validate(&cluster.issuer) {
+            Err(AuthError::Misconfigured(msg)) => {
+                assert!(msg.contains("end_session_endpoint"), "message: {msg}")
+            }
+            other => panic!("expected Misconfigured for end_session_endpoint, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn allows_plain_http_accepts_loopback_and_cluster_dns_only() {
+        for allowed in [
+            "http://localhost:8080/",
+            "http://127.0.0.1:8080/",
+            "http://[::1]:8080/",
+            "http://keycloak.data.svc.cluster.local:8080/realms/stardelt",
+            "http://keycloak.data.svc.cluster.local.:8080/realms/stardelt",
+        ] {
+            let u = Url::parse(allowed).unwrap();
+            assert!(allows_plain_http(&u), "expected allowed: {allowed}");
+        }
+        for refused in [
+            "http://plain.example/",
+            "http://keycloak.data.svc.cluster.local.example/",
+            "http://evil.svc.cluster.local.attacker.test/",
+        ] {
+            let u = Url::parse(refused).unwrap();
+            assert!(!allows_plain_http(&u), "expected refused: {refused}");
+        }
     }
 
     // --- token refresh -------------------------------------------------------
