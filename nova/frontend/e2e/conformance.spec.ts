@@ -4634,35 +4634,30 @@ test.describe('preferences', () => {
     await context.close()
   })
 
-  test('the top-bar toggle pairs dark with light and graphite with silver', async ({ browser }) => {
-    const PAIRS = [
-      { start: 'dark', other: 'light', startLabel: 'Dark blue', otherLabel: 'Light' },
-      { start: 'light', other: 'dark', startLabel: 'Light', otherLabel: 'Dark blue' },
-      { start: 'graphite', other: 'silver', startLabel: 'Graphite', otherLabel: 'Silver' },
-      { start: 'silver', other: 'graphite', startLabel: 'Silver', otherLabel: 'Graphite' },
-    ] as const
-    for (const pair of PAIRS) {
-      const { context, page } = await open(browser)
-      await context.addInitScript((t) => { localStorage.setItem('stardelt-nova:theme', t) }, pair.start)
-      await page.goto('/')
+  test('the account menu offers the four themes, and the header has no theme toggle (#3111)', async ({ browser }) => {
+    const { context, page, writes } = await open(browser)
+    await context.addInitScript(() => { localStorage.setItem('stardelt-nova:theme', 'graphite') })
+    await page.goto('/')
+    await expect(page.getByRole('button', { name: 'Toggle theme' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Account menu for alice' }).click()
+    await page.getByRole('menuitem', { name: 'Theme' }).click()
+    const themes = page.getByRole('menuitemradio')
+    await expect(themes).toHaveText(['Dark blue', 'Graphite', 'Light', 'Silver'])
+    await expect(page.getByRole('menuitemradio', { name: 'Graphite' })).toHaveAttribute('aria-checked', 'true')
+    await page.getByRole('menuitemradio', { name: 'Silver' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'silver')
+    expect(await page.evaluate(() => localStorage.getItem('stardelt-nova:theme'))).toBe('silver')
+    await expect.poll(() => writes.filter((w) => w.path === '/api/settings/theme').length).toBe(1)
+    await context.close()
+  })
 
-      const toggle = page.getByRole('button', { name: 'Toggle theme' })
-      const tooltip = page.locator('[data-slot=tooltip-content]')
-      await toggle.hover()
-      await expect(tooltip).toHaveText(`Switch to ${pair.otherLabel}`)
-      // Four clicks from each start: the pair alternates, never a third theme.
-      for (let click = 0; click < 4; click++) {
-        await toggle.click()
-        const onOther = click % 2 === 0
-        await expect(page.locator('html')).toHaveAttribute('data-theme', onOther ? pair.other : pair.start)
-        // The tooltip names the theme a click switches to; a click closes it, so leave and hover again.
-        await page.mouse.move(0, 0)
-        await toggle.hover()
-        await expect(tooltip).toHaveText(`Switch to ${onOther ? pair.startLabel : pair.otherLabel}`)
-        await page.mouse.move(0, 0)
-      }
-      await context.close()
-    }
+  test('the header has one search: its button opens the palette (#3111)', async ({ browser }) => {
+    const { context, page } = await open(browser)
+    await page.goto('/')
+    await expect(page.getByRole('textbox', { name: 'Search catalog' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Search pages, catalogs, tables and queries' }).click()
+    await expect(page.getByRole('combobox', { name: 'Search pages, catalogs, schemas, tables and queries' })).toBeVisible()
+    await context.close()
   })
 
   test('the Appearance options are a real radio group', async ({ browser }) => {
@@ -6219,16 +6214,25 @@ test.describe('person menu', () => {
     await button.click()
     const menu = page.getByRole('menu', { name: 'Account menu' })
     await expect(menu).toBeVisible()
-    const items = [page.getByRole('menuitem', { name: 'Profile' }), page.getByRole('menuitem', { name: 'Preferences' }), page.getByRole('menuitem', { name: 'Sign out' })]
+    const items = [
+      page.getByRole('menuitem', { name: 'Profile' }),
+      page.getByRole('menuitem', { name: 'Preferences' }),
+      // The theme is a four-way choice in the account menu since #3111, so it sits between
+      // Preferences and Sign out.
+      page.getByRole('menuitem', { name: 'Theme' }),
+      page.getByRole('menuitem', { name: 'Sign out' }),
+    ]
     await expect(items[0]).toBeFocused()
     await page.keyboard.press('ArrowDown')
     await expect(items[1]).toBeFocused()
     await page.keyboard.press('ArrowDown')
     await expect(items[2]).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(items[3]).toBeFocused()
     await page.keyboard.press('Home')
     await expect(items[0]).toBeFocused()
     await page.keyboard.press('End')
-    await expect(items[2]).toBeFocused()
+    await expect(items[3]).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(menu).not.toBeVisible()
     await context.close()

@@ -1,11 +1,10 @@
 import { useMe, useMenuFirstItemFocus, useNavBadges } from '../hooks'
 import { useEffect, useState } from 'react'
-import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { bindUser } from '../catalogCache'
 import { Icon } from './Icon'
-import { applyTheme, counterpart, themeLabel, useTheme } from '../theme'
 import { isAdmin } from '../roles'
 import { NAV_SECTIONS, badgeText, sectionBadge, sectionOf, type NavSection } from '../nav'
 import NavCount from './NavCount'
@@ -143,9 +142,6 @@ export default function Shell() {
   // The catalog tree's browser cache belongs to this person (stardelt-nova#644).
   useEffect(() => { if (me.data) bindUser(me.data.sub) }, [me.data])
   const location = useLocation()
-  const navigate = useNavigate()
-  const [q, setQ] = useState('')
-  const theme = useTheme()
   const title = titleFor(location.pathname)
   const admin = isAdmin(me.data)
   const section = sectionOf(location.pathname)
@@ -244,19 +240,6 @@ export default function Shell() {
     const stripped = base.replace(/^\[[^\]]+\] /, '')
     document.title = me.data?.stage_name ? `[${me.data.stage_name}] ${stripped}` : stripped
   }, [title, me.data?.stage_name])
-
-  // One button, four themes: it switches to the paired theme (dark blue ↔ light,
-  // graphite ↔ silver), never to an arbitrary third one.
-  const paired = counterpart(theme)
-  const darkTheme = theme === 'dark' || theme === 'graphite'
-
-  function toggleTheme() {
-    const next = paired
-    applyTheme(next)
-    // The toggle and the Preferences page write the same two places; a missing state
-    // store only means the choice stays in this browser.
-    void api.putSetting('theme', next).catch(() => {})
-  }
 
   return (
     <div className={[
@@ -402,22 +385,20 @@ export default function Shell() {
             onClick={() => setNavOpen(true)}
           >☰</Button>
           <div className="text-sm font-medium truncate min-w-0 mr-auto">{title}</div>
-          <form
-            className="relative hidden sm:block"
-            onSubmit={e => {
-              e.preventDefault()
-              if (q.trim()) navigate(`/catalog?q=${encodeURIComponent(q.trim())}`)
-            }}
+          {/* One search, the palette (#3111 S3.7): the button opens it; ⌘K / Ctrl+K does too. */}
+          <Button
+            type="button"
+            variant="raised"
+            size="sm"
+            className="text-text-dim"
+            aria-label="Search pages, catalogs, tables and queries"
+            aria-keyshortcuts="Control+K Meta+K"
+            onClick={() => setPaletteOpen(true)}
           >
-            <Icon name="search" className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-text-mute" />
-            <input
-              value={q}
-              onChange={e => setQ(e.target.value)}
-              placeholder="Search catalog…"
-              aria-label="Search catalog"
-              className="input pl-9 w-40 lg:w-64 py-1.5"
-            />
-          </form>
+            <Icon name="search" className="w-4 h-4" />
+            <span className="hidden lg:inline">Search…</span>
+            <kbd className="hidden lg:inline rounded-sm border border-border px-1 font-sans text-[11px] text-text-mute">⌘K</kbd>
+          </Button>
           <span className="md:hidden"><StageBadge me={me.data} /></span>
           {askReady && (
             <Button
@@ -431,24 +412,11 @@ export default function Shell() {
             >
               <Icon name="spark" className="w-4 h-4" />
               <span className="hidden sm:inline">Agent</span>
+              <kbd className="hidden lg:inline rounded-sm border border-border px-1 font-sans text-[11px] text-text-mute">⌘J</kbd>
             </Button>
           )}
           <AppSwitcher />
           <UserMenu me={me.data} />
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  onClick={toggleTheme}
-                  className={cn(buttonVariants({ variant: 'raised', className: 'px-2.5 py-2' }))}
-                  aria-label="Toggle theme"
-                />
-              }
-            >
-              {darkTheme ? <Icon name="sun" className="w-4 h-4" /> : <Icon name="moon" className="w-4 h-4" />}
-            </TooltipTrigger>
-            <TooltipContent>{`Switch to ${themeLabel(paired)}`}</TooltipContent>
-          </Tooltip>
         </header>
 
         {me.data?.shared_account && !demoNoteHidden && (
