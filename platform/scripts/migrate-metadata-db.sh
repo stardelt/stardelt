@@ -245,7 +245,7 @@ run_app() {
         restartPolicy: "Never",
         automountServiceAccountToken: false,
         securityContext: {
-          runAsNonRoot: true, fsGroup: 999,
+          runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999,
           seccompProfile: { type: "RuntimeDefault" }
         },
         containers: [{

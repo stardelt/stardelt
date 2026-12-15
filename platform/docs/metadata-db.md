@@ -68,13 +68,21 @@ succeeds, to roll the apps onto the populated Clusters.
     -p '{"spec":{"suspend":true}}'
   ```
 
-  Scale the Deployments/StatefulSets of the `superset` and `airflow` releases
-  (for example `deploy/superset`, `deploy/superset-worker`,
-  `deploy/airflow-api-server`, `deploy/airflow-scheduler`, and Airflow's other
-  `airflow-*` workloads) to `--replicas=0`. The script's preflight also refuses
-  to start while a Superset/Airflow or group-role pod is Running or Pending, or
-  while either group-role CronJob is not suspended. Unsuspend them after
-  `make step-*`:
+  Scale the app workloads to `--replicas=0`, and do **not** scale
+  `sts/superset-postgresql` or `sts/airflow-postgresql` — the migration and the
+  pre-cutover dump need those pods running:
+
+  ```sh
+  kubectl -n stardelt scale \
+    deploy/superset deploy/superset-worker \
+    deploy/airflow-api-server deploy/airflow-scheduler \
+    deploy/airflow-dag-processor deploy/airflow-triggerer deploy/airflow-statsd \
+    --replicas=0
+  ```
+
+  The script's preflight also refuses to start while a Superset/Airflow or
+  group-role pod is Running or Pending, or while either group-role CronJob is
+  not suspended. Unsuspend the CronJobs after `make step-*`:
 
   ```sh
   kubectl -n stardelt patch cronjob superset-group-roles airflow-group-roles \
@@ -93,6 +101,7 @@ check that `pg_restore --list` reads it (the password goes over stdin, never on
 a command line):
 
 ```sh
+cd platform
 DUMP_DIR="${HOME}/stardelt-cutover-$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m 700 "$DUMP_DIR"
 
@@ -112,7 +121,7 @@ chmod 600 "$DUMP_DIR"/*.dump
 ls -l "$DUMP_DIR"
 pg_restore --list "$DUMP_DIR/superset-pre-cutover.dump" >/dev/null
 pg_restore --list "$DUMP_DIR/airflow-pre-cutover.dump" >/dev/null
-git -C .. status --short   # stays clean: the archives are not in the checkout
+find "$(git -C .. rev-parse --show-toplevel)" -name '*.dump' -print   # expect no output
 ```
 
 Keep both archives outside the cluster in secure storage and delete the local

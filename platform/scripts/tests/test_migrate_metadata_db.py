@@ -340,6 +340,33 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertIn("superset-group-roles-12345-abcde", done.stderr)
         self.assertEqual(self.calls_with("apply"), [])
 
+        self.write_pods([{
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "airflow-group-roles-12345-abcde",
+                         "labels": {"app.kubernetes.io/name": "airflow-group-roles"}},
+            "status": {"phase": "Pending"},
+        }])
+        done = self.run_script(app="airflow")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("airflow-group-roles-12345-abcde", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
+    def test_running_old_postgres_pod_does_not_block_preflight(self):
+        self.write_pods([{
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {
+                "name": "airflow-postgresql-0",
+                "labels": {
+                    "app.kubernetes.io/name": "postgresql",
+                    "app.kubernetes.io/instance": "airflow",
+                },
+            },
+            "status": {"phase": "Running"},
+        }])
+        done = self.run_script(app="airflow")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("airflow: moved 27 tables", done.stdout)
+
     def test_unsuspended_group_roles_cronjob_refuses_before_pod_creation(self):
         self.write_json("cronjob-superset-group-roles.json", {
             "apiVersion": "batch/v1", "kind": "CronJob",
@@ -510,11 +537,18 @@ class MigrateMetadataDb(unittest.TestCase):
         for pod in pods:
             spec = pod["spec"]
             self.assertFalse(spec["automountServiceAccountToken"])
-            self.assertTrue(spec["securityContext"]["runAsNonRoot"])
+            self.assertEqual(spec["securityContext"], {
+                "runAsNonRoot": True,
+                "runAsUser": 999,
+                "runAsGroup": 999,
+                "fsGroup": 999,
+                "seccompProfile": {"type": "RuntimeDefault"},
+            })
             container = spec["containers"][0]
             self.assertEqual(container["image"], PINNED_IMAGE)
             self.assertIn("sleep", container["command"])
             self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
+            self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
             self.assertIn("ALL", container["securityContext"]["capabilities"]["drop"])
             env = {entry["name"]: entry for entry in container["env"]}
             for name in ("PGPASSWORD_OLD", "PGPASSWORD_NEW"):
