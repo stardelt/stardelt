@@ -254,13 +254,22 @@ SECRET_PATTERNS = (
     (re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?"), "<redacted-token>"),
     (re.compile(r"Bearer\s+\S+", re.I), "Bearer <redacted>"),
     (re.compile(r"X-Amz-[A-Za-z0-9-]+=[^&\s]+"), "<redacted-sig>"),
-    (re.compile(r"(?i)(s3\.(?:access-key-id|secret-access-key|session-token)[=:]\s*)\S+"), r"\1<redacted>"),
+    (re.compile(r"(?i)(s3\.(?:access-key-id|secret-access-key|session-token)['\"]?\s*[:=]\s*['\"]?)([^'\"\s,}]+)"), r"\1<redacted>"),
     (re.compile(r"\bAKIA[A-Z0-9]{12,}\b"), "<redacted-key>"),
 )
+_REDACT_VALUES = []
+
+
+def remember_secret(value):
+    value = str(value or "")
+    if len(value) >= 8 and value not in _REDACT_VALUES:
+        _REDACT_VALUES.append(value)
 
 
 def redact(text):
     text = str(text)
+    for value in sorted(_REDACT_VALUES, key=len, reverse=True):
+        text = text.replace(value, "<redacted-token>")
     for pattern, replacement in SECRET_PATTERNS:
         text = pattern.sub(replacement, text)
     return text
@@ -369,14 +378,17 @@ def refresh_credentials(creds, path):
 def load_token():
     env_token = os.environ.get("STARDELT_TOKEN", "").strip()
     if env_token:
+        remember_secret(env_token)
         return env_token, "direct"
     if TOKEN_FILE:
         try:
-            token = open(TOKEN_FILE).read().strip()
+            with open(TOKEN_FILE) as handle:
+                token = handle.read().strip()
         except OSError as exc:
             raise NoSignIn("cannot read TOKEN_FILE (%s)" % type(exc).__name__)
         if not token:
             raise NoSignIn("TOKEN_FILE is empty")
+        remember_secret(token)
         return token, "direct"
     try:
         creds = json.loads(Path(CREDENTIALS).read_text())
@@ -391,6 +403,7 @@ def load_token():
             creds = refresh_credentials(creds, CREDENTIALS)
         else:
             raise NoSignIn("stored sign-in has expired")
+    remember_secret(creds["access_token"])
     return creds["access_token"], (creds.get("host") or "direct")
 
 
@@ -466,6 +479,15 @@ def sql_literal(value):
 
 def sql_ident_path(path):
     return ".".join('"%s"' % part.replace('"', '""') for part in str(path).split(".") if part)
+
+
+def table_rest_path(prefix, namespace, table):
+    prefix = (prefix or "").strip("/")
+    base = "/v1/" + (prefix + "/" if prefix else "")
+    return base + "namespaces/%s/tables/%s" % (
+        urllib.parse.quote(namespace, safe=""),
+        urllib.parse.quote(table, safe=""),
+    )
 
 
 def vended(table):
@@ -673,12 +695,7 @@ def measure_main():
                 prefix = (cfg_json.get("defaults") or {}).get("prefix") or (cfg_json.get("overrides") or {}).get("prefix") or ""
             except ValueError:
                 pass
-            path = "/v1/%s/namespaces/%s/tables/%s" % (
-                prefix + "/" if prefix and not prefix.endswith("/") else prefix,
-                urllib.parse.quote(deny_ns, safe=""),
-                urllib.parse.quote(deny_table_name, safe=""),
-            )
-            path = path.replace("/v1//", "/v1/")
+            path = table_rest_path(prefix, deny_ns, deny_table_name)
             table_status, _ = http_request("GET", CATALOG_URL.rstrip("/") + path, token)
             if table_status == 401:
                 out("%s: UNVERIFIED (catalog answered 401 during the denied read)" % NAME)
@@ -772,6 +789,7 @@ def cleanup_main():
     except NoSignIn:
         sys.exit(1)
     from pyiceberg.catalog import load_catalog
+    from pyiceberg.exceptions import NoSuchNamespaceError, NoSuchTableError
     try:
         write_cat = load_catalog("cleanup", **pyiceberg_props(token, WRITE_CATALOG))
     except Exception:
@@ -782,18 +800,24 @@ def cleanup_main():
     if marker_exists("created-table") or marker_exists("pending-table"):
         try:
             write_cat.drop_table(table_ident)
-        except Exception:  # noqa: BLE001 (already gone is fine)
+        except (NoSuchTableError, NoSuchNamespaceError):
             pass
+        except Exception:  # noqa: BLE001
+            ok = False
         try:
             if SCRATCH_TABLE in [tuple(t)[-1] for t in write_cat.list_tables(schema_parts)]:
                 ok = False  # still there
-        except Exception:  # noqa: BLE001 (namespace or table absent is fine)
+        except NoSuchNamespaceError:
             pass
+        except Exception:  # noqa: BLE001
+            ok = False
     if marker_exists("created-namespace") or marker_exists("pending-namespace"):
         try:
             write_cat.drop_namespace(WRITE_SCHEMA)
-        except Exception:  # noqa: BLE001
+        except NoSuchNamespaceError:
             pass
+        except Exception:  # noqa: BLE001
+            ok = False
         try:
             if schema_parts in [tuple(ns) for ns in write_cat.list_namespaces()]:
                 ok = False
@@ -868,7 +892,9 @@ fi
 drop_ok=yes
 if [ -f "$tmp/created-table" ] || [ -f "$tmp/pending-table" ] ||
    [ -f "$tmp/created-namespace" ] || [ -f "$tmp/pending-namespace" ]; then
-  if ! run_drop; then drop_ok=no; fi
+  if ! run_drop; then
+    if ! run_drop; then drop_ok=no; fi
+  fi
 fi
 stop_forwards
 pf_ok="$PF_STOPPED_OK"
@@ -924,5 +950,9 @@ print("L7: pyiceberg=%s pyarrow=%s duckdb=%s iceberg-extension=%s "
           extension, sys.argv[1], sys.argv[3], sys.argv[4], sys.argv[2]))
 PY
 
+if [ "$cleanup_flag" != yes ]; then
+  echo "$NAME: FAIL (cleanup incomplete)"
+  exit 1
+fi
 echo "$NAME: OK"
 exit 0

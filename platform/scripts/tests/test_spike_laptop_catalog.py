@@ -6,8 +6,12 @@ literal-safe DuckDB ATTACH/SELECT/INSERT SQL, mixed direct/port-forward URL deri
 marker-before-create cleanup, the 401/token-lifetime guard, and redaction in printed errors.
 Standard library only, like the other tests here.
 """
+import os
 import re
 import subprocess
+import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -106,6 +110,11 @@ class SpikeLaptopCatalogTest(unittest.TestCase):
         self.assertNotIn("X-Amz", redact("https://s3/x?X-Amz-Signature=deadbeef&X-Amz-Credential=abc"))
         self.assertNotIn("AKIA1234567890ABCDEF", redact("key AKIA1234567890ABCDEF"))
         self.assertNotIn("s3.session-token-value", redact("s3.session-token=s3.session-token-value"))
+        hidden = redact("{'s3.secret-access-key': 'secretkey123', 's3.session-token': 'sessiontoken456'}")
+        self.assertNotIn("secretkey123", hidden)
+        self.assertNotIn("sessiontoken456", hidden)
+        probe["remember_secret"]("opaque-token-value-987")
+        self.assertNotIn("opaque-token-value-987", redact("failed with opaque-token-value-987"))
         sql_literal = probe["sql_literal"]
         self.assertEqual(sql_literal("a'b"), "'a''b'")
         with self.assertRaises(ValueError):
@@ -129,6 +138,80 @@ class SpikeLaptopCatalogTest(unittest.TestCase):
         token = "eyJhbGciOiJub25lIn0." + "eyJleHAiOjF9" + ".sig"
         self.assertIsNotNone(probe["token_expiry_seconds"](token))
         self.assertLess(probe["token_expiry_seconds"](token), 0)
+
+    def test_l5_load_table_rest_path_has_no_duplicate_slashes(self):
+        probe = load_probe()
+        helper = probe["table_rest_path"]
+        expected = "/v1/namespaces/seed/tables/nation"
+        self.assertEqual(helper("", "seed", "nation"), expected)
+        self.assertEqual(helper("warehouse-prefix", "seed", "nation"),
+                         "/v1/warehouse-prefix/namespaces/seed/tables/nation")
+        self.assertEqual(helper("warehouse-prefix/", "seed", "nation"),
+                         "/v1/warehouse-prefix/namespaces/seed/tables/nation")
+        self.assertIn("path = table_rest_path(prefix, deny_ns, deny_table_name)", script_text())
+        self.assertNotIn('path.replace("/v1//", "/v1/")', script_text())
+
+    def _run_cleanup(self, drop_fails):
+        probe = load_probe()
+
+        class NoSuchTableError(Exception):
+            pass
+
+        class NoSuchNamespaceError(Exception):
+            pass
+
+        class FakeCatalog:
+            def drop_table(self, ident):
+                if drop_fails:
+                    raise RuntimeError("drop failed")
+                raise NoSuchTableError()
+
+            def list_tables(self, namespace):
+                return []
+
+            def list_namespaces(self):
+                return []
+
+            def drop_namespace(self, namespace):
+                return None
+
+        fake_pkg = types.ModuleType("pyiceberg")
+        fake_catalog = types.ModuleType("pyiceberg.catalog")
+        fake_exceptions = types.ModuleType("pyiceberg.exceptions")
+        fake_catalog.load_catalog = lambda name, **props: FakeCatalog()
+        fake_exceptions.NoSuchTableError = NoSuchTableError
+        fake_exceptions.NoSuchNamespaceError = NoSuchNamespaceError
+        fake_pkg.catalog = fake_catalog
+        fake_pkg.exceptions = fake_exceptions
+        saved = {name: sys.modules.get(name) for name in (
+            "pyiceberg", "pyiceberg.catalog", "pyiceberg.exceptions")}
+        sys.modules["pyiceberg"] = fake_pkg
+        sys.modules["pyiceberg.catalog"] = fake_catalog
+        sys.modules["pyiceberg.exceptions"] = fake_exceptions
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "created-table").write_text("1")
+                Path(tmp, "token").write_text("opaque-token-value")
+                probe["MARKER_DIR"] = tmp
+                probe["TOKEN_FILE"] = os.path.join(tmp, "token")
+                probe["WRITE_CATALOG"] = "sandbox"
+                probe["WRITE_SCHEMA"] = "spike_laptop"
+                probe["SCRATCH_TABLE"] = "spike_laptop_1_2"
+                with self.assertRaises(SystemExit) as raised:
+                    probe["cleanup_main"]()
+                return raised.exception.code
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = value
+
+    def test_cleanup_main_fails_when_drop_raises(self):
+        self.assertEqual(self._run_cleanup(drop_fails=True), 1)
+
+    def test_cleanup_main_succeeds_when_table_is_already_gone(self):
+        self.assertEqual(self._run_cleanup(drop_fails=False), 0)
 
 
 if __name__ == "__main__":
