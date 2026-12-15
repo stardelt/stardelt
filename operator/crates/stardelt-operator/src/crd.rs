@@ -2403,9 +2403,10 @@ pub use stardelt_crds::model_endpoint::{
 };
 pub(crate) use stardelt_crds::pipeline::group_name_ok;
 pub use stardelt_crds::pipeline::{
-    Pipeline, PipelineConcurrency, PipelineEngine, PipelineNotify, PipelinePublish,
-    PipelineRefresh, PipelineRetries, PipelineRun, PipelineSchedule, PipelineSpec, PipelineStatus,
-    PipelineTask, PipelineTrigger, PipelineTriggerMode, QualityCheck, QualitySeverity, TaskKind,
+    AgentTool, Pipeline, PipelineAgent, PipelineAgentBudget, PipelineConcurrency, PipelineEngine,
+    PipelineNotify, PipelinePublish, PipelineRefresh, PipelineRetries, PipelineRun,
+    PipelineSchedule, PipelineSpec, PipelineStatus, PipelineTask, PipelineTrigger,
+    PipelineTriggerMode, QualityCheck, QualitySeverity, TaskKind,
 };
 pub use stardelt_crds::service_principal::{
     ExistingSecretRef, PrincipalAudience, PrincipalPurpose, ServicePrincipal, ServicePrincipalSpec,
@@ -3391,6 +3392,7 @@ mod tests {
             files: BTreeMap::new(),
             refresh: None,
             full_refresh: Vec::new(),
+            agent: None,
         }
     }
 
@@ -4150,6 +4152,203 @@ mod tests {
             with_params(&"é".repeat(4097)).unwrap_err(),
             "python params must be a JSON object string of at most 4096 characters"
         );
+    }
+
+    fn agent_task() -> PipelineTask {
+        let mut t = task("diagnose", TaskKind::Agent, &[]);
+        t.agent = Some(PipelineAgent {
+            goal: "When a run of shop-nightly fails, find the cause and propose a fix.".into(),
+            image: "default".into(),
+            model: "default".into(),
+            tools: vec![
+                AgentTool::Catalog,
+                AgentTool::SqlRead,
+                AgentTool::SqlExplain,
+                AgentTool::PipelineLogs,
+                AgentTool::Propose,
+            ],
+            budget: PipelineAgentBudget {
+                max_model_tokens: 200_000,
+                max_tool_calls: 60,
+                max_minutes: 20,
+            },
+        });
+        t
+    }
+
+    #[test]
+    fn an_agent_task_validates_and_round_trips() {
+        let yaml = r#"
+apiVersion: stardelt.io/v1alpha1
+kind: Pipeline
+metadata:
+  name: shop-nightly
+spec:
+  tasks:
+    - name: diagnose
+      kind: agent
+      agent:
+        goal: "When a run of shop-nightly fails, find the cause and propose a fix."
+        image: default
+        model: default
+        tools: [catalog, sql_read, sql_explain, pipeline_logs, propose]
+        budget:
+          maxModelTokens: 200000
+          maxToolCalls: 60
+          maxMinutes: 20
+"#;
+        let pipeline: Pipeline = serde_yaml::from_str(yaml).expect("parse the agent pipeline");
+        assert_eq!(pipeline.spec.validate(), Ok(()));
+        let task = &pipeline.spec.tasks[0];
+        let agent = task.agent.as_ref().expect("an agent block");
+        assert_eq!(agent.tools.len(), 5);
+        assert_eq!(agent.budget.max_model_tokens, 200_000);
+        let serialized = serde_json::to_value(&pipeline).expect("serializes");
+        let back: Pipeline = serde_json::from_value(serialized.clone()).expect("reads back");
+        assert_eq!(serde_json::to_value(&back).unwrap(), serialized);
+        assert_eq!(serde_json::to_value(TaskKind::Agent).unwrap(), "agent");
+    }
+
+    #[test]
+    fn an_agent_task_defaults_image_model_and_tools() {
+        let yaml = r#"
+apiVersion: stardelt.io/v1alpha1
+kind: Pipeline
+metadata:
+  name: shop-nightly
+spec:
+  tasks:
+    - name: diagnose
+      kind: agent
+      agent:
+        goal: "find the cause"
+        budget:
+          maxModelTokens: 1
+          maxToolCalls: 1
+          maxMinutes: 1
+"#;
+        let pipeline: Pipeline = serde_yaml::from_str(yaml).expect("parse the agent pipeline");
+        assert_eq!(pipeline.spec.validate(), Ok(()));
+        let agent = pipeline.spec.tasks[0].agent.as_ref().expect("agent");
+        assert_eq!(agent.image, "default");
+        assert_eq!(agent.model, "default");
+        assert!(agent.tools.is_empty());
+        assert!(
+            !serde_json::to_string(&pipeline.spec.tasks[0])
+                .unwrap()
+                .contains("\"tools\"")
+        );
+    }
+
+    #[test]
+    fn an_agent_task_needs_an_agent_block_and_only_an_agent_task_has_one() {
+        let missing = task("diagnose", TaskKind::Agent, &[]);
+        assert_eq!(
+            spec_of(vec![missing]).validate().unwrap_err(),
+            "an agent task needs an agent block"
+        );
+        let mut sql = task("load", TaskKind::Sql, &[]);
+        sql.agent = agent_task().agent;
+        let err = spec_of(vec![sql]).validate().unwrap_err();
+        assert_eq!(err, "only an agent task has an agent block");
+        let mut with_connection = agent_task();
+        with_connection.connection = Some("crm-db".into());
+        assert_eq!(
+            spec_of(vec![with_connection]).validate().unwrap_err(),
+            "an agent task cannot name a connection: its pod reaches only Nova"
+        );
+    }
+
+    #[test]
+    fn an_agent_task_bounds_its_goal_image_model_tools_and_budget() {
+        let with = |edit: &dyn Fn(&mut PipelineAgent)| {
+            let mut t = agent_task();
+            edit(t.agent.as_mut().expect("agent"));
+            spec_of(vec![t]).validate()
+        };
+        assert_eq!(
+            with(&|a| a.goal.clear()).unwrap_err(),
+            "an agent goal is 1 to 4000 characters"
+        );
+        assert_eq!(
+            with(&|a| a.goal = "x".repeat(4001)).unwrap_err(),
+            "an agent goal is 1 to 4000 characters"
+        );
+        assert_eq!(with(&|a| a.goal = "x".repeat(4000)), Ok(()));
+        for image in [
+            "ghcr.io/other/agent:v1",
+            "ghcr.io/stardelt/agent",
+            "ghcr.io/stardelt/agent:bad/tag",
+            "ghcr.io/stardelt/agent@sha256:abc",
+        ] {
+            assert_eq!(
+                with(&|a| a.image = image.into()).unwrap_err(),
+                "an agent image is `default` or ghcr.io/stardelt/agent, by tag, by digest, or both",
+                "{image}"
+            );
+        }
+        for image in [
+            "ghcr.io/stardelt/agent:v1",
+            "ghcr.io/stardelt/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "ghcr.io/stardelt/agent:v1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        ] {
+            assert_eq!(with(&|a| a.image = image.into()), Ok(()), "{image}");
+        }
+        for model in ["Mistral", "bad_model", "-bad", "bad-"] {
+            assert_eq!(
+                with(&|a| a.model = model.into()).unwrap_err(),
+                "an agent model is `default` or the name of a ModelEndpoint",
+                "{model}"
+            );
+        }
+        assert_eq!(with(&|a| a.model = "shop-model-1".into()), Ok(()));
+        assert_eq!(
+            with(&|a| a.tools = vec![AgentTool::Catalog, AgentTool::Catalog]).unwrap_err(),
+            "an agent task names each tool once"
+        );
+        assert_eq!(
+            with(&|a| a.tools = vec![AgentTool::Catalog; 17]).unwrap_err(),
+            "an agent task names at most 16 tools"
+        );
+        type Edit = fn(&mut PipelineAgent);
+        let cases: [(Edit, &str); 6] = [
+            (
+                |a: &mut PipelineAgent| a.budget.max_model_tokens = 0,
+                "an agent budget's maxModelTokens is 1 to 10000000",
+            ),
+            (
+                |a: &mut PipelineAgent| a.budget.max_model_tokens = 10_000_001,
+                "an agent budget's maxModelTokens is 1 to 10000000",
+            ),
+            (
+                |a: &mut PipelineAgent| a.budget.max_tool_calls = 0,
+                "an agent budget's maxToolCalls is 1 to 1000",
+            ),
+            (
+                |a: &mut PipelineAgent| a.budget.max_tool_calls = 1001,
+                "an agent budget's maxToolCalls is 1 to 1000",
+            ),
+            (
+                |a: &mut PipelineAgent| a.budget.max_minutes = 0,
+                "an agent budget's maxMinutes is 1 to 1440",
+            ),
+            (
+                |a: &mut PipelineAgent| a.budget.max_minutes = 1441,
+                "an agent budget's maxMinutes is 1 to 1440",
+            ),
+        ];
+        for (edit, message) in cases {
+            assert_eq!(with(&edit).unwrap_err(), message);
+        }
+        let edit_budget = |tokens: i32, calls: i32, minutes: i32| {
+            let mut t = agent_task();
+            let budget = &mut t.agent.as_mut().unwrap().budget;
+            budget.max_model_tokens = tokens;
+            budget.max_tool_calls = calls;
+            budget.max_minutes = minutes;
+            spec_of(vec![t]).validate()
+        };
+        assert_eq!(edit_budget(10_000_000, 1000, 1440), Ok(()));
     }
 
     #[test]

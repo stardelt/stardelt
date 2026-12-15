@@ -3327,6 +3327,24 @@ export interface components {
             /** @description `status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it. */
             warehouseId?: string | null;
         };
+        /** @description The hard ceilings of an `agent` task (#26): model tokens, tool calls and minutes. */
+        AgentBudgetRequest: {
+            /**
+             * Format: int32
+             * @description 1 to 1440.
+             */
+            maxMinutes: number;
+            /**
+             * Format: int32
+             * @description 1 to 10000000.
+             */
+            maxModelTokens: number;
+            /**
+             * Format: int32
+             * @description 1 to 1000.
+             */
+            maxToolCalls: number;
+        };
         /**
          * @description One of the caller's plans as the Proposals page lists it (#123): the plan, how it stands
          *     and, once decided, how it ended.
@@ -3386,6 +3404,22 @@ export interface components {
             phase: string;
             /** @description The Pod the operator rendered, when there is one. */
             podName?: string | null;
+        };
+        /**
+         * @description An `agent` task of a task list (#26): the goal, the image and model the sandbox uses, the
+         *     tools it may call and its hard budget. Nothing executes it yet.
+         */
+        AgentRequest: {
+            /** @description The hard ceilings of the task. */
+            budget: components["schemas"]["AgentBudgetRequest"];
+            /** @description What the agent is asked to do, 1 to 4000 characters. */
+            goal: string;
+            /** @description `default` (the platform-built image) or `ghcr.io/stardelt/agent`, by tag, by digest or both. */
+            image?: string;
+            /** @description `default` (the calling group's default `ModelEndpoint`) or a `ModelEndpoint` name. */
+            model?: string;
+            /** @description Tools from `catalog`, `sql_read`, `sql_explain`, `pipeline_logs`, `propose`; empty means all. */
+            tools?: string[];
         };
         /** @description `GET /api/apps/:id` — everything Nova can say about one service. */
         AppDetail: {
@@ -4330,8 +4364,8 @@ export interface components {
             sql?: string;
             /**
              * @description A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a
-             *     pinned notebook, a dbt run or SQL checks, with dependencies. Exclusive with `sql` and
-             *     `notebook`.
+             *     pinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with
+             *     dependencies. Exclusive with `sql` and `notebook`.
              */
             tasks?: components["schemas"]["PipelineTaskRequest"][] | null;
             /**
@@ -5581,8 +5615,9 @@ export interface components {
             /** @description The statement of a statement pipeline. */
             sql?: string | null;
             /**
-             * @description The tasks of a task-list pipeline (`sql`, `notebook` and `dbt` tasks), in the shape
-             *     `pipelines_validate` accepts; left out for a single-task pipeline.
+             * @description The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,
+             *     `spark-pipeline` and `agent` tasks), in the shape `pipelines_validate` accepts; left out
+             *     for a single-task pipeline.
              */
             tasks?: components["schemas"]["PipelineTaskRequest"][] | null;
             /**
@@ -5647,8 +5682,9 @@ export interface components {
             document: components["schemas"]["PipelineDocument"];
             /**
              * @description True when Nova may change it: Nova wrote it and it has the shape the form edits (one
-             *     `run` task, a statement or a notebook) or a task list (every task `sql`, `notebook` or
-             *     `dbt`), which an update replaces whole. A pipeline that is not editable is still shown.
+             *     `run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,
+             *     `python`, `dbt`, `quality`, `spark-pipeline` or `agent`), which an update replaces whole.
+             *     A pipeline that is not editable is still shown.
              */
             editable: boolean;
             /** @description `nova` when Nova wrote the pipeline, `other` for one made with kubectl or by GitOps. */
@@ -5658,10 +5694,11 @@ export interface components {
         };
         /**
          * @description One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a
-         *     notebook, a python task, a dbt run, a quality run and a spark-pipeline graph, and the tasks
-         *     that must succeed first.
+         *     notebook, a python task, a dbt run, a quality run, a spark-pipeline graph and an agent task,
+         *     and the tasks that must succeed first.
          */
         PipelineTaskRequest: {
+            agent?: components["schemas"]["AgentRequest"] | null;
             dbt?: components["schemas"]["DbtRequest"] | null;
             /** @description Names of the tasks that must succeed first; at most 8, each a task of this list. */
             dependsOn?: string[];
@@ -5672,8 +5709,8 @@ export interface components {
             quality?: components["schemas"]["QualityRequest"] | null;
             sparkPipeline?: components["schemas"]["SparkPipelineRequest"] | null;
             /**
-             * @description The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality` and
-             *     `sparkPipeline` is given.
+             * @description The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,
+             *     `sparkPipeline` and `agent` is given.
              */
             sql?: string;
             /**
@@ -6876,8 +6913,8 @@ export interface components {
             sql?: string;
             /**
              * @description A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a
-             *     pinned notebook, a dbt run or SQL checks, with dependencies. Exclusive with `sql` and
-             *     `notebook`.
+             *     pinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with
+             *     dependencies. Exclusive with `sql` and `notebook`.
              */
             tasks?: components["schemas"]["PipelineTaskRequest"][] | null;
             /**

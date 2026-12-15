@@ -6453,6 +6453,7 @@ fn pipeline_task(name: &str, sql: &str, depends_on: &[&str]) -> PipelineTaskRequ
         dbt: None,
         quality: None,
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6468,6 +6469,7 @@ fn dbt_task(name: &str, dbt: DbtRequest, depends_on: &[&str]) -> PipelineTaskReq
         dbt: Some(dbt),
         quality: None,
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6487,6 +6489,7 @@ fn quality_task(
         dbt: None,
         quality: Some(QualityRequest { checks }),
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6523,6 +6526,7 @@ fn spark_pipeline_task(
                 .map(|names| names.iter().map(|name| (*name).to_string()).collect()),
             files: BTreeMap::new(),
         }),
+        agent: None,
         writes: vec!["gold.shop.t".into()],
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6617,6 +6621,7 @@ fn a_notebook_task_list_is_a_notebook_body() {
             dbt: None,
             quality: None,
             spark_pipeline: None,
+            agent: None,
             writes: Vec::new(),
             depends_on: vec!["load".into()],
         },
@@ -7500,6 +7505,7 @@ async fn create_with_tasks_accepts_a_notebook_task() {
             dbt: None,
             quality: None,
             spark_pipeline: None,
+            agent: None,
             writes: Vec::new(),
             depends_on: vec!["load".into()],
         },
@@ -7551,6 +7557,7 @@ async fn a_notebook_task_keeps_its_connection() {
         dbt: None,
         quality: None,
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -7875,6 +7882,7 @@ async fn a_dbt_task_cannot_also_carry_a_statement() {
         }),
         quality: None,
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: vec![],
     }]);
@@ -8009,6 +8017,7 @@ async fn a_quality_task_cannot_also_carry_a_statement() {
             checks: vec![check("no_null_ids", "select 1", None)],
         }),
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: vec![],
     }]);
@@ -8823,6 +8832,7 @@ async fn create_with_tasks_accepts_a_python_task() {
         dbt: None,
         quality: None,
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -8913,6 +8923,7 @@ async fn update_replaces_a_python_task_list() {
         dbt: None,
         quality: None,
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     };
@@ -8970,6 +8981,7 @@ async fn a_python_task_refuses_a_non_py_file_name() {
         dbt: None,
         quality: None,
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -9005,6 +9017,7 @@ async fn a_python_task_refuses_a_version_the_store_does_not_hold() {
         dbt: None,
         quality: None,
         spark_pipeline: None,
+        agent: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -14171,4 +14184,257 @@ async fn the_proposal_count_reads_twenty_runs_and_says_when_there_are_more() {
         .expect("the count answers");
     assert_eq!(count.review, 20);
     assert!(count.capped);
+}
+
+/// An `agent` task entry for the tests (#26).
+fn agent_task(name: &str, goal: &str, depends_on: &[&str]) -> PipelineTaskRequest {
+    PipelineTaskRequest {
+        name: name.into(),
+        sql: String::new(),
+        notebook: None,
+        python: None,
+        dbt: None,
+        quality: None,
+        spark_pipeline: None,
+        agent: Some(AgentRequest {
+            goal: goal.into(),
+            image: "default".into(),
+            model: "default".into(),
+            tools: vec![
+                "catalog".into(),
+                "sql_read".into(),
+                "sql_explain".into(),
+                "pipeline_logs".into(),
+                "propose".into(),
+            ],
+            budget: AgentBudgetRequest {
+                max_model_tokens: 200_000,
+                max_tool_calls: 60,
+                max_minutes: 20,
+            },
+        }),
+        writes: Vec::new(),
+        depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn create_with_tasks_accepts_an_agent_task() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let mut body = create_body("nightly-agent", "analytics", "");
+    body.tasks = Some(vec![agent_task(
+        "diagnose",
+        "When a run of shop-nightly fails, find the cause and propose a fix.",
+        &[],
+    )]);
+    create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect("an agent task list");
+    let stored = stored_pipeline(&resources, "nightly-agent")
+        .await
+        .expect("written");
+    assert_eq!(
+        stored["spec"]["tasks"][0],
+        json!({
+            "name": "diagnose",
+            "kind": "agent",
+            "agent": {
+                "goal": "When a run of shop-nightly fails, find the cause and propose a fix.",
+                "image": "default",
+                "model": "default",
+                "tools": ["catalog", "sql_read", "sql_explain", "pipeline_logs", "propose"],
+                "budget": {
+                    "maxModelTokens": 200000,
+                    "maxToolCalls": 60,
+                    "maxMinutes": 20
+                }
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn spec_returns_a_task_list_with_an_agent_task() {
+    let mut stored = nova_pipeline("nightly-agent", "analytics");
+    stored["spec"]["tasks"] = json!([{
+        "name": "diagnose",
+        "kind": "agent",
+        "agent": {
+            "goal": "find the cause",
+            "image": "default",
+            "model": "default",
+            "tools": ["catalog"],
+            "budget": { "maxModelTokens": 1000, "maxToolCalls": 5, "maxMinutes": 2 }
+        }
+    }]);
+    let resources = memory_with(&[("nightly-agent", stored)], &analytics_principal());
+    let ada = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+
+    let answer = pipeline_spec(Some(&resources), &ada, &namespace, "nightly-agent")
+        .await
+        .expect("visible to its group");
+
+    assert!(
+        answer.editable,
+        "a Nova-written task list is edited whole (#762)"
+    );
+    assert_eq!(
+        serde_json::to_value(&answer.document).unwrap()["tasks"],
+        json!([{
+            "name": "diagnose",
+            "agent": {
+                "goal": "find the cause",
+                "image": "default",
+                "model": "default",
+                "tools": ["catalog"],
+                "budget": { "maxModelTokens": 1000, "maxToolCalls": 5, "maxMinutes": 2 }
+            }
+        }])
+    );
+}
+
+#[test]
+fn a_stored_agent_task_list_is_a_task_list() {
+    let resource = json!({
+        "spec": {
+            "tasks": [{ "name": "diagnose", "kind": "agent",
+                        "agent": { "goal": "find the cause" } }]
+        }
+    });
+    assert!(is_task_list(&resource));
+    assert_eq!(stored_shape(&resource), StoredShape::Tasks);
+}
+
+#[tokio::test]
+async fn update_replaces_an_agent_task_list() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let namespace = crate::cluster::namespace();
+    let mut body = create_body("nightly-agent", "analytics", "");
+    body.tasks = Some(vec![agent_task("diagnose", "first goal", &[])]);
+    create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect("created");
+
+    let mut update = update_body("");
+    update.tasks = Some(vec![agent_task("diagnose", "second goal", &[])]);
+    update_pipeline(
+        Some(&resources),
+        None,
+        None,
+        None,
+        &ada,
+        &namespace,
+        "nightly-agent",
+        update,
+    )
+    .await
+    .expect("updated");
+    let stored = stored_pipeline(&resources, "nightly-agent")
+        .await
+        .expect("stored");
+    assert_eq!(stored["spec"]["tasks"][0]["agent"]["goal"], "second goal");
+}
+
+#[tokio::test]
+async fn an_agent_task_cannot_also_carry_a_statement() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let mut body = create_body("nightly-agent", "analytics", "");
+    let mut task = agent_task("diagnose", "find the cause", &[]);
+    task.sql = "select 1".into();
+    body.tasks = Some(vec![task]);
+    let error = create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect_err("both");
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error.message(),
+        format!("task `diagnose`: {ONE_OF_STATEMENT_NOTEBOOK_OR_DBT}")
+    );
+    assert!(stored_pipeline(&resources, "nightly-agent").await.is_none());
+}
+
+#[tokio::test]
+async fn an_agent_task_refuses_the_crd_rules() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let refused = |agent: AgentRequest| {
+        let resources = &resources;
+        let ada = &ada;
+        async move {
+            let mut body = create_body("nightly-agent", "analytics", "");
+            let mut task = agent_task("diagnose", "find the cause", &[]);
+            task.agent = Some(agent);
+            body.tasks = Some(vec![task]);
+            let error = create_pipeline(Some(resources), None, None, &create_limiter(), ada, body)
+                .await
+                .expect_err("refused");
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+            error.message().to_string()
+        }
+    };
+    let base = || agent_task("diagnose", "find the cause", &[]).agent.unwrap();
+    let refused_with = |edit: &dyn Fn(&mut AgentRequest)| {
+        let mut agent = base();
+        edit(&mut agent);
+        refused(agent)
+    };
+
+    assert_eq!(
+        refused_with(&|a| a.goal.clear()).await,
+        "task `diagnose`: an agent goal is 1 to 4000 characters"
+    );
+    assert_eq!(
+        refused_with(&|a| a.goal = "x".repeat(4001)).await,
+        "task `diagnose`: an agent goal is 1 to 4000 characters"
+    );
+    assert_eq!(
+        refused_with(&|a| a.image = "ghcr.io/other/agent:v1".into()).await,
+        "task `diagnose`: an agent image is `default` or ghcr.io/stardelt/agent, by tag, by digest, or both"
+    );
+    assert_eq!(
+        refused_with(&|a| a.model = "Bad_Model".into()).await,
+        "task `diagnose`: an agent model is `default` or the name of a ModelEndpoint"
+    );
+    assert_eq!(
+        refused_with(&|a| a.tools = vec!["catalog".into(), "shell".into()]).await,
+        "task `diagnose`: an agent task names an unknown tool `shell`"
+    );
+    assert_eq!(
+        refused_with(&|a| a.tools = vec!["catalog".into(), "catalog".into()]).await,
+        "task `diagnose`: an agent task names each tool once"
+    );
+    assert_eq!(
+        refused_with(&|a| a.tools = vec!["catalog".into(); 17]).await,
+        "task `diagnose`: an agent task names at most 16 tools"
+    );
+    assert_eq!(
+        refused_with(&|a| a.budget.max_model_tokens = 0).await,
+        "task `diagnose`: an agent budget's maxModelTokens is 1 to 10000000"
+    );
+    assert_eq!(
+        refused_with(&|a| a.budget.max_model_tokens = 10_000_001).await,
+        "task `diagnose`: an agent budget's maxModelTokens is 1 to 10000000"
+    );
+    assert_eq!(
+        refused_with(&|a| a.budget.max_tool_calls = 0).await,
+        "task `diagnose`: an agent budget's maxToolCalls is 1 to 1000"
+    );
+    assert_eq!(
+        refused_with(&|a| a.budget.max_tool_calls = 1001).await,
+        "task `diagnose`: an agent budget's maxToolCalls is 1 to 1000"
+    );
+    assert_eq!(
+        refused_with(&|a| a.budget.max_minutes = 0).await,
+        "task `diagnose`: an agent budget's maxMinutes is 1 to 1440"
+    );
+    assert_eq!(
+        refused_with(&|a| a.budget.max_minutes = 1441).await,
+        "task `diagnose`: an agent budget's maxMinutes is 1 to 1440"
+    );
+    // Nothing was written by any of the refusals.
+    assert!(stored_pipeline(&resources, "nightly-agent").await.is_none());
 }

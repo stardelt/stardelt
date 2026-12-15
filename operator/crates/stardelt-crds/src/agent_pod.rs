@@ -125,16 +125,7 @@ impl AgentPodSpec {
                 "spec.image must be ghcr.io/stardelt/agent:<tag>, ghcr.io/stardelt/agent@sha256:<64 lower-case hex digits>, or ghcr.io/stardelt/agent:<tag>@sha256:<64 lower-case hex digits>".into(),
             );
         }
-        let endpoint = self.model_endpoint.as_bytes();
-        let endpoint_ok = !endpoint.is_empty()
-            && endpoint.len() <= 63
-            && (endpoint[0].is_ascii_lowercase() || endpoint[0].is_ascii_digit())
-            && (endpoint[endpoint.len() - 1].is_ascii_lowercase()
-                || endpoint[endpoint.len() - 1].is_ascii_digit())
-            && endpoint
-                .iter()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
-        if !endpoint_ok {
+        if !model_endpoint_ok(&self.model_endpoint) {
             return Err(
                 "spec.modelEndpoint must be 1 to 63 lower-case letters, digits and dashes, starting and ending with a letter or digit".into(),
             );
@@ -146,10 +137,24 @@ impl AgentPodSpec {
     }
 }
 
+/// A `ModelEndpoint` name: 1 to 63 bytes, lower-case letters, digits and dashes, starting and
+/// ending with a letter or digit.
+pub(crate) fn model_endpoint_ok(name: &str) -> bool {
+    let endpoint = name.as_bytes();
+    !endpoint.is_empty()
+        && endpoint.len() <= 63
+        && (endpoint[0].is_ascii_lowercase() || endpoint[0].is_ascii_digit())
+        && (endpoint[endpoint.len() - 1].is_ascii_lowercase()
+            || endpoint[endpoint.len() - 1].is_ascii_digit())
+        && endpoint
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
 /// `ghcr.io/stardelt/agent:<tag>`, `ghcr.io/stardelt/agent@sha256:<64 lower-case hex>` or the
 /// pinned form `ghcr.io/stardelt/agent:<tag>@sha256:<64 lower-case hex>`; no other repository,
 /// so the pod can only run the image the platform builds (#2384, #2486).
-fn agent_image_ok(image: &str) -> bool {
+pub(crate) fn agent_image_ok(image: &str) -> bool {
     const REPOSITORY: &str = "ghcr.io/stardelt/agent";
     let Some(rest) = image.strip_prefix(REPOSITORY) else {
         return false;

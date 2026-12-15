@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::agent_pod::{agent_image_ok, model_endpoint_ok};
 use crate::condition::Condition;
 use kube::CustomResource;
 use schemars::JsonSchema;
@@ -12,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 /// What a pipeline task does — the task contract behind `Pipeline`
 /// (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
-/// phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`
-/// and `spark-pipeline` run today.
+/// phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`,
+/// `spark-pipeline` and `agent` run today.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -37,6 +38,9 @@ pub enum TaskKind {
     /// `spark-pipeline.yml` and its sources.
     #[serde(rename = "spark-pipeline")]
     SparkPipeline,
+    /// An agent task (#26): its contract is declared here (`PipelineTask.agent`); execution
+    /// lands in a later slice.
+    Agent,
 }
 
 /// How a pipeline's writes reach the tables people read (WAP, nova#628).
@@ -105,6 +109,82 @@ pub enum PipelineRefresh {
     #[default]
     Incremental,
     Full,
+}
+
+/// A tool an agent task may use (#26).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTool {
+    /// Read the catalog.
+    Catalog,
+    /// Read SQL through the query engine.
+    SqlRead,
+    /// Explain a SQL statement.
+    SqlExplain,
+    /// Read a pipeline run's logs.
+    PipelineLogs,
+    /// Propose a change.
+    Propose,
+}
+
+/// The hard ceilings of an agent task (#26). No defaults: an agent task always declares them.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineAgentBudget {
+    /// Most model tokens the task may use, 1 to 10000000.
+    #[schemars(range(min = 1, max = 10000000))]
+    pub max_model_tokens: i32,
+    /// Most tool calls the task may make, 1 to 1000.
+    #[schemars(range(min = 1, max = 1000))]
+    pub max_tool_calls: i32,
+    /// Longest the task may run, in minutes, 1 to 1440.
+    #[schemars(range(min = 1, max = 1440))]
+    pub max_minutes: i32,
+}
+
+/// The agent block of a `kind: agent` task (#26): goal, image, model, tools and budget.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {
+        "rule": "self.image == 'default' || self.image.matches('^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$')",
+        "message": "an agent image is `default` or ghcr.io/stardelt/agent, by tag, by digest, or both"
+    },
+    {
+        "rule": "self.model == 'default' || self.model.matches('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')",
+        "message": "an agent model is `default` or the name of a ModelEndpoint"
+    },
+    {
+        "rule": "self.tools.all(t, self.tools.exists_one(x, x == t))",
+        "message": "an agent task names each tool once"
+    }
+]))]
+pub struct PipelineAgent {
+    /// What the agent is asked to do, 1 to 4000 characters.
+    #[schemars(length(min = 1, max = 4000))]
+    pub goal: String,
+    /// `default` (the platform-built image) or `ghcr.io/stardelt/agent`, by tag, by digest or both.
+    #[serde(default = "default_agent_image")]
+    #[schemars(length(min = 1, max = 512))]
+    pub image: String,
+    /// `default` (the calling group's default `ModelEndpoint`) or a `ModelEndpoint` name.
+    #[serde(default = "default_agent_model")]
+    #[schemars(length(min = 1, max = 63))]
+    pub model: String,
+    /// The tools the agent may use; absent or empty means all five defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub tools: Vec<AgentTool>,
+    /// The hard ceilings of the task.
+    pub budget: PipelineAgentBudget,
+}
+
+fn default_agent_image() -> String {
+    "default".to_string()
+}
+
+fn default_agent_model() -> String {
+    "default".to_string()
 }
 
 /// One task of a `Pipeline`. A task starts when every task in `dependsOn` has succeeded.
@@ -184,6 +264,18 @@ pub enum PipelineRefresh {
     {
         "rule": "!has(self.refresh) || self.refresh != 'full' || !has(self.fullRefresh)",
         "message": "a spark-pipeline task sets refresh: full or fullRefresh, not both"
+    },
+    {
+        "rule": "self.kind != 'agent' || has(self.agent)",
+        "message": "an agent task needs an agent block"
+    },
+    {
+        "rule": "self.kind == 'agent' || !has(self.agent)",
+        "message": "only an agent task has an agent block"
+    },
+    {
+        "rule": "self.kind != 'agent' || !has(self.connection)",
+        "message": "an agent task cannot name a connection: its pod reaches only Nova"
     }
 ]))]
 pub struct PipelineTask {
@@ -255,6 +347,10 @@ pub struct PipelineTask {
     #[serde(default, rename = "fullRefresh", skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 32), inner(length(min = 1, max = 128)))]
     pub full_refresh: Vec<String>,
+    /// An `agent` task's agent block (#26): goal, image, model, tools and budget. Present only on
+    /// a `kind: agent` task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<PipelineAgent>,
 }
 
 /// Engine that orchestrates (and for `spark`, executes) the pipeline.
@@ -586,6 +682,57 @@ fn validate_python_task(task: &PipelineTask) -> Result<(), String> {
     Ok(())
 }
 
+/// The `agent` rules of [`PipelineSpec::validate`], with the same sentences as the CEL
+/// messages (#26): the task kind's block, the goal, image, model, tools and budget.
+fn validate_agent_task(task: &PipelineTask) -> Result<(), String> {
+    if task.kind == TaskKind::Agent {
+        if task.agent.is_none() {
+            return Err("an agent task needs an agent block".to_string());
+        }
+    } else if task.agent.is_some() {
+        return Err("only an agent task has an agent block".to_string());
+    }
+    let Some(agent) = &task.agent else {
+        return Ok(());
+    };
+    if task.connection.is_some() {
+        return Err(
+            "an agent task cannot name a connection: its pod reaches only Nova".to_string(),
+        );
+    }
+    let goal_len = agent.goal.chars().count();
+    if !(1..=4000).contains(&goal_len) {
+        return Err("an agent goal is 1 to 4000 characters".to_string());
+    }
+    if agent.image != "default" && !agent_image_ok(&agent.image) {
+        return Err(
+            "an agent image is `default` or ghcr.io/stardelt/agent, by tag, by digest, or both"
+                .to_string(),
+        );
+    }
+    if agent.model != "default" && !model_endpoint_ok(&agent.model) {
+        return Err("an agent model is `default` or the name of a ModelEndpoint".to_string());
+    }
+    if agent.tools.len() > 16 {
+        return Err("an agent task names at most 16 tools".to_string());
+    }
+    for (index, tool) in agent.tools.iter().enumerate() {
+        if agent.tools[..index].contains(tool) {
+            return Err("an agent task names each tool once".to_string());
+        }
+    }
+    if !(1..=10000000).contains(&agent.budget.max_model_tokens) {
+        return Err("an agent budget's maxModelTokens is 1 to 10000000".to_string());
+    }
+    if !(1..=1000).contains(&agent.budget.max_tool_calls) {
+        return Err("an agent budget's maxToolCalls is 1 to 1000".to_string());
+    }
+    if !(1..=1440).contains(&agent.budget.max_minutes) {
+        return Err("an agent budget's maxMinutes is 1 to 1440".to_string());
+    }
+    Ok(())
+}
+
 impl PipelineSpec {
     /// The rules the schema's CEL validations also enforce, plus the one they cannot
     /// express (no dependency cycles), in one place for the controller and the tests.
@@ -642,6 +789,7 @@ impl PipelineSpec {
             if task.kind == TaskKind::Python {
                 validate_python_task(task)?;
             }
+            validate_agent_task(task)?;
             if let Some(connection) = &task.connection {
                 if !connection_name_ok(connection) {
                     return Err(format!(

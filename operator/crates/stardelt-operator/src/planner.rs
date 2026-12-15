@@ -303,6 +303,7 @@ mod tests {
             files: BTreeMap::new(),
             refresh: None,
             full_refresh: Vec::new(),
+            agent: None,
         }
     }
 
