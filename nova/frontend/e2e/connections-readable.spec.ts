@@ -99,7 +99,7 @@ async function openGroupIcebergDialog(page: Page, me: unknown) {
   await dialog.getByLabel('Name', { exact: true }).fill('ext-catalog')
   await dialog.getByLabel('Catalog URI', { exact: true }).fill('https://catalog.example.com/api/catalog')
   await dialog.getByLabel('Warehouse', { exact: true }).fill('splic')
-  await dialog.getByRole('textbox', { name: 'Bearer token', exact: true }).fill('t')
+  await dialog.locator('input[type="password"]').fill('t')
   return dialog
 }
 
