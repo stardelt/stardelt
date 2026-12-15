@@ -55,6 +55,8 @@
 #   POD_TIMEOUT      Spark pod seconds, default 700
 #   QUERY_TIMEOUT    Trino HTTP client seconds, default 180
 #   CLEANUP_TIMEOUT  namespace deletion seconds, default 180
+#   TOKEN_REFRESH_MARGIN  re-mint the catalog token before a phase when fewer
+#                    seconds than this remain, default 90
 set -euo pipefail
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -187,6 +189,8 @@ NS_CREATED=no
 NETPOL_CREATED=no
 LK_NS_CREATED=no
 S3_PREFIX_EMPTY=no
+SPIKE_ENV_CREATED=no
+TRINO_DEPLOYED=no
 LK_PREFIX=""
 CLEANUP_DONE=no
 
@@ -641,8 +645,8 @@ bootstrap_auth() {
     log "token endpoint refused svc-catalog-bootstrap: ${body:-curl failed: $(tail -n 1 "$tmp/token.err" 2>/dev/null || true)}"
     return 1
   fi
-  python3 - "$tmp/token.json" "$tmp/lk-auth" "$tmp/catalog-token" <<'PY'
-import json, os, sys
+  python3 - "$tmp/token.json" "$tmp/lk-auth" "$tmp/catalog-token" "$tmp/token-expiry" <<'PY'
+import base64, json, os, sys, time
 d = json.load(open(sys.argv[1]))
 t = d.get("access_token")
 if not t:
@@ -653,7 +657,44 @@ os.chmod(p, 0o600)
 p = sys.argv[3]
 open(p, "w").write(t)
 os.chmod(p, 0o600)
+exp = None
+try:
+    payload = t.split(".")[1]
+    payload += "=" * (-len(payload) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(payload))
+    if isinstance(claims.get("exp"), (int, float)):
+        exp = float(claims["exp"])
+except Exception:
+    pass
+if exp is None and isinstance(d.get("expires_in"), (int, float)):
+    exp = time.time() + float(d["expires_in"])
+if exp is None:
+    exp = time.time() + 300.0
+open(sys.argv[4], "w").write("%.3f\n" % exp)
+os.chmod(sys.argv[4], 0o600)
 PY
+}
+
+token_seconds_left() {
+  python3 - "$tmp/token-expiry" <<'PY'
+import sys, time
+try:
+    exp = float(open(sys.argv[1]).read().strip())
+except Exception:
+    exp = 0.0
+print(max(0, int(exp - time.time())))
+PY
+}
+
+update_spike_env_secret() {
+  kubectl -n "$SCRATCH_NS" create secret generic spike-env \
+    --from-file=S3_ACCESS_KEY="$tmp/s3-access-key" \
+    --from-file=S3_SECRET_KEY="$tmp/s3-secret-key" \
+    --from-file=S3_ENDPOINT="$tmp/s3-endpoint" \
+    --from-file=S3_BUCKET="$tmp/s3-bucket" \
+    --from-file=S3_REGION="$tmp/s3-region" \
+    --from-file=CATALOG_TOKEN="$tmp/catalog-token" \
+    --dry-run=client -o yaml 2>/dev/null | kubectl -n "$SCRATCH_NS" replace -f - >/dev/null
 }
 
 lk_call() { # <method> <path> [data-file] -> status code in $tmp/lk-code, body $tmp/lk-out.json
@@ -671,7 +712,16 @@ lk_call() { # <method> <path> [data-file] -> status code in $tmp/lk-code, body $
         2>"$tmp/lk-curl.err")" || code=000
     fi
     if [ "$code" = 401 ] && [ "$refreshed" = no ]; then
-      refreshed=yes; bootstrap_auth || { echo 000; return 0; }; continue
+      refreshed=yes
+      if ! bootstrap_auth; then echo 000; return 0; fi
+      if [ "${SPIKE_ENV_CREATED:-no}" = yes ]; then
+        if ! update_spike_env_secret; then
+          log "catalog token refresh could not update spike-env"
+          echo 000; return 0
+        fi
+        : > "$tmp/token-needs-rollout"
+      fi
+      continue
     fi
     if [ "$code" = 000 ] && [ "$reopened" = no ]; then
       reopened=yes
@@ -700,7 +750,16 @@ log "warehouse=$WAREHOUSE prefix=$LK_PREFIX"
 code="$(lk_call GET "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS")"
 case "$code" in
   404) : ;;
-  200) die "Iceberg namespace $ICEBERG_NS already exists in warehouse $WAREHOUSE; refusing to touch it" ;;
+  200)
+    owner="$(jq -r --arg key "$SPIKE_LABEL" '.properties[$key] // empty' "$tmp/lk-out.json" 2>/dev/null || true)"
+    if [ "$owner" = "$SPIKE_VALUE" ]; then
+      log "removing leftover spike Iceberg namespace $ICEBERG_NS"
+      lk_cleanup_scratch || die "leftover spike Iceberg namespace $ICEBERG_NS could not be removed"
+      code="$(lk_call GET "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS")"
+      [ "$code" = 404 ] || die "leftover spike Iceberg namespace $ICEBERG_NS still present (HTTP $code): $(lk_detail)"
+    else
+      die "Iceberg namespace $ICEBERG_NS already exists in warehouse $WAREHOUSE; refusing to touch it"
+    fi ;;
   *) die "Lakekeeper namespace check answered $code: $(lk_detail)" ;;
 esac
 jq -n --arg ns "$ICEBERG_NS" --arg key "$SPIKE_LABEL" --arg value "$SPIKE_VALUE" \
@@ -761,8 +820,13 @@ PY
 }
 
 wait_deploy() { # deployment
-  kubectl -n "$SCRATCH_NS" rollout status "deployment/$1" \
-    --timeout="${ROLLOUT_TIMEOUT}s" >/dev/null
+  local out rc=0
+  out="$(kubectl -n "$SCRATCH_NS" rollout status "deployment/$1" \
+    --timeout="${ROLLOUT_TIMEOUT}s" 2>&1)" || rc=$?
+  if [ "$rc" != 0 ] && [ -n "$out" ]; then
+    printf '%s\n' "$out" | redact_stream >&2
+  fi
+  return "$rc"
 }
 
 wait_trino_ready() { # local port
@@ -782,6 +846,56 @@ while time.time() < deadline:
     time.sleep(0.25)
 sys.exit("Trino did not leave starting state within %ss" % timeout)
 PY
+}
+
+trino_pf_start() {
+  local port pid
+  pf_stop trino
+  port="$(free_port)"
+  TRINO_PORT="$port"
+  kubectl -n "$SCRATCH_NS" port-forward svc/trino "$TRINO_PORT:8080" >"$tmp/pf-trino.log" 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" > "$tmp/pf-trino.pid"
+  printf '%s\n' "$TRINO_PORT" > "$tmp/pf-trino.port"
+  if ! python3 - "$TRINO_PORT" <<'PY'
+import socket, sys, time
+port = int(sys.argv[1])
+for _ in range(240):
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+        s.close(); sys.exit(0)
+    except OSError:
+        time.sleep(0.25)
+sys.exit(1)
+PY
+  then
+    return 1
+  fi
+  return 0
+}
+
+ensure_catalog_token_fresh() { # <phase>
+  local phase="$1" left min="${TOKEN_REFRESH_MARGIN:-90}"
+  left="$(token_seconds_left)"
+  if [ "$left" -lt "$min" ]; then
+    log "catalog token has ${left}s left; refreshing before $phase"
+    bootstrap_auth || { log "refreshing catalog token before $phase failed"; return 1; }
+    if [ "${SPIKE_ENV_CREATED:-no}" = yes ]; then
+      update_spike_env_secret || { log "updating spike-env before $phase failed"; return 1; }
+    fi
+    if [ "${TRINO_DEPLOYED:-no}" = yes ]; then
+      : > "$tmp/token-needs-rollout"
+    fi
+  fi
+  if [ "${TRINO_DEPLOYED:-no}" = yes ] && [ -f "$tmp/token-needs-rollout" ]; then
+    log "restarting throwaway Trino with refreshed catalog token before $phase"
+    kubectl -n "$SCRATCH_NS" rollout restart deployment/trino >/dev/null || return 1
+    wait_deploy trino || return 1
+    trino_pf_start || return 1
+    wait_trino_ready "$TRINO_PORT" || return 1
+    rm -f "$tmp/token-needs-rollout"
+  fi
+  return 0
 }
 
 # Read pins from tracked files, as a run-time measurement of what this checkout uses.
@@ -839,6 +953,7 @@ kubectl -n "$SCRATCH_NS" create secret generic spike-env \
   --from-file=S3_REGION="$tmp/s3-region" \
   --from-file=CATALOG_TOKEN="$tmp/catalog-token" \
   --dry-run=client -o yaml 2>/dev/null | kubectl -n "$SCRATCH_NS" create -f - >/dev/null
+SPIKE_ENV_CREATED=yes
 
 python3 - "$tmp/ghcr-secret.json" "$SCRATCH_NS" "$tmp/ghcr-secret-copy.json" <<'PY'
 import json, os, sys
@@ -1455,6 +1570,7 @@ for f in "$tmp"/trino-*.json; do
   kubectl -n "$SCRATCH_NS" create -f "$f" >/dev/null
 done
 wait_deploy trino || die "throwaway Trino $trino_version did not become ready"
+TRINO_DEPLOYED=yes
 log "throwaway Trino $trino_version ready"
 
 # ---------------------------------------------------------------------------
@@ -1684,6 +1800,8 @@ for name, obj in (("writer", writer), ("register", register), ("snapshot", snaps
     json.dump(obj, open(os.path.join(tmp, name + "-pod.json"), "w"))
 PY
 
+ensure_catalog_token_fresh "Delta writer pod" \
+  || die "catalog token refresh before Delta writer pod failed"
 kubectl -n "$SCRATCH_NS" create -f "$tmp/writer-pod.json" >/dev/null
 pod_result writer "$tmp/writer-result.json" || die "Delta writer pod failed"
 if ! jq -e '.tables.three_versions != null' "$tmp/writer-result.json" >/dev/null; then
@@ -1691,6 +1809,8 @@ if ! jq -e '.tables.three_versions != null' "$tmp/writer-result.json" >/dev/null
 fi
 log "Delta writer built three_versions ($(jq -r '(.errors // {}) | length' "$tmp/writer-result.json") feature-table error(s)) under s3://$S3_BUCKET/$SCRATCH_PREFIX"
 
+ensure_catalog_token_fresh "Delta metastore registration pod" \
+  || die "catalog token refresh before Delta metastore registration pod failed"
 kubectl -n "$SCRATCH_NS" create -f "$tmp/register-pod.json" >/dev/null
 pod_result register "$tmp/register-result.json" || die "Delta metastore registration pod failed"
 if ! jq -e '.registered.three_versions != null' "$tmp/register-result.json" >/dev/null; then
@@ -1698,6 +1818,8 @@ if ! jq -e '.registered.three_versions != null' "$tmp/register-result.json" >/de
 fi
 log "registered three_versions and $(jq -r '(.registered | length) - 1' "$tmp/register-result.json") feature table(s) in throwaway Hive metastore"
 
+ensure_catalog_token_fresh "iceberg-delta-lake snapshot pod" \
+  || die "catalog token refresh before iceberg-delta-lake snapshot pod failed"
 kubectl -n "$SCRATCH_NS" create -f "$tmp/snapshot-pod.json" >/dev/null
 pod_result snapshot "$tmp/snapshot-result.json" || die "iceberg-delta-lake snapshot pod failed"
 if ! jq -e '.tables.three_versions != null' "$tmp/snapshot-result.json" >/dev/null; then
@@ -1797,25 +1919,7 @@ if __name__ == "__main__":
     main()
 PY
 
-TRINO_PORT="$(free_port)"
-kubectl -n "$SCRATCH_NS" port-forward svc/trino "$TRINO_PORT:8080" >"$tmp/pf-trino.log" 2>&1 &
-trino_pf_pid=$!
-printf '%s\n' "$trino_pf_pid" > "$tmp/pf-trino.pid"
-printf '%s\n' "$TRINO_PORT" > "$tmp/pf-trino.port"
-if ! python3 - "$TRINO_PORT" <<'PY'
-import socket, sys, time
-port = int(sys.argv[1])
-for _ in range(240):
-    try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
-        s.close(); sys.exit(0)
-    except OSError:
-        time.sleep(0.25)
-sys.exit(1)
-PY
-then
-  die "port-forward to trino:8080 did not open on $TRINO_PORT"
-fi
+trino_pf_start || die "port-forward to trino:8080 did not open"
 wait_trino_ready "$TRINO_PORT" || die "throwaway Trino did not answer /v1/info"
 log "Trino HTTP endpoint at 127.0.0.1:$TRINO_PORT"
 
@@ -1844,6 +1948,8 @@ req = [
 json.dump(req, open(out, "w"))
 PY
 
+ensure_catalog_token_fresh "Trino D1-D5 queries" \
+  || die "catalog token refresh before Trino D1-D5 queries failed"
 TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
   python3 "$tmp/trino_client.py" < "$tmp/qa-request.json" > "$tmp/qa.json" \
   || die "Trino query client failed"
@@ -1868,12 +1974,14 @@ if snap and not snap.get("error"):
                         "sql": "SELECT id, name FROM warehouse.%s.three_versions FOR VERSION AS OF %s ORDER BY id" % (ns, sid)}]
 json.dump(req, open(sys.argv[2], "w"))
 PY
+ensure_catalog_token_fresh "Trino time-travel query" \
+  || die "catalog token refresh before Trino time-travel query failed"
 TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
   python3 "$tmp/trino_client.py" < "$tmp/qb-request.json" > "$tmp/qb.json" \
   || die "Trino time-travel query client failed"
 
-S3_BEFORE="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/")" \
-  || die "cannot inspect source Delta log version before D6"
+S3_BEFORE="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/" 2>"$tmp/s3-before.err")" \
+  || die "cannot inspect source Delta log version before D6: $(cat "$tmp/s3-before.err")"
 
 python3 - "$ICEBERG_NS" "$tmp/qc-request.json" <<'PY'
 import json, sys
@@ -1885,11 +1993,13 @@ req = [
 ]
 json.dump(req, open(out, "w"))
 PY
+ensure_catalog_token_fresh "Trino post-insert query" \
+  || die "catalog token refresh before Trino post-insert query failed"
 TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
   python3 "$tmp/trino_client.py" < "$tmp/qc-request.json" > "$tmp/qc.json" \
   || die "Trino post-insert query client failed"
-S3_AFTER="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/")" \
-  || die "cannot inspect source Delta log version after D6"
+S3_AFTER="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/" 2>"$tmp/s3-after.err")" \
+  || die "cannot inspect source Delta log version after D6: $(cat "$tmp/s3-after.err")"
 printf '%s\n' "$S3_BEFORE" > "$tmp/s3-before.txt"
 printf '%s\n' "$S3_AFTER" > "$tmp/s3-after.txt"
 
@@ -1908,6 +2018,8 @@ req = [
 ]
 json.dump(req, open(out, "w"))
 PY
+ensure_catalog_token_fresh "Trino expiry queries" \
+  || die "catalog token refresh before Trino expiry queries failed"
 TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
   python3 "$tmp/trino_client.py" < "$tmp/qd-request.json" > "$tmp/qd.json" \
   || die "Trino final query client failed"
