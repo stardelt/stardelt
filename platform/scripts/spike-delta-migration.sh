@@ -198,7 +198,9 @@ if __name__ == "__main__":
     main()
 PY
 
-# Cleanup flags: only touch resources this run proved it created, or emptiness it proved.
+# Cleanup flags: set immediately before each create so a client-side failure after the
+# server created the object still triggers label-checked cleanup; preflight proved
+# absence or spike ownership before any create.
 NS_CREATED=no
 NETPOL_CREATED=no
 LK_NS_CREATED=no
@@ -453,36 +455,55 @@ run_cleanup() {
   local rc=0
   set +e
   pf_stop trino
-  if [ "$LK_NS_CREATED" = yes ]; then
-    lk_cleanup_scratch || rc=1
-  fi
-  if [ "$S3_PREFIX_EMPTY" = yes ]; then
-    cleanup_s3_prefix || rc=1
+  # Stop scratch workloads before verifying product-side cleanup: delete the scratch
+  # namespace and wait for it to be gone so no pod can recreate Iceberg tables or S3
+  # objects after lk_cleanup_scratch / cleanup_s3_prefix check absence.
+  if [ "$NS_CREATED" = yes ]; then
+    if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+      log "cleanup namespace=$SCRATCH_NS ok"
+    elif ! kubectl get namespace -l "$SPIKE_LABEL=$SPIKE_VALUE" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
+        | grep -Fxq "$SCRATCH_NS"; then
+      log "cleanup refusing to delete namespace $SCRATCH_NS: missing label $SPIKE_LABEL=$SPIKE_VALUE"
+      rc=1
+    else
+      kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null 2>&1
+      local waited=0
+      while [ "$waited" -lt "$CLEANUP_TIMEOUT" ]; do
+        if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then break; fi
+        sleep 1
+        waited=$((waited + 1))
+      done
+      if kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+        log "cleanup namespace $SCRATCH_NS still exists after ${CLEANUP_TIMEOUT}s"
+        kubectl delete namespace "$SCRATCH_NS" --force --grace-period=0 >/dev/null 2>&1
+        rc=1
+      else
+        log "cleanup namespace=$SCRATCH_NS ok"
+      fi
+    fi
   fi
   if [ "$NETPOL_CREATED" = yes ]; then
-    if kubectl -n "$NS" delete networkpolicy "$NETPOL" --ignore-not-found >/dev/null 2>&1 \
-       && ! kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
+    if ! kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
+      log "cleanup networkpolicy=$NETPOL ok"
+    elif ! kubectl -n "$NS" get networkpolicy -l "$SPIKE_LABEL=$SPIKE_VALUE" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
+        | grep -Fxq "$NETPOL"; then
+      log "cleanup refusing to delete NetworkPolicy $NETPOL: missing label $SPIKE_LABEL=$SPIKE_VALUE"
+      rc=1
+    elif kubectl -n "$NS" delete networkpolicy "$NETPOL" --ignore-not-found >/dev/null 2>&1 \
+         && ! kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
       log "cleanup networkpolicy=$NETPOL ok"
     else
       log "cleanup networkpolicy=$NETPOL failed"
       rc=1
     fi
   fi
-  if [ "$NS_CREATED" = yes ]; then
-    kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null 2>&1
-    local waited=0
-    while [ "$waited" -lt "$CLEANUP_TIMEOUT" ]; do
-      if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then break; fi
-      sleep 1
-      waited=$((waited + 1))
-    done
-    if kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
-      log "cleanup namespace $SCRATCH_NS still exists after ${CLEANUP_TIMEOUT}s"
-      kubectl delete namespace "$SCRATCH_NS" --force --grace-period=0 >/dev/null 2>&1
-      rc=1
-    else
-      log "cleanup namespace=$SCRATCH_NS ok"
-    fi
+  if [ "$LK_NS_CREATED" = yes ]; then
+    lk_cleanup_scratch || rc=1
+  fi
+  if [ "$S3_PREFIX_EMPTY" = yes ]; then
+    cleanup_s3_prefix || rc=1
   fi
   pf_stop lakekeeper
   pf_stop s3
@@ -827,12 +848,12 @@ case "$code" in
 esac
 jq -n --arg ns "$ICEBERG_NS" --arg key "$SPIKE_LABEL" --arg value "$SPIKE_VALUE" \
   '{namespace: [$ns], properties: {($key): $value}}' > "$tmp/lk-create-ns.json"
+LK_NS_CREATED=yes
 code="$(lk_call POST "/catalog/v1/$LK_PREFIX/namespaces" "$tmp/lk-create-ns.json")"
 case "$code" in
   200|201|204) ;;
   *) die "creating Iceberg namespace $ICEBERG_NS answered $code: $(lk_detail)" ;;
 esac
-LK_NS_CREATED=yes
 log "created scratch Iceberg namespace $ICEBERG_NS"
 
 wait_pod_succeeded() { # pod
@@ -882,19 +903,19 @@ PY
   fi
 }
 
-wait_deploy() { # deployment
-  local out rc=0
-  out="$(kubectl -n "$SCRATCH_NS" rollout status "deployment/$1" \
-    --timeout="${ROLLOUT_TIMEOUT}s" 2>&1)" || rc=$?
+wait_deploy() { # deployment [timeout-seconds]
+  local deployment="$1" timeout="${2:-$ROLLOUT_TIMEOUT}" out rc=0
+  out="$(kubectl -n "$SCRATCH_NS" rollout status "deployment/$deployment" \
+    --timeout="${timeout}s" 2>&1)" || rc=$?
   if [ "$rc" != 0 ] && [ -n "$out" ]; then
     printf '%s\n' "$out" | redact_stream >&2
   fi
   return "$rc"
 }
 
-wait_trino_ready() { # local port
-  local port="$1"
-  python3 - "$port" "$ROLLOUT_TIMEOUT" <<'PY'
+wait_trino_ready() { # local port [timeout-seconds]
+  local port="$1" timeout="${2:-$ROLLOUT_TIMEOUT}"
+  python3 - "$port" "$timeout" <<'PY'
 import json, sys, time, urllib.request
 port = int(sys.argv[1]); timeout = float(sys.argv[2])
 deadline = time.time() + timeout
@@ -964,24 +985,46 @@ ensure_catalog_token_fresh() { # <phase> [min-seconds] [restart-trino:yes|no]
   if [ "$restart" = yes ] && [ "${TRINO_DEPLOYED:-no}" = yes ] && [ -f "$tmp/token-needs-rollout" ]; then
     if [ "$left" -lt "$((min + restart_reserve))" ]; then
       log "catalog token has ${left}s left; refreshing before restarting Trino for $phase"
-      refresh_catalog_token "$phase (Trino restart)" || return 1
-      left="$(token_seconds_left)"
-      if [ "$left" -lt "$min" ]; then
-        log "catalog token has only ${left}s left for $phase; need at least ${min}s"
+      refresh_catalog_token "$phase (Trino restart)" || {
+        log "Trino restart exceeded the catalog token budget for $phase: token refresh failed"
         return 1
-      fi
+      }
+      left="$(token_seconds_left)"
     fi
-    log "restarting throwaway Trino with refreshed catalog token before $phase"
-    kubectl -n "$SCRATCH_NS" rollout restart deployment/trino >/dev/null || return 1
-    wait_deploy trino || return 1
-    trino_pf_start || return 1
-    wait_trino_ready "$TRINO_PORT" || return 1
-    rm -f "$tmp/token-needs-rollout"
-    left="$(token_seconds_left)"
     if [ "$left" -lt "$min" ]; then
-      log "catalog token has only ${left}s left after restarting Trino for $phase; need at least ${min}s"
+      log "Trino restart exceeded the catalog token budget for $phase: ${left}s left, need at least ${min}s"
       return 1
     fi
+    local budget=$(( left - min ))
+    log "restarting throwaway Trino with refreshed catalog token before $phase (budget ${budget}s)"
+    if ! kubectl -n "$SCRATCH_NS" rollout restart deployment/trino >/dev/null; then
+      log "Trino restart exceeded the catalog token budget for $phase: rollout restart failed"
+      return 1
+    fi
+    if ! wait_deploy trino "$budget"; then
+      log "Trino restart exceeded the catalog token budget for $phase: rollout did not finish within ${budget}s"
+      return 1
+    fi
+    left="$(token_seconds_left)"
+    if [ "$left" -lt "$min" ]; then
+      log "Trino restart exceeded the catalog token budget for $phase: ${left}s left after rollout, need at least ${min}s"
+      return 1
+    fi
+    budget=$(( left - min ))
+    if ! trino_pf_start; then
+      log "Trino restart exceeded the catalog token budget for $phase: port-forward did not open"
+      return 1
+    fi
+    if ! wait_trino_ready "$TRINO_PORT" "$budget"; then
+      log "Trino restart exceeded the catalog token budget for $phase: readiness did not finish within ${budget}s"
+      return 1
+    fi
+    left="$(token_seconds_left)"
+    if [ "$left" -lt "$min" ]; then
+      log "Trino restart exceeded the catalog token budget for $phase: ${left}s left after readiness, need at least ${min}s"
+      return 1
+    fi
+    rm -f "$tmp/token-needs-rollout"
   fi
   return 0
 }
@@ -1062,10 +1105,11 @@ ns, label, value, out = sys.argv[1:5]
 json.dump({"apiVersion": "v1", "kind": "Namespace",
            "metadata": {"name": ns, "labels": {label: value}}}, open(out, "w"))
 PY
-kubectl create -f "$tmp/scratch-ns.json" >/dev/null
 NS_CREATED=yes
+kubectl create -f "$tmp/scratch-ns.json" >/dev/null
 log "created scratch namespace $SCRATCH_NS"
 
+SPIKE_ENV_CREATED=yes
 kubectl -n "$SCRATCH_NS" create secret generic spike-env \
   --from-file=S3_ACCESS_KEY="$tmp/s3-access-key" \
   --from-file=S3_SECRET_KEY="$tmp/s3-secret-key" \
@@ -1074,7 +1118,6 @@ kubectl -n "$SCRATCH_NS" create secret generic spike-env \
   --from-file=S3_REGION="$tmp/s3-region" \
   --from-file=CATALOG_TOKEN="$tmp/catalog-token" \
   --dry-run=client -o yaml 2>/dev/null | kubectl -n "$SCRATCH_NS" create -f - >/dev/null
-SPIKE_ENV_CREATED=yes
 
 python3 - "$tmp/ghcr-secret.json" "$SCRATCH_NS" "$tmp/ghcr-secret-copy.json" <<'PY'
 import json, os, sys
@@ -1110,8 +1153,8 @@ np = {
       "ports": [{"port": 8181, "protocol": "TCP"}]}]}}
 json.dump(np, open(out, "w"))
 PY
-kubectl -n "$NS" create -f "$tmp/np.json" >/dev/null
 NETPOL_CREATED=yes
+kubectl -n "$NS" create -f "$tmp/np.json" >/dev/null
 log "created additive NetworkPolicy $NETPOL in $NS"
 
 # Reachability from inside the scratch namespace (before S3/Lakekeeper are used).
