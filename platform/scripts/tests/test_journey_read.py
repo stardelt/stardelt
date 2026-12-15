@@ -12,8 +12,11 @@ SCRIPT = Path(__file__).resolve().parents[1] / "journey_read.py"
 
 OLDER = datetime.datetime(2026, 11, 26, 10, 0, 0)
 NEWER = datetime.datetime(2026, 11, 26, 11, 0, 0)
-OLD_KEY = "warehouse/journey/e2e/exit_test/metadata/00001-old.metadata.json"
-NEW_KEY = "warehouse/journey/e2e/exit_test/metadata/00002-new.metadata.json"
+# Lakekeeper 0.15 writes the default table location as
+# s3://<bucket>/<key-prefix>/<table>-<32hex> with no namespace segment.
+OLD_KEY = "journey/exit_test-0123456789abcdef0123456789abcdef/metadata/00001-old.metadata.json"
+NEW_KEY = "journey/exit_test-0123456789abcdef0123456789abcdef/metadata/00002-new.metadata.json"
+OTHER_KEY = "journey/other_table-fedcba9876543210fedcba9876543210/metadata/00003-other.metadata.json"
 
 
 def make_modules(pages, metadata_calls, num_rows):
@@ -75,7 +78,10 @@ TWO_PAGES = [
         "NextContinuationToken": "1",
     },
     {
-        "Contents": [{"Key": NEW_KEY, "LastModified": NEWER}],
+        "Contents": [
+            {"Key": NEW_KEY, "LastModified": NEWER},
+            {"Key": OTHER_KEY, "LastModified": NEWER},
+        ],
         "IsTruncated": False,
     },
 ]
@@ -104,7 +110,7 @@ class JourneyReadTest(unittest.TestCase):
                             "--bucket",
                             "lakehouse",
                             "--needle",
-                            "/e2e/exit_test/metadata/",
+                            "/exit_test",
                             "--access-key-file",
                             str(access),
                             "--secret-key-file",

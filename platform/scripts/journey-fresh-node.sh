@@ -462,7 +462,7 @@ phase_exit_read() {
   done
   local line
   if ! line="$("$venv/bin/python" "$PLATFORM_DIR/scripts/journey_read.py" \
-    --endpoint http://127.0.0.1:18333 --bucket lakehouse --needle /e2e/exit_test/metadata/ \
+    --endpoint http://127.0.0.1:18333 --bucket lakehouse --needle /exit_test \
     --access-key-file "$tmp/s3-access" --secret-key-file "$tmp/s3-secret" --rows 3)"; then
     bad exit-read "\"the table could not be read without stardelt: ${line:-no answer}\""
     return 0

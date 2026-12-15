@@ -30,7 +30,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", required=True, help="http://127.0.0.1:<port>")
     parser.add_argument("--bucket", required=True)
-    parser.add_argument("--needle", required=True, help="a path fragment of the table, e.g. /e2e/exit_test/metadata/")
+    parser.add_argument("--needle", required=True, help="a path fragment of the table, e.g. /exit_test (Lakekeeper writes <key-prefix>/<table>-<uuid>/metadata/...)")
     parser.add_argument("--access-key-file", required=True)
     parser.add_argument("--secret-key-file", required=True)
     parser.add_argument("--rows", type=int, required=True)
