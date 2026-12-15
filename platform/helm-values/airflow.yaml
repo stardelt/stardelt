@@ -99,18 +99,9 @@ workers:
   persistence:
     enabled: false
 
-# Bundled Postgres — off since platform#3275 slice a: the metadata database is the
-# CNPG Cluster `airflow-pg`. The block and its digest pin stay until the later slice.
+# Bundled Postgres — off: the metadata database is the CNPG Cluster `airflow-pg`.
 postgresql:
   enabled: false
-  image:
-    tag: 16.1.0-debian-11-r15@sha256:29e3dd0e7e7a740eabdbae6f82673507d180701a719bbdb6d6308a58cf723e64
-  primary:
-    persistence:
-      size: 2Gi
-    resources:
-      requests: { cpu: "50m",  memory: "256Mi" }
-      limits:   { cpu: "1",    memory: "512Mi" }
 
 # Metadata database (platform#3275 slice a): the operator-generated CNPG Cluster
 # `airflow-pg` (manifests/airflow-pg.yaml). The Cluster's Secret `airflow-pg-app`
