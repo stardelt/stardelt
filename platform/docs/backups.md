@@ -15,18 +15,25 @@ restore is where a human looks at the data.
 | Nova state (saved queries, settings) | `nova-pg` (CloudNative-PG) | Same: WAL + `nova-pg-daily` | 14 days | `make verify-backups-nova` |
 | Identity (users, realms, clients) | `keycloak-pg` (CloudNative-PG) | Same: WAL + a daily base backup | 14 days | `make verify-backups-identity` |
 | Permissions (OpenFGA tuples) | `openfga-pg` (CloudNative-PG) | Same: WAL + `openfga-pg-daily` | 14 days | `make verify-backups-openfga` |
-| Superset (dashboards, charts, datasets, saved queries) | `superset-postgresql` (Bitnami StatefulSet) | `pg_dump --format=custom` CronJob `superset-pg-dump`, 02:30 → `s3://backups/pgdump/superset/` | 14 dumps | `make verify-pgdump PG_DUMP=superset` |
-| Airflow (run history, users) | `airflow-postgresql` (Bitnami StatefulSet) | `pg_dump` CronJob `airflow-pg-dump`, 02:45 → `s3://backups/pgdump/airflow/` | 14 dumps | `make verify-pgdump PG_DUMP=airflow` |
+| Superset (dashboards, charts, datasets, saved queries) | `superset-pg` (CloudNative-PG) | Continuous WAL archiving → `s3://backups/superset-pg/` plus the daily base backup `superset-pg-daily` (03:15), and the retained `pg_dump --format=custom` CronJob `superset-pg-dump` (02:30) → `s3://backups/pgdump/superset/` until the later #3275 slice removes it | 14 days (`retentionPolicy: 14d`) for CNPG and 14 dumps for the CronJob | `make verify-backups-all` and `make verify-pgdump PG_DUMP=superset` |
+| Airflow (run history, users) | `airflow-pg` (CloudNative-PG) | Continuous WAL archiving → `s3://backups/airflow-pg/` plus the daily base backup `airflow-pg-daily` (03:30), and the retained `pg_dump --format=custom` CronJob `airflow-pg-dump` (02:45) → `s3://backups/pgdump/airflow/` until the later #3275 slice removes it | 14 days (`retentionPolicy: 14d`) for CNPG and 14 dumps for the CronJob | `make verify-backups-all` and `make verify-pgdump PG_DUMP=airflow` |
 | Lakehouse data | SeaweedFS bucket `lakehouse` | `lakehouse-backup` CronJob: `aws s3 sync` into bucket `lakehouse-backup`, no `--delete`, so an object removed from the source stays recoverable | archive keeps what the source loses | — |
 
 `make backups` applies the two dump CronJobs; `make install` does it after
 Superset/Airflow and `make uninstall` removes them. The objects are written by
 `amazon/aws-cli` (digest-pinned) into the same `backups` bucket as the
 CloudNative-PG prefixes, under `pgdump/`, and each run prunes its own prefix
-beyond 14 days. The dump container runs the database's *own* postgres image: the
-dump tool must not be a newer major version than the server it reads. The umbrella
-chart does not render these two CronJobs; like the other plain manifests they are
-applied to namespace `stardelt`.
+beyond 14 days. The dump init container runs the same pinned
+`ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie` image as the CNPG Clusters
+(`platform/manifests/pg-dump-backup.yaml`), so the dump client matches its 18.7
+server. The umbrella chart does not render these two CronJobs; like the other
+plain manifests they are applied to namespace `stardelt`. The retained pre-cutover
+PVCs `data-superset-postgresql-0` / `data-airflow-postgresql-0` keep the old
+Bitnami data, and `verify-backups-all.sh` reports them `accepted (#3275)` until the
+later slice moves and removes them. The manifest and operator paths no longer
+deploy the bundled Bitnami StatefulSets (`postgresql.enabled: false`), while the
+umbrella `platform/chart/values.yaml` still sets `superset.postgresql.enabled:
+true` / `airflow.postgresql.enabled: true` until the later slice.
 
 `make verify-backups-all` is the single pass/fail entry point over the whole
 list: it enumerates every PVC in the namespace, maps it to its mechanism and
@@ -150,11 +157,12 @@ domain.
 
 ## Restoring
 
-**CloudNative-PG clusters** (catalog, Nova, Keycloak, OpenFGA):
+**CloudNative-PG clusters** (`lakekeeper-pg`, `nova-pg`, `keycloak-pg`, `openfga-pg`, `superset-pg`, `airflow-pg`):
 `manifests/cnpg-restore-proof.yaml` is a working recovery Cluster in namespace
-`stardelt-restore` that recovers `lakekeeper-pg` from the latest archived WAL. For
-another cluster rename it and set `serverName` to the folder in the bucket (which
-does not follow the restored Cluster's name):
+`stardelt-restore` that recovers `lakekeeper-pg` from the latest archived WAL. The
+same rename-and-`serverName` procedure applies to the other five clusters: rename
+it and set `serverName` to the folder in the bucket (which does not follow the
+restored Cluster's name):
 
 ```sh
 make verify-restore
@@ -181,7 +189,7 @@ exactly that pod), fetch the key and restore into a *new* database first —
 
 ```sh
 pg_restore --list dumpfile                      # what is in the archive
-pg_restore --no-owner -h superset-postgresql -U superset -d superset_restore dumpfile
+pg_restore --no-owner -h superset-pg-rw -U superset -d superset_restore dumpfile
 ```
 
 `make verify-pgdump` is the executable form of this procedure: it restores the
