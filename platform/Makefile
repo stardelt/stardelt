@@ -449,6 +449,10 @@ spike-superset-dashboards: _context ## Measure Superset's dashboard export/impor
 spike-pyiceberg-catalog-token: _context ## Measure PyIceberg with the projected catalog token (#492)
 	@NS=$(NAMESPACE) bash scripts/spike-pyiceberg-catalog-token.sh
 
+.PHONY: spike-laptop-catalog
+spike-laptop-catalog: _context ## A laptop client signs in to the Iceberg REST catalog, reads and appends, and is refused without a grant (#77)
+	@NS=$(NAMESPACE) bash scripts/spike-laptop-catalog.sh
+
 .PHONY: spike-delta-migration
 spike-delta-migration: _context ## Can Trino read a Delta table in place and iceberg-delta-lake snapshot it into Iceberg (#81)
 	@NS=$(NAMESPACE) bash scripts/spike-delta-migration.sh
