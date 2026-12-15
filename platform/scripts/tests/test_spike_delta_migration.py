@@ -1,17 +1,32 @@
-"""Static contract tests for the Delta migration spike (stardelt/stardelt#3647).
+"""Static and behavioural contract tests for the Delta migration spike (#3647).
 
-The measurements are made on the lab by running `make spike-delta-migration`; these
-tests cover what CI can prove without a cluster: the Makefile target, the executable
-script parsing cleanly, the seven D-line writers and the cleanup gate.
+The measurements themselves are made on the lab by `make spike-delta-migration`. These
+tests cover what CI can prove without a cluster: the Makefile target, script syntax, the
+seven D-line writers, redaction of secrets in a D line, the jar pins behind D7, and the
+non-zero/no-`cleanup=yes` behaviour when the cluster cannot be reached. Standard library
+only, like the other tests here.
 """
+import json
 import os
+import re
+import stat
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 PLATFORM = Path(__file__).resolve().parents[2]
 MAKEFILE = PLATFORM / "Makefile"
 SCRIPT = PLATFORM / "scripts" / "spike-delta-migration.sh"
+D_LINE_MARKER = 'python3 - "$tmp" "$trino_version" "$spark_version" "$SCRIPT_PATH" <<\'PY\'\n'
+
+
+def d_line_program():
+    text = SCRIPT.read_text()
+    start = text.index(D_LINE_MARKER) + len(D_LINE_MARKER)
+    end = text.index("\nPY\n", start)
+    return text[start:end]
 
 
 class SpikeDeltaMigrationContract(unittest.TestCase):
@@ -69,6 +84,236 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             'if not line.startswith(("s3.aws-access-key=", "s3.aws-secret-key="))',
             text,
         )
+
+    def test_d_lines_redact_secrets_remove_partial_failures_and_report_measured_meta(self):
+        sentinel = "SENTINEL_ACCESS_TOKEN_9f3c"
+        table = {
+            "location": "s3://lakehouse/warehouse/spike/three_versions",
+            "versions": [0, 1, 2],
+            "protocol": {"minReaderVersion": 1, "minWriterVersion": 2,
+                         "readerFeatures": None, "writerFeatures": None},
+            "configuration": {"delta.minReaderVersion": "1",
+                              "delta.minWriterVersion": "2"},
+            "deletionVectorInLog": False,
+        }
+        dv_table = dict(table, versions=[0, 1],
+                        protocol={"minReaderVersion": 3, "minWriterVersion": 7,
+                                  "readerFeatures": ["deletionVectors"],
+                                  "writerFeatures": ["deletionVectors"]},
+                        configuration={"delta.enableDeletionVectors": "true"},
+                        deletionVectorInLog=True)
+        feature_rows = {
+            "three_versions_v0": [{"id": 1, "name": "alpha"},
+                                  {"id": 2, "name": "beta"}],
+            "three_versions_v1": [{"id": 1, "name": "alpha"},
+                                  {"id": 2, "name": "beta"},
+                                  {"id": 3, "name": "gamma"}],
+            "three_versions_latest": [{"id": 1, "name": "alpha"},
+                                      {"id": 2, "name": "beta2"},
+                                      {"id": 3, "name": "gamma"}],
+        }
+        writer = {
+            "spark_version": "4.1.4",
+            "tables": {"three_versions": table, "column_mapping": table,
+                       "deletion_vectors": dv_table, "liquid_clustering": table},
+            "rows": feature_rows,
+            "errors": {},
+        }
+        register = {
+            "registered": {"three_versions": {}, "deletion_vectors": {},
+                           "liquid_clustering": {}},
+            "errors": {"column_mapping": "RuntimeError: registration failed"},
+        }
+        snapshot_table = {
+            "imported_files_count": "4",
+            "identifier": "warehouse.spike_delta_migration.three_versions",
+            "location": "s3://lakehouse/warehouse/spike/iceberg/three_versions",
+            "properties": {
+                "snapshot_source": "delta",
+                "original_location": table["location"],
+                "schema.name-mapping.default": '[{"field-id":1,"names":["id"]}]',
+            },
+            "snapshots": [{"id": "1"}, {"id": "2"}, {"id": "3"}],
+        }
+        snapshot = {
+            "spark_version": "4.1.4",
+            "tables": {"three_versions": snapshot_table,
+                       "liquid_clustering": dict(snapshot_table, snapshots=[{}, {}])},
+            "errors": {
+                "column_mapping": "Unsupported Delta protocol (2,7)",
+                "deletion_vectors": "Unsupported Delta protocol (3,7)",
+            },
+        }
+        latest = [[1, "alpha"], [2, "beta2"], [3, "gamma"]]
+        qa = [
+            {"label": "d1_show", "rows": [["default", "column_mapping"],
+                                          ["default", "deletion_vectors"],
+                                          ["default", "liquid_clustering"],
+                                          ["default", "three_versions"]]},
+            {"label": "d1_latest", "columns": ["id", "name"], "rows": latest},
+            {"label": "d1_v1", "columns": ["id", "name"],
+             "rows": [[1, "alpha"], [2, "beta"], [3, "gamma"]]},
+            {"label": "d2_insert", "error": {
+                "errorName": "PERMISSION_DENIED",
+                "message": "Access Denied: Cannot insert into table "
+                           "default.three_versions token=%s password=hunter2" % sentinel}},
+            {"label": "d2_create", "error": {
+                "errorName": "PERMISSION_DENIED",
+                "message": "Access Denied: Cannot create table default.spike_new"}},
+            {"label": "d2_delete", "error": {
+                "errorName": "PERMISSION_DENIED",
+                "message": "Access Denied: Cannot delete from table default.three_versions"}},
+            {"label": "d2_register", "error": {
+                "errorName": "PERMISSION_DENIED",
+                "message": "Access Denied: Cannot execute procedure system.register_table"}},
+            {"label": "d3_column_mapping", "columns": ["id", "label"],
+             "rows": [[1, "alpha"], [2, "beta"]]},
+            {"label": "d3_deletion_vectors", "columns": ["id", "name"],
+             "rows": [[1, "alpha"], [3, "gamma"]]},
+            {"label": "d3_liquid_clustering", "columns": ["id", "name"],
+             "rows": [[1, "alpha"], [2, "beta"]]},
+            {"label": "d5_show", "rows": [["spike_delta_migration", "liquid_clustering"],
+                                          ["spike_delta_migration", "three_versions"]]},
+            {"label": "d5_latest", "columns": ["id", "name"], "rows": latest},
+            {"label": "d5_snapshots", "columns": ["snapshot_id", "committed_at"],
+             "rows": [["111", "t1"], ["222", "t2"], ["333", "t3"]]},
+            {"label": "d5_history", "columns": ["made_current_at", "snapshot_id"],
+             "rows": [["t1", "111"], ["t2", "222"], ["t3", "333"]]},
+            {"label": "d5_expire_call", "error": {
+                "errorName": "PROCEDURE_NOT_FOUND",
+                "message": "Procedure not registered: system.expire_snapshots"}},
+            {"label": "d5_expire_zero", "error": {
+                "errorName": "INVALID_PROCEDURE_ARGUMENT",
+                "message": "Retention specified (0.00s) is shorter than the minimum "
+                           "retention configured in the system (7.00d)"}},
+            {"label": "d5_expire_retain", "columns": [], "rows": []},
+            {"label": "d5_snapshots_after", "columns": ["snapshot_id"],
+             "rows": [["111"], ["222"], ["333"]]},
+            {"label": "d5_vended_latest", "error": {
+                "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
+                "message": "S3 403 while opening split"}},
+        ]
+        qb = [{"label": "d5_time_travel", "columns": ["id", "name"],
+               "rows": [[1, "alpha"], [2, "beta"]]}]
+        qc = [
+            {"label": "d6_insert", "columns": ["rows"], "rows": [[1]]},
+            {"label": "d6_iceberg_latest", "columns": ["id", "name"],
+             "rows": latest + [[4, "delta"]]},
+            {"label": "d6_delta_latest", "columns": ["id", "name"], "rows": latest},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for name, obj in (("writer-result.json", writer),
+                              ("register-result.json", register),
+                              ("snapshot-result.json", snapshot),
+                              ("qa.json", qa), ("qb.json", qb), ("qc.json", qc),
+                              ("token.json", {"access_token": sentinel,
+                                              "refresh_token": "SENTINEL_REFRESH_XYZ",
+                                              "id_token": "SENTINEL_ID_XYZ"})):
+                (tmp / name).write_text(json.dumps(obj))
+            for name, value in (("lk-auth", f"Authorization: Bearer {sentinel}\n"),
+                                ("s3-access-key", "SENTINEL_S3_ACCESS"),
+                                ("s3-secret-key", "SENTINEL_S3_SECRET"),
+                                ("client-id", "SENTINEL_CLIENT_ID"),
+                                ("client-secret", "SENTINEL_CLIENT_SECRET"),
+                                ("s3-before.txt", "log_files=3 max_version=2\n"),
+                                ("s3-after.txt", "log_files=3 max_version=2\n")):
+                (tmp / name).write_text(value)
+            result = subprocess.run(
+                [sys.executable, "-c", d_line_program(), str(tmp), "484",
+                 "4.1.4", str(SCRIPT)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = {}
+            for n in ("D1", "D2", "D3", "D4", "D5", "D6", "D7"):
+                raw = (tmp / f"{n}.txt").read_text()
+                self.assertTrue(raw.endswith("\n"), n)
+                line = raw.rstrip("\n")
+                self.assertTrue(line.startswith(f"{n}: "), line)
+                self.assertNotIn("\n", line)
+                self.assertNotIn("\r", line)
+                self.assertNotIn(sentinel, line)
+                self.assertNotIn("SENTINEL_", line)
+                self.assertNotIn("hunter2", line)
+                lines[n] = line
+            self.assertIn("[redacted]", lines["D2"])
+            self.assertIn("column_mapping=not_registered(", lines["D3"])
+            self.assertIn("protocol=1,2", lines["D3"])
+            self.assertIn("protocol=3,7", lines["D3"])
+            self.assertIn('reader_features=["deletionVectors"]', lines["D3"])
+            self.assertIn('configuration={"delta.enableDeletionVectors":"true"}',
+                          lines["D3"])
+            self.assertIn("deletion_vector_in_log=true", lines["D3"])
+            self.assertIn("versions=[0,1]", lines["D3"])
+            self.assertIn("protocol=1,2", lines["D4"])
+            self.assertIn("registration=not_registered(RuntimeError: registration failed)",
+                          lines["D4"])
+            self.assertIn("time_travel_matches=delta_v0", lines["D5"])
+            self.assertIn("snapshots_unchanged=true", lines["D5"])
+            self.assertIn("source_version_unchanged=true", lines["D6"])
+            self.assertIn("source_rows_unchanged=true", lines["D6"])
+            self.assertIn("diverges=true", lines["D6"])
+            self.assertIn("spark=4.1.4", lines["D7"])
+            self.assertIn("iceberg_delta_lake=1.12.0", lines["D7"])
+            self.assertIn("delta_spark=4.3.1", lines["D7"])
+            self.assertIn("delta_standalone=0.6.0", lines["D7"])
+            self.assertIn("delta_storage=2.2.0", lines["D7"])
+            self.assertIn("hive_metastore=3.1.3", lines["D7"])
+            self.assertIn("trino=484", lines["D7"])
+            self.assertIn("jars_sha256_verified=true", lines["D7"])
+            self.assertIn("jars_sha256_checked=11", lines["D7"])
+            decls = re.findall(
+                r'(?m)^\s*fetch\s+(\S+\.jar)\s+([0-9a-fA-F]+)(?:\s+\S+)?\s*$',
+                SCRIPT.read_text(),
+            )
+            self.assertEqual(len(decls), 11)
+            for path, sha in decls:
+                self.assertRegex(sha, r"^[0-9a-f]{64}$")
+                version = path.split("/")[-2]
+                self.assertIn(version, lines["D7"])
+
+    def test_unreachable_cluster_exits_nonzero_without_cleanup_yes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fakebin = root / "bin"
+            scratch = root / "scratch"
+            fakebin.mkdir()
+            scratch.mkdir()
+            shims = {
+                "git": """#!/usr/bin/env bash
+case "${1-}" in
+  rev-parse) echo .git ;;
+  fetch) exit 0 ;;
+  rev-list) echo 0 ;;
+  diff) exit 0 ;;
+  *) exit 2 ;;
+esac
+""",
+                "kubectl": """#!/usr/bin/env bash
+echo 'Error from server (NotFound): namespaces "stardelt" not found' >&2
+exit 1
+""",
+                "curl": "#!/usr/bin/env bash\nexit 0\n",
+                "jq": "#!/usr/bin/env bash\nexit 0\n",
+                "base64": "#!/usr/bin/env bash\nexit 0\n",
+            }
+            for name, body in shims.items():
+                path = fakebin / name
+                path.write_text(body)
+                path.chmod(path.stat().st_mode | stat.S_IXUSR)
+            env = dict(os.environ)
+            env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+            env["TMPDIR"] = str(scratch)
+            result = subprocess.run(
+                [str(SCRIPT)], cwd=PLATFORM, env=env,
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("cleanup=yes", result.stdout + result.stderr)
+            self.assertIn("cannot reach cluster or read namespace stardelt", result.stderr)
+            self.assertEqual(list(scratch.iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -53,6 +53,7 @@
 #   QUERY_TIMEOUT    Trino HTTP client seconds, default 180
 #   CLEANUP_TIMEOUT  namespace deletion seconds, default 180
 set -euo pipefail
+SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 
@@ -350,7 +351,7 @@ lk_cleanup_scratch() {
 }
 
 run_cleanup() {
-  local rc=0 code
+  local rc=0
   set +e
   pf_stop trino
   if [ "$LK_NS_CREATED" = yes ]; then
@@ -391,6 +392,7 @@ run_cleanup() {
   return "$rc"
 }
 
+# shellcheck disable=SC2329  # invoked by the EXIT trap below (shellcheck >= 0.11 calls it unused)
 on_exit() {
   local rc=$? crc=0
   trap - EXIT INT TERM
@@ -438,7 +440,20 @@ if kubectl --request-timeout=15s get namespace "$SCRATCH_NS" >/dev/null 2>&1; th
   fi
 fi
 if kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
-  die "NetworkPolicy $NETPOL already exists in $NS; refusing to overwrite something this run did not create"
+  np_owner="$(kubectl -n "$NS" get networkpolicy "$NETPOL" \
+    -o jsonpath='{.metadata.labels.stardelt\.io/spike}' 2>/dev/null || true)"
+  if [ "$np_owner" != "$SPIKE_VALUE" ]; then
+    die "NetworkPolicy $NETPOL already exists in $NS and is not this spike's (label $SPIKE_LABEL=$SPIKE_VALUE); refusing to delete it"
+  fi
+  log "removing leftover spike NetworkPolicy $NETPOL in $NS"
+  kubectl -n "$NS" delete networkpolicy "$NETPOL" --wait=false >/dev/null
+  for _ in $(seq 1 30); do
+    kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1 || break
+    sleep 1
+  done
+  if kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
+    die "leftover NetworkPolicy $NETPOL did not go away"
+  fi
 fi
 
 get_res() { # kind name out.json
@@ -627,9 +642,10 @@ case "$code" in
   *) die "Lakekeeper namespace check answered $code: $(lk_detail)" ;;
 esac
 jq -n --arg ns "$ICEBERG_NS" '{namespace: [$ns], properties: {}}' > "$tmp/lk-create-ns.json"
+LK_NS_CREATED=yes
 code="$(lk_call POST "/catalog/v1/$LK_PREFIX/namespaces" "$tmp/lk-create-ns.json")"
 case "$code" in
-  200|201|204) LK_NS_CREATED=yes ;;
+  200|201|204) ;;
   *) die "creating Iceberg namespace $ICEBERG_NS answered $code: $(lk_detail)" ;;
 esac
 log "created scratch Iceberg namespace $ICEBERG_NS"
@@ -748,8 +764,8 @@ ns, label, value, out = sys.argv[1:5]
 json.dump({"apiVersion": "v1", "kind": "Namespace",
            "metadata": {"name": ns, "labels": {label: value}}}, open(out, "w"))
 PY
-kubectl create -f "$tmp/scratch-ns.json" >/dev/null
 NS_CREATED=yes
+kubectl create -f "$tmp/scratch-ns.json" >/dev/null
 log "created scratch namespace $SCRATCH_NS"
 
 kubectl -n "$SCRATCH_NS" create secret generic spike-env \
@@ -797,8 +813,8 @@ np = {
       "ports": [{"port": 8181, "protocol": "TCP"}]}]}}
 json.dump(np, open(out, "w"))
 PY
-kubectl -n "$NS" create -f "$tmp/np.json" >/dev/null
 NETPOL_CREATED=yes
+kubectl -n "$NS" create -f "$tmp/np.json" >/dev/null
 log "created additive NetworkPolicy $NETPOL in $NS"
 
 # Reachability from inside the scratch namespace (before S3/Lakekeeper are used).
@@ -1779,10 +1795,10 @@ printf '%s\n' "$S3_AFTER" > "$tmp/s3-after.txt"
 # 7. Turn the measured JSON into one D line per question (stdout only after
 #    cleanup has been verified); errors are normalized to one line.
 # ---------------------------------------------------------------------------
-python3 - "$tmp" "$trino_version" "$spark_version" <<'PY'
+python3 - "$tmp" "$trino_version" "$spark_version" "$SCRIPT_PATH" <<'PY'
 import json, os, re, sys
 
-tmp, trino_version, spark_pin = sys.argv[1:4]
+tmp, trino_version, spark_pin, script_path = sys.argv[1:5]
 
 def load(name):
     return json.load(open(os.path.join(tmp, name)))
@@ -1853,6 +1869,30 @@ def registered_state(name):
     err = (register.get("errors") or {}).get(name)
     return ("not_registered(%s)" % one_line(err)) if err else "not_registered"
 
+def jmeta(v):
+    return one_line(json.dumps(v, separators=(",", ":"), ensure_ascii=False))
+
+def table_meta(name):
+    info = (writer.get("tables") or {}).get(name)
+    if not info:
+        return ""
+    p = info.get("protocol") or {}
+    return (", protocol=%s,%s, reader_features=%s, writer_features=%s, "
+            "configuration=%s, deletion_vector_in_log=%s, versions=%s" % (
+                p.get("minReaderVersion"), p.get("minWriterVersion"),
+                jmeta(p.get("readerFeatures") or []),
+                jmeta(p.get("writerFeatures") or []),
+                jmeta(info.get("configuration") or {}),
+                "true" if info.get("deletionVectorInLog") else "false",
+                jmeta(info.get("versions") or [])))
+
+def registration_note(name):
+    if name in (register.get("registered") or {}):
+        return ""
+    err = (register.get("errors") or {}).get(name)
+    return ((", registration=not_registered(%s)" % one_line(err)) if err
+            else ", registration=not_registered")
+
 def rows_json(r):
     return json.dumps(r.get("rows") if r else None, separators=(",", ":"), ensure_ascii=False)
 
@@ -1913,40 +1953,44 @@ def d3():
     for key, name in (("d3_column_mapping", "column_mapping"),
                       ("d3_deletion_vectors", "deletion_vectors"),
                       ("d3_liquid_clustering", "liquid_clustering")):
+        meta = table_meta(name)
         state = registered_state(name)
         if state:
-            out.append("%s=%s" % (name, state))
+            out.append("%s=%s%s" % (name, state, meta))
             continue
         r = qa.get(key)
         e = err_text(r)
         if e:
-            out.append("%s=refused(%s)" % (name, e))
+            outcome = "refused(%s)" % e
         elif r is None:
-            out.append("%s=missing" % name)
+            outcome = "missing"
         else:
-            out.append("%s=read(columns=%s,rows=%s)" % (
-                name, ",".join(r.get("columns") or []), rows_json(r)))
+            outcome = "read(columns=%s,rows=%s)" % (
+                ",".join(r.get("columns") or []), rows_json(r))
+        out.append("%s=%s%s" % (name, outcome, meta))
     return "D3: " + "; ".join(out)
 
 def snap_status(name):
     state = built_state(name)
     if state:
         return state
+    meta = table_meta(name)
+    reg = registration_note(name)
     if name in snapshot.get("tables", {}):
         info = snapshot["tables"][name]
         props = info.get("properties") or {}
         return ("success(imported_files_count=%s, identifier=%s, location=%s, "
                 "snapshot_source=%s, original_location=%s, "
-                "schema.name-mapping.default=%s, snapshots=%d)" % (
+                "schema.name-mapping.default=%s, snapshots=%d)%s%s" % (
                     info.get("imported_files_count"), one_line(info.get("identifier")),
                     one_line(info.get("location")),
                     one_line(props.get("snapshot_source")),
                     one_line(props.get("original_location")),
                     one_line(props.get("schema.name-mapping.default")),
-                    len(info.get("snapshots") or [])))
+                    len(info.get("snapshots") or []), meta, reg))
     if name in snapshot.get("errors", {}):
-        return "refused(%s)" % one_line(snapshot["errors"][name])
-    return "missing"
+        return "refused(%s)%s%s" % (one_line(snapshot["errors"][name]), meta, reg)
+    return "missing%s%s" % (meta, reg)
 
 def d4():
     return ("D4: three_versions=%s; column_mapping=%s; deletion_vectors=%s; "
@@ -2098,18 +2142,56 @@ def d6():
         parts.append("diverges=unknown")
     return "D6: " + "; ".join(parts)
 
+def fetch_jars():
+    src = open(script_path, encoding="utf-8").read()
+    hm = re.search(r'(?m)^HIVE_IMAGE="apache/hive:([^@"\s]+)@sha256:[0-9a-f]{64}"$', src)
+    hive_version = hm.group(1) if hm else "unknown"
+    delta = []
+    for path, sha in re.findall(
+            r'(?m)^\s*fetch ([^$\s]\S*/[^/\s]+/[^/\s]+\.jar) ([0-9a-fA-F]+)\s*$', src):
+        parts = path.split("/")
+        ver = parts[-2]
+        fname = parts[-1][:-4]
+        art = fname[:-(len(ver) + 1)] if fname.endswith("-" + ver) else fname
+        delta.append((art, ver, sha))
+    snap = []
+    for path, sha, _name in re.findall(
+            r'(?m)^\s*fetch \$m/(\S+\.jar) ([0-9a-fA-F]+) (\S+)\s*$', src):
+        parts = path.split("/")
+        ver = parts[-2]
+        fname = parts[-1][:-4]
+        art = fname[:-(len(ver) + 1)] if fname.endswith("-" + ver) else fname
+        snap.append((art, ver, sha))
+    return delta, snap, hive_version
+
 def d7():
     actual_spark = writer.get("spark_version") or snapshot.get("spark_version") or spark_pin
-    return ("D7: spark=%s (Apache-2.0); iceberg=1.12.0 (Apache-2.0); "
-            "delta_spark=4.3.1 (Apache-2.0; 4.5.0 requires Spark 4.3.0); "
-            "iceberg_delta_lake=1.12.0 (Apache-2.0); delta_standalone=0.6.0 (Apache-2.0); "
-            "delta_storage=2.2.0 (Apache-2.0); delta_writer_jars=delta-spark_2.13:4.3.1,"
-            "delta-storage:4.3.1,delta-kernel-api:4.3.1,delta-kernel-defaults:4.3.1,"
-            "delta-kernel-unitycatalog:4.3.1 (Apache-2.0); "
-            "snapshot_transitive_jars=scala-collection-compat_2.13:2.4.3,"
-            "shapeless_2.13:2.3.4,scala-parallel-collections_2.13:1.0.4 (Apache-2.0); "
-            "hive_metastore=3.1.3 (Apache-2.0); trino=%s (Apache-2.0); "
-            "jars_sha256_verified=true" % (actual_spark, trino_version))
+    delta, snap, hive_version = fetch_jars()
+    if not delta or not snap:
+        raise SystemExit("cannot read jar fetch declarations from %s" % script_path)
+    def ver_of(items, artifact):
+        return next((v for a, v, _ in items if a == artifact), "unknown")
+    all_sha = all(len(sha) == 64 for _, _, sha in delta + snap)
+    delta_writer_jars = ",".join("%s:%s" % (a, v) for a, v, _ in delta)
+    transitive = [a for a, v, _ in snap
+                  if a not in ("iceberg-delta-lake", "delta-standalone_2.13",
+                               "delta-storage")]
+    snap_transitive = ",".join("%s:%s" % (a, v) for a, v, _ in snap
+                               if a in transitive)
+    return ("D7: spark=%s (Apache-2.0); iceberg=%s (Apache-2.0); "
+            "delta_spark=%s (Apache-2.0; 4.5.0 requires Spark 4.3.0); "
+            "iceberg_delta_lake=%s (Apache-2.0); delta_standalone=%s (Apache-2.0); "
+            "delta_storage=%s (Apache-2.0); delta_writer_jars=%s (Apache-2.0); "
+            "snapshot_transitive_jars=%s (Apache-2.0); "
+            "hive_metastore=%s (Apache-2.0); trino=%s (Apache-2.0); "
+            "jars_sha256_verified=%s; jars_sha256_checked=%d" % (
+                actual_spark, ver_of(snap, "iceberg-delta-lake"),
+                ver_of(delta, "delta-spark_2.13"),
+                ver_of(snap, "iceberg-delta-lake"),
+                ver_of(snap, "delta-standalone_2.13"),
+                ver_of(snap, "delta-storage"), delta_writer_jars, snap_transitive,
+                hive_version, trino_version,
+                "true" if all_sha else "false", len(delta) + len(snap)))
 
 for n, fn in (("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4),
               ("D5", d5), ("D6", d6), ("D7", d7)):
