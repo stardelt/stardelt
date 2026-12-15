@@ -70,12 +70,34 @@ up first on the lab). Slice (a) rewired the `superset-pg-dump` /
 `airflow-pg-dump` CronJobs to the new CNPG Clusters (`PGHOST` is
 `superset-pg-rw` / `airflow-pg-rw`), so `make backups` and `make verify-pgdump`
 at cutover time check the new, empty side — they do **not** dump or verify the
-Bitnami databases that hold the rows. For a snapshot of the old data, run
-`pg_dump --format=custom --no-owner --no-privileges` against the old pods
-(`superset-postgresql-0` database/user `superset`, `airflow-postgresql-0`
-database/user `postgres`) and keep the archive outside the cluster; otherwise
-the old `data-superset-postgresql-0` / `data-airflow-postgresql-0` PVCs (kept
-for 7 days, below) are the only safety net for the source data.
+Bitnami databases that hold the rows. This pre-cutover dump replaces that
+ticket step: take a custom-format dump of each old pod, copy it off the
+cluster, and check that `pg_restore --list` reads it (the password goes over
+stdin, never on a command line):
+
+```sh
+cd platform
+kubectl -n stardelt get secret superset-env -o jsonpath='{.data.DB_PASS}' | base64 -d | \
+  kubectl -n stardelt exec -i superset-postgresql-0 -- sh -ec \
+  'IFS= read -r PGPASSWORD || true; export PGPASSWORD; pg_dump --format=custom --no-owner --no-privileges -U superset -d superset -f /tmp/superset-pre-cutover.dump'
+kubectl -n stardelt cp superset-postgresql-0:/tmp/superset-pre-cutover.dump ./superset-pre-cutover.dump
+kubectl -n stardelt exec superset-postgresql-0 -- rm -f /tmp/superset-pre-cutover.dump
+
+kubectl -n stardelt get secret airflow-postgresql -o jsonpath='{.data.postgres-password}' | base64 -d | \
+  kubectl -n stardelt exec -i airflow-postgresql-0 -- sh -ec \
+  'IFS= read -r PGPASSWORD || true; export PGPASSWORD; pg_dump --format=custom --no-owner --no-privileges -U postgres -d postgres -f /tmp/airflow-pre-cutover.dump'
+kubectl -n stardelt cp airflow-postgresql-0:/tmp/airflow-pre-cutover.dump ./airflow-pre-cutover.dump
+kubectl -n stardelt exec airflow-postgresql-0 -- rm -f /tmp/airflow-pre-cutover.dump
+
+ls -l ./superset-pre-cutover.dump ./airflow-pre-cutover.dump
+pg_restore --list ./superset-pre-cutover.dump >/dev/null
+pg_restore --list ./airflow-pre-cutover.dump >/dev/null
+```
+
+Keep both archives outside the cluster and delete the local copies once they
+are stored. Without that snapshot, the old `data-superset-postgresql-0` /
+`data-airflow-postgresql-0` PVCs (kept for 7 days, below) are the only safety
+net for the source data.
 
 ## Migration commands
 
@@ -140,10 +162,11 @@ For each selected app the script:
 Exit status is 0 only when every selected app moved, the table counts match and
 cleanup succeeded.
 
-If a run was interrupted after a failed restore (the target is no longer
-empty), the `--exit-on-error` message names the database to drop and recreate.
-The `<app>-pg-app` role has no `CREATEDB`; use the Cluster's superuser inside
-its primary pod:
+A failed restore with `--single-transaction` leaves the target empty, so a
+re-run is possible after fixing the cause. If a later run reports `target
+<app>-pg is not empty (N tables) — drop and recreate database <db> ...`, the
+`<app>-pg-app` role has no `CREATEDB`; use the Cluster's superuser inside its
+primary pod:
 
 ```sh
 kubectl -n stardelt exec superset-pg-1 -c postgres -- \

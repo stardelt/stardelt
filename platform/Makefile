@@ -205,11 +205,11 @@ verify-pgdump: _context ## Run the pg_dump CronJob(s) once, restore the dump int
 	@NAMESPACE=$(NAMESPACE) PG_DUMP=$(PG_DUMP) bash scripts/verify-pgdump.sh
 
 .PHONY: migrate-metadata-db
-# Target-specific default: a global APP ?= all would change `make pin`,
-# `make dev-refresh` and `make dev-watch`, which use APP as "one app selected".
-migrate-metadata-db: APP=all
+# APP defaults to all in the recipe only: a global APP ?= all would change
+# `make pin`, `make dev-refresh` and `make dev-watch`, which use APP as "one app
+# selected", while a target-specific default would override APP from the environment.
 migrate-metadata-db: _context ## Move Superset/Airflow metadata from the Bitnami StatefulSets into the CNPG Clusters (manual, one-time cutover)
-	@NAMESPACE=$(NAMESPACE) APP=$(APP) CONFIRM=$(CONFIRM) bash scripts/migrate-metadata-db.sh
+	@NAMESPACE='$(NAMESPACE)' APP='$(or $(APP),all)' CONFIRM='$(CONFIRM)' bash scripts/migrate-metadata-db.sh
 
 # ---------------------------------------------------------------------------
 # Off-cluster copy (platform#395, design platform#368): the rclone CronJob

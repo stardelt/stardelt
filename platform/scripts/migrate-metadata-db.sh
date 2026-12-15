@@ -55,29 +55,32 @@ command -v jq >/dev/null 2>&1 || { err "jq is required"; exit 1; }
 scratch_pod=""
 temp_secret=""
 
+delete_and_wait() {
+  local kind="$1" name="$2"
+  kubectl -n "$NAMESPACE" delete "$kind" "$name" --ignore-not-found --wait=false >/dev/null 2>&1 || return 1
+  kubectl -n "$NAMESPACE" wait --for=delete "$kind/$name" --timeout=60s >/dev/null 2>&1 || return 1
+}
+
 cleanup() {
   local rc=0
   if [ -n "$scratch_pod" ]; then
-    if ! kubectl -n "$NAMESPACE" delete pod "$scratch_pod" --ignore-not-found --wait=false >/dev/null 2>&1; then
+    if delete_and_wait pod "$scratch_pod"; then
+      scratch_pod=""
+    else
       rc=1
     fi
-    if ! kubectl -n "$NAMESPACE" wait --for=delete "pod/$scratch_pod" --timeout=60s >/dev/null 2>&1; then
-      rc=1
-    fi
-    scratch_pod=""
   fi
   if [ -n "$temp_secret" ]; then
-    if ! kubectl -n "$NAMESPACE" delete secret "$temp_secret" --ignore-not-found --wait=false >/dev/null 2>&1; then
+    if delete_and_wait secret "$temp_secret"; then
+      temp_secret=""
+    else
       rc=1
     fi
-    if ! kubectl -n "$NAMESPACE" wait --for=delete "secret/$temp_secret" --timeout=60s >/dev/null 2>&1; then
-      rc=1
-    fi
-    temp_secret=""
   fi
   return "$rc"
 }
-trap 'cleanup || true' EXIT
+
+trap 'rc=$?; if ! cleanup; then err "cleanup left scratch objects behind — delete migrate-metadata-* manually"; rc=1; fi; exit "$rc"' EXIT
 
 preflight() {
   local app="$1" old_pod="${1}-postgresql-0"
@@ -101,6 +104,14 @@ preflight() {
   fi
   if ! kubectl -n "$NAMESPACE" get secret "${app}-pg-app" -o name >/dev/null 2>&1; then
     err "[$app] missing Secret ${app}-pg-app in namespace $NAMESPACE"
+    return 1
+  fi
+  if kubectl -n "$NAMESPACE" get pod "migrate-metadata-${app}" -o name >/dev/null 2>&1; then
+    err "[$app] leftover scratch pod migrate-metadata-${app} exists — delete it and re-run"
+    return 1
+  fi
+  if kubectl -n "$NAMESPACE" get secret "migrate-metadata-${app}-creds" -o name >/dev/null 2>&1; then
+    err "[$app] leftover temporary Secret migrate-metadata-${app}-creds exists — delete it and re-run"
     return 1
   fi
 
@@ -190,6 +201,8 @@ run_app() {
 
   # Temporary Secret holding the two passwords for env refs; the values are
   # copied through stdin/base64 and never appear in an argv, spec or log.
+  # Server-side apply: client-side would copy the Secret data into the
+  # kubectl.kubernetes.io/last-applied-configuration annotation (#1655/#544).
   temp_secret="migrate-metadata-${app}-creds"
   if ! { printf '%s\n%s\n' "$old_secret_json" "$secret_json" \
     | jq -s --arg name "$temp_secret" --arg ns "$NAMESPACE" --arg old "$old_pw_key" \
@@ -198,7 +211,7 @@ run_app() {
         metadata: { name: $name, namespace: $ns, labels: { "app.kubernetes.io/part-of": "stardelt" } },
         data: { old: .[0].data[$old], new: .[1].data.password }
       }' \
-    | kubectl -n "$NAMESPACE" apply -f - >/dev/null; }; then
+    | kubectl -n "$NAMESPACE" apply --server-side --field-manager=stardelt-scripts -f - >/dev/null; }; then
     err "[$app] could not create temporary credentials Secret $temp_secret"
     return 1
   fi
@@ -323,6 +336,9 @@ done
 SUMMARY=""
 for app in "${apps[@]}"; do
   if ! run_app "$app"; then
+    if ! cleanup; then
+      err "cleanup left scratch objects behind — delete migrate-metadata-* manually"
+    fi
     exit 1
   fi
 done

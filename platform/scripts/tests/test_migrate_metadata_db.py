@@ -272,6 +272,21 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertIn("superset-env", done.stderr)
         self.assertEqual(self.calls_with("apply"), [])
 
+    def test_leftover_scratch_objects_refuse_before_apply(self):
+        self.write_json("pod-migrate-metadata-superset.json", {"apiVersion": "v1", "kind": "Pod"})
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("leftover scratch pod", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+        (self.dir / "pod-migrate-metadata-superset.json").unlink()
+
+        self.write_json("secret-migrate-metadata-superset-creds.json",
+                        {"apiVersion": "v1", "kind": "Secret"})
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("leftover temporary Secret", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
     def test_cluster_not_ready_exits_1_before_pod_creation(self):
         self.write_text("fail-wait-cluster", "")
         done = self.run_script(app="superset")
@@ -391,6 +406,18 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertNotIn("PASS", done.stdout)
         self.assertNotIn("moved", done.stdout)
 
+    def test_delete_wait_failure_on_error_path_reports_and_retries(self):
+        self.write_text("fail-dump", "")
+        self.write_text("fail-wait-delete", "")
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("pg_dump", done.stderr)
+        self.assertIn("cleanup left scratch objects behind", done.stderr)
+        self.assertNotIn("PASS", done.stdout)
+        deletes = [call for call in self.calls_with("delete")
+                   if "migrate-metadata-superset" in call and "pod" in call.split()]
+        self.assertGreaterEqual(len(deletes), 2, self.recorded())
+
     def test_happy_path_both_apps(self):
         done = self.run_script()
         self.assertEqual((done.returncode, done.stderr), (0, ""))
@@ -406,6 +433,13 @@ class MigrateMetadataDb(unittest.TestCase):
                 self.assertNotIn(value, output)
 
         docs = self.applied_docs()
+        for doc in docs:
+            self.assertNotIn("last-applied-configuration", json.dumps(doc))
+        server_side = [call for call in self.recorded()
+                       if "apply" in call.split() and "--server-side" in call.split()]
+        self.assertEqual(len(server_side), 2, self.recorded())
+        for call in server_side:
+            self.assertIn("--field-manager=stardelt-scripts", call)
         pods = [doc for doc in docs if doc.get("kind") == "Pod"]
         secrets = [doc for doc in docs if doc.get("kind") == "Secret"]
         self.assertEqual({pod["metadata"]["name"] for pod in pods},
@@ -456,22 +490,32 @@ class MigrateMetadataDb(unittest.TestCase):
             self.assertNotIn("airflow-postgresql-0", call)
 
     def test_makefile_keeps_app_default_for_other_targets(self):
-        dev_refresh = subprocess.run(["make", "-n", "dev-refresh"], cwd=REPO,
+        clean_env = dict(os.environ)
+        clean_env.pop("APP", None)
+        clean_env.pop("CONFIRM", None)
+        dev_refresh = subprocess.run(["make", "-n", "dev-refresh"], cwd=REPO, env=clean_env,
                                      capture_output=True, text=True, timeout=30)
         self.assertEqual(dev_refresh.returncode, 0, dev_refresh.stderr)
         self.assertIn("for app in nova stardelt-operator", dev_refresh.stdout)
 
-        default = subprocess.run(["make", "-n", "migrate-metadata-db"], cwd=REPO,
+        default = subprocess.run(["make", "-n", "migrate-metadata-db"], cwd=REPO, env=clean_env,
                                  capture_output=True, text=True, timeout=30)
         self.assertEqual(default.returncode, 0, default.stderr)
-        self.assertIn("NAMESPACE=stardelt APP=all CONFIRM= bash scripts/migrate-metadata-db.sh",
+        self.assertIn("NAMESPACE='stardelt' APP='all' CONFIRM='' bash scripts/migrate-metadata-db.sh",
                       default.stdout)
 
         one = subprocess.run(["make", "-n", "migrate-metadata-db", "APP=superset", "CONFIRM=yes"],
-                             cwd=REPO, capture_output=True, text=True, timeout=30)
+                             cwd=REPO, env=clean_env, capture_output=True, text=True, timeout=30)
         self.assertEqual(one.returncode, 0, one.stderr)
-        self.assertIn("NAMESPACE=stardelt APP=superset CONFIRM=yes bash scripts/migrate-metadata-db.sh",
+        self.assertIn("NAMESPACE='stardelt' APP='superset' CONFIRM='yes' bash scripts/migrate-metadata-db.sh",
                       one.stdout)
+
+        env_raised = dict(clean_env, APP="airflow", CONFIRM="yes")
+        from_env = subprocess.run(["make", "-n", "migrate-metadata-db"], cwd=REPO, env=env_raised,
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(from_env.returncode, 0, from_env.stderr)
+        self.assertIn("NAMESPACE='stardelt' APP='airflow' CONFIRM='yes' bash scripts/migrate-metadata-db.sh",
+                      from_env.stdout)
 
 
 if __name__ == "__main__":
