@@ -442,8 +442,9 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
              "rows": [["t1", "111"], ["t2", "222"], ["t3", "333"]]},
             {"label": "d5_vended_latest", "error": {
                 "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
-                "message": "S3 403 while opening split "
-                           '{"oauth2.token":"UNLISTED_TOKEN_VALUE_XYZ"}'}},
+                "message": "S3 401 Unauthorized while opening split "
+                           '{"oauth2.token":"UNLISTED_TOKEN_VALUE_XYZ"}',
+                "causes": ["S3Exception: underlying S3 denied"]}},
         ]
         qb = [{"label": "d5_time_travel", "columns": ["id", "name"],
                "rows": [[1, "alpha"], [2, "beta"]]}]
@@ -510,6 +511,8 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 lines[n] = line
             self.assertIn("[redacted]", lines["D2"])
             self.assertIn("platform_vended_catalog=refused(", lines["D5"])
+            self.assertIn("401 Unauthorized", lines["D5"])
+            self.assertIn("causes: S3Exception: underlying S3 denied", lines["D5"])
             self.assertIn("[redacted]", lines["D5"])
             self.assertIn("column_mapping=not_registered(", lines["D3"])
             self.assertIn("protocol=1,2", lines["D3"])
@@ -598,7 +601,7 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             changed_d5 = (changed / "D5.txt").read_text()
             self.assertIn("snapshots_after=4; snapshots_unchanged=false", changed_d5)
 
-            for label in ("qa", "snapshot"):
+            for label in ("qa", "snapshot", "causes"):
                 auth = tmp / f"auth-{label}"
                 auth.mkdir()
                 for f in tmp.iterdir():
@@ -614,6 +617,20 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                         error={"errorName": "UNAUTHORIZED",
                                "message": "401 Unauthorized: token expired"},
                     )
+                    (auth / "qa.json").write_text(json.dumps(bad_qa))
+                elif label == "causes":
+                    bad_qa = [
+                        dict(entry, error={
+                            "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
+                            "message": "failed to read table at "
+                                       "s3://lakehouse/warehouse/spike/three_versions",
+                            "causes": [
+                                "RESTException: 401 Unauthorized for url: "
+                                "http://lakekeeper:8181/catalog/v1/warehouse/"
+                                "namespaces/spike_delta_migration"]})
+                        if entry.get("label") == "d5_latest" else dict(entry)
+                        for entry in qa
+                    ]
                     (auth / "qa.json").write_text(json.dumps(bad_qa))
                 else:
                     bad_snap = json.loads(json.dumps(snapshot))
@@ -634,6 +651,33 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                         (auth / f"{n}.txt").exists(),
                         f"{n}.txt must not be written on an auth failure",
                     )
+
+            redacted = tmp / "auth-redacted"
+            redacted.mkdir()
+            for f in tmp.iterdir():
+                if f.is_file():
+                    shutil.copy(f, redacted / f.name)
+            for n in ("D1.txt", "D2.txt", "D3.txt", "D4.txt", "D5.txt",
+                      "D6.txt", "D7.txt"):
+                (redacted / n).unlink()
+            bad_qa = [
+                dict(entry, error={
+                    "errorName": "UNAUTHORIZED",
+                    "message": "401 Unauthorized: token " + sentinel})
+                if entry.get("label") == "d1_latest" else dict(entry)
+                for entry in qa
+            ]
+            (redacted / "qa.json").write_text(json.dumps(bad_qa))
+            redacted_result = subprocess.run(
+                [sys.executable, "-c", d_line_program(), str(redacted), "484",
+                 "4.1.4", str(SCRIPT)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertNotEqual(redacted_result.returncode, 0)
+            self.assertIn("catalog authentication failed during measurement",
+                          redacted_result.stderr)
+            self.assertIn("[redacted]", redacted_result.stderr)
+            self.assertNotIn("SENTINEL_", redacted_result.stderr)
 
     def test_redact_file_removes_sentinel_secrets_from_pod_log(self):
         with tempfile.TemporaryDirectory() as td:

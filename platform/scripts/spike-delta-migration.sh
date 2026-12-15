@@ -2164,25 +2164,61 @@ def err_text(r):
     if not r or not r.get("error"):
         return None
     e = r["error"]
-    return one_line("%s: %s" % (e.get("errorName") or "ERROR", e.get("message") or ""))
+    parts = ["%s: %s" % (e.get("errorName") or "ERROR", e.get("message") or "")]
+    causes = e.get("causes")
+    if isinstance(causes, list):
+        cleaned = [one_line(c) for c in causes
+                   if isinstance(c, str) and one_line(c)]
+        if cleaned:
+            parts.append("causes: " + " | ".join(cleaned))
+    return one_line("; ".join(parts))
 
-AUTH_RE = re.compile(
-    r"(?i)(?:^|[^a-z0-9])(?:http|status|code|response|error)[^.\n]{0,20}401\b|"
-    r"\b401\s+(?:unauthori[sz]ed|unauthenticated)\b|"
-    r"unauthori[sz]ed|unauthenticated|invalid[ _-]?token|"
-    r"token[^.\n]{0,30}(?:expired|invalid)|expired[ _-]?token")
+AUTH_TOKEN_RE = re.compile(
+    r"(?i)invalid[ _-]?token|token[^.\n]{0,30}(?:expired|invalid)|"
+    r"expired[ _-]?token|notauthorizedexception|unauthorized_client|"
+    r"invalid_client|oauth2?[ _-]?(?:token|bearer)[^.\n]{0,40}(?:invalid|expired)|"
+    r"(?:invalid|expired)[^.\n]{0,40}oauth2?(?:[ _-]?(?:token|bearer))?")
+AUTH_STATUS_RE = re.compile(r"(?i)\b401\b|unauthori[sz]ed|unauthenticated")
+AUTH_CATALOG_CONTEXT_RE = re.compile(
+    r"(?i)lakekeeper|catalog/v1|rest[ _-]?catalog|restsessioncatalog|"
+    r"restexception|notauthorizedexception|invalid_token|oauth2/token|/oauth/")
+S3_OR_FILE_RE = re.compile(
+    r"(?i)iceberg_cannot_open_split|failed to open s3|\bs3\b|s3://|"
+    r"seaweedfs|amazon s3")
+
+def auth_text_problem(text):
+    if not isinstance(text, str):
+        return False
+    if AUTH_TOKEN_RE.search(text):
+        return True
+    if AUTH_STATUS_RE.search(text):
+        if S3_OR_FILE_RE.search(text) and not AUTH_CATALOG_CONTEXT_RE.search(text):
+            return False
+        return True
+    return False
 
 def auth_problem(label, value):
     if isinstance(value, str):
         return ("%s: %s" % (label, one_line(value))
-                if AUTH_RE.search(value) else None)
+                if auth_text_problem(value) else None)
     if isinstance(value, dict):
-        for key in ("errorName", "errorType", "message"):
+        name = value.get("errorName") or value.get("errorType") or "ERROR"
+        details = []
+        for key in ("errorType", "message"):
             v = value.get(key)
-            if isinstance(v, str) and AUTH_RE.search(v):
-                return ("%s: %s: %s" % (
-                    label, value.get("errorName") or value.get("errorType") or "ERROR",
-                    one_line(value.get("message") or v)))
+            if isinstance(v, str) and auth_text_problem(v):
+                details.append(one_line(v))
+        causes = value.get("causes")
+        if isinstance(causes, list):
+            for c in causes:
+                if isinstance(c, str) and auth_text_problem(c):
+                    c_line = one_line(c)
+                    if c_line not in details:
+                        details.append(c_line)
+        if not details and isinstance(name, str) and auth_text_problem(name):
+            details.append(one_line(name))
+        if details:
+            return "%s: %s: %s" % (label, name, " | ".join(details))
     return None
 
 def check_auth_failures():
@@ -2201,9 +2237,9 @@ def check_auth_failures():
                 if p:
                     problems.append(p)
     if problems:
-        raise SystemExit(
+        raise SystemExit(redact(
             "catalog authentication failed during measurement "
-            "(setup error, not a finding): " + "; ".join(problems[:3]))
+            "(setup error, not a finding): " + "; ".join(problems[:3])))
 
 check_auth_failures()
 
