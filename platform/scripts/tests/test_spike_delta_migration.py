@@ -46,6 +46,10 @@ def embedded_python(marker):
     return text[start:end]
 
 
+def redactor_source():
+    return embedded_python('cat > "$tmp/redact.py" <<\'PY\'\n')
+
+
 def write_exec(path, body):
     path.write_text(body)
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -83,6 +87,29 @@ verb = next((v for v in ("get", "delete", "create", "rollout") if v in args), No
 if verb is None:
     sys.exit(0)
 vi = args.index(verb)
+if verb == "create":
+    rest = args[vi + 1:]
+    if "secret" in rest and "generic" in rest and "--dry-run=client" in rest:
+        name = rest[rest.index("generic") + 1]
+        data = {}
+        for a in rest:
+            if a.startswith("--from-file="):
+                spec = a.split("=", 1)[1]
+                key, sep, path = spec.partition("=")
+                if not sep:
+                    path = key; key = os.path.basename(path)
+                data[key] = base64.b64encode(open(path, "rb").read()).decode()
+        print(json.dumps({"apiVersion": "v1", "kind": "Secret",
+                          "metadata": {"name": name}, "type": "Opaque",
+                          "data": data}))
+        sys.exit(0)
+    if "-f" in rest and rest[rest.index("-f") + 1] == "-":
+        body = sys.stdin.read()
+        target = os.environ.get("FAKE_CREATED_SECRET")
+        if target:
+            open(target, "w").write(body)
+        sys.exit(0)
+    sys.exit(0)
 if verb != "get":
     sys.exit(0)
 rest = args[vi + 1:]
@@ -126,7 +153,13 @@ if kind == "networkpolicy":
             sys.exit(0)
         sys.exit(1)
     if name == "lakekeeper-ingress":
-        print("{}")
+        if os.environ.get("FAKE_NETPOL_INGRESS_DRIFT") == "1":
+            selector = {"matchLabels": {"app.kubernetes.io/name": "lakekeeper"}}
+        else:
+            selector = {"matchLabels": {
+                "app.kubernetes.io/name": "lakekeeper",
+                "app.kubernetes.io/component": "catalog"}}
+        print(json.dumps({"spec": {"podSelector": selector}}))
         sys.exit(0)
     sys.exit(1)
 
@@ -377,6 +410,10 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
              "rows": [["111", "t1"], ["222", "t2"], ["333", "t3"]]},
             {"label": "d5_history", "columns": ["made_current_at", "snapshot_id"],
              "rows": [["t1", "111"], ["t2", "222"], ["t3", "333"]]},
+            {"label": "d5_vended_latest", "error": {
+                "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
+                "message": "S3 403 while opening split "
+                           '{"oauth2.token":"UNLISTED_TOKEN_VALUE_XYZ"}'}},
         ]
         qb = [{"label": "d5_time_travel", "columns": ["id", "name"],
                "rows": [[1, "alpha"], [2, "beta"]]}]
@@ -399,9 +436,6 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             {"label": "d5_expire_retain", "columns": [], "rows": []},
             {"label": "d5_snapshots_after", "columns": ["snapshot_id"],
              "rows": [["111"], ["222"], ["333"], ["444"]]},
-            {"label": "d5_vended_latest", "error": {
-                "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
-                "message": "S3 403 while opening split"}},
         ]
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -414,6 +448,7 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                                               "refresh_token": "SENTINEL_REFRESH_XYZ",
                                               "id_token": "SENTINEL_ID_XYZ"})):
                 (tmp / name).write_text(json.dumps(obj))
+            (tmp / "redact.py").write_text(redactor_source())
             for name, value in (("lk-auth", f"Authorization: Bearer {sentinel}\n"),
                                 ("s3-access-key", "SENTINEL_S3_ACCESS"),
                                 ("s3-secret-key", "SENTINEL_S3_SECRET"),
@@ -439,8 +474,11 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 self.assertNotIn(sentinel, line)
                 self.assertNotIn("SENTINEL_", line)
                 self.assertNotIn("hunter2", line)
+                self.assertNotIn("UNLISTED_", line)
                 lines[n] = line
             self.assertIn("[redacted]", lines["D2"])
+            self.assertIn("platform_vended_catalog=refused(", lines["D5"])
+            self.assertIn("[redacted]", lines["D5"])
             self.assertIn("column_mapping=not_registered(", lines["D3"])
             self.assertIn("protocol=1,2", lines["D3"])
             self.assertIn("protocol=3,7", lines["D3"])
@@ -504,6 +542,29 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 self.assertFalse((short / f"{n}.txt").exists(),
                                  f"{n}.txt must not be written on partial verification")
 
+            changed = tmp / "changed"
+            changed.mkdir()
+            for f in tmp.iterdir():
+                if f.is_file():
+                    shutil.copy(f, changed / f.name)
+            for n in ("D1.txt", "D2.txt", "D3.txt", "D4.txt", "D5.txt", "D6.txt", "D7.txt"):
+                (changed / n).unlink()
+            changed_qd = []
+            for entry in qd:
+                entry = dict(entry)
+                if entry.get("label") == "d5_snapshots_after":
+                    entry["rows"] = [["111"], ["222"], ["333"], ["999"]]
+                changed_qd.append(entry)
+            (changed / "qd.json").write_text(json.dumps(changed_qd))
+            changed_result = subprocess.run(
+                [sys.executable, "-c", d_line_program(), str(changed), "484",
+                 "4.1.4", str(SCRIPT)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(changed_result.returncode, 0, changed_result.stderr)
+            changed_d5 = (changed / "D5.txt").read_text()
+            self.assertIn("snapshots_after=4; snapshots_unchanged=false", changed_d5)
+
     def test_redact_file_removes_sentinel_secrets_from_pod_log(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -523,6 +584,7 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 ("lk-auth", "Authorization: Bearer SENTINEL_LK_TOKEN\n"),
             ):
                 (tmp / name).write_text(value)
+            (tmp / "redact.py").write_text(redactor_source())
             podlog = root / "pod.log"
             podlog.write_text(
                 "token=SENTINEL_ACCESS_TOKEN key=SENTINEL_S3_SECRET "
@@ -549,6 +611,78 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertIn("[redacted]", result.stderr)
             for word in ("SENTINEL_", "hunter2", "UNLISTED_"):
                 self.assertNotIn(word, result.stderr)
+
+    def test_additive_networkpolicy_selector_matches_manifest(self):
+        manifest = (PLATFORM / "manifests" / "lakekeeper-network-policy.yaml").read_text()
+        block = re.search(r"(?ms)^  podSelector:\n(.*?)(?=^  \S)", manifest)
+        self.assertIsNotNone(block)
+        manifest_labels = dict(re.findall(
+            r"(?m)^\s+([a-z0-9./-]+):\s*(\S+)\s*$", block.group(1)))
+        expected = {"app.kubernetes.io/name": "lakekeeper",
+                    "app.kubernetes.io/component": "catalog"}
+        self.assertEqual(manifest_labels, expected)
+        generator = embedded_python(
+            'python3 - "$NS" "$SCRATCH_NS" "$NETPOL" "$SPIKE_VALUE" '
+            '"$tmp/np.json" <<\'PY\'\n')
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "np.json"
+            subprocess.run(
+                [sys.executable, "-c", generator, "stardelt",
+                 "spike-delta-migration", "spike-delta-migration-lakekeeper",
+                 "delta-migration", str(out)],
+                check=True, timeout=30,
+            )
+            np = json.loads(out.read_text())
+            self.assertEqual(np["spec"]["podSelector"]["matchLabels"], expected)
+            self.assertEqual(np["spec"]["podSelector"]["matchLabels"],
+                             manifest_labels)
+            self.assertEqual(np["spec"]["ingress"][0]["from"],
+                             [{"namespaceSelector": {"matchLabels": {
+                                 "kubernetes.io/metadata.name":
+                                     "spike-delta-migration"}}}])
+
+    def test_spike_env_secret_contains_only_expected_keys(self):
+        text = SCRIPT.read_text()
+        start = text.index(
+            'kubectl -n "$SCRATCH_NS" create secret generic spike-env')
+        marker = "create -f - >/dev/null"
+        end = text.index(marker, start) + len(marker)
+        command = text[start:end]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tmp = root / "tmp"
+            tmp.mkdir()
+            for name in ("s3-access-key", "s3-secret-key", "s3-endpoint",
+                         "s3-bucket", "s3-region", "catalog-token"):
+                (tmp / name).write_text("value-" + name)
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            write_exec(fakebin / "kubectl", KUBECTL_SHIM)
+            created = root / "created-secret.json"
+            harness = root / "harness.sh"
+            harness.write_text(
+                "set -euo pipefail\n"
+                "SCRATCH_NS=spike-delta-migration\n"
+                f"tmp={shlex.quote(str(tmp))}\n"
+                + command + "\n"
+            )
+            env = dict(os.environ)
+            env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+            env["FAKE_CALLS"] = str(root / "calls")
+            env["FAKE_CREATED_SECRET"] = str(created)
+            result = subprocess.run(
+                ["bash", str(harness)], env=env,
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            secret = json.loads(created.read_text())
+            self.assertEqual(secret.get("kind"), "Secret")
+            self.assertEqual(secret.get("metadata", {}).get("name"), "spike-env")
+            self.assertEqual(
+                set((secret.get("data") or {}).keys()),
+                {"S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_ENDPOINT", "S3_BUCKET",
+                 "S3_REGION", "CATALOG_TOKEN"},
+            )
 
     def test_catalog_token_auth_is_token_only_in_scratch_objects(self):
         text = SCRIPT.read_text()
@@ -612,13 +746,16 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             qc_labels = [r["label"] for r in json.loads(qc_out.read_text())]
             qd_labels = [r["label"] for r in json.loads(qd_out.read_text())]
             for label in ("d5_expire_call", "d5_expire_zero", "d5_expire_retain",
-                          "d5_snapshots_after", "d5_vended_latest"):
+                          "d5_snapshots_before_expire", "d5_snapshots_after"):
                 self.assertNotIn(label, qa_labels)
+            self.assertIn("d5_vended_latest", qa_labels)
+            self.assertNotIn("d5_vended_latest", qd_labels)
             self.assertEqual(qa_labels, [
                 "d1_show", "d1_latest", "d1_v1", "d2_insert", "d2_create",
                 "d2_delete", "d2_register", "d3_deletion_vectors",
                 "d3_column_mapping", "d3_liquid_clustering", "d5_show",
                 "d5_latest", "d5_snapshots", "d5_history",
+                "d5_vended_latest",
             ])
             self.assertEqual(qc_labels, [
                 "d6_insert", "d6_iceberg_latest", "d6_delta_latest",
@@ -626,8 +763,13 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertEqual(qd_labels, [
                 "d5_snapshots_before_expire", "d5_expire_call",
                 "d5_expire_zero", "d5_expire_retain",
-                "d5_snapshots_after", "d5_vended_latest",
+                "d5_snapshots_after",
             ])
+            combined = qa_labels + qc_labels + qd_labels
+            vended_index = combined.index("d5_vended_latest")
+            for label in ("d5_expire_call", "d5_expire_zero",
+                          "d5_expire_retain"):
+                self.assertLess(vended_index, combined.index(label))
             text = SCRIPT.read_text()
             order = [
                 text.index(
@@ -731,6 +873,9 @@ if p:
                 "FAKE_NETPOL_EXISTS": "1",
                 "FAKE_NETPOL_OWNER": "someone-else",
             }, "already exists in stardelt and is not this spike's"),
+            ("lakekeeper-policy-drift", {
+                "FAKE_NETPOL_INGRESS_DRIFT": "1",
+            }, "NetworkPolicy lakekeeper-ingress podSelector drifted"),
             ("s3-prefix-nonempty", {
                 "FAKE_CURL_MODE": "prefix_nonempty",
             }, "already has 1 object(s); refusing to touch it"),

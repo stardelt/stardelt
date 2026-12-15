@@ -30,8 +30,8 @@
 # and values are never modified: the S3 Secret and `ghcr-creds` are read and copied by
 # name only, and `svc-catalog-bootstrap` is read on the host to mint a short-lived catalog
 # token; only that token goes into the scratch Secret, never the client id/secret. No
-# Secret value is printed (D lines go through the same redaction as diagnostics). The
-# only object created in `$NS` is one
+# Secret value is printed: D lines, progress/error messages and diagnostic dumps all go
+# through the same redaction helper. The only object created in `$NS` is one
 # additive NetworkPolicy (default `spike-delta-migration-lakekeeper`) admitting the
 # scratch namespace to Lakekeeper:8181; the cleanup removes it and verifies it is gone.
 # Delta and Iceberg data live under one scratch prefix of the `lakehouse` bucket and a
@@ -76,8 +76,15 @@ NETPOL=spike-delta-migration-lakekeeper
 WAREHOUSE=warehouse
 HIVE_IMAGE="apache/hive:3.1.3@sha256:d102ba29ad07e93c303894896203a80b903c0001d80221f1cb9fea92dcac06e4"
 
-log() { echo "$NAME: $*" >&2; }
-die() { echo "$NAME: ERROR $*" >&2; exit 1; }
+redact_stream() {
+  if [ -n "${tmp:-}" ] && [ -f "$tmp/redact.py" ]; then
+    python3 "$tmp/redact.py" stream "$tmp"
+  else
+    cat
+  fi
+}
+log() { printf '%s: %s\n' "$NAME" "$*" | redact_stream >&2; }
+die() { printf '%s: ERROR %s\n' "$NAME" "$*" | redact_stream >&2; exit 1; }
 
 for tool in kubectl curl jq python3 base64 git; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
@@ -107,6 +114,73 @@ SCRATCH_PREFIX="${SCRATCH_PREFIX%/}"
 scratch_root="${TMPDIR:-$HOME/.cache/opencode-scratch}"
 mkdir -p "$scratch_root"
 tmp="$(mktemp -d "$scratch_root/spike-delta-migration.XXXXXX")"
+
+cat > "$tmp/redact.py" <<'PY'
+import json, os, re, sys
+
+SECRET_FILES = ("s3-access-key", "s3-secret-key", "client-id",
+                "client-secret", "catalog-token")
+KEY_RE = re.compile(r"(?i)(password|secret|token|access[_-]?key)\s*[=:]\s*\S+")
+JSON_TOKEN_RE = re.compile(
+    r'(?i)(["\']?(?:[a-z0-9_-]+[._-])?token["\']?\s*[:=]\s*["\']?)[^\s"\',}]+')
+
+def secret_words(tmp):
+    words = []
+    for name in SECRET_FILES:
+        p = os.path.join(tmp, name)
+        try:
+            v = open(p).read().strip()
+            if len(v) >= 4:
+                words.append(v)
+        except OSError:
+            pass
+    try:
+        token_doc = json.load(open(os.path.join(tmp, "token.json")))
+        for key in ("access_token", "refresh_token", "id_token"):
+            token = token_doc.get(key)
+            if token and len(str(token)) >= 4:
+                words.append(str(token))
+    except Exception:
+        pass
+    try:
+        auth = open(os.path.join(tmp, "lk-auth")).read().strip()
+        if auth.lower().startswith("authorization: bearer "):
+            v = auth.split(" ", 2)[2].strip()
+            if len(v) >= 4:
+                words.append(v)
+    except OSError:
+        pass
+    return sorted(set(words), key=len, reverse=True)
+
+def redact_text(text, words):
+    for w in words:
+        text = text.replace(w, "[redacted]")
+    text = KEY_RE.sub(r"\1=[redacted]", text)
+    return JSON_TOKEN_RE.sub(r"\1[redacted]", text)
+
+def main():
+    if len(sys.argv) < 3:
+        raise SystemExit("usage: redact.py stream <tmp> | file <path> <max-lines> <tmp>")
+    mode = sys.argv[1]
+    if mode == "stream":
+        tmp = sys.argv[2]
+        sys.stdout.write(redact_text(sys.stdin.read(), secret_words(tmp)))
+        return
+    path, max_lines, tmp = sys.argv[2], int(sys.argv[3]), sys.argv[4]
+    try:
+        text = open(path, errors="replace").read()
+    except OSError as e:
+        print("cannot read log: %s" % e)
+        return
+    text = redact_text(text, secret_words(tmp))
+    lines = text.splitlines()
+    if len(lines) > max_lines:
+        lines = ["... (%d earlier lines omitted)" % (len(lines) - max_lines)] + lines[-max_lines:]
+    print("\n".join(lines))
+
+if __name__ == "__main__":
+    main()
+PY
 
 # Cleanup flags: only touch resources this run proved it created, or emptiness it proved.
 NS_CREATED=no
@@ -172,52 +246,9 @@ pf_reopen() { # <tag> <svc> <svc-port>; retry with a fresh local port
   return 1
 }
 
-# Print a log file to stderr with known secret values removed. Used only on failure.
+# Print a log file to stderr with secrets removed by the shared redaction helper.
 redact_file() { # <path> [max-lines]
-  python3 - "$1" "${2:-120}" "$tmp" <<'PY' >&2
-import os, re, sys
-path, max_lines, tmp = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-words = []
-for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret", "catalog-token"):
-    p = os.path.join(tmp, name)
-    try:
-        v = open(p).read().strip()
-        if len(v) >= 4:
-            words.append(v)
-    except OSError:
-        pass
-try:
-    import json
-    token_doc = json.load(open(os.path.join(tmp, "token.json")))
-    for key in ("access_token", "refresh_token", "id_token"):
-        token = token_doc.get(key)
-        if token and len(str(token)) >= 4:
-            words.append(str(token))
-except Exception:
-    pass
-try:
-    auth = open(os.path.join(tmp, "lk-auth")).read().strip()
-    if auth.lower().startswith("authorization: bearer "):
-        v = auth.split(" ", 2)[2].strip()
-        if len(v) >= 4:
-            words.append(v)
-except OSError:
-    pass
-try:
-    text = open(path, errors="replace").read()
-except OSError as e:
-    print("cannot read log: %s" % e)
-    sys.exit(0)
-for w in sorted(set(words), key=len, reverse=True):
-    text = text.replace(w, "[redacted]")
-text = re.sub(r"(?i)(password|secret|token|access[_-]?key)\s*[=:]\s*\S+", r"\1=[redacted]", text)
-text = re.sub(r'(?i)(["\']?(?:[a-z0-9_-]+[._-])?token["\']?\s*[:=]\s*["\']?)[^\s"\',}]+',
-              r"\1[redacted]", text)
-lines = text.splitlines()
-if len(lines) > max_lines:
-    lines = ["... (%d earlier lines omitted)" % (len(lines) - max_lines)] + lines[-max_lines:]
-print("\n".join(lines))
-PY
+  python3 "$tmp/redact.py" file "$1" "${2:-120}" "$tmp" >&2
 }
 
 # ---------------------------------------------------------------------------
@@ -563,6 +594,16 @@ def get(kind, name, out):
 get("service", "seaweedfs-s3", "svc-s3.json")
 get("service", "lakekeeper", "svc-lakekeeper.json")
 get("networkpolicy", "lakekeeper-ingress", "np-lakekeeper-ingress.json")
+np_live = json.load(open(tmp + "/np-lakekeeper-ingress.json"))
+expected_selector = {"matchLabels": {
+    "app.kubernetes.io/name": "lakekeeper",
+    "app.kubernetes.io/component": "catalog"}}
+live_selector = (np_live.get("spec") or {}).get("podSelector")
+if live_selector != expected_selector:
+    raise SystemExit(
+        "NetworkPolicy lakekeeper-ingress podSelector drifted (%s); refusing to "
+        "create an additive policy whose selector would not match" %
+        json.dumps(live_selector, sort_keys=True))
 svc = json.load(open(tmp + "/svc-s3.json"))
 if not any(p.get("port") == 8333 for p in svc.get("spec", {}).get("ports", [])):
     raise SystemExit("Service seaweedfs-s3 has no port 8333")
@@ -643,7 +684,7 @@ lk_call() { # <method> <path> [data-file] -> status code in $tmp/lk-code, body $
 
 lk_detail() {
   jq -r '(.error.message // .message // .error // empty) | if type == "string" then . else tostring end' \
-    "$tmp/lk-out.json" 2>/dev/null | head -c 400 || true
+    "$tmp/lk-out.json" 2>/dev/null | head -c 400 | redact_stream || true
 }
 
 bootstrap_auth || die "cannot mint bootstrap catalog token"
@@ -1798,6 +1839,7 @@ req = [
   {"label": "d5_latest", "sql": "SELECT id, name FROM warehouse.%s.three_versions ORDER BY id" % ns},
   {"label": "d5_snapshots", "sql": "SELECT snapshot_id, committed_at FROM warehouse.%s.\"three_versions$snapshots\" ORDER BY committed_at ASC" % ns},
   {"label": "d5_history", "sql": "SELECT * FROM warehouse.%s.\"three_versions$history\"" % ns},
+  {"label": "d5_vended_latest", "sql": "SELECT id, name FROM warehouse_vended.%s.three_versions ORDER BY id" % ns},
 ]
 json.dump(req, open(out, "w"))
 PY
@@ -1851,8 +1893,9 @@ S3_AFTER="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/")" \
 printf '%s\n' "$S3_BEFORE" > "$tmp/s3-before.txt"
 printf '%s\n' "$S3_AFTER" > "$tmp/s3-after.txt"
 
-# Expiry and the vended-credentials catalog run only after time travel and D6,
-# so a successful expiry cannot hide the snapshots or files they measure.
+# Expiry runs only after time travel and D6, so a successful expiry cannot hide the
+# snapshots or files they measure. The vended-credentials read ran earlier in qa,
+# before any expiry attempt could alter the table.
 python3 - "$ICEBERG_NS" "$tmp/qd-request.json" <<'PY'
 import json, sys
 ns, out = sys.argv[1:3]
@@ -1862,7 +1905,6 @@ req = [
   {"label": "d5_expire_zero", "sql": "ALTER TABLE warehouse.%s.three_versions EXECUTE expire_snapshots(retention_threshold => '0s')" % ns},
   {"label": "d5_expire_retain", "sql": "ALTER TABLE warehouse.%s.three_versions EXECUTE expire_snapshots(retain_last => 1)" % ns},
   {"label": "d5_snapshots_after", "sql": "SELECT snapshot_id FROM warehouse.%s.\"three_versions$snapshots\"" % ns},
-  {"label": "d5_vended_latest", "sql": "SELECT id, name FROM warehouse_vended.%s.three_versions ORDER BY id" % ns},
 ]
 json.dump(req, open(out, "w"))
 PY
@@ -1893,37 +1935,13 @@ qb = by_label(load("qb.json"))
 qc = by_label(load("qc.json"))
 qd = by_label(load("qd.json"))
 
-secret_words = []
-for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret", "catalog-token"):
-    try:
-        v = open(os.path.join(tmp, name)).read().strip()
-        if len(v) >= 4:
-            secret_words.append(v)
-    except OSError:
-        pass
-try:
-    token_doc = json.load(open(os.path.join(tmp, "token.json")))
-    for key in ("access_token", "refresh_token", "id_token"):
-        v = token_doc.get(key)
-        if v and len(str(v)) >= 4:
-            secret_words.append(str(v))
-except Exception:
-    pass
-try:
-    auth = open(os.path.join(tmp, "lk-auth")).read().strip()
-    if auth.lower().startswith("authorization: bearer "):
-        v = auth.split(" ", 2)[2].strip()
-        if len(v) >= 4:
-            secret_words.append(v)
-except OSError:
-    pass
-secret_words = sorted(set(secret_words), key=len, reverse=True)
-secret_re = re.compile(r"(?i)(password|secret|token|access[_-]?key)\s*[=:]\s*\S+")
+sys.path.insert(0, tmp)
+import redact as redactor
+
+secret_words = redactor.secret_words(tmp)
 
 def redact(s):
-    for w in secret_words:
-        s = s.replace(w, "[redacted]")
-    return secret_re.sub(r"\1=[redacted]", s)
+    return redactor.redact_text(s, secret_words)
 
 def one_line(s):
     return " ".join(str(s).split())
@@ -1975,6 +1993,18 @@ def registration_note(name):
 
 def rows_json(r):
     return json.dumps(r.get("rows") if r else None, separators=(",", ":"), ensure_ascii=False)
+
+def snapshot_ids_from(r):
+    if not r or r.get("error"):
+        return None
+    cols = r.get("columns") or []
+    idx = next((i for i, c in enumerate(cols)
+                if "snapshot_id" in str(c).lower()), 0)
+    ids = []
+    for row in r.get("rows") or []:
+        if row and len(row) > idx:
+            ids.append(str(row[idx]))
+    return ids
 
 def show_names(r):
     if not r or r.get("error"):
@@ -2100,14 +2130,12 @@ def d5():
             parts.append("samedelta=%s" % ("true" if same else "false"))
         parts.append("read_back_rows=%s" % rows_json(latest))
     snaps = qa.get("d5_snapshots")
-    snap_ids = []
-    if snaps and not snaps.get("error"):
-        for row in snaps.get("rows") or []:
-            if row:
-                snap_ids.append(str(row[0]))
+    snap_ids = snapshot_ids_from(snaps)
+    if snap_ids is not None:
         parts.append("snapshots=%d" % len(snaps.get("rows") or []))
         parts.append("snapshot_ids=%s" % ",".join(snap_ids))
     else:
+        snap_ids = []
         parts.append("snapshots=refused(%s)" % (err_text(snaps) or "missing"))
     hist = qa.get("d5_history")
     if hist and not hist.get("error"):
@@ -2155,20 +2183,21 @@ def d5():
         after = qd.get("d5_snapshots_after")
         ea = err_text(after)
         pre = qd.get("d5_snapshots_before_expire")
-        before_count = (len(pre.get("rows") or [])
-                        if pre and not pre.get("error") else None)
+        before_ids = snapshot_ids_from(pre)
         if ea:
             parts.append("expire_retain_last=accepted; snapshots_after=refused(%s)" % ea)
         elif after is None:
             parts.append("expire_retain_last=accepted; snapshots_after=missing")
         else:
+            after_ids = snapshot_ids_from(after)
             after_count = len(after.get("rows") or [])
-            if before_count is None:
+            if before_ids is None or after_ids is None:
                 parts.append("expire_retain_last=accepted; snapshots_after=%d; snapshots_unchanged=unknown" % after_count)
             else:
+                unchanged = sorted(before_ids) == sorted(after_ids)
                 parts.append("expire_retain_last=accepted; snapshots_after=%d; snapshots_unchanged=%s" % (
-                    after_count, "true" if before_count == after_count else "false"))
-    vv = qd.get("d5_vended_latest")
+                    after_count, "true" if unchanged else "false"))
+    vv = qa.get("d5_vended_latest")
     evv = err_text(vv)
     if evv:
         parts.append("platform_vended_catalog=refused(%s)" % evv)
