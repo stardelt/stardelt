@@ -116,6 +116,57 @@ class ChartBackupPlugin(unittest.TestCase):
         # 17.x stays on the catalog Cluster on purpose: 17 -> 18 is a dump/restore.
         self.assertIn("17.12-system-trixie", values["postgres"]["image"])
 
+    def test_superset_and_airflow_subcharts_are_not_half_switched_to_cnpg(self):
+        # #3644 slice (a) adds the two Clusters and their database blocks, but the
+        # umbrella chart's Superset/Airflow subcharts still use bundled Bitnami
+        # Postgres (#3644 steps 2-4). A later slice switches them; fail if only one
+        # half of that switch lands (postgresql off without CNPG wiring, or CNPG
+        # wiring present while postgresql stays on).
+        values = yaml.safe_load((CHART / "values.yaml").read_text())
+        superset = values["superset"]
+        airflow = values["airflow"]
+        self.assertTrue(superset["database"]["enabled"], "superset")
+        self.assertTrue(airflow["database"]["enabled"], "airflow")
+        superset_wired = (
+            superset.get("database", {}).get("host") == "superset-pg-rw"
+            and any(
+                entry.get("name") == "DB_PASS"
+                and entry.get("valueFrom", {})
+                .get("secretKeyRef", {})
+                .get("name") == "superset-pg-app"
+                and entry.get("valueFrom", {})
+                .get("secretKeyRef", {})
+                .get("key") == "password"
+                for entry in superset.get("extraEnvRaw", [])
+            )
+        )
+        builtins = airflow.get("enableBuiltInSecretEnvVars", {})
+        airflow_wired = (
+            airflow.get("data", {}).get("metadataSecretName") == "airflow-pg-app"
+            and builtins.get("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN") is False
+            and builtins.get("AIRFLOW_CONN_AIRFLOW_DB") is False
+            and {
+                (entry.get("envName"), entry.get("secretName"), entry.get("secretKey"))
+                for entry in airflow.get("secret", [])
+            }
+            >= {
+                ("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", "airflow-pg-app", "uri"),
+                ("AIRFLOW_CONN_AIRFLOW_DB", "airflow-pg-app", "uri"),
+            }
+        )
+        for app, wired in (("superset", superset_wired), ("airflow", airflow_wired)):
+            bundled = values[app]["postgresql"]["enabled"]
+            self.assertNotEqual(
+                bundled,
+                wired,
+                f"{app}: umbrella chart is half-wired "
+                f"(postgresql.enabled={bundled}, CNPG wiring={wired}); switch both together",
+            )
+            template = (CHART / "templates" / f"{app}-pg.yaml").read_text()
+            if bundled:
+                self.assertIn("not yet switched", template, app)
+                self.assertIn("chart/values.yaml", template, app)
+
 
 if __name__ == "__main__":
     unittest.main()

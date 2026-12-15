@@ -1473,11 +1473,7 @@ pub async fn ensure_barman_cloud(ctx: &Context, spec: &PlatformInstanceSpec) -> 
             };
         }
     }
-    status(
-        "barman-cloud-backups",
-        true,
-        "six ObjectStores applied (no Cluster names one yet)",
-    )
+    status("barman-cloud-backups", true, "six ObjectStores applied")
 }
 
 /// The CloudNative-PG `Cluster` of Nova (its saved queries, settings and query log) plus its
@@ -4539,6 +4535,7 @@ mod tests {
         let status = ensure_barman_cloud(&context(client), &platform("platform", false)).await;
         assert_eq!(status.name, "barman-cloud-backups");
         assert!(status.ready);
+        assert_eq!(status.message.as_deref(), Some("six ObjectStores applied"));
         let requests = requests.lock().expect("requests poisoned");
         let paths: Vec<_> = requests
             .iter()

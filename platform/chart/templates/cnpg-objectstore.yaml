@@ -1,5 +1,7 @@
 {{- if .Values.postgres.backup.enabled }}
-{{- /* The additional stores follow each application's database switch, like the Cluster they name. */}}
+{{- /* Each store gates on the same `<app>.database.enabled` flag as the Cluster it names.
+       The Superset and Airflow stores render with their Clusters before the umbrella
+       chart's subchart values are switched to them (see chart/values.yaml). */}}
 {{- $stores := list "lakekeeper-pg" "openfga-pg" "keycloak-pg" }}
 {{- if and .Values.nova.enabled .Values.nova.database.enabled }}
 {{- $stores = append $stores "nova-pg" }}
@@ -12,10 +14,11 @@
 {{- end }}
 {{- range $cluster := $stores }}
 ---
-# The plugin form of each platform database's backup: the same six objects
-# manifests/cnpg-objectstore.yaml applies on the Makefile path. Post-install
-# hooks so the ObjectStore CRD the plugin chart renders above is established
-# before the API server sees these (the operator does the same ordering).
+# The plugin form of each platform database's backup: the same ObjectStores
+# manifests/cnpg-objectstore.yaml applies on the Makefile path (six with all
+# applications enabled). Post-install hooks so the ObjectStore CRD the plugin
+# chart renders above is established before the API server sees these (the
+# operator does the same ordering).
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:

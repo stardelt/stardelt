@@ -3,8 +3,10 @@
 #
 # kind tuning:
 #   - Single replica everywhere; celery-beat + websockets off.
-#   - Bundled Postgres + Redis (Bitnami sub-charts) — could later migrate the
-#     Postgres to CNPG to consolidate, kept bundled for MVP simplicity.
+#   - Metadata database: CloudNative-PG Cluster `superset-pg` (platform#3275
+#     slice a; `database:` below). The bundled Bitnami Postgres block is kept
+#     but disabled (`postgresql.enabled: false`) until the later slice removes it.
+#   - Redis stays the bundled Bitnami sub-chart.
 #   - bootstrapScript installs the `trino` python driver into the running pod
 #     on each startup. For production, bake this into a custom image.
 #   - Talisman / X-Frame-Options disabled so Nova can iframe Superset.

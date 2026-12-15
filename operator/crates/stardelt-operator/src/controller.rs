@@ -22,7 +22,7 @@ use futures::StreamExt;
 use k8s_openapi::api::{
     admissionregistration::v1::ValidatingAdmissionPolicyBinding,
     apps::v1::{Deployment, StatefulSet},
-    batch::v1::Job,
+    batch::v1::{CronJob, Job},
     core::v1::{ConfigMap, PersistentVolumeClaim, Pod, Secret},
     rbac::v1::{ClusterRole, ClusterRoleBinding},
 };
@@ -2242,6 +2242,35 @@ async fn scale_workload(
     Ok(())
 }
 
+/// Set `spec.suspend` on the four CronJobs that read the platform databases: suspended while
+/// a `PlatformInstance` is stopped and unsuspended when it is restored, so they do not fail
+/// against hibernated Clusters. A CronJob that does not exist (a pillar or install without it)
+/// is skipped.
+async fn set_platform_cronjobs_suspended(
+    ctx: &Context,
+    namespace: &str,
+    suspend: bool,
+) -> Result<(), kube::Error> {
+    let cronjobs: Api<CronJob> = Api::namespaced(ctx.client.clone(), namespace);
+    for name in PLATFORM_STOP_CRONJOBS {
+        match cronjobs
+            .patch(
+                name,
+                &PatchParams::default(),
+                &Patch::Merge(json!({ "spec": { "suspend": suspend } })),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(kube::Error::Api(error)) if error.code == 404 => {
+                tracing::debug!(%namespace, cronjob = name, "no CronJob to suspend");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Set (or, with `false`, remove) CloudNative-PG's hibernation annotation on `clusters`.
 /// A Cluster that does not exist yet is skipped.
 async fn set_hibernation(
@@ -2647,14 +2676,24 @@ const PLATFORM_APPLICATION_CLUSTERS: [&str; 4] = [
     AIRFLOW_CLUSTER,
 ];
 
+/// The CronJobs that read the application databases: suspended while a `PlatformInstance` is
+/// stopped and unsuspended when it is restored. The access-sync and maintenance Jobs are not
+/// in this list and keep running.
+const PLATFORM_STOP_CRONJOBS: [&str; 4] = [
+    crate::pg_dump::SUPERSET_JOB,
+    crate::pg_dump::AIRFLOW_JOB,
+    crate::superset::GROUP_ROLES_JOB,
+    crate::airflow::GROUP_ROLES_JOB,
+];
+
 /// Stop a `PlatformInstance` (operator#64): scale every workload the platform releases rendered
-/// to zero, hibernate the four application databases and report `Stopped`. The replica counts
-/// are recorded in [`stop::PREVIOUS_REPLICAS`] the first time, so an unstop restores them.
+/// to zero, hibernate the four application databases, suspend the four CronJobs that read them
+/// and report `Stopped`. The replica counts are recorded in [`stop::PREVIOUS_REPLICAS`] the
+/// first time, so an unstop restores them and unsuspends the CronJobs.
 ///
 /// The CNPG operator's own release is never stopped: it processes `cnpg.io/hibernation` on the
 /// four application clusters (`keycloak-pg`, `nova-pg`, `superset-pg`, `airflow-pg`) and is not
-/// in the data path, so it stays at one. CronJobs are not suspended either (backups, the access
-/// sync and the group-role sync keep running).
+/// in the data path, so it stays at one. The access-sync and maintenance CronJobs keep running.
 async fn stop_platform(
     ctx: &Context,
     instance: &PlatformInstance,
@@ -2706,12 +2745,13 @@ async fn stop_platform(
         scale_workload(ctx, namespace, kind, workload, 0).await?;
     }
     set_hibernation(ctx, namespace, &PLATFORM_APPLICATION_CLUSTERS, true).await?;
+    set_platform_cronjobs_suspended(ctx, namespace, true).await?;
     write_stopped_platform_status(ctx, instance).await
 }
 
-/// Undo a stop: restore the recorded replica counts, lift the hibernation annotation and drop
-/// the record. The caller falls through to the normal reconcile, which re-applies the releases
-/// and reports the real phase.
+/// Undo a stop: restore the recorded replica counts, unsuspend the database CronJobs, lift the
+/// hibernation annotation and drop the record. The caller falls through to the normal reconcile,
+/// which re-applies the releases and reports the real phase.
 async fn restore_platform(
     ctx: &Context,
     instance: &PlatformInstance,
@@ -2733,6 +2773,7 @@ async fn restore_platform(
         &resource_name("PlatformInstance", &name),
     )
     .await?;
+    set_platform_cronjobs_suspended(ctx, namespace, false).await?;
     let mut annotations = serde_json::Map::new();
     annotations.insert(stop::PREVIOUS_REPLICAS.to_string(), serde_json::Value::Null);
     Api::<PlatformInstance>::all(ctx.client.clone())
@@ -4244,6 +4285,29 @@ mod tests {
                         "apiVersion": "postgresql.cnpg.io/v1",
                         "kind": "Cluster",
                         "metadata": { "name": name, "namespace": "stardelt" }
+                    })
+                } else if path.contains("/cronjobs/") {
+                    let name = path.rsplit('/').next().unwrap_or_default();
+                    json!({
+                        "apiVersion": "batch/v1",
+                        "kind": "CronJob",
+                        "metadata": { "name": name, "namespace": "stardelt" },
+                        "spec": {
+                            "schedule": "0 0 * * *",
+                            "suspend": false,
+                            "jobTemplate": {
+                                "metadata": {},
+                                "spec": {
+                                    "template": {
+                                        "metadata": {},
+                                        "spec": {
+                                            "restartPolicy": "Never",
+                                            "containers": [{ "name": "main", "image": "busybox" }]
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     })
                 } else if method == "DELETE" {
                     json!({
@@ -5896,6 +5960,11 @@ metadata:
             "nothing was applied, so there is nothing to scale: {:?}",
             patch_bodies(&requests)
         );
+        assert!(
+            patches_to(&requests, "/cronjobs/").is_empty(),
+            "nothing was applied, so there is no CronJob to suspend: {:?}",
+            patch_bodies(&requests)
+        );
     }
 
     #[tokio::test]
@@ -5937,6 +6006,40 @@ metadata:
             patches_to(&requests, "/deployments/cnpg-cloudnative-pg").is_empty(),
             "the CNPG operator's Deployment is never scaled"
         );
+        let suspended: std::collections::BTreeSet<String> = requests
+            .lock()
+            .expect("requests poisoned")
+            .iter()
+            .filter(|request| request.method == "PATCH" && request.path.contains("/cronjobs/"))
+            .map(|request| {
+                request
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            suspended,
+            std::collections::BTreeSet::from([
+                "superset-pg-dump".to_string(),
+                "airflow-pg-dump".to_string(),
+                "superset-group-roles".to_string(),
+                "airflow-group-roles".to_string(),
+            ]),
+            "exactly the four database-reading CronJobs are suspended"
+        );
+        for cronjob in [
+            "superset-pg-dump",
+            "airflow-pg-dump",
+            "superset-group-roles",
+            "airflow-group-roles",
+        ] {
+            let patches = patches_to(&requests, &format!("/cronjobs/{cronjob}"));
+            assert_eq!(patches.len(), 1, "{cronjob} is suspended once");
+            assert_eq!(patches[0]["spec"]["suspend"], json!(true), "{cronjob}");
+        }
         assert_eq!(
             patched_status(&requests, "platforminstances")["phase"],
             json!("Stopped")
@@ -5984,6 +6087,40 @@ metadata:
                 waking[0]["metadata"]["annotations"]["cnpg.io/hibernation"],
                 serde_json::Value::Null
             );
+        }
+        let resumed: std::collections::BTreeSet<String> = requests
+            .lock()
+            .expect("requests poisoned")
+            .iter()
+            .filter(|request| request.method == "PATCH" && request.path.contains("/cronjobs/"))
+            .map(|request| {
+                request
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            resumed,
+            std::collections::BTreeSet::from([
+                "superset-pg-dump".to_string(),
+                "airflow-pg-dump".to_string(),
+                "superset-group-roles".to_string(),
+                "airflow-group-roles".to_string(),
+            ]),
+            "exactly the four database-reading CronJobs are unsuspended"
+        );
+        for cronjob in [
+            "superset-pg-dump",
+            "airflow-pg-dump",
+            "superset-group-roles",
+            "airflow-group-roles",
+        ] {
+            let patches = patches_to(&requests, &format!("/cronjobs/{cronjob}"));
+            assert_eq!(patches.len(), 1, "{cronjob} is unsuspended once");
+            assert_eq!(patches[0]["spec"]["suspend"], json!(false), "{cronjob}");
         }
         let recorded_patches = patches_to(&requests, "platforminstances/cluster");
         assert!(

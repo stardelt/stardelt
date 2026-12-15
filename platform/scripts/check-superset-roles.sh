@@ -49,6 +49,11 @@ grep -qF -e 'concurrencyPolicy: Forbid' "$manifest" || fail "cronjob must have c
 grep -qF -e 'serviceAccountName: superset' "$manifest" || fail "the Job must run as the superset ServiceAccount"
 grep -qF -e 'name: ghcr-creds' "$manifest" || fail "the Job must use the image pull secret"
 grep -qF -e 'name: superset-env' "$manifest" || fail "the Job must read the chart's superset-env Secret"
+db_pass_block="$(grep -A4 -F -e '- name: DB_PASS' "$manifest" || true)"
+if ! (printf '%s\n' "$db_pass_block" | grep -qF -e 'name: superset-pg-app' \
+      && printf '%s\n' "$db_pass_block" | grep -qF -e 'key: password'); then
+  fail "the Job must set DB_PASS from superset-pg-app/password (superset-env's DB_PASS is the default \"superset\")"
+fi
 grep -qF -e 'name: superset-secret-key' "$manifest" || fail "the Job must set SUPERSET_SECRET_KEY"
 grep -qF -e 'secretName: superset-config' "$manifest" || fail "the Job must mount the Superset config Secret"
 grep -qF -e '/app/configs/superset-group-roles.py' "$manifest" || fail "the Job must run the chart-mounted script"

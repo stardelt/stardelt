@@ -8,8 +8,10 @@
 #
 # kind tuning:
 #   - executor: KubernetesExecutor — no celery, no redis, no workers
-#   - bundled Postgres (Bitnami sub-chart) — single instance, low resources.
-#     Could be migrated to CNPG later; bundled keeps this minimal for now.
+#   - metadata database: CloudNative-PG Cluster `airflow-pg` (platform#3275
+#     slice a; `metadataSecretName`/`secret` below). The bundled Bitnami
+#     Postgres block is kept but disabled (`postgresql.enabled: false`) until
+#     the later slice removes it.
 #   - single replicas of api-server / scheduler / dag-processor / triggerer
 #   - heavy resource trims for laptop-scale
 

@@ -1,9 +1,12 @@
 {{- if and .Values.airflow.enabled .Values.airflow.database.enabled }}
 # CloudNative-PG Cluster for Airflow's metadata database (platform#3275 slice a).
-# Equivalent to manifests/airflow-pg.yaml. The operator generates Secret
-# `airflow-pg-app` (random password; nothing in git or in values holds one) and
-# Airflow reads its `uri` key through AIRFLOW__DATABASE__SQL_ALCHEMY_CONN and
-# AIRFLOW_CONN_AIRFLOW_DB (templates/airflow.yaml).
+# Equivalent to manifests/airflow-pg.yaml. CNPG generates Secret
+# `airflow-pg-app` (random password; nothing in git or in values holds one).
+# The umbrella chart is not yet switched to this Cluster: chart/values.yaml still
+# enables the bundled Bitnami Postgres and carries no data.metadataSecretName /
+# enableBuiltInSecretEnvVars / secret wiring for the Airflow subchart, so enabling
+# Airflow renders this Cluster alongside the bundled database until the later
+# slice wires the values and turns it off.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
