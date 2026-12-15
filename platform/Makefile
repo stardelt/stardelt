@@ -195,7 +195,6 @@ verify-backups-openfga: _context ## Verify WAL archiving for openfga-pg (same ch
 # count with the live one — the #59 principle, applied to a logical dump.
 # ---------------------------------------------------------------------------
 PG_DUMP ?= all
-APP ?= all
 CONFIRM ?=
 
 backups: _context ## Apply the pg_dump CronJobs for Superset and Airflow (verify-pgdump proves them)
@@ -206,6 +205,9 @@ verify-pgdump: _context ## Run the pg_dump CronJob(s) once, restore the dump int
 	@NAMESPACE=$(NAMESPACE) PG_DUMP=$(PG_DUMP) bash scripts/verify-pgdump.sh
 
 .PHONY: migrate-metadata-db
+# Target-specific default: a global APP ?= all would change `make pin`,
+# `make dev-refresh` and `make dev-watch`, which use APP as "one app selected".
+migrate-metadata-db: APP=all
 migrate-metadata-db: _context ## Move Superset/Airflow metadata from the Bitnami StatefulSets into the CNPG Clusters (manual, one-time cutover)
 	@NAMESPACE=$(NAMESPACE) APP=$(APP) CONFIRM=$(CONFIRM) bash scripts/migrate-metadata-db.sh
 

@@ -58,15 +58,24 @@ succeeds, to roll the apps onto the populated Clusters.
 - While the old StatefulSets still hold the data, and **before** the slice (c)
   umbrella chart values take over.
 - After the slice (a) Clusters are Ready (above).
-- After taking a backup of the old databases: `make backups` and
-  `make verify-pgdump` (the #3275 maintainer condition is to back up first on
-  the lab). `make verify-pgdump` restores the newest dump into a scratch
-  database and compares the table count with the live one.
 - With the Superset and Airflow app pods scaled to 0, so nothing writes during
   the dump. Scale the Deployments/StatefulSets of the `superset` and `airflow`
   releases (for example `deploy/superset`, `deploy/superset-worker`,
   `deploy/airflow-api-server`, `deploy/airflow-scheduler`, and Airflow's other
-  `airflow-*` workloads) to `--replicas=0` and confirm no app pod is running.
+  `airflow-*` workloads) to `--replicas=0`. The script's preflight also refuses
+  to start while a Superset or Airflow app pod is still Running.
+
+**Back up the old databases first** (the #3275 maintainer condition is to back
+up first on the lab). Slice (a) rewired the `superset-pg-dump` /
+`airflow-pg-dump` CronJobs to the new CNPG Clusters (`PGHOST` is
+`superset-pg-rw` / `airflow-pg-rw`), so `make backups` and `make verify-pgdump`
+at cutover time check the new, empty side — they do **not** dump or verify the
+Bitnami databases that hold the rows. For a snapshot of the old data, run
+`pg_dump --format=custom --no-owner --no-privileges` against the old pods
+(`superset-postgresql-0` database/user `superset`, `airflow-postgresql-0`
+database/user `postgres`) and keep the archive outside the cluster; otherwise
+the old `data-superset-postgresql-0` / `data-airflow-postgresql-0` PVCs (kept
+for 7 days, below) are the only safety net for the source data.
 
 ## Migration commands
 
@@ -104,11 +113,13 @@ For each selected app the script:
 
 1. Runs a read-only preflight: Cluster `<app>-pg` exists and is Ready, old pod
    `<app>-postgresql-0` exists, old PVC `data-<app>-postgresql-0` exists,
-   Secret `<app>-pg-app` exists.
+   Secret `<app>-pg-app` exists, and no Superset/Airflow app pod is Running.
 2. Creates a scratch pod `migrate-metadata-<app>` with the pinned CNPG
    PostgreSQL image (`ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@…`)
-   and temporary credential Secret `migrate-metadata-<app>-creds`, both deleted
-   by the cleanup trap on success and on failure.
+   and temporary credential Secret `migrate-metadata-<app>-creds` (the two
+   passwords only as Secret references), both deleted and waited for by the
+   cleanup trap on success and on failure. A cleanup failure exits 1 without
+   printing PASS.
 3. Counts tables in the target database with
    `select count(*) from information_schema.tables where table_schema not in
    ('pg_catalog','information_schema')`. The target must be empty (`0` tables),
@@ -117,15 +128,30 @@ For each selected app the script:
    if it has no tables.
 4. Runs `pg_dump --format=custom --no-owner --no-privileges` into the pod's
    transient emptyDir, then `pg_restore --no-owner --no-privileges
-   --exit-on-error` into the new database. A failure of either step exits 1
-   naming the app.
+   --exit-on-error --single-transaction` into the new database. A failure of
+   either step exits 1 naming the app; `--single-transaction` leaves the target
+   empty after a failed restore.
 5. Recounts the new database and requires the count to equal the old database's
    count (and be greater than 0). On success it prints one line per app such as
    `superset: moved 27 tables (superset-postgresql-0 -> superset-pg-rw)`, then
    `migrate-metadata-db: PASS (superset=27 tables, airflow=27 tables)`, and the
    reminder that the old PVC stays for 7 days.
 
-Exit status is 0 only when every selected app moved and the table counts match.
+Exit status is 0 only when every selected app moved, the table counts match and
+cleanup succeeded.
+
+If a run was interrupted after a failed restore (the target is no longer
+empty), the `--exit-on-error` message names the database to drop and recreate.
+The `<app>-pg-app` role has no `CREATEDB`; use the Cluster's superuser inside
+its primary pod:
+
+```sh
+kubectl -n stardelt exec superset-pg-1 -c postgres -- \
+  psql -U postgres -d postgres -c 'DROP DATABASE superset; CREATE DATABASE superset OWNER superset;'
+```
+
+(and the same for `airflow-pg-1` / database `airflow`), then re-run
+`CONFIRM=yes make migrate-metadata-db`.
 
 ## What it does not do
 
@@ -133,6 +159,9 @@ Exit status is 0 only when every selected app moved and the table counts match.
   PVCs or old app Secrets.
 - It does not compare rows — only the table count. Look at the apps after
   switching them over.
+- It does not keep a backup of the old rows: the archive is deleted with the
+  scratch pod. Take the old-database `pg_dump` above before the cutover; the
+  retained old PVCs are the other safety net.
 - The old PVCs `data-superset-postgresql-0` and `data-airflow-postgresql-0`
   stay for 7 days and are deleted in a later #3275 slice after a verified
   backup. The `pg_dump` CronJobs and old Secrets stay until that slice too.

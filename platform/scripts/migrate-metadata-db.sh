@@ -56,20 +56,28 @@ scratch_pod=""
 temp_secret=""
 
 cleanup() {
-  local had_pod="$scratch_pod"
+  local rc=0
   if [ -n "$scratch_pod" ]; then
-    kubectl -n "$NAMESPACE" delete pod "$scratch_pod" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    if ! kubectl -n "$NAMESPACE" delete pod "$scratch_pod" --ignore-not-found --wait=false >/dev/null 2>&1; then
+      rc=1
+    fi
+    if ! kubectl -n "$NAMESPACE" wait --for=delete "pod/$scratch_pod" --timeout=60s >/dev/null 2>&1; then
+      rc=1
+    fi
     scratch_pod=""
   fi
   if [ -n "$temp_secret" ]; then
-    kubectl -n "$NAMESPACE" delete secret "$temp_secret" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    if ! kubectl -n "$NAMESPACE" delete secret "$temp_secret" --ignore-not-found --wait=false >/dev/null 2>&1; then
+      rc=1
+    fi
+    if ! kubectl -n "$NAMESPACE" wait --for=delete "secret/$temp_secret" --timeout=60s >/dev/null 2>&1; then
+      rc=1
+    fi
     temp_secret=""
   fi
-  if [ -n "$had_pod" ]; then
-    kubectl -n "$NAMESPACE" wait --for=delete "pod/$had_pod" --timeout=60s >/dev/null 2>&1 || true
-  fi
+  return "$rc"
 }
-trap cleanup EXIT
+trap 'cleanup || true' EXIT
 
 preflight() {
   local app="$1" old_pod="${1}-postgresql-0"
@@ -93,6 +101,29 @@ preflight() {
   fi
   if ! kubectl -n "$NAMESPACE" get secret "${app}-pg-app" -o name >/dev/null 2>&1; then
     err "[$app] missing Secret ${app}-pg-app in namespace $NAMESPACE"
+    return 1
+  fi
+
+  # The apps must be quiesced before the snapshot: a write after pg_dump would
+  # stay only on the old StatefulSet and be lost when the apps switch over.
+  local pods_json running
+  if ! pods_json="$(kubectl -n "$NAMESPACE" get pods -o json)"; then
+    err "[$app] could not list pods in namespace $NAMESPACE"
+    return 1
+  fi
+  if [ "$app" = airflow ]; then
+    if ! running="$(printf '%s' "$pods_json" | jq -r '[.items[] | select((.status.phase // "") == "Running" and ((.metadata.labels.release // "") == "airflow")) | .metadata.name] | join(", ")')"; then
+      err "[$app] could not read the pod list"
+      return 1
+    fi
+  else
+    if ! running="$(printf '%s' "$pods_json" | jq -r '[.items[] | select((.status.phase // "") == "Running" and ((.metadata.labels["app.kubernetes.io/name"] // "") == "superset")) | .metadata.name] | join(", ")')"; then
+      err "[$app] could not read the pod list"
+      return 1
+    fi
+  fi
+  if [ -n "$running" ]; then
+    err "[$app] app pods are still running ($running) — scale the Superset and Airflow app pods to 0, then re-run with CONFIRM=yes"
     return 1
   fi
   ok "[$app] preflight"
@@ -146,11 +177,12 @@ run_app() {
     return 1
   fi
 
-  local host port user db
-  host="$(printf '%s' "$secret_json" | jq -r '(.data.host // "") | @base64d')"
-  port="$(printf '%s' "$secret_json" | jq -r '(.data.port // "") | @base64d')"
-  user="$(printf '%s' "$secret_json" | jq -r '(.data.username // "") | @base64d')"
-  db="$(printf '%s' "$secret_json" | jq -r '(.data.dbname // "") | @base64d')"
+  local host port user db config
+  if ! config="$(printf '%s' "$secret_json" | jq -r '[.data.host, .data.port, .data.username, .data.dbname] | map((. // "") | @base64d) | @tsv')"; then
+    err "[$app] could not parse Secret ${app}-pg-app"
+    return 1
+  fi
+  IFS=$'\t' read -r host port user db <<<"$config"
   if [ -z "$host" ] || [ -z "$port" ] || [ -z "$user" ] || [ -z "$db" ]; then
     err "[$app] Secret ${app}-pg-app lacks host/port/username/dbname"
     return 1
@@ -173,7 +205,7 @@ run_app() {
 
   scratch_pod="migrate-metadata-${app}"
   local pod_spec
-  pod_spec="$(jq -n \
+  if ! pod_spec="$(jq -n \
     --arg name "$scratch_pod" --arg ns "$NAMESPACE" --arg image "$IMAGE" \
     --arg creds "$temp_secret" \
     --arg old_host "$old_service" --arg old_port "5432" \
@@ -215,7 +247,10 @@ run_app() {
         }],
         volumes: [{ name: "tmp", emptyDir: {} }]
       }
-    }')"
+    }')"; then
+    err "[$app] could not build the scratch pod spec"
+    return 1
+  fi
 
   info "[$app] scratch pod $scratch_pod"
   if ! printf '%s' "$pod_spec" | kubectl -n "$NAMESPACE" apply -f - >/dev/null; then
@@ -229,12 +264,16 @@ run_app() {
 
   info "[$app] checking target ${app}-pg is empty"
   local new_before old_tables new_tables
-  new_before="$(count_tables "$app" NEW)"
+  if ! new_before="$(count_tables "$app" NEW)"; then
+    return 1
+  fi
   if [ "$new_before" -ne 0 ]; then
     err "${app}: target ${app}-pg is not empty (${new_before} tables) — drop and recreate database ${db} on cluster ${app}-pg, then re-run"
     return 1
   fi
-  old_tables="$(count_tables "$app" OLD)"
+  if ! old_tables="$(count_tables "$app" OLD)"; then
+    return 1
+  fi
   if [ "$old_tables" -le 0 ]; then
     err "[$app] old database has no tables"
     return 1
@@ -248,22 +287,27 @@ run_app() {
     return 1
   fi
 
-  restore_cmd="PGPASSWORD=\"\$PGPASSWORD_NEW\" pg_restore --no-owner --no-privileges --exit-on-error -h \"\$PGHOST_NEW\" -p \"\$PGPORT_NEW\" -U \"\$PGUSER_NEW\" --dbname \"\$PGDATABASE_NEW\" /tmp/${app}.dump"
+  restore_cmd="PGPASSWORD=\"\$PGPASSWORD_NEW\" pg_restore --no-owner --no-privileges --exit-on-error --single-transaction -h \"\$PGHOST_NEW\" -p \"\$PGPORT_NEW\" -U \"\$PGUSER_NEW\" --dbname \"\$PGDATABASE_NEW\" /tmp/${app}.dump"
   info "[$app] pg_restore -> ${app}-pg-rw/${db}"
   if ! kubectl -n "$NAMESPACE" exec "$scratch_pod" -c migrate -- bash -ec "$restore_cmd" >/dev/null; then
     err "[$app] pg_restore into ${app}-pg failed"
     return 1
   fi
 
-  new_tables="$(count_tables "$app" NEW)"
+  if ! new_tables="$(count_tables "$app" NEW)"; then
+    return 1
+  fi
   if [ "$new_tables" -le 0 ] || [ "$new_tables" -ne "$old_tables" ]; then
     err "[$app] table count mismatch after restore: old=${old_tables}, new=${new_tables}"
     return 1
   fi
 
+  if ! cleanup; then
+    err "[$app] could not delete the scratch pod or the temporary credentials Secret"
+    return 1
+  fi
   ok "${app}: moved ${new_tables} tables (${old_pod} -> ${app}-pg-rw)"
   SUMMARY="${SUMMARY:+$SUMMARY, }${app}=${new_tables} tables"
-  cleanup
   return 0
 }
 

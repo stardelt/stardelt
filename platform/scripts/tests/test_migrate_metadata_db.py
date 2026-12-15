@@ -1,8 +1,9 @@
 """Unit tests for scripts/migrate-metadata-db.sh (stardelt/stardelt#3663).
 
 Standard library only. `kubectl` is replaced by a fake shim first on `PATH`; it
-answers `get` from fixture JSON files, records every call in `FAKE_CALLS`, and
-answers `exec` (psql counts, pg_dump, pg_restore) from files in `FAKE_DIR`.
+answers `get` from fixture JSON files, records every call in `FAKE_CALLS`,
+captures every `apply -f -` document into `applied-*.json`, and answers `exec`
+(psql counts, pg_dump, pg_restore) from files in `FAKE_DIR`.
 """
 import base64
 import json
@@ -16,6 +17,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "migrate-metadata-db.sh"
+PINNED_IMAGE = (
+    "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie"
+    "@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28"
+)
 
 SHIM = """#!/usr/bin/env python3
 import os
@@ -40,29 +45,48 @@ verb = argv[i] if i < len(argv) else ""
 rest = argv[i + 1:]
 
 if verb == "get":
-    resource, name = rest[0], rest[1]
+    resource = rest[0]
+    name = rest[1] if len(rest) > 1 and not rest[1].startswith("-") else ""
     out = None
     for j, arg in enumerate(rest):
         if arg in ("-o", "--output") and j + 1 < len(rest):
             out = rest[j + 1]
-    fixture = root / (resource + "-" + name + ".json")
+    fixture = root / (resource + ("-" + name if name else "") + ".json")
     if not fixture.exists():
         print('Error from server (NotFound): %s "%s" not found' % (resource, name), file=sys.stderr)
         sys.exit(1)
     if out == "json":
         sys.stdout.write(fixture.read_text(encoding="utf-8"))
-    else:
+    elif name:
         print(resource + "/" + name)
+    else:
+        print(resource)
     sys.exit(0)
 
 if verb == "wait":
+    joined = " ".join(rest)
+    if (root / "fail-wait-cluster").exists() and "cluster/" in joined:
+        print("timed out waiting for cluster", file=sys.stderr)
+        sys.exit(1)
+    if ((root / "fail-wait-pod").exists() and "pod/migrate-metadata" in joined
+            and "condition=Ready" in joined):
+        print("timed out waiting for pod", file=sys.stderr)
+        sys.exit(1)
+    if (root / "fail-wait-delete").exists() and "--for=delete" in joined:
+        print("timed out waiting for delete", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 
 if verb == "apply":
-    sys.stdin.read()
+    data = sys.stdin.read()
+    index = len(list(root.glob("applied-*.json"))) + 1
+    (root / ("applied-%d.json" % index)).write_text(data, encoding="utf-8")
     sys.exit(0)
 
 if verb == "delete":
+    if (root / "fail-delete").exists():
+        print("error: could not delete", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0)
 
 if verb == "exec":
@@ -81,6 +105,12 @@ if verb == "exec":
         (root / ("restored-" + app)).touch()
         sys.exit(0)
     if "psql" in joined:
+        if (root / "fail-psql").exists():
+            print("psql: error: connection refused", file=sys.stderr)
+            sys.exit(1)
+        if (root / "bad-count").exists():
+            sys.stdout.write("warning: unexpected notice\\n")
+            sys.exit(0)
         if "PGHOST_OLD" in joined:
             sys.stdout.write((root / "old-count").read_text(encoding="utf-8"))
             sys.exit(0)
@@ -141,6 +171,7 @@ class MigrateMetadataDb(unittest.TestCase):
             "metadata": {"name": "airflow-postgresql"},
             "data": {"postgres-password": b64(PASSWORDS["airflow"][0])},
         })
+        self.write_pods([])
         self.write_text("old-count", "27\n")
         self.write_text("new-count-before", "0\n")
         self.write_text("new-count-after", "27\n")
@@ -150,6 +181,9 @@ class MigrateMetadataDb(unittest.TestCase):
 
     def write_json(self, name, data):
         self.write_text(name, json.dumps(data))
+
+    def write_pods(self, items):
+        self.write_json("pods.json", {"apiVersion": "v1", "kind": "List", "items": items})
 
     def run_script(self, confirm="yes", app="all"):
         env = dict(os.environ)
@@ -175,6 +209,19 @@ class MigrateMetadataDb(unittest.TestCase):
     def calls_with(self, word):
         return [call for call in self.recorded() if word in call.split()]
 
+    def applied_docs(self):
+        docs = []
+        for path in self.dir.glob("applied-*.json"):
+            docs.append(json.loads(path.read_text(encoding="utf-8")))
+        return docs
+
+    def assert_cleanup_recorded(self, app="superset"):
+        deletes = self.calls_with("delete")
+        self.assertTrue(any("migrate-metadata-%s" % app in call and "pod" in call.split()
+                            for call in deletes), deletes)
+        self.assertTrue(any("migrate-metadata-%s-creds" % app in call and "secret" in call.split()
+                            for call in deletes), deletes)
+
     def test_confirm_not_yes_exits_2_without_mutating_call(self):
         for confirm in (None, "no"):
             with self.subTest(confirm=confirm):
@@ -183,6 +230,11 @@ class MigrateMetadataDb(unittest.TestCase):
                 self.assertIn("CONFIRM=yes", done.stderr)
                 self.assertIn("scale", done.stderr.lower())
                 self.assertEqual(self.recorded(), [])
+
+    def test_invalid_app_exits_2_with_no_calls(self):
+        done = self.run_script(app="bogus")
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(self.recorded(), [])
 
     def test_missing_cluster_exits_1_before_pod_creation(self):
         (self.dir / "cluster-superset-pg.json").unlink()
@@ -199,12 +251,71 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertIn("airflow-postgresql-0", done.stderr)
         self.assertEqual(self.calls_with("apply"), [])
 
+    def test_missing_pvc_exits_1_before_pod_creation(self):
+        (self.dir / "pvc-data-superset-postgresql-0.json").unlink()
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("data-superset-postgresql-0", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
+    def test_missing_new_secret_exits_1_before_pod_creation(self):
+        (self.dir / "secret-superset-pg-app.json").unlink()
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("superset-pg-app", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
+    def test_missing_old_password_secret_exits_1_before_apply(self):
+        (self.dir / "secret-superset-env.json").unlink()
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("superset-env", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
+    def test_cluster_not_ready_exits_1_before_pod_creation(self):
+        self.write_text("fail-wait-cluster", "")
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("not Ready", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
+    def test_running_app_pods_refuse_before_pod_creation(self):
+        self.write_pods([{
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "superset-web", "labels": {"app.kubernetes.io/name": "superset"}},
+            "status": {"phase": "Running"},
+        }])
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("app pods are still running", done.stderr)
+        self.assertIn("superset-web", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
+        self.write_pods([{
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "airflow-scheduler", "labels": {"release": "airflow"}},
+            "status": {"phase": "Running"},
+        }])
+        done = self.run_script(app="airflow")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("airflow-scheduler", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
     def test_non_empty_target_exits_1_before_pg_dump(self):
         self.write_text("new-count-before", "5\n")
         done = self.run_script()
         self.assertEqual(done.returncode, 1)
         self.assertIn("superset: target superset-pg is not empty (5 tables)", done.stderr)
         self.assertEqual([call for call in self.recorded() if "pg_dump" in call], [])
+        self.assert_cleanup_recorded("superset")
+
+    def test_empty_old_database_exits_1_before_pg_dump(self):
+        self.write_text("old-count", "0\n")
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("old database has no tables", done.stderr)
+        self.assertEqual([call for call in self.recorded() if "pg_dump" in call], [])
+        self.assert_cleanup_recorded()
 
     def test_app_superset_touches_only_superset(self):
         done = self.run_script(app="superset")
@@ -213,6 +324,21 @@ class MigrateMetadataDb(unittest.TestCase):
         for call in self.recorded():
             self.assertNotIn("airflow", call, call)
 
+    def test_app_airflow_touches_only_airflow(self):
+        done = self.run_script(app="airflow")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("airflow: moved 27 tables (airflow-postgresql-0 -> airflow-pg-rw)", done.stdout)
+        self.assertIn("migrate-metadata-db: PASS (airflow=27 tables)", done.stdout)
+        for call in self.recorded():
+            self.assertNotIn("superset", call, call)
+
+    def test_scratch_pod_not_ready_exits_1_and_cleans_up(self):
+        self.write_text("fail-wait-pod", "")
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("did not become Ready", done.stderr)
+        self.assert_cleanup_recorded()
+
     def test_pg_dump_failure_exits_1(self):
         self.write_text("fail-dump", "")
         done = self.run_script(app="superset")
@@ -220,6 +346,33 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertIn("pg_dump", done.stderr)
         self.assertIn("superset", done.stderr)
         self.assertEqual([call for call in self.recorded() if "pg_restore" in call], [])
+        self.assert_cleanup_recorded()
+
+    def test_pg_restore_failure_exits_1(self):
+        self.write_text("fail-restore", "")
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("pg_restore", done.stderr)
+        self.assertNotIn("PASS", done.stdout)
+        self.assert_cleanup_recorded()
+
+    def test_psql_failure_exits_1_without_pass(self):
+        self.write_text("fail-psql", "")
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("psql failed", done.stderr)
+        self.assertNotIn("PASS", done.stdout)
+        self.assertNotIn("moved", done.stdout)
+        self.assert_cleanup_recorded()
+
+    def test_non_numeric_count_exits_1_without_pass(self):
+        self.write_text("bad-count", "")
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("could not read", done.stderr)
+        self.assertNotIn("PASS", done.stdout)
+        self.assertNotIn("moved", done.stdout)
+        self.assert_cleanup_recorded()
 
     def test_table_count_mismatch_exits_1(self):
         self.write_text("new-count-after", "24\n")
@@ -228,6 +381,15 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertIn("27", done.stderr)
         self.assertIn("24", done.stderr)
         self.assertIn("mismatch", done.stderr)
+        self.assert_cleanup_recorded()
+
+    def test_delete_failure_exits_1_without_pass(self):
+        self.write_text("fail-delete", "")
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("could not delete", done.stderr)
+        self.assertNotIn("PASS", done.stdout)
+        self.assertNotIn("moved", done.stdout)
 
     def test_happy_path_both_apps(self):
         done = self.run_script()
@@ -243,16 +405,73 @@ class MigrateMetadataDb(unittest.TestCase):
             for value in (old_pw, new_pw, b64(old_pw), b64(new_pw)):
                 self.assertNotIn(value, output)
 
+        docs = self.applied_docs()
+        pods = [doc for doc in docs if doc.get("kind") == "Pod"]
+        secrets = [doc for doc in docs if doc.get("kind") == "Secret"]
+        self.assertEqual({pod["metadata"]["name"] for pod in pods},
+                         {"migrate-metadata-superset", "migrate-metadata-airflow"})
+        self.assertEqual({secret["metadata"]["name"] for secret in secrets},
+                         {"migrate-metadata-superset-creds", "migrate-metadata-airflow-creds"})
+        for pod in pods:
+            spec = pod["spec"]
+            self.assertFalse(spec["automountServiceAccountToken"])
+            self.assertTrue(spec["securityContext"]["runAsNonRoot"])
+            container = spec["containers"][0]
+            self.assertEqual(container["image"], PINNED_IMAGE)
+            self.assertIn("sleep", container["command"])
+            self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
+            self.assertIn("ALL", container["securityContext"]["capabilities"]["drop"])
+            env = {entry["name"]: entry for entry in container["env"]}
+            for name in ("PGPASSWORD_OLD", "PGPASSWORD_NEW"):
+                self.assertIn("secretKeyRef", env[name]["valueFrom"])
+                self.assertNotIn("value", env[name])
+            self.assertEqual(container["volumeMounts"][0]["mountPath"], "/tmp")
+            self.assertIn("emptyDir", spec["volumes"][0])
+            serialized = json.dumps(pod)
+            for old_pw, new_pw in PASSWORDS.values():
+                for value in (old_pw, new_pw, b64(old_pw), b64(new_pw)):
+                    self.assertNotIn(value, serialized)
+        for secret in secrets:
+            self.assertEqual(set(secret["data"]), {"old", "new"})
+
+        for app in ("superset", "airflow"):
+            dump_calls = [call for call in self.recorded() if "pg_dump" in call and app in call]
+            self.assertTrue(dump_calls, app)
+            for flag in ("--format=custom", "--no-owner", "--no-privileges",
+                         "-f /tmp/%s.dump" % app):
+                self.assertIn(flag, dump_calls[0])
+            restore_calls = [call for call in self.recorded() if "pg_restore" in call and app in call]
+            self.assertTrue(restore_calls, app)
+            for flag in ("--no-owner", "--no-privileges", "--exit-on-error",
+                         "--single-transaction", "--dbname"):
+                self.assertIn(flag, restore_calls[0])
+
         deletes = self.calls_with("delete")
-        self.assertTrue(any("migrate-metadata-superset" in call and "pod" in call.split() for call in deletes), deletes)
-        self.assertTrue(any("migrate-metadata-airflow" in call and "pod" in call.split() for call in deletes), deletes)
-        self.assertTrue(any("migrate-metadata-superset-creds" in call and "secret" in call.split() for call in deletes), deletes)
-        self.assertTrue(any("migrate-metadata-airflow-creds" in call and "secret" in call.split() for call in deletes), deletes)
+        self.assert_cleanup_recorded("superset")
+        self.assert_cleanup_recorded("airflow")
         for call in deletes:
             self.assertNotIn("statefulset", call)
             self.assertNotIn("pvc", call)
             self.assertNotIn("superset-postgresql-0", call)
             self.assertNotIn("airflow-postgresql-0", call)
+
+    def test_makefile_keeps_app_default_for_other_targets(self):
+        dev_refresh = subprocess.run(["make", "-n", "dev-refresh"], cwd=REPO,
+                                     capture_output=True, text=True, timeout=30)
+        self.assertEqual(dev_refresh.returncode, 0, dev_refresh.stderr)
+        self.assertIn("for app in nova stardelt-operator", dev_refresh.stdout)
+
+        default = subprocess.run(["make", "-n", "migrate-metadata-db"], cwd=REPO,
+                                 capture_output=True, text=True, timeout=30)
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertIn("NAMESPACE=stardelt APP=all CONFIRM= bash scripts/migrate-metadata-db.sh",
+                      default.stdout)
+
+        one = subprocess.run(["make", "-n", "migrate-metadata-db", "APP=superset", "CONFIRM=yes"],
+                             cwd=REPO, capture_output=True, text=True, timeout=30)
+        self.assertEqual(one.returncode, 0, one.stderr)
+        self.assertIn("NAMESPACE=stardelt APP=superset CONFIRM=yes bash scripts/migrate-metadata-db.sh",
+                      one.stdout)
 
 
 if __name__ == "__main__":

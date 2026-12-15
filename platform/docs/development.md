@@ -18,6 +18,7 @@ Part of the [stardelt-platform](../README.md) manual.
 | `export-recovery-secrets` | Write the Secrets that make the backups readable — the OpenBao seal/init material, Lakekeeper's and Airflow's encryption keys, the object-store credentials, the IdP administrators — to one encrypted file (`FILE=…`, `RECOVERY_PASSPHRASE` in the environment, `0600`, refused inside the repository) |
 | `import-recovery-secrets` | Restore them with `kubectl apply` into `NAMESPACE` (`CHECK=1` decrypts and lists the names without applying) — first step of a restore |
 | `verify-pgdump` | Run those CronJob(s) once (`PG_DUMP=superset\|airflow\|all`), restore the newest dump into a scratch database with `pg_restore --exit-on-error`, and compare the table count with the live database |
+| `migrate-metadata-db` | Manual one-time cutover (`APP=superset\|airflow\|all`, needs `CONFIRM=yes`): move Superset/Airflow metadata from the Bitnami StatefulSets into `superset-pg`/`airflow-pg`; never called by install ([Metadata database cutover](metadata-db.md)) |
 | `install-notebooks` | JupyterHub (notebooks) |
 | `install-spark` | The Spark runtime catalogue (`chart/files/spark-runtimes.json`) plus the stream RBAC and the ConfigMap janitor; a group `SparkCluster` is the Connect server |
 | `openfga` | OpenFGA permission store + its CNPG Postgres (`helm-values/openfga.yaml`, `manifests/openfga-pg.yaml`); not wired to Lakekeeper until the cutover (#302) |
@@ -131,6 +132,7 @@ scripts/
   lib/catalog-layout.py The permission oracle: expected grants from the live Catalog objects and Keycloak groups (platform#365)
   verify-catalog-permissions.sh  Prove the live Catalog grants against the OPA bridge (platform#309, #365)
   lint.sh               bash -n + ShellCheck the shell scripts (make lint)
+  migrate-metadata-db.sh  Manual one-time Superset/Airflow metadata move to the CNPG Clusters (#3275 slice b)
   port-forwards.sh      Background port-forwards to all services
   protect-branches.sh   Apply `main` branch protection in all five stardelt repos
   superset-probe.py     Run `SELECT current_user` through Superset's own stored connection (verify-trino-auth 4/4)
