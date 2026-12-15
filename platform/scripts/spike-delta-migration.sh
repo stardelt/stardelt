@@ -52,11 +52,15 @@
 #                    warehouse/spike-delta-migration-<UTC timestamp>-<pid>
 #   ICEBERG_NS       scratch Iceberg namespace, default spike_delta_migration
 #   ROLLOUT_TIMEOUT  rollout/readiness seconds, default 300
-#   POD_TIMEOUT      Spark pod seconds, default 700
+#   POD_TIMEOUT      Spark pod seconds, default 240 (must fit the 300 s token)
 #   QUERY_TIMEOUT    Trino HTTP client seconds, default 180
 #   CLEANUP_TIMEOUT  namespace deletion seconds, default 180
-#   TOKEN_REFRESH_MARGIN  re-mint the catalog token before a phase when fewer
-#                    seconds than this remain, default 90
+#   TOKEN_REFRESH_MARGIN  minimum token seconds for phases without an explicit
+#                    timeout budget, default 90
+#   TOKEN_SAFETY_MARGIN  seconds kept in reserve past a phase timeout budget,
+#                    default 30 (the bootstrap token lives 300 s)
+#   TOKEN_RESTART_RESERVE  token seconds to keep for a Trino rollout restart
+#                    when deciding whether to mint again, default 60
 set -euo pipefail
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -68,9 +72,12 @@ SCRATCH_NS="${SCRATCH_NS:-spike-delta-migration}"
 SCRATCH_PREFIX="${SCRATCH_PREFIX:-warehouse/spike-delta-migration-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 ICEBERG_NS="${ICEBERG_NS:-spike_delta_migration}"
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-300}"
-POD_TIMEOUT="${POD_TIMEOUT:-700}"
+POD_TIMEOUT="${POD_TIMEOUT:-240}"
 QUERY_TIMEOUT="${QUERY_TIMEOUT:-180}"
 CLEANUP_TIMEOUT="${CLEANUP_TIMEOUT:-180}"
+TOKEN_REFRESH_MARGIN="${TOKEN_REFRESH_MARGIN:-90}"
+TOKEN_SAFETY_MARGIN="${TOKEN_SAFETY_MARGIN:-30}"
+TOKEN_RESTART_RESERVE="${TOKEN_RESTART_RESERVE:-60}"
 
 SPIKE_LABEL=stardelt.io/spike
 SPIKE_VALUE=delta-migration
@@ -148,6 +155,13 @@ def secret_words(tmp):
         auth = open(os.path.join(tmp, "lk-auth")).read().strip()
         if auth.lower().startswith("authorization: bearer "):
             v = auth.split(" ", 2)[2].strip()
+            if len(v) >= 4:
+                words.append(v)
+    except OSError:
+        pass
+    try:
+        for line in open(os.path.join(tmp, "minted-tokens")):
+            v = line.strip()
             if len(v) >= 4:
                 words.append(v)
     except OSError:
@@ -287,11 +301,31 @@ class S3:
             sys.exit(1)
         return p.stdout
     def list_keys(self, prefix):
-        q = urllib.parse.quote(prefix, safe="")
-        url = "%s/%s?list-type=2&prefix=%s" % (self.base, self.bucket, q)
-        data = self.call(url)
-        root = ET.fromstring(data)
-        return [e.text or "" for e in root.iter() if tag(e) == "Key"]
+        keys = []
+        token = None
+        seen = set()
+        for _ in range(1000):
+            q = "list-type=2&prefix=%s" % urllib.parse.quote(prefix, safe="")
+            if token:
+                q += "&continuation-token=%s" % urllib.parse.quote(token, safe="")
+            url = "%s/%s?%s" % (self.base, self.bucket, q)
+            data = self.call(url)
+            root = ET.fromstring(data)
+            keys.extend(e.text or "" for e in root.iter() if tag(e) == "Key")
+            truncated = next((e.text or "" for e in root.iter()
+                              if tag(e) == "IsTruncated"), "false")
+            if truncated.lower() != "true":
+                return keys
+            nxt = next((e.text or "" for e in root.iter()
+                        if tag(e) == "NextContinuationToken"), "")
+            if not nxt or nxt in seen:
+                sys.stderr.write("s3 listing was truncated without a new "
+                                 "continuation token\n")
+                sys.exit(1)
+            seen.add(nxt)
+            token = nxt
+        sys.stderr.write("s3 listing exceeded 1000 pages\n")
+        sys.exit(1)
     def delete_prefix(self, prefix):
         if not prefix.endswith("/"):
             prefix += "/"
@@ -645,7 +679,8 @@ bootstrap_auth() {
     log "token endpoint refused svc-catalog-bootstrap: ${body:-curl failed: $(tail -n 1 "$tmp/token.err" 2>/dev/null || true)}"
     return 1
   fi
-  python3 - "$tmp/token.json" "$tmp/lk-auth" "$tmp/catalog-token" "$tmp/token-expiry" <<'PY'
+  python3 - "$tmp/token.json" "$tmp/lk-auth" "$tmp/catalog-token" \
+    "$tmp/token-expiry" "$tmp/minted-tokens" "$tmp/token-expires-in" <<'PY'
 import base64, json, os, sys, time
 d = json.load(open(sys.argv[1]))
 t = d.get("access_token")
@@ -657,21 +692,42 @@ os.chmod(p, 0o600)
 p = sys.argv[3]
 open(p, "w").write(t)
 os.chmod(p, 0o600)
-exp = None
+claims = {}
 try:
     payload = t.split(".")[1]
     payload += "=" * (-len(payload) % 4)
     claims = json.loads(base64.urlsafe_b64decode(payload))
-    if isinstance(claims.get("exp"), (int, float)):
-        exp = float(claims["exp"])
 except Exception:
-    pass
+    claims = {}
+exp = None
+if isinstance(claims.get("exp"), (int, float)):
+    exp = float(claims["exp"])
 if exp is None and isinstance(d.get("expires_in"), (int, float)):
     exp = time.time() + float(d["expires_in"])
 if exp is None:
     exp = time.time() + 300.0
 open(sys.argv[4], "w").write("%.3f\n" % exp)
 os.chmod(sys.argv[4], 0o600)
+minted = []
+for key in ("access_token", "refresh_token", "id_token"):
+    v = d.get(key)
+    if v and len(str(v)) >= 4:
+        minted.append(str(v))
+if len(t) >= 4 and t not in minted:
+    minted.insert(0, t)
+p = sys.argv[5]
+with open(p, "a") as f:
+    for v in minted:
+        f.write(v + "\n")
+os.chmod(p, 0o600)
+lifetime = None
+if isinstance(d.get("expires_in"), (int, float)):
+    lifetime = float(d["expires_in"])
+elif isinstance(claims.get("exp"), (int, float)) and isinstance(claims.get("iat"), (int, float)):
+    lifetime = float(claims["exp"]) - float(claims["iat"])
+p = sys.argv[6]
+open(p, "w").write("" if lifetime is None else "%d\n" % int(round(lifetime)))
+os.chmod(p, 0o600)
 PY
 }
 
@@ -874,28 +930,86 @@ PY
   return 0
 }
 
-ensure_catalog_token_fresh() { # <phase>
-  local phase="$1" left min="${TOKEN_REFRESH_MARGIN:-90}"
+refresh_catalog_token() { # <reason>
+  local reason="$1"
+  bootstrap_auth || { log "refreshing catalog token before $reason failed"; return 1; }
+  if [ "${SPIKE_ENV_CREATED:-no}" = yes ]; then
+    update_spike_env_secret || { log "updating spike-env before $reason failed"; return 1; }
+  fi
+  if [ "${TRINO_DEPLOYED:-no}" = yes ]; then
+    : > "$tmp/token-needs-rollout"
+  fi
+}
+
+ensure_catalog_token_fresh() { # <phase> [min-seconds] [restart-trino:yes|no]
+  local phase="$1" left min="${2:-${TOKEN_REFRESH_MARGIN:-90}}" restart="${3:-yes}"
+  local restart_reserve="${TOKEN_RESTART_RESERVE:-60}"
   left="$(token_seconds_left)"
   if [ "$left" -lt "$min" ]; then
     log "catalog token has ${left}s left; refreshing before $phase"
-    bootstrap_auth || { log "refreshing catalog token before $phase failed"; return 1; }
-    if [ "${SPIKE_ENV_CREATED:-no}" = yes ]; then
-      update_spike_env_secret || { log "updating spike-env before $phase failed"; return 1; }
-    fi
-    if [ "${TRINO_DEPLOYED:-no}" = yes ]; then
-      : > "$tmp/token-needs-rollout"
-    fi
+    refresh_catalog_token "$phase" || return 1
+    left="$(token_seconds_left)"
   fi
-  if [ "${TRINO_DEPLOYED:-no}" = yes ] && [ -f "$tmp/token-needs-rollout" ]; then
+  if [ "$left" -lt "$min" ]; then
+    log "catalog token has only ${left}s left for $phase; need at least ${min}s"
+    return 1
+  fi
+  if [ "$restart" = yes ] && [ "${TRINO_DEPLOYED:-no}" = yes ] && [ -f "$tmp/token-needs-rollout" ]; then
+    if [ "$left" -lt "$((min + restart_reserve))" ]; then
+      log "catalog token has ${left}s left; refreshing before restarting Trino for $phase"
+      refresh_catalog_token "$phase (Trino restart)" || return 1
+      left="$(token_seconds_left)"
+      if [ "$left" -lt "$min" ]; then
+        log "catalog token has only ${left}s left for $phase; need at least ${min}s"
+        return 1
+      fi
+    fi
     log "restarting throwaway Trino with refreshed catalog token before $phase"
     kubectl -n "$SCRATCH_NS" rollout restart deployment/trino >/dev/null || return 1
     wait_deploy trino || return 1
     trino_pf_start || return 1
     wait_trino_ready "$TRINO_PORT" || return 1
     rm -f "$tmp/token-needs-rollout"
+    left="$(token_seconds_left)"
+    if [ "$left" -lt "$min" ]; then
+      log "catalog token has only ${left}s left after restarting Trino for $phase; need at least ${min}s"
+      return 1
+    fi
   fi
   return 0
+}
+
+run_trino_phase() { # <tag> <request-file> <out-file>
+  local tag="$1" req="$2" out="$3" count i=0
+  count="$(python3 - "$req" "$tmp" "$tag" <<'PY'
+import json, os, sys
+req, tmp, tag = sys.argv[1], sys.argv[2], sys.argv[3]
+arr = json.load(open(req))
+for i, item in enumerate(arr):
+    json.dump([item], open(os.path.join(tmp, "%s-part-%d.json" % (tag, i)), "w"))
+print(len(arr))
+PY
+)"
+  : > "$tmp/$tag.parts"
+  while [ "$i" -lt "$count" ]; do
+    ensure_catalog_token_fresh "Trino $tag query $((i + 1))/$count" \
+      "$((QUERY_TIMEOUT + TOKEN_SAFETY_MARGIN))" yes \
+      || { log "catalog token refresh before Trino $tag query $((i + 1)) failed"; return 1; }
+    TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
+      python3 "$tmp/trino_client.py" < "$tmp/$tag-part-$i.json" \
+      > "$tmp/$tag-part-$i.out.json" \
+      || { log "Trino $tag query client failed"; return 1; }
+    printf '%s\n' "$tmp/$tag-part-$i.out.json" >> "$tmp/$tag.parts"
+    i=$((i + 1))
+  done
+  python3 - "$tmp/$tag.parts" "$out" <<'PY'
+import json, sys
+parts = [line for line in open(sys.argv[1]).read().splitlines() if line]
+out = []
+for p in parts:
+    out.extend(json.load(open(p)))
+json.dump(out, open(sys.argv[2], "w"), ensure_ascii=False)
+PY
 }
 
 # Read pins from tracked files, as a run-time measurement of what this checkout uses.
@@ -1800,7 +1914,7 @@ for name, obj in (("writer", writer), ("register", register), ("snapshot", snaps
     json.dump(obj, open(os.path.join(tmp, name + "-pod.json"), "w"))
 PY
 
-ensure_catalog_token_fresh "Delta writer pod" \
+ensure_catalog_token_fresh "Delta writer pod" "$((POD_TIMEOUT + TOKEN_SAFETY_MARGIN))" no \
   || die "catalog token refresh before Delta writer pod failed"
 kubectl -n "$SCRATCH_NS" create -f "$tmp/writer-pod.json" >/dev/null
 pod_result writer "$tmp/writer-result.json" || die "Delta writer pod failed"
@@ -1809,7 +1923,7 @@ if ! jq -e '.tables.three_versions != null' "$tmp/writer-result.json" >/dev/null
 fi
 log "Delta writer built three_versions ($(jq -r '(.errors // {}) | length' "$tmp/writer-result.json") feature-table error(s)) under s3://$S3_BUCKET/$SCRATCH_PREFIX"
 
-ensure_catalog_token_fresh "Delta metastore registration pod" \
+ensure_catalog_token_fresh "Delta metastore registration pod" "$((POD_TIMEOUT + TOKEN_SAFETY_MARGIN))" no \
   || die "catalog token refresh before Delta metastore registration pod failed"
 kubectl -n "$SCRATCH_NS" create -f "$tmp/register-pod.json" >/dev/null
 pod_result register "$tmp/register-result.json" || die "Delta metastore registration pod failed"
@@ -1818,7 +1932,7 @@ if ! jq -e '.registered.three_versions != null' "$tmp/register-result.json" >/de
 fi
 log "registered three_versions and $(jq -r '(.registered | length) - 1' "$tmp/register-result.json") feature table(s) in throwaway Hive metastore"
 
-ensure_catalog_token_fresh "iceberg-delta-lake snapshot pod" \
+ensure_catalog_token_fresh "iceberg-delta-lake snapshot pod" "$((POD_TIMEOUT + TOKEN_SAFETY_MARGIN))" no \
   || die "catalog token refresh before iceberg-delta-lake snapshot pod failed"
 kubectl -n "$SCRATCH_NS" create -f "$tmp/snapshot-pod.json" >/dev/null
 pod_result snapshot "$tmp/snapshot-result.json" || die "iceberg-delta-lake snapshot pod failed"
@@ -1948,10 +2062,7 @@ req = [
 json.dump(req, open(out, "w"))
 PY
 
-ensure_catalog_token_fresh "Trino D1-D5 queries" \
-  || die "catalog token refresh before Trino D1-D5 queries failed"
-TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
-  python3 "$tmp/trino_client.py" < "$tmp/qa-request.json" > "$tmp/qa.json" \
+run_trino_phase qa "$tmp/qa-request.json" "$tmp/qa.json" \
   || die "Trino query client failed"
 
 # Pick the earliest imported snapshot for the time-travel measurement.
@@ -1974,10 +2085,7 @@ if snap and not snap.get("error"):
                         "sql": "SELECT id, name FROM warehouse.%s.three_versions FOR VERSION AS OF %s ORDER BY id" % (ns, sid)}]
 json.dump(req, open(sys.argv[2], "w"))
 PY
-ensure_catalog_token_fresh "Trino time-travel query" \
-  || die "catalog token refresh before Trino time-travel query failed"
-TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
-  python3 "$tmp/trino_client.py" < "$tmp/qb-request.json" > "$tmp/qb.json" \
+run_trino_phase qb "$tmp/qb-request.json" "$tmp/qb.json" \
   || die "Trino time-travel query client failed"
 
 S3_BEFORE="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/" 2>"$tmp/s3-before.err")" \
@@ -1993,10 +2101,7 @@ req = [
 ]
 json.dump(req, open(out, "w"))
 PY
-ensure_catalog_token_fresh "Trino post-insert query" \
-  || die "catalog token refresh before Trino post-insert query failed"
-TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
-  python3 "$tmp/trino_client.py" < "$tmp/qc-request.json" > "$tmp/qc.json" \
+run_trino_phase qc "$tmp/qc-request.json" "$tmp/qc.json" \
   || die "Trino post-insert query client failed"
 S3_AFTER="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/" 2>"$tmp/s3-after.err")" \
   || die "cannot inspect source Delta log version after D6: $(cat "$tmp/s3-after.err")"
@@ -2018,10 +2123,7 @@ req = [
 ]
 json.dump(req, open(out, "w"))
 PY
-ensure_catalog_token_fresh "Trino expiry queries" \
-  || die "catalog token refresh before Trino expiry queries failed"
-TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
-  python3 "$tmp/trino_client.py" < "$tmp/qd-request.json" > "$tmp/qd.json" \
+run_trino_phase qd "$tmp/qd-request.json" "$tmp/qd.json" \
   || die "Trino final query client failed"
 
 # ---------------------------------------------------------------------------
@@ -2063,6 +2165,47 @@ def err_text(r):
         return None
     e = r["error"]
     return one_line("%s: %s" % (e.get("errorName") or "ERROR", e.get("message") or ""))
+
+AUTH_RE = re.compile(
+    r"(?i)(?:^|[^a-z0-9])(?:http|status|code|response|error)[^.\n]{0,20}401\b|"
+    r"\b401\s+(?:unauthori[sz]ed|unauthenticated)\b|"
+    r"unauthori[sz]ed|unauthenticated|invalid[ _-]?token|"
+    r"token[^.\n]{0,30}(?:expired|invalid)|expired[ _-]?token")
+
+def auth_problem(label, value):
+    if isinstance(value, str):
+        return ("%s: %s" % (label, one_line(value))
+                if AUTH_RE.search(value) else None)
+    if isinstance(value, dict):
+        for key in ("errorName", "errorType", "message"):
+            v = value.get(key)
+            if isinstance(v, str) and AUTH_RE.search(v):
+                return ("%s: %s: %s" % (
+                    label, value.get("errorName") or value.get("errorType") or "ERROR",
+                    one_line(value.get("message") or v)))
+    return None
+
+def check_auth_failures():
+    problems = []
+    for label, obj in (("writer", writer), ("register", register),
+                       ("snapshot", snapshot)):
+        for key, err in (obj.get("errors") or {}).items():
+            p = auth_problem("%s.%s" % (label, key), err)
+            if p:
+                problems.append(p)
+    for label, batch in (("qa", qa), ("qb", qb), ("qc", qc), ("qd", qd)):
+        for name, item in batch.items():
+            err = item.get("error") if isinstance(item, dict) else None
+            if err:
+                p = auth_problem("%s.%s" % (label, name), err)
+                if p:
+                    problems.append(p)
+    if problems:
+        raise SystemExit(
+            "catalog authentication failed during measurement "
+            "(setup error, not a finding): " + "; ".join(problems[:3]))
+
+check_auth_failures()
 
 def built_state(name):
     if name in (writer.get("tables") or {}):
@@ -2387,6 +2530,13 @@ def fetch_jars():
         snap.append((art, ver, sha))
     return delta, snap, hive_version
 
+def token_expires_in():
+    try:
+        v = open(os.path.join(tmp, "token-expires-in")).read().strip()
+    except OSError:
+        v = ""
+    return v or "unknown"
+
 def d7():
     actual_spark = writer.get("spark_version") or snapshot.get("spark_version") or spark_pin
     def ver_of(items, artifact):
@@ -2401,13 +2551,13 @@ def d7():
             "iceberg_delta_lake=%s; delta_standalone=%s; "
             "delta_storage=%s; delta_writer_jars=%s; "
             "snapshot_transitive_jars=%s; "
-            "hive_metastore=%s; trino=%s; "
+            "hive_metastore=%s; trino=%s; token_expires_in=%s; "
             "licences_declared=Apache-2.0; jars_sha256_verified=%d/%d" % (
                 actual_spark, ver_of(delta, "delta-spark_2.13"),
                 ver_of(snap, "iceberg-delta-lake"),
                 ver_of(snap, "delta-standalone_2.13"),
                 ver_of(snap, "delta-storage"), delta_writer_jars, snap_transitive,
-                hive_version, trino_version,
+                hive_version, trino_version, token_expires_in(),
                 verified_checks, expected_checks))
 
 delta, snap, hive_version = fetch_jars()

@@ -112,6 +112,8 @@ if verb == "create":
         sys.exit(0)
     sys.exit(0)
 if verb == "replace":
+    if os.environ.get("FAKE_REPLACE_FAIL") == "1":
+        sys.exit(1)
     rest = args[vi + 1:]
     if "-f" in rest and rest[rest.index("-f") + 1] == "-":
         body = sys.stdin.read()
@@ -477,11 +479,13 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                                               "id_token": "SENTINEL_ID_XYZ"})):
                 (tmp / name).write_text(json.dumps(obj))
             (tmp / "redact.py").write_text(redactor_source())
+            (tmp / "token-expires-in").write_text("300\n")
             for name, value in (("lk-auth", f"Authorization: Bearer {sentinel}\n"),
                                 ("s3-access-key", "SENTINEL_S3_ACCESS"),
                                 ("s3-secret-key", "SENTINEL_S3_SECRET"),
                                 ("client-id", "SENTINEL_CLIENT_ID"),
                                 ("client-secret", "SENTINEL_CLIENT_SECRET"),
+                                ("minted-tokens", "SENTINEL_PREVIOUS_TOKEN\n"),
                                 ("s3-before.txt", "log_files=3 max_version=2\n"),
                                 ("s3-after.txt", "log_files=3 max_version=2\n")):
                 (tmp / name).write_text(value)
@@ -531,6 +535,7 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertIn("delta_storage=2.2.0", lines["D7"])
             self.assertIn("hive_metastore=3.1.3", lines["D7"])
             self.assertIn("trino=484", lines["D7"])
+            self.assertIn("token_expires_in=300", lines["D7"])
             self.assertIn("licences_declared=Apache-2.0", lines["D7"])
             self.assertNotIn("(Apache-2.0)", lines["D7"])
             self.assertIn("jars_sha256_verified=16/16", lines["D7"])
@@ -592,6 +597,43 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertEqual(changed_result.returncode, 0, changed_result.stderr)
             changed_d5 = (changed / "D5.txt").read_text()
             self.assertIn("snapshots_after=4; snapshots_unchanged=false", changed_d5)
+
+            for label in ("qa", "snapshot"):
+                auth = tmp / f"auth-{label}"
+                auth.mkdir()
+                for f in tmp.iterdir():
+                    if f.is_file():
+                        shutil.copy(f, auth / f.name)
+                for n in ("D1.txt", "D2.txt", "D3.txt", "D4.txt", "D5.txt",
+                          "D6.txt", "D7.txt"):
+                    (auth / n).unlink()
+                if label == "qa":
+                    bad_qa = [dict(entry) for entry in qa]
+                    bad_qa[0] = dict(
+                        bad_qa[0],
+                        error={"errorName": "UNAUTHORIZED",
+                               "message": "401 Unauthorized: token expired"},
+                    )
+                    (auth / "qa.json").write_text(json.dumps(bad_qa))
+                else:
+                    bad_snap = json.loads(json.dumps(snapshot))
+                    bad_snap["errors"]["three_versions"] = (
+                        "requests.exceptions.HTTPError: 401 Client Error: Unauthorized"
+                    )
+                    (auth / "snapshot-result.json").write_text(json.dumps(bad_snap))
+                auth_result = subprocess.run(
+                    [sys.executable, "-c", d_line_program(), str(auth), "484",
+                     "4.1.4", str(SCRIPT)],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertNotEqual(auth_result.returncode, 0, label)
+                self.assertIn("catalog authentication failed during measurement",
+                              auth_result.stderr)
+                for n in ("D1", "D2", "D3", "D4", "D5", "D6", "D7"):
+                    self.assertFalse(
+                        (auth / f"{n}.txt").exists(),
+                        f"{n}.txt must not be written on an auth failure",
+                    )
 
     def test_redact_file_removes_sentinel_secrets_from_pod_log(self):
         with tempfile.TemporaryDirectory() as td:
@@ -671,6 +713,20 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertIn("[redacted]", deploy_result.stderr)
             for word in ("SENTINEL_", "UNLISTED_"):
                 self.assertNotIn(word, deploy_result.stderr)
+            (tmp / "minted-tokens").write_text("SENTINEL_PREVIOUS_TOKEN\n")
+            podlog.write_text("Bearer SENTINEL_PREVIOUS_TOKEN\n")
+            harness.write_text(
+                "set -euo pipefail\n"
+                f"tmp={shlex.quote(str(tmp))}\n"
+                + bash_function("redact_file") + "\n"
+                + f"redact_file {shlex.quote(str(podlog))} 20\n"
+            )
+            previous = subprocess.run(
+                ["bash", str(harness)], capture_output=True, text=True, timeout=30
+            )
+            self.assertEqual(previous.returncode, 0, previous.stderr)
+            self.assertIn("[redacted]", previous.stderr)
+            self.assertNotIn("SENTINEL_", previous.stderr)
             script_text = SCRIPT.read_text()
             self.assertIn('2>"$tmp/s3-before.err"', script_text)
             self.assertIn('2>"$tmp/s3-after.err"', script_text)
@@ -850,6 +906,100 @@ else:
             self.assertIn("replace -f -", calls.read_text())
             self.assertTrue((tmp / "token-needs-rollout").exists())
 
+    def test_lk_call_401_failure_branches_do_not_report_success(self):
+        def run_case(token_fails, replace_fails):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                tmp = root / "tmp"
+                tmp.mkdir()
+                for name, value in (
+                    ("client-id", "fake-client-id"),
+                    ("client-secret", "fake-client-secret"),
+                    ("lk-auth", "Authorization: Bearer OLD_TOKEN\n"),
+                    ("catalog-token", "OLD_TOKEN"),
+                    ("token.json", json.dumps({"access_token": "OLD_TOKEN"})),
+                    ("pf-lakekeeper.port", "18080"),
+                    ("s3-access-key", "fake-access"),
+                    ("s3-secret-key", "fake-secret"),
+                    ("s3-endpoint", "http://127.0.0.1:8333"),
+                    ("s3-bucket", "lakehouse"),
+                    ("s3-region", "us-east-1"),
+                ):
+                    (tmp / name).write_text(value)
+                fakebin = root / "bin"
+                fakebin.mkdir()
+                write_exec(fakebin / "kubectl", KUBECTL_SHIM)
+                write_exec(fakebin / "curl", """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+url = next((a for a in args if a.startswith(("http://", "https://"))), args[-1])
+out = args[args.index("-o") + 1] if "-o" in args else None
+has_w = "-w" in args
+if "/token" in url:
+    if os.environ.get("FAKE_TOKEN_FAIL") == "1":
+        sys.stderr.write("token endpoint down\\n")
+        sys.exit(1)
+    if out:
+        open(out, "w").write(json.dumps({
+            "access_token": "REFRESHED_TOKEN_XYZ", "expires_in": 300}))
+    sys.exit(0)
+if out:
+    open(out, "w").write(json.dumps({"error": {"message": "unauthorized"}}))
+if has_w:
+    sys.stdout.write("401")
+""")
+                calls = root / "kubectl.calls"
+                replaced = root / "replaced-secret.json"
+                harness = root / "harness.sh"
+                harness.write_text(
+                    "set -euo pipefail\n"
+                    "NAME=spike-delta-migration\n"
+                    "SCRATCH_NS=spike-delta-migration\n"
+                    "BOOTSTRAP_TOKEN_URL=http://127.0.0.1:9/token\n"
+                    "SPIKE_ENV_CREATED=yes\n"
+                    "TRINO_DEPLOYED=no\n"
+                    f"tmp={shlex.quote(str(tmp))}\n"
+                    'log() { echo "$NAME: $*" >&2; }\n'
+                    + bash_function("bootstrap_auth") + "\n"
+                    + bash_function("update_spike_env_secret") + "\n"
+                    + bash_function("lk_call") + "\n"
+                    'code="$(lk_call GET "/catalog/v1/warehouse-prefix/'
+                    'namespaces/spike_delta_migration")"\n'
+                    'printf "%s\\n" "$code" > "$tmp/code"\n'
+                )
+                env = dict(os.environ)
+                env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+                env["FAKE_CALLS"] = str(calls)
+                env["FAKE_REPLACED_SECRET"] = str(replaced)
+                if token_fails:
+                    env["FAKE_TOKEN_FAIL"] = "1"
+                if replace_fails:
+                    env["FAKE_REPLACE_FAIL"] = "1"
+                result = subprocess.run(
+                    ["bash", str(harness)], env=env,
+                    capture_output=True, text=True, timeout=30,
+                )
+                return (result,
+                        (tmp / "code").read_text().strip()
+                        if (tmp / "code").exists() else None,
+                        calls.read_text() if calls.exists() else "",
+                        replaced.exists())
+
+        result, code, calls_text, replaced_exists = run_case(True, False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(code, "000")
+        self.assertNotIn("replace -f -", calls_text)
+        self.assertFalse(replaced_exists)
+        self.assertIn("token endpoint refused svc-catalog-bootstrap",
+                      result.stderr)
+
+        result, code, calls_text, replaced_exists = run_case(False, True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(code, "000")
+        self.assertIn("replace -f -", calls_text)
+        self.assertFalse(replaced_exists)
+        self.assertIn("could not update spike-env", result.stderr)
+
     def test_ensure_catalog_token_fresh_refreshes_secret_and_restarts_trino(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -866,14 +1016,16 @@ else:
                 "TRINO_PORT=1\n"
                 f"tmp={shlex.quote(str(tmp))}\n"
                 'log() { echo "$NAME: $*" >> "$tmp/log"; }\n'
-                "token_seconds_left() { echo 5; }\n"
+                'token_seconds_left() { if [ -f "$tmp/refreshed" ]; then '
+                'echo 300; else echo 5; fi; }\n'
                 'bootstrap_auth() { echo bootstrap >> "$tmp/events"; '
-                'echo 300 > "$tmp/token-expiry"; }\n'
+                'touch "$tmp/refreshed"; }\n'
                 'update_spike_env_secret() { echo update-secret >> "$tmp/events"; }\n'
                 'kubectl() { echo "kubectl $*" >> "$tmp/events"; }\n'
                 'wait_deploy() { echo "wait-deploy $1" >> "$tmp/events"; }\n'
                 'trino_pf_start() { echo trino-pf >> "$tmp/events"; TRINO_PORT=12345; }\n'
                 'wait_trino_ready() { echo "wait-trino $1" >> "$tmp/events"; }\n'
+                + bash_function("refresh_catalog_token") + "\n"
                 + bash_function("ensure_catalog_token_fresh") + "\n"
                 "ensure_catalog_token_fresh 'test phase'\n"
             )
@@ -890,6 +1042,88 @@ else:
                 "wait-trino 12345",
             ])
             self.assertFalse((tmp / "token-needs-rollout").exists())
+
+    def test_ensure_catalog_token_fresh_pod_refresh_defers_trino_restart(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tmp = root / "tmp"
+            tmp.mkdir()
+            harness = root / "harness.sh"
+            harness.write_text(
+                "set -euo pipefail\n"
+                "NAME=spike-delta-migration\n"
+                "SCRATCH_NS=spike-delta-migration\n"
+                "SPIKE_ENV_CREATED=yes\n"
+                "TRINO_DEPLOYED=yes\n"
+                "TRINO_PORT=1\n"
+                f"tmp={shlex.quote(str(tmp))}\n"
+                'log() { echo "$NAME: $*" >> "$tmp/log"; }\n'
+                'token_seconds_left() { if [ -f "$tmp/refreshed" ]; then echo 300; else echo 5; fi; }\n'
+                'bootstrap_auth() { echo bootstrap >> "$tmp/events"; touch "$tmp/refreshed"; }\n'
+                'update_spike_env_secret() { echo update-secret >> "$tmp/events"; }\n'
+                'kubectl() { echo "kubectl $*" >> "$tmp/events"; }\n'
+                'wait_deploy() { echo "wait-deploy $1" >> "$tmp/events"; }\n'
+                'trino_pf_start() { echo trino-pf >> "$tmp/events"; TRINO_PORT=12345; }\n'
+                'wait_trino_ready() { echo "wait-trino $1" >> "$tmp/events"; }\n'
+                + bash_function("refresh_catalog_token") + "\n"
+                + bash_function("ensure_catalog_token_fresh") + "\n"
+                "ensure_catalog_token_fresh 'pod phase' 240 no\n"
+                "test -f \"$tmp/token-needs-rollout\" || exit 9\n"
+                "ensure_catalog_token_fresh 'query phase' 210 yes\n"
+            )
+            result = subprocess.run(
+                ["bash", str(harness)], capture_output=True, text=True, timeout=30
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((tmp / "events").read_text().splitlines(), [
+                "bootstrap",
+                "update-secret",
+                "kubectl -n spike-delta-migration rollout restart deployment/trino",
+                "wait-deploy trino",
+                "trino-pf",
+                "wait-trino 12345",
+            ])
+            self.assertFalse((tmp / "token-needs-rollout").exists())
+
+    def test_ensure_catalog_token_fresh_refuses_phase_longer_than_token_life(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tmp = root / "tmp"
+            tmp.mkdir()
+            harness = root / "harness.sh"
+            harness.write_text(
+                "set -euo pipefail\n"
+                "NAME=spike-delta-migration\n"
+                "SCRATCH_NS=spike-delta-migration\n"
+                "SPIKE_ENV_CREATED=yes\n"
+                "TRINO_DEPLOYED=yes\n"
+                "TRINO_PORT=1\n"
+                f"tmp={shlex.quote(str(tmp))}\n"
+                'log() { echo "$NAME: $*" >> "$tmp/log"; }\n'
+                "token_seconds_left() { echo 60; }\n"
+                'bootstrap_auth() { echo bootstrap >> "$tmp/events"; }\n'
+                'update_spike_env_secret() { echo update-secret >> "$tmp/events"; }\n'
+                'kubectl() { echo kubectl >> "$tmp/events"; }\n'
+                'wait_deploy() { echo wait-deploy >> "$tmp/events"; }\n'
+                'trino_pf_start() { echo trino-pf >> "$tmp/events"; }\n'
+                'wait_trino_ready() { echo wait-trino >> "$tmp/events"; }\n'
+                + bash_function("refresh_catalog_token") + "\n"
+                + bash_function("ensure_catalog_token_fresh") + "\n"
+                "rc=0\n"
+                "ensure_catalog_token_fresh 'long pod phase' 700 || rc=$?\n"
+                "echo rc=$rc\n"
+            )
+            result = subprocess.run(
+                ["bash", str(harness)], capture_output=True, text=True, timeout=30
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("rc=1", result.stdout)
+            events = (tmp / "events").read_text().splitlines()
+            self.assertEqual(events, ["bootstrap", "update-secret"])
+            self.assertIn(
+                "catalog token has only 60s left for long pod phase; need at least 700s",
+                (tmp / "log").read_text(),
+            )
 
     def test_lk_cleanup_scratch_requires_ownership_and_purges_owned(self):
         function = bash_function("lk_cleanup_scratch")
@@ -1123,8 +1357,8 @@ else:
             text = SCRIPT.read_text()
             order = [
                 text.index(
-                    'python3 "$tmp/trino_client.py" < "$tmp/%s-request.json"'
-                    % name)
+                    'run_trino_phase %s "$tmp/%s-request.json"'
+                    % (name, name))
                 for name in ("qa", "qb", "qc", "qd")
             ]
             self.assertEqual(order, sorted(order))
@@ -1272,7 +1506,7 @@ if p:
     def test_s3tool_parses_count_version_and_deletes_in_batches(self):
         s3tool_src = embedded_python('cat > "$tmp/s3tool.py" <<\'PY\'\n')
         fake_curl = """#!/usr/bin/env python3
-import json, sys, urllib.parse
+import json, os, sys, urllib.parse
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
@@ -1288,13 +1522,24 @@ record = {"method": method, "url": url, "args": args}
 if method == "GET":
     query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
     prefix = (query.get("prefix") or [""])[0]
+    matching = [k for k in keys if k.startswith(prefix)]
+    start = int((query.get("continuation-token") or ["0"])[0])
+    page = matching[start:start + 500]
     body = "".join(
-        "<Contents><Key>%s</Key></Contents>" % escape(k)
-        for k in keys if k.startswith(prefix))
+        "<Contents><Key>%s</Key></Contents>" % escape(k) for k in page)
+    truncated = start + 500 < len(matching)
+    if truncated:
+        extra = "<IsTruncated>true</IsTruncated>"
+        if os.environ.get("FAKE_S3_NO_TOKEN") != "1":
+            extra += "<NextContinuationToken>%d</NextContinuationToken>" % (
+                start + 500)
+    else:
+        extra = "<IsTruncated>false</IsTruncated>"
     with open(log_path, "a") as f:
         f.write(json.dumps(record) + "\\n")
     sys.stdout.write(
-        '<?xml version="1.0"?><ListBucketResult>' + body + "</ListBucketResult>")
+        '<?xml version="1.0"?><ListBucketResult>' + body + extra
+        + "</ListBucketResult>")
     sys.exit(0)
 if method == "POST":
     body = sys.stdin.buffer.read()
@@ -1339,6 +1584,30 @@ sys.exit("unexpected method " + method)
             count = s3("count", "p/", ["p/a", "p/b", "q/c", "p/a&<b>"])
             self.assertEqual(count.returncode, 0, count.stderr)
             self.assertEqual(count.stdout, "3\n")
+
+            many = [f"p/k{i:04d}" for i in range(1204)] + ["q/keep"]
+            paged = s3("count", "p/", many)
+            self.assertEqual(paged.returncode, 0, paged.stderr)
+            self.assertEqual(paged.stdout, "1204\n")
+            paged_records = [json.loads(line)
+                             for line in log.read_text().splitlines()]
+            get_urls = [r["url"] for r in paged_records
+                        if r["method"] == "GET"]
+            self.assertGreaterEqual(len(get_urls), 3)
+            self.assertTrue(any("continuation-token=" in u for u in get_urls))
+
+            env["FAKE_S3_NO_TOKEN"] = "1"
+            state.write_text(json.dumps([f"p/k{i}" for i in range(600)]))
+            truncated = subprocess.run(
+                [sys.executable, str(s3tool), "count",
+                 "http://127.0.0.1:8333", "lakehouse", "us-east-1",
+                 str(root / "curl.conf"), "p/"],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            self.assertNotEqual(truncated.returncode, 0)
+            self.assertIn("truncated without a new continuation token",
+                          truncated.stderr)
+            env.pop("FAKE_S3_NO_TOKEN", None)
 
             version = s3("version", "p/", [
                 "p/_delta_log/00000000000000000000.json",
