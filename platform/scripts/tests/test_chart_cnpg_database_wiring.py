@@ -3,8 +3,9 @@
 platform#3275 slice (c): the bundled Bitnami Postgres is off for both sub-charts
 and each one reads its metadata database from the CNPG-generated `-pg-app`
 Secret. Needs Helm and the sub-charts fetched into `chart/charts/*.tgz`
-(gitignored; `helm dependency update chart`); the `lint` job has neither, so the
-module skips itself there.
+(gitignored; `helm dependency update chart`). The `lint` job runs `unittest
+discover` as well and does not fetch them, so the module skips itself there; the
+`helm-lint` job runs it after its dependency step and has both.
 """
 
 import pathlib
@@ -150,7 +151,9 @@ class ChartCnpgDatabaseWiringTest(unittest.TestCase):
     def test_superset_and_airflow_still_collide_on_enabled(self):
         out = render("--set", "superset.enabled=true", "--set", "airflow.enabled=true")
         self.assertEqual(out.returncode, 1)
-        self.assertIn("/airflow/enabled", out.stderr)
+        # Helm <= 3.18 spells the refused key `airflow.enabled`; 3.19 and newer
+        # use the JSON pointer `/airflow/enabled`. Both must name the key.
+        self.assertRegex(out.stderr, r"airflow[./]enabled")
 
 
 if __name__ == "__main__":
