@@ -274,19 +274,10 @@ supersetCeleryBeat:
 supersetWebsockets:
   enabled: false
 
-# Off since platform#3275 slice a: Superset's metadata database is the CNPG Cluster
-# `superset-pg`. The block and its digest pin stay until the later slice deletes them.
+# The bundled Bitnami Postgres stays off: the metadata database is the CNPG
+# Cluster `superset-pg`.
 postgresql:
   enabled: false
-  # Pinned by digest (the twin of stardelt-platform#1594). stardelt-platform/helm-values/superset.yaml:549.
-  image:
-    tag: 14.17.0-debian-12-r3@sha256:769d9d755a41e845d00c8eda9bd2c0945ee9c437d64cc215db7a4bd05cd17f17
-  primary:
-    persistence:
-      size: 2Gi
-    resources:
-      requests: { cpu: "50m", memory: "256Mi" }
-      limits:   { cpu: "1",   memory: "512Mi" }
 
 redis:
   enabled: true

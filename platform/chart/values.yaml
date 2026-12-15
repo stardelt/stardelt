@@ -871,10 +871,9 @@ superset:
   #
   # kind tuning:
   #   - Single replica everywhere; celery-beat + websockets off.
-  #   - The CNPG Cluster `superset-pg` (`database:` below) renders alongside, but
-  #     the Superset subchart is NOT yet switched to it: `postgresql.enabled` stays
-  #     true and this file has no `database.host`/`DB_PASS` wiring until the later
-  #     slice (#3275). Bundled Postgres + Redis stay for now.
+  #   - The metadata database is the CNPG Cluster `superset-pg` (`database:` below)
+  #     via Secret `superset-pg-app` (platform#3275 slice c); the bundled Bitnami
+  #     Postgres is off (`postgresql.enabled: false`). Redis stays bundled.
   #   - bootstrapScript installs the `trino` python driver into the running pod
   #     on each startup. For production, bake this into a custom image.
   #   - Talisman / X-Frame-Options disabled so Nova can iframe Superset.
@@ -894,14 +893,16 @@ superset:
   # Metadata database (platform#3275 slice a): the CNPG Cluster `superset-pg`
   # (database `superset`) the umbrella chart renders. Equivalent to
   # manifests/superset-pg.yaml. CNPG generates Secret `superset-pg-app` with a
-  # random password. The Superset subchart is NOT yet switched to this Cluster:
-  # this file's `superset:` values still enable the bundled Bitnami Postgres and
-  # lack `database.host`/`extraEnvRaw` `DB_PASS` wiring, so the bundled database
-  # remains what Superset reads until the later slice wires these values and sets
-  # `postgresql.enabled: false`. `false` skips this Cluster; backups follow
-  # `postgres.backup`.
+  # random password. The Superset subchart is wired to this Cluster (slice c):
+  # host/port/user/name render into `superset-env`, and `DB_PASS` in
+  # `extraEnvRaw` reads the password from `superset-pg-app`. `false` skips this
+  # Cluster; backups follow `postgres.backup`.
   database:
     enabled: true
+    host: superset-pg-rw
+    port: 5432
+    user: superset
+    name: superset
     # Pinned: without `imageName` a Cluster tracks the operator's default image
     # and starts a major upgrade the next time the operator ships one.
     image: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28
@@ -983,6 +984,14 @@ superset:
           name: stardelt-identity
           key: publicUrl
           optional: true
+    # Metadata database password from the CNPG-generated `superset-pg-app`
+    # Secret; `extraEnvRaw` is a real env var, so DB_PASS overrides the value in
+    # the chart's `superset-env` Secret at runtime. No password in values.
+    - name: DB_PASS
+      valueFrom:
+        secretKeyRef:
+          name: superset-pg-app
+          key: password
 
   # Pre-import the Trino database connection on init. Credential-free on purpose:
   # the URI carries no secret; the password is supplied at connect time by
@@ -1078,16 +1087,10 @@ superset:
     enabled: false
 
   # Bundled deps
-  # Still enabled: the CNPG Cluster above is not wired into the Superset subchart
-  # yet (later slice). Kept here until that slice removes it.
+  # The bundled Bitnami Postgres is off: the metadata database is the CNPG
+  # Cluster `superset-pg` (above). Redis stays bundled.
   postgresql:
-    enabled: true
-    primary:
-      persistence:
-        size: 2Gi
-      resources:
-        requests: { cpu: "50m", memory: "256Mi" }
-        limits:   { cpu: "1",   memory: "512Mi" }
+    enabled: false
 
   redis:
     enabled: true
@@ -1114,6 +1117,19 @@ airflow:
   migrateDatabaseJob:
     useHelmHooks: false
     applyCustomEnv: false
+    # `applyCustomEnv: false` skips the chart's standard env, so the migration
+    # Job declares the two DB variables explicitly.
+    env:
+      - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+        valueFrom:
+          secretKeyRef:
+            name: airflow-pg-app
+            key: uri
+      - name: AIRFLOW_CONN_AIRFLOW_DB
+        valueFrom:
+          secretKeyRef:
+            name: airflow-pg-app
+            key: uri
   createUserJob:
     useHelmHooks: false
     applyCustomEnv: false
@@ -1131,6 +1147,16 @@ airflow:
           secretKeyRef:
             name: airflow-admin
             key: password
+      - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+        valueFrom:
+          secretKeyRef:
+            name: airflow-pg-app
+            key: uri
+      - name: AIRFLOW_CONN_AIRFLOW_DB
+        valueFrom:
+          secretKeyRef:
+            name: airflow-pg-app
+            key: uri
     args:
       - "bash"
       - "-c"
@@ -1147,10 +1173,9 @@ airflow:
   #
   # kind tuning:
   #   - executor: KubernetesExecutor — no celery, no redis, no workers
-  #   - The CNPG Cluster `airflow-pg` (`database:` below) renders alongside, but the
-  #     Airflow subchart is NOT yet switched to it: `postgresql.enabled` stays true
-  #     and this file has no `data.metadataSecretName`/`secret` wiring until the
-  #     later slice (#3275). Bundled Postgres stays for now.
+  #   - The metadata database is the CNPG Cluster `airflow-pg` (`database:` below)
+  #     via Secret `airflow-pg-app` (platform#3275 slice c); the bundled Bitnami
+  #     Postgres is off (`postgresql.enabled: false`).
   #   - single replicas of api-server / scheduler / dag-processor / triggerer
   #   - heavy resource trims for laptop-scale
   #
@@ -1165,12 +1190,11 @@ airflow:
   # Metadata database (platform#3275 slice a): the CNPG Cluster `airflow-pg`
   # (database `airflow`) the umbrella chart renders. Equivalent to
   # manifests/airflow-pg.yaml. CNPG generates Secret `airflow-pg-app` with a
-  # random password. The Airflow subchart is NOT yet switched to this Cluster:
-  # this file's `airflow:` values still enable the bundled Bitnami Postgres and
-  # lack `data.metadataSecretName`, the two built-in env flags and top-level
-  # `secret` entries, so the bundled database remains what Airflow reads until
-  # the later slice wires these values and sets `postgresql.enabled: false`.
-  # `false` skips this Cluster; backups follow `postgres.backup`.
+  # random password. The Airflow subchart is wired to this Cluster (slice c):
+  # `airflow-pg-app` holds the full URL in key `uri`, so the built-in env entries
+  # (key `connection`) are disabled and the same two variables are declared
+  # through top-level `secret` below. `false` skips this Cluster; backups follow
+  # `postgres.backup`.
   database:
     enabled: true
     # Pinned: without `imageName` a Cluster tracks the operator's default image
@@ -1181,6 +1205,21 @@ airflow:
     resources:
       requests: { cpu: "50m",  memory: "128Mi" }
       limits:   { cpu: "500m", memory: "256Mi" }
+
+  data:
+    metadataSecretName: airflow-pg-app
+
+  enableBuiltInSecretEnvVars:
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: false
+    AIRFLOW_CONN_AIRFLOW_DB: false
+
+  secret:
+    - envName: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+      secretName: airflow-pg-app
+      secretKey: uri
+    - envName: AIRFLOW_CONN_AIRFLOW_DB
+      secretName: airflow-pg-app
+      secretKey: uri
 
   executor: KubernetesExecutor
 
@@ -1231,17 +1270,10 @@ airflow:
     persistence:
       enabled: false
 
-  # Bundled Postgres — single instance, small storage
-  # Still enabled: the CNPG Cluster above is not wired into the Airflow subchart
-  # yet (later slice). Kept here until that slice removes it.
+  # Bundled Postgres — off: the metadata database is the CNPG Cluster `airflow-pg`
+  # (above).
   postgresql:
-    enabled: true
-    primary:
-      persistence:
-        size: 2Gi
-      resources:
-        requests: { cpu: "50m",  memory: "256Mi" }
-        limits:   { cpu: "1",    memory: "512Mi" }
+    enabled: false
 
   # Single-replica + smaller resources for each Airflow component
   apiServer:

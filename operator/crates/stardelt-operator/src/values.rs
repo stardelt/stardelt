@@ -898,7 +898,7 @@ mod tests {
         );
     }
 
-    /// The Superset chart's three helper containers and its two bundled dependencies, and the Trino
+    /// The Superset chart's three helper containers and its bundled Redis, and the Trino
     /// identity gate, all ran the chart's bare tags until this test existed (platform#1594, #1605).
     #[test]
     fn superset_and_the_trino_gate_are_pinned_by_digest() {
@@ -909,14 +909,8 @@ mod tests {
                 "apache/superset:dockerize@sha256:afe59523a6c8774c3b16d0f44146b2e52f327a7d26a47b4cc63b904fcdedf057"
             )
         );
-        assert_eq!(
-            s["postgresql"]["image"]["tag"],
-            serde_json::json!(
-                "14.17.0-debian-12-r3@sha256:769d9d755a41e845d00c8eda9bd2c0945ee9c437d64cc215db7a4bd05cd17f17"
-            )
-        );
-        // platform#3275 slice a: the bundled PostgreSQL stays pinned in the kept block but is
-        // switched off; the metadata database is the CNPG Cluster `superset-pg`.
+        // platform#3275 slice c: the bundled PostgreSQL block is off only (no image pin);
+        // the metadata database is the CNPG Cluster `superset-pg`.
         assert_eq!(s["postgresql"]["enabled"], serde_json::json!(false));
         assert_eq!(
             s["redis"]["image"]["tag"],
@@ -1508,8 +1502,8 @@ mod tests {
             !extra_env.contains("http://keycloak:8080"),
             "no literal Keycloak token URL may remain in the Airflow values"
         );
-        // platform#3275 slice a: the metadata database is the CNPG Cluster `airflow-pg`; the
-        // bundled PostgreSQL stays pinned in its kept block but is switched off.
+        // platform#3275 slice c: the metadata database is the CNPG Cluster `airflow-pg`; the
+        // bundled PostgreSQL block is off only.
         assert_eq!(values["postgresql"]["enabled"], serde_json::json!(false));
         assert_eq!(values["data"]["metadataSecretName"], "airflow-pg-app");
         assert_eq!(
@@ -1838,9 +1832,9 @@ mod tests {
         );
     }
 
-    /// platform#1594 pinned the chart's statsd exporter and the bundled PostgreSQL. The operator
-    /// installs the same chart version, so it must not fall back to `v0.30.0` and
-    /// `16.1.0-debian-11-r15`.
+    /// platform#1594 pinned the chart's statsd exporter; the bundled PostgreSQL block is off and
+    /// unpinned (platform#3275 slice c). The operator installs the same chart version, so it must
+    /// not fall back to `v0.30.0`.
     #[test]
     fn the_airflow_dependency_images_are_pinned_by_digest() {
         let a = golden_values("airflow");
@@ -1850,14 +1844,7 @@ mod tests {
                 "v0.30.0@sha256:378cb79c4ac7d6941e5ed71b1f3cd6f4707cf42c72c104ffe81fa4d9026ef659"
             )
         );
-        assert_eq!(
-            a["postgresql"]["image"]["tag"],
-            serde_json::json!(
-                "16.1.0-debian-11-r15@sha256:29e3dd0e7e7a740eabdbae6f82673507d180701a719bbdb6d6308a58cf723e64"
-            )
-        );
-        // platform#3275 slice a: the bundled PostgreSQL stays pinned in the kept block but is
-        // switched off; the metadata database is the CNPG Cluster `airflow-pg`.
+        // platform#3275 slice c: the bundled PostgreSQL block is off only.
         assert_eq!(a["postgresql"]["enabled"], serde_json::json!(false));
     }
 

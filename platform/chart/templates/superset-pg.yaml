@@ -2,10 +2,9 @@
 # CloudNative-PG Cluster for Superset's metadata database (platform#3275 slice a).
 # Equivalent to manifests/superset-pg.yaml. CNPG generates Secret
 # `superset-pg-app` (random password; nothing in git or in values holds one).
-# The umbrella chart is not yet switched to this Cluster: chart/values.yaml still
-# enables the bundled Bitnami Postgres and carries no database.host/DB_PASS wiring
-# for the Superset subchart, so enabling Superset renders this Cluster alongside
-# the bundled database until the later slice wires the values and turns it off.
+# The umbrella chart wires Superset to this Cluster and its generated
+# `superset-pg-app` Secret; the bundled Bitnami Postgres is off
+# (`postgresql.enabled: false`).
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
