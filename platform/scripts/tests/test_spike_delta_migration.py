@@ -2,13 +2,16 @@
 
 The measurements themselves are made on the lab by `make spike-delta-migration`. These
 tests cover what CI can prove without a cluster: the Makefile target, script syntax, the
-seven D-line writers, redaction of secrets in a D line, the jar pins behind D7, and the
-non-zero/no-`cleanup=yes` behaviour when the cluster cannot be reached. Standard library
-only, like the other tests here.
+seven D-line writers, redaction of secrets in a D line, measured SHA-256 counts in D7, the
+non-zero/no-`cleanup=yes` behaviour when the cluster cannot be reached, the cleanup gate
+and its trap retry, and the S3 SSL setting in every pod. Standard library only, like the
+other tests here.
 """
 import json
 import os
 import re
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -26,6 +29,13 @@ def d_line_program():
     text = SCRIPT.read_text()
     start = text.index(D_LINE_MARKER) + len(D_LINE_MARKER)
     end = text.index("\nPY\n", start)
+    return text[start:end]
+
+
+def bash_function(name):
+    text = SCRIPT.read_text()
+    start = text.index(f"{name}() {{")
+    end = text.index("\n}\n", start) + 3
     return text[start:end]
 
 
@@ -118,11 +128,15 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                        "deletion_vectors": dv_table, "liquid_clustering": table},
             "rows": feature_rows,
             "errors": {},
+            "jars_sha256_verified": 5,
+            "jars_sha256_total": 5,
         }
         register = {
             "registered": {"three_versions": {}, "deletion_vectors": {},
                            "liquid_clustering": {}},
             "errors": {"column_mapping": "RuntimeError: registration failed"},
+            "jars_sha256_verified": 5,
+            "jars_sha256_total": 5,
         }
         snapshot_table = {
             "imported_files_count": "4",
@@ -143,6 +157,8 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 "column_mapping": "Unsupported Delta protocol (2,7)",
                 "deletion_vectors": "Unsupported Delta protocol (3,7)",
             },
+            "jars_sha256_verified": 6,
+            "jars_sha256_total": 6,
         }
         latest = [[1, "alpha"], [2, "beta2"], [3, "gamma"]]
         qa = [
@@ -261,8 +277,8 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertIn("delta_storage=2.2.0", lines["D7"])
             self.assertIn("hive_metastore=3.1.3", lines["D7"])
             self.assertIn("trino=484", lines["D7"])
-            self.assertIn("jars_sha256_verified=true", lines["D7"])
-            self.assertIn("jars_sha256_checked=11", lines["D7"])
+            self.assertIn("jars_sha256_verified=16/16", lines["D7"])
+            self.assertNotIn("jars_sha256_checked", lines["D7"])
             decls = re.findall(
                 r'(?m)^\s*fetch\s+(\S+\.jar)\s+([0-9a-fA-F]+)(?:\s+\S+)?\s*$',
                 SCRIPT.read_text(),
@@ -272,6 +288,139 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 self.assertRegex(sha, r"^[0-9a-f]{64}$")
                 version = path.split("/")[-2]
                 self.assertIn(version, lines["D7"])
+
+            short = tmp / "short"
+            short.mkdir()
+            for f in tmp.iterdir():
+                if f.is_file():
+                    shutil.copy(f, short / f.name)
+            for name in ("D1.txt", "D2.txt", "D3.txt", "D4.txt", "D5.txt", "D6.txt", "D7.txt"):
+                (short / name).unlink()
+            bad_writer = dict(writer, jars_sha256_verified=1)
+            bad_register = dict(register, jars_sha256_verified=0)
+            bad_snapshot = dict(snapshot, jars_sha256_verified=5)
+            (short / "writer-result.json").write_text(json.dumps(bad_writer))
+            (short / "register-result.json").write_text(json.dumps(bad_register))
+            (short / "snapshot-result.json").write_text(json.dumps(bad_snapshot))
+            short_result = subprocess.run(
+                [sys.executable, "-c", d_line_program(), str(short), "484",
+                 "4.1.4", str(SCRIPT)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(short_result.returncode, 0, short_result.stderr)
+            short_d7 = (short / "D7.txt").read_text().rstrip("\n")
+            self.assertIn("jars_sha256_verified=6/16", short_d7)
+            self.assertNotIn("jars_sha256_verified=16/16", short_d7)
+
+    def test_redact_file_removes_sentinel_secrets_from_pod_log(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tmp = root / "tmp"
+            tmp.mkdir()
+            for name, value in (
+                ("s3-access-key", "SENTINEL_S3_ACCESS"),
+                ("s3-secret-key", "SENTINEL_S3_SECRET"),
+                ("client-id", "SENTINEL_CLIENT_ID"),
+                ("client-secret", "SENTINEL_CLIENT_SECRET"),
+                ("token.json", json.dumps({"access_token": "SENTINEL_ACCESS_TOKEN"})),
+                ("lk-auth", "Authorization: Bearer SENTINEL_LK_TOKEN\n"),
+            ):
+                (tmp / name).write_text(value)
+            podlog = root / "pod.log"
+            podlog.write_text(
+                "token=SENTINEL_ACCESS_TOKEN key=SENTINEL_S3_SECRET "
+                "id=SENTINEL_CLIENT_ID auth=SENTINEL_LK_TOKEN password=hunter2\n"
+            )
+            harness = root / "redact.sh"
+            harness.write_text(
+                "set -euo pipefail\n"
+                f"tmp={shlex.quote(str(tmp))}\n"
+                + bash_function("redact_file") + "\n"
+                + f"redact_file {shlex.quote(str(podlog))} 20\n"
+            )
+            result = subprocess.run(
+                ["bash", str(harness)], capture_output=True, text=True, timeout=30
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("[redacted]", result.stderr)
+            for word in ("SENTINEL_", "hunter2"):
+                self.assertNotIn(word, result.stderr)
+
+    def test_snapshot_pod_derives_s3_ssl_from_endpoint(self):
+        text = SCRIPT.read_text()
+        self.assertEqual(
+            text.count('case "$S3_ENDPOINT" in https://*) ssl=true ;; esac'), 2
+        )
+        self.assertIn(
+            'ssl = "true" if s3_endpoint.startswith("https://") else "false"', text
+        )
+        self.assertIn('"fs.s3a.connection.ssl.enabled": ssl,', text)
+        self.assertNotIn('"fs.s3a.connection.ssl.enabled": "false"', text)
+
+    def test_cleanup_gate_and_trap_retry_when_verification_fails(self):
+        tail_marker = (
+            'for n in D1 D2 D3 D4 D5 D6 D7; do\n'
+            '  [ -s "$tmp/$n.txt" ] || die "measurement line $n was not produced"\n'
+            'done\n'
+        )
+        text = SCRIPT.read_text()
+        tail = text[text.index(tail_marker):]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fakebin = root / "bin"
+            work = root / "work"
+            fakebin.mkdir()
+            work.mkdir()
+            kubectl = fakebin / "kubectl"
+            kubectl.write_text("#!/usr/bin/env bash\nexit 0\n")
+            kubectl.chmod(kubectl.stat().st_mode | stat.S_IXUSR)
+            for n in ("D1", "D2", "D3", "D4", "D5", "D6", "D7"):
+                (work / f"{n}.txt").write_text(f"{n}: stub\n")
+            harness = root / "harness.sh"
+            harness.write_text(
+                "set -euo pipefail\n"
+                "NAME=spike-delta-migration\n"
+                "NS=stardelt\n"
+                "SCRATCH_NS=spike-delta-migration\n"
+                "NETPOL=spike-delta-migration-lakekeeper\n"
+                "CLEANUP_TIMEOUT=1\n"
+                "CLEANUP_DONE=no\n"
+                "LK_NS_CREATED=no\n"
+                "S3_PREFIX_EMPTY=no\n"
+                "NETPOL_CREATED=yes\n"
+                "NS_CREATED=no\n"
+                f"tmp={shlex.quote(str(work))}\n"
+                'log() { echo "$NAME: $*" >&2; }\n'
+                'die() { echo "$NAME: ERROR $*" >&2; exit 1; }\n'
+                + bash_function("pf_stop") + "\n"
+                + bash_function("run_cleanup") + "\n"
+                + bash_function("on_exit") + "\n"
+                + "trap on_exit EXIT\n"
+                + "trap 'exit 130' INT\n"
+                + "trap 'exit 143' TERM\n"
+                + tail
+            )
+            env = dict(os.environ)
+            env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+            result = subprocess.run(
+                ["bash", str(harness)], env=env,
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("cleanup=yes", result.stdout + result.stderr)
+            self.assertIn(
+                "cleanup networkpolicy=spike-delta-migration-lakekeeper failed",
+                result.stderr,
+            )
+            self.assertIn(
+                "cleanup did not verify every scratch resource gone; retrying once",
+                result.stderr,
+            )
+            self.assertIn(
+                "retrying cleanup after a partial failure", result.stderr
+            )
 
     def test_unreachable_cluster_exits_nonzero_without_cleanup_yes(self):
         with tempfile.TemporaryDirectory() as td:
@@ -303,6 +452,8 @@ exit 1
                 path.write_text(body)
                 path.chmod(path.stat().st_mode | stat.S_IXUSR)
             env = dict(os.environ)
+            for key in ("NS", "NAMESPACE", "SCRATCH_NS", "SCRATCH_PREFIX", "ICEBERG_NS"):
+                env.pop(key, None)
             env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
             env["TMPDIR"] = str(scratch)
             result = subprocess.run(

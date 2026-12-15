@@ -878,6 +878,8 @@ import json, os, sys, traceback
 from pyspark.sql import SparkSession
 
 prefix = os.environ["RUN_PREFIX"].rstrip("/")
+jar_sha_verified = int(os.environ.get("JARS_SHA256_VERIFIED", "0"))
+jar_sha_total = int(os.environ.get("JARS_SHA256_TOTAL", "0"))
 spark = (SparkSession.builder.appName("spike-delta-writer")
          .config("spark.ui.enabled", "false")
          .getOrCreate())
@@ -936,7 +938,9 @@ def table_info(loc):
     return {"location": loc, "versions": versions, "protocol": prot,
             "configuration": cfg, "deletionVectorInLog": dv}
 
-result = {"prefix": prefix, "spark_version": spark.version, "tables": {}, "rows": {}, "errors": {}}
+result = {"prefix": prefix, "spark_version": spark.version, "tables": {}, "rows": {},
+          "errors": {}, "jars_sha256_verified": jar_sha_verified,
+          "jars_sha256_total": jar_sha_total}
 
 def run_table(name, fn):
     loc = prefix + "/" + name
@@ -1002,6 +1006,8 @@ from pyspark.sql import SparkSession
 prefix = os.environ["RUN_PREFIX"].rstrip("/")
 hms = os.environ["HMS_URI"]
 hive_warehouse = os.environ["HIVE_WAREHOUSE"]
+jar_sha_verified = int(os.environ.get("JARS_SHA256_VERIFIED", "0"))
+jar_sha_total = int(os.environ.get("JARS_SHA256_TOTAL", "0"))
 spark = (SparkSession.builder.appName("spike-delta-register")
          .config("spark.ui.enabled", "false")
          .config("spark.sql.catalogImplementation", "hive")
@@ -1012,7 +1018,9 @@ spark = (SparkSession.builder.appName("spike-delta-register")
          .enableHiveSupport()
          .getOrCreate())
 spark.sparkContext.setLogLevel("ERROR")
-res = {"registered": {}, "errors": {}}
+res = {"registered": {}, "errors": {},
+       "jars_sha256_verified": jar_sha_verified,
+       "jars_sha256_total": jar_sha_total}
 schemas = {
   "three_versions": "id BIGINT, name STRING",
   "deletion_vectors": "id BIGINT, name STRING",
@@ -1057,6 +1065,9 @@ s3_endpoint = os.environ["S3_ENDPOINT"]
 s3_region = os.environ["S3_REGION"]
 s3_access = os.environ["S3_ACCESS_KEY"]
 s3_secret = os.environ["S3_SECRET_KEY"]
+ssl = "true" if s3_endpoint.startswith("https://") else "false"
+jar_sha_verified = int(os.environ.get("JARS_SHA256_VERIFIED", "0"))
+jar_sha_total = int(os.environ.get("JARS_SHA256_TOTAL", "0"))
 
 spark = (SparkSession.builder.appName("spike-delta-snapshot")
          .config("spark.ui.enabled", "false")
@@ -1073,7 +1084,7 @@ for k, v in {
     "fs.s3a.endpoint.region": s3_region,
     "fs.s3a.region": s3_region,
     "fs.s3a.path.style.access": "true",
-    "fs.s3a.connection.ssl.enabled": "false",
+    "fs.s3a.connection.ssl.enabled": ssl,
     "fs.s3a.access.key": s3_access,
     "fs.s3a.secret.key": s3_secret,
     "fs.s3a.aws.credentials.provider": "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider",
@@ -1160,7 +1171,9 @@ def err_text(e):
             return str(je)
     return type(e).__name__ + ": " + str(e)
 
-result = {"namespace": ns, "spark_version": spark.version, "tables": {}, "errors": {}}
+result = {"namespace": ns, "spark_version": spark.version, "tables": {}, "errors": {},
+          "jars_sha256_verified": jar_sha_verified,
+          "jars_sha256_total": jar_sha_total}
 provider = jvm.org.apache.iceberg.delta.DeltaLakeToIcebergMigrationActionsProvider.defaultActions()
 for name in ["three_versions", "column_mapping", "deletion_vectors", "liquid_clustering"]:
     loc = prefix + "/" + name
@@ -1415,14 +1428,22 @@ set -euo pipefail
 mkdir -p /work/jars /work/tmp /work/conf
 cd /work
 base=https://repo1.maven.org/maven2/io/delta
+sha_ok=0
+sha_total=0
 fetch() {
   local path="$1" sum="$2"
   local name="$(basename "$path")"
+  sha_total=$((sha_total + 1))
   echo "fetching $name"
   curl -fsSL --retry 3 "$base/$path" -o "/work/jars/$name"
-  echo "$sum  /work/jars/$name" | sha256sum -c - >/dev/null
+  if echo "$sum  /work/jars/$name" | sha256sum -c - >/dev/null; then
+    sha_ok=$((sha_ok + 1))
+  else
+    echo "sha256 mismatch for $name" >&2
+  fi
 }
 @@DELTA_JARS@@
+export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
 cp /opt/spark/conf/log4j2.properties /work/conf/ 2>/dev/null || true
 ssl=false
 case "$S3_ENDPOINT" in https://*) ssl=true ;; esac
@@ -1457,13 +1478,21 @@ set -euo pipefail
 mkdir -p /work/jars /work/tmp /work/conf
 cd /work
 base=https://repo1.maven.org/maven2/io/delta
+sha_ok=0
+sha_total=0
 fetch() {
   local path="$1" sum="$2"
   local name="$(basename "$path")"
+  sha_total=$((sha_total + 1))
   curl -fsSL --retry 3 "$base/$path" -o "/work/jars/$name"
-  echo "$sum  /work/jars/$name" | sha256sum -c - >/dev/null
+  if echo "$sum  /work/jars/$name" | sha256sum -c - >/dev/null; then
+    sha_ok=$((sha_ok + 1))
+  else
+    echo "sha256 mismatch for $name" >&2
+  fi
 }
 @@DELTA_JARS@@
+export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
 ssl=false
 case "$S3_ENDPOINT" in https://*) ssl=true ;; esac
 cat > /work/conf/spark-defaults.conf <<CONF
@@ -1494,11 +1523,18 @@ snapshot_shell = r'''
 set -euo pipefail
 mkdir -p /work/jars /work/tmp /work/conf
 cd /work
+sha_ok=0
+sha_total=0
 fetch() {
   local url="$1" sum="$2" name="$3"
+  sha_total=$((sha_total + 1))
   curl -fsSL --retry 3 "$url" -o "/work/jars/$name"
   printf '%s  %s\n' "$sum" "/work/jars/$name" > "/work/jars/$name.sha256"
-  sha256sum -c "/work/jars/$name.sha256" >/dev/null
+  if sha256sum -c "/work/jars/$name.sha256" >/dev/null; then
+    sha_ok=$((sha_ok + 1))
+  else
+    echo "sha256 mismatch for $name" >&2
+  fi
 }
 m=https://repo1.maven.org/maven2
 fetch $m/org/apache/iceberg/iceberg-delta-lake/1.12.0/iceberg-delta-lake-1.12.0.jar df33932fdb173092abe8602424e1075871f2ebe99da7bbeacd3bd3a7c5371f57 iceberg-delta-lake-1.12.0.jar
@@ -1507,6 +1543,7 @@ fetch $m/io/delta/delta-storage/2.2.0/delta-storage-2.2.0.jar 00a0767a5af5731c29
 fetch $m/org/scala-lang/modules/scala-collection-compat_2.13/2.4.3/scala-collection-compat_2.13-2.4.3.jar 7f71f1404ce6b54b2f854b0f6c5a5e06c0d915043e44b697a25adf2da573a09e scala-collection-compat_2.13-2.4.3.jar
 fetch $m/com/chuusai/shapeless_2.13/2.3.4/shapeless_2.13-2.3.4.jar f964a956c56eb4f26dc1bc04deb6e82507aa6895973a988725e20385baac0d75 shapeless_2.13-2.3.4.jar
 fetch $m/org/scala-lang/modules/scala-parallel-collections_2.13/1.0.4/scala-parallel-collections_2.13-1.0.4.jar 68f266c4fa37cb20a76e905ad940e241190ce288b7e4a9877f1dd1261cd1a9a7 scala-parallel-collections_2.13-1.0.4.jar
+export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
 cat > /work/conf/spark-defaults.conf <<CONF
 spark.master local[2]
 spark.driver.memory 1g
@@ -2171,7 +2208,13 @@ def d7():
         raise SystemExit("cannot read jar fetch declarations from %s" % script_path)
     def ver_of(items, artifact):
         return next((v for a, v, _ in items if a == artifact), "unknown")
-    all_sha = all(len(sha) == 64 for _, _, sha in delta + snap)
+    expected_checks = 2 * len(delta) + len(snap)
+    verified_checks = 0
+    for item in (writer, register, snapshot):
+        try:
+            verified_checks += int(item.get("jars_sha256_verified", 0))
+        except (TypeError, ValueError):
+            pass
     delta_writer_jars = ",".join("%s:%s" % (a, v) for a, v, _ in delta)
     transitive = [a for a, v, _ in snap
                   if a not in ("iceberg-delta-lake", "delta-standalone_2.13",
@@ -2184,14 +2227,14 @@ def d7():
             "delta_storage=%s (Apache-2.0); delta_writer_jars=%s (Apache-2.0); "
             "snapshot_transitive_jars=%s (Apache-2.0); "
             "hive_metastore=%s (Apache-2.0); trino=%s (Apache-2.0); "
-            "jars_sha256_verified=%s; jars_sha256_checked=%d" % (
+            "jars_sha256_verified=%d/%d" % (
                 actual_spark, ver_of(snap, "iceberg-delta-lake"),
                 ver_of(delta, "delta-spark_2.13"),
                 ver_of(snap, "iceberg-delta-lake"),
                 ver_of(snap, "delta-standalone_2.13"),
                 ver_of(snap, "delta-storage"), delta_writer_jars, snap_transitive,
                 hive_version, trino_version,
-                "true" if all_sha else "false", len(delta) + len(snap)))
+                verified_checks, expected_checks))
 
 for n, fn in (("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4),
               ("D5", d5), ("D6", d6), ("D7", d7)):
