@@ -82,7 +82,7 @@ NOTEBOOK_PUBLIC_EGRESS ?= 1
 # client redirect URIs on the app subdomains. Same default as `dev-dns`.
 BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 
-.PHONY: _context help deps lint install install-core install-notebooks install-spark install-spark-demo install-identity install-operator openfga trino catalogs upgrade uninstall build-superset-image push-superset-image build-jupyter-image push-jupyter-image pf pin pin-images dev-refresh dev-watch dev-status check-pins check-cnpg-pin verify-pins spike-superset-dashboards spike-pyiceberg-catalog-token verify-spark-guard verify-spark-group-write verify-spark-demo-sandbox verify-demo-visitor dev-up dev-down dev-dns dev-dns-down platform-config check-hub-config demo-inventory demo-inventory-check demo-notebook exit-status verify-product-path verify-product-path-create verify-usage perf-smoke verify-cli spike-trino-idle spike-trino-row-filters perf-compare verify-perf perf-pipelines perf-concurrency perf-spark perf-highwater perf-ingest perf-report
+.PHONY: _context help deps lint install install-core install-notebooks install-spark install-spark-demo install-identity install-operator openfga trino catalogs upgrade uninstall build-superset-image push-superset-image build-jupyter-image push-jupyter-image pf pin pin-images dev-refresh dev-watch dev-status check-pins check-cnpg-pin verify-pins spike-superset-dashboards spike-pyiceberg-catalog-token verify-spark-guard verify-spark-group-write verify-spark-demo-sandbox verify-demo-visitor dev-up dev-down dev-dns dev-dns-down platform-config check-hub-config demo-inventory demo-inventory-check demo-notebook exit-status verify-product-path verify-product-path-create verify-usage perf-smoke verify-cli spike-trino-idle spike-trino-row-filters perf-compare verify-perf perf-pipelines perf-concurrency perf-spark perf-highwater perf-ingest perf-report migrate-metadata-db
 .PHONY: chart-deps chart-template chart-install
 .PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
@@ -195,6 +195,8 @@ verify-backups-openfga: _context ## Verify WAL archiving for openfga-pg (same ch
 # count with the live one — the #59 principle, applied to a logical dump.
 # ---------------------------------------------------------------------------
 PG_DUMP ?= all
+APP ?= all
+CONFIRM ?=
 
 backups: _context ## Apply the pg_dump CronJobs for Superset and Airflow (verify-pgdump proves them)
 	@kubectl apply -f manifests/pg-dump-backup.yaml
@@ -202,6 +204,10 @@ backups: _context ## Apply the pg_dump CronJobs for Superset and Airflow (verify
 
 verify-pgdump: _context ## Run the pg_dump CronJob(s) once, restore the dump into a scratch database, compare table counts. PG_DUMP=superset|airflow|all
 	@NAMESPACE=$(NAMESPACE) PG_DUMP=$(PG_DUMP) bash scripts/verify-pgdump.sh
+
+.PHONY: migrate-metadata-db
+migrate-metadata-db: _context ## Move Superset/Airflow metadata from the Bitnami StatefulSets into the CNPG Clusters (manual, one-time cutover)
+	@NAMESPACE=$(NAMESPACE) APP=$(APP) CONFIRM=$(CONFIRM) bash scripts/migrate-metadata-db.sh
 
 # ---------------------------------------------------------------------------
 # Off-cluster copy (platform#395, design platform#368): the rclone CronJob
