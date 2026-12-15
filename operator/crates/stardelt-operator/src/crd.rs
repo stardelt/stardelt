@@ -4568,6 +4568,53 @@ spec:
         assert!(crd.contains("a notebook task needs config.notebook"));
         assert!(crd.contains("notebook tasks accept only notebook, objectVersion and params"));
         assert!(crd.contains("a sql task cannot name a connection"));
+        assert!(crd.contains("an agent task needs an agent block"));
+        assert!(crd.contains("only an agent task has an agent block"));
+        assert!(crd.contains("an agent task cannot name a connection"));
+        assert!(crd.contains("an agent image is `default` or ghcr.io/stardelt/agent"));
+        assert!(crd.contains("an agent model is `default` or the name of a ModelEndpoint"));
+        assert!(crd.contains("an agent task names each tool once"));
+    }
+
+    #[test]
+    fn the_generated_pipeline_crd_carries_the_agent_task() {
+        let task = pipeline_task_schema();
+        assert!(task["properties"]["agent"].is_object());
+        assert!(
+            task["properties"]["kind"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind == "agent")
+        );
+        let agent = &task["properties"]["agent"];
+        assert!(
+            agent["x-kubernetes-validations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|rule| rule["rule"]
+                    == "!has(self.tools) || self.tools.all(t, self.tools.exists_one(x, x == t))")
+        );
+        for (rule, message) in [
+            (
+                "self.kind != 'agent' || has(self.agent)",
+                "an agent task needs an agent block",
+            ),
+            (
+                "self.kind == 'agent' || !has(self.agent)",
+                "only an agent task has an agent block",
+            ),
+            (
+                "self.kind != 'agent' || !has(self.connection)",
+                "an agent task cannot name a connection: its pod reaches only Nova",
+            ),
+        ] {
+            assert!(
+                has_cel_rule(&task, rule, message),
+                "the task schema lacks `{message}`"
+            );
+        }
     }
 
     fn pipeline_task_schema() -> serde_json::Value {

@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 
 /// What a pipeline task does — the task contract behind `Pipeline`
 /// (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
-/// phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`,
-/// `spark-pipeline` and `agent` run today.
+/// phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`
+/// and `spark-pipeline` run today; `agent` (#26) declares its contract here and
+/// runs in a later slice.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -155,7 +156,7 @@ pub struct PipelineAgentBudget {
         "message": "an agent model is `default` or the name of a ModelEndpoint"
     },
     {
-        "rule": "self.tools.all(t, self.tools.exists_one(x, x == t))",
+        "rule": "!has(self.tools) || self.tools.all(t, self.tools.exists_one(x, x == t))",
         "message": "an agent task names each tool once"
     }
 ]))]

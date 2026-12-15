@@ -14352,9 +14352,59 @@ async fn an_agent_task_cannot_also_carry_a_statement() {
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         error.message(),
-        format!("task `diagnose`: {ONE_OF_STATEMENT_NOTEBOOK_OR_DBT}")
+        "task `diagnose`: give a statement, a notebook, a python task, a dbt run, a quality run or a spark-pipeline graph or an agent task"
     );
     assert!(stored_pipeline(&resources, "nightly-agent").await.is_none());
+}
+
+#[tokio::test]
+async fn an_agent_task_defaults_image_model_and_tools_and_accepts_explicit_ones() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let mut body = create_body("nightly-agent", "analytics", "");
+    let minimal: AgentRequest = serde_json::from_value(json!({
+        "goal": "find the cause",
+        "budget": { "maxModelTokens": 1000, "maxToolCalls": 5, "maxMinutes": 2 }
+    }))
+    .expect("defaulted agent request");
+    let mut task = agent_task("diagnose", "find the cause", &[]);
+    task.agent = Some(minimal);
+    body.tasks = Some(vec![task]);
+    create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect("defaulted agent task");
+    let stored = stored_pipeline(&resources, "nightly-agent")
+        .await
+        .expect("written");
+    assert_eq!(
+        stored["spec"]["tasks"][0]["agent"],
+        json!({
+            "goal": "find the cause",
+            "image": "default",
+            "model": "default",
+            "budget": { "maxModelTokens": 1000, "maxToolCalls": 5, "maxMinutes": 2 }
+        })
+    );
+
+    let mut body = create_body("nightly-agent-explicit", "analytics", "");
+    let mut task = agent_task("diagnose", "find the cause", &[]);
+    let agent = task.agent.as_mut().expect("agent");
+    agent.image = "ghcr.io/stardelt/agent:v1@sha256:0000000000000000000000000000000000000000000000000000000000000000".into();
+    agent.model = "shop-model-1".into();
+    agent.tools = Vec::new();
+    body.tasks = Some(vec![task]);
+    create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect("explicit agent task");
+    let stored = stored_pipeline(&resources, "nightly-agent-explicit")
+        .await
+        .expect("written");
+    assert_eq!(
+        stored["spec"]["tasks"][0]["agent"]["image"],
+        "ghcr.io/stardelt/agent:v1@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    );
+    assert_eq!(stored["spec"]["tasks"][0]["agent"]["model"], "shop-model-1");
+    assert!(stored["spec"]["tasks"][0]["agent"].get("tools").is_none());
 }
 
 #[tokio::test]
