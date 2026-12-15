@@ -49,6 +49,7 @@ IDENTITY=1 BASE_DOMAIN=data.example.com make platform  # install; safe to run tw
 | [Notebooks](docs/notebooks.md) | Published notebooks and notebook tasks |
 | [Spark](docs/spark.md) | Heavy compute on the same tables |
 | [Backups](docs/backups.md) | What is backed up and how to restore |
+| [Metadata database cutover](docs/metadata-db.md) | One-time Superset/Airflow pg_dump/pg_restore move to CNPG (#3275 slice b) |
 | [Credentials](docs/credentials.md) | Generated secrets and where they live |
 | [Development](docs/development.md) | Make targets, layout, versions, images |
 
