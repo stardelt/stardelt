@@ -43,9 +43,9 @@ use crate::connection::reconcile_connection;
 use crate::crd::Profile;
 use crate::crd::{
     AgentPod, Catalog, CatalogGrant, ComponentStatus, ComponentValues, Condition, Connection,
-    DataVerb, DeletionPolicy, DeployStage, IdentityMode, Lakehouse, LakehouseStatus, Pipeline,
-    PlatformInstance, PlatformInstanceSpec, PlatformInstanceStatus, SecretsMode, ServicePrincipal,
-    SparkCluster, StorageImpl, StreamApp, ValuesSource,
+    ConnectionType, DataVerb, DeletionPolicy, DeployStage, IdentityMode, Lakehouse,
+    LakehouseStatus, Pipeline, PlatformInstance, PlatformInstanceSpec, PlatformInstanceStatus,
+    SecretsMode, ServicePrincipal, SparkCluster, StorageImpl, StreamApp, ValuesSource,
 };
 use crate::helm::{
     CommandHelmRunner, HelmRelease, HelmRunner, is_deployed, is_owned, last_deployed_revision,
@@ -644,6 +644,30 @@ fn not_found_or(error: kube::Error, reference: String) -> String {
     }
 }
 
+/// What a readable `Connection` reaches (#1895 slice B, #71 slice 1b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SourceCatalogKind {
+    Postgresql {
+        host: String,
+        port: String,
+        database: String,
+    },
+    IcebergRest {
+        uri: String,
+        warehouse: String,
+        oauth_server_uri: Option<String>,
+        oauth_scope: Option<String>,
+        credentials: IcebergRestCredentials,
+    },
+}
+
+/// How an `iceberg-rest` connection holds its credential (#71).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IcebergRestCredentials {
+    Token,
+    Client,
+}
+
 /// One `Connection` the operator renders as a read-only Trino catalog (#1895 slice B).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SourceCatalog {
@@ -651,9 +675,7 @@ struct SourceCatalog {
     name: String,
     /// The group that may read it: the connection's `ownerGroup`.
     group: String,
-    host: String,
-    port: String,
-    database: String,
+    kind: SourceCatalogKind,
 }
 
 /// One Ready `Catalog` the operator renders into Trino: its name and its grants.
@@ -733,17 +755,47 @@ async fn source_catalogs(
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
         };
-        let (Some(host), Some(database)) = (setting("host"), setting("database")) else {
-            tracing::warn!(connection = %name, "readableAsCatalog without host or database; skipped");
-            continue;
+        let kind = match connection.spec.type_ {
+            ConnectionType::Postgresql => {
+                let (Some(host), Some(database)) = (setting("host"), setting("database")) else {
+                    tracing::warn!(connection = %name, "readableAsCatalog without host or database; skipped");
+                    continue;
+                };
+                SourceCatalogKind::Postgresql {
+                    host,
+                    port: setting("port").unwrap_or_else(|| "5432".to_string()),
+                    database,
+                }
+            }
+            ConnectionType::IcebergRest => {
+                let (Some(uri), Some(warehouse)) = (setting("uri"), setting("warehouse")) else {
+                    tracing::warn!(connection = %name, "readableAsCatalog without uri or warehouse; skipped");
+                    continue;
+                };
+                let keys = connection.spec.secret.as_ref().map(|s| &s.keys);
+                let has_key = |key: &str| keys.is_some_and(|ks| ks.iter().any(|k| k == key));
+                let credentials = if has_key("token") {
+                    IcebergRestCredentials::Token
+                } else if has_key("clientId") && has_key("clientSecret") {
+                    IcebergRestCredentials::Client
+                } else {
+                    tracing::warn!(connection = %name, "readableAsCatalog iceberg-rest without token or clientId/clientSecret secret keys; skipped");
+                    continue;
+                };
+                SourceCatalogKind::IcebergRest {
+                    uri,
+                    warehouse,
+                    oauth_server_uri: setting("oauth2ServerUri"),
+                    oauth_scope: setting("oauth2Scope"),
+                    credentials,
+                }
+            }
+            other => {
+                tracing::warn!(connection = %name, ?other, "readableAsCatalog of unsupported type; skipped");
+                continue;
+            }
         };
-        catalogs.push(SourceCatalog {
-            name,
-            group,
-            host,
-            port: setting("port").unwrap_or_else(|| "5432".to_string()),
-            database,
-        });
+        catalogs.push(SourceCatalog { name, group, kind });
     }
     catalogs.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(catalogs)
@@ -768,13 +820,57 @@ fn add_source_catalogs(
     for catalog in catalogs {
         let name = format!("src_{}", catalog.name.replace('-', "_"));
         let prefix = crate::crd::connection_env_prefix(&catalog.name);
-        catalog_map.insert(
-            name.clone(),
-            serde_json::json!(format!(
-                "connector.name=postgresql\nconnection-url=jdbc:postgresql://{}:{}/{}\nconnection-user=${{ENV:{prefix}USER}}\nconnection-password=${{ENV:{prefix}PASSWORD}}",
-                catalog.host, catalog.port, catalog.database
-            )),
-        );
+        let properties = match &catalog.kind {
+            SourceCatalogKind::Postgresql {
+                host,
+                port,
+                database,
+            } => format!(
+                "connector.name=postgresql\nconnection-url=jdbc:postgresql://{host}:{port}/{database}\nconnection-user=${{ENV:{prefix}USER}}\nconnection-password=${{ENV:{prefix}PASSWORD}}"
+            ),
+            SourceCatalogKind::IcebergRest {
+                uri,
+                warehouse,
+                oauth_server_uri,
+                oauth_scope,
+                credentials,
+            } => {
+                let mut lines = vec![
+                    "connector.name=iceberg".to_string(),
+                    "iceberg.catalog.type=rest".to_string(),
+                    format!("iceberg.rest-catalog.uri={uri}"),
+                    format!("iceberg.rest-catalog.warehouse={warehouse}"),
+                    "iceberg.rest-catalog.security=OAUTH2".to_string(),
+                ];
+                match credentials {
+                    IcebergRestCredentials::Token => lines.push(format!(
+                        "iceberg.rest-catalog.oauth2.token=${{ENV:{prefix}TOKEN}}"
+                    )),
+                    IcebergRestCredentials::Client => {
+                        lines.push(format!(
+                            "iceberg.rest-catalog.oauth2.server-uri={}",
+                            oauth_server_uri.as_deref().unwrap_or_default()
+                        ));
+                        lines.push(format!(
+                            "iceberg.rest-catalog.oauth2.credential=${{ENV:{prefix}CLIENTID}}:${{ENV:{prefix}CLIENTSECRET}}"
+                        ));
+                        if let Some(scope) = oauth_scope {
+                            lines.push(format!("iceberg.rest-catalog.oauth2.scope={scope}"));
+                        }
+                    }
+                }
+                lines.extend([
+                    "iceberg.rest-catalog.vended-credentials-enabled=true".to_string(),
+                    "iceberg.rest-catalog.view-endpoints-enabled=false".to_string(),
+                    "iceberg.rest-catalog.connection-timeout=5s".to_string(),
+                    "iceberg.rest-catalog.socket-timeout=10s".to_string(),
+                    "iceberg.rest-catalog.max-retries=1".to_string(),
+                    "iceberg.security=read_only".to_string(),
+                ]);
+                lines.join("\n")
+            }
+        };
+        catalog_map.insert(name.clone(), serde_json::json!(properties));
         rule_entries.push(serde_json::json!({
             "catalog": name, "group": format!("\\Q{}\\E", catalog.group), "allow": "read-only"
         }));
@@ -788,17 +884,34 @@ fn add_source_catalogs(
         })?;
     for catalog in catalogs {
         let prefix = crate::crd::connection_env_prefix(&catalog.name);
-        for key in ["USER", "PASSWORD"] {
-            env.push(serde_json::json!({
+        let entry = |key: &str, secret_key: &str| {
+            serde_json::json!({
                 "name": format!("{prefix}{key}"),
                 "valueFrom": {
                     "secretKeyRef": {
                         "name": crate::crd::connection_secret_name(&catalog.name),
-                        "key": key.to_ascii_lowercase(),
+                        "key": secret_key,
                         "optional": true
                     }
                 }
-            }));
+            })
+        };
+        match &catalog.kind {
+            SourceCatalogKind::Postgresql { .. } => {
+                env.push(entry("USER", "user"));
+                env.push(entry("PASSWORD", "password"));
+            }
+            SourceCatalogKind::IcebergRest {
+                credentials: IcebergRestCredentials::Token,
+                ..
+            } => env.push(entry("TOKEN", "token")),
+            SourceCatalogKind::IcebergRest {
+                credentials: IcebergRestCredentials::Client,
+                ..
+            } => {
+                env.push(entry("CLIENTID", "clientId"));
+                env.push(entry("CLIENTSECRET", "clientSecret"));
+            }
         }
     }
 
@@ -3284,6 +3397,28 @@ mod tests {
                 "type": "postgresql",
                 "config": { "host": "crm.example.com", "database": "analytics" },
                 "secret": { "keys": ["user", "password"] },
+                "readableAsCatalog": true
+            }
+        })
+    }
+
+    /// One `iceberg-rest` Connection JSON value for the external-catalog rendering tests.
+    fn iceberg_rest_connection(
+        name: &str,
+        group: &str,
+        config: serde_json::Value,
+        keys: &[&str],
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Connection",
+            "metadata": { "name": name, "namespace": "stardelt" },
+            "spec": {
+                "scope": "group",
+                "ownerGroup": group,
+                "type": "iceberg-rest",
+                "config": config,
+                "secret": { "keys": keys },
                 "readableAsCatalog": true
             }
         })
@@ -6246,6 +6381,128 @@ metadata:
     }
 
     #[tokio::test]
+    async fn an_iceberg_rest_connection_becomes_a_read_only_external_catalog() {
+        let conn = iceberg_rest_connection(
+            "ext-catalog",
+            "analytics",
+            serde_json::json!({
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic",
+                "oauth2ServerUri": "https://catalog.example.com/api/catalog/v1/oauth/tokens",
+                "oauth2Scope": "PRINCIPAL_ROLE:ALL"
+            }),
+            &["clientId", "clientSecret"],
+        );
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, "[]");
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalog = trino["catalogs"]["src_ext_catalog"]
+            .as_str()
+            .expect("catalog");
+        for expected in [
+            "connector.name=iceberg",
+            "iceberg.catalog.type=rest",
+            "iceberg.rest-catalog.uri=https://catalog.example.com/api/catalog",
+            "iceberg.rest-catalog.warehouse=splic",
+            "iceberg.rest-catalog.security=OAUTH2",
+            "iceberg.rest-catalog.oauth2.server-uri=https://catalog.example.com/api/catalog/v1/oauth/tokens",
+            "iceberg.rest-catalog.oauth2.credential=${ENV:CONN_EXT_CATALOG_CLIENTID}:${ENV:CONN_EXT_CATALOG_CLIENTSECRET}",
+            "iceberg.rest-catalog.oauth2.scope=PRINCIPAL_ROLE:ALL",
+            "iceberg.rest-catalog.vended-credentials-enabled=true",
+            "iceberg.security=read_only",
+        ] {
+            assert!(catalog.contains(expected), "missing {expected}: {catalog}");
+        }
+        assert!(!catalog.contains("s3.aws-access-key"));
+        assert!(!catalog.contains("s3.aws-secret-key"));
+        let env = trino["env"].as_array().expect("env");
+        for (name, key) in [
+            ("CONN_EXT_CATALOG_CLIENTID", "clientId"),
+            ("CONN_EXT_CATALOG_CLIENTSECRET", "clientSecret"),
+        ] {
+            let entry = env
+                .iter()
+                .find(|e| e["name"] == name)
+                .unwrap_or_else(|| panic!("{name} env entry"));
+            assert_eq!(
+                entry["valueFrom"]["secretKeyRef"]["name"],
+                "conn-ext-catalog"
+            );
+            assert_eq!(entry["valueFrom"]["secretKeyRef"]["key"], key);
+            assert_eq!(entry["valueFrom"]["secretKeyRef"]["optional"], true);
+        }
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+        let catalogs_rules = rules["catalogs"].as_array().expect("catalogs rules");
+        assert_eq!(
+            catalogs_rules[0],
+            serde_json::json!({"catalog": "src_ext_catalog", "group": "\\Qanalytics\\E", "allow": "read-only"})
+        );
+        assert_eq!(
+            catalogs_rules[1],
+            serde_json::json!({"catalog": "src_ext_catalog", "allow": "none"})
+        );
+        assert_eq!(
+            catalogs_rules[2],
+            serde_json::json!({"group": "stardelt-admins", "allow": "all"})
+        );
+        assert_eq!(
+            catalogs_rules.last().unwrap(),
+            &serde_json::json!({"allow": "all"})
+        );
+    }
+
+    #[tokio::test]
+    async fn an_iceberg_rest_token_connection_uses_a_bearer_token() {
+        let conn = iceberg_rest_connection(
+            "ext-catalog",
+            "analytics",
+            serde_json::json!({
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic"
+            }),
+            &["token"],
+        );
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, "[]");
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalog = trino["catalogs"]["src_ext_catalog"]
+            .as_str()
+            .expect("catalog");
+        assert!(
+            catalog.contains("iceberg.rest-catalog.oauth2.token=${ENV:CONN_EXT_CATALOG_TOKEN}")
+        );
+        assert!(!catalog.contains("iceberg.rest-catalog.oauth2.credential"));
+        assert!(!catalog.contains("iceberg.rest-catalog.oauth2.server-uri"));
+        assert!(!catalog.contains("iceberg.rest-catalog.oauth2.scope"));
+        let env = trino["env"].as_array().expect("env");
+        let entry = env
+            .iter()
+            .find(|e| e["name"] == "CONN_EXT_CATALOG_TOKEN")
+            .expect("token env");
+        assert_eq!(
+            entry["valueFrom"]["secretKeyRef"]["name"],
+            "conn-ext-catalog"
+        );
+        assert_eq!(entry["valueFrom"]["secretKeyRef"]["key"], "token");
+        assert_eq!(entry["valueFrom"]["secretKeyRef"]["optional"], true);
+    }
+
+    #[tokio::test]
     async fn a_connection_that_is_not_readable_leaves_trino_alone() {
         let mut conn = readable_connection("crm-db", "analytics");
         conn["spec"]["readableAsCatalog"] = serde_json::json!(false);
@@ -6332,9 +6589,11 @@ metadata:
         let catalogs = vec![SourceCatalog {
             name: "crm-db".to_string(),
             group: "analytics".to_string(),
-            host: "h".to_string(),
-            port: "5432".to_string(),
-            database: "d".to_string(),
+            kind: SourceCatalogKind::Postgresql {
+                host: "h".to_string(),
+                port: "5432".to_string(),
+                database: "d".to_string(),
+            },
         }];
 
         // not JSON
@@ -6386,16 +6645,20 @@ metadata:
             SourceCatalog {
                 name: "crm-db".to_string(),
                 group: "analytics".to_string(),
-                host: "h".to_string(),
-                port: "5432".to_string(),
-                database: "d".to_string(),
+                kind: SourceCatalogKind::Postgresql {
+                    host: "h".to_string(),
+                    port: "5432".to_string(),
+                    database: "d".to_string(),
+                },
             },
             SourceCatalog {
                 name: "erp-db".to_string(),
                 group: "finance".to_string(),
-                host: "h".to_string(),
-                port: "5432".to_string(),
-                database: "d".to_string(),
+                kind: SourceCatalogKind::Postgresql {
+                    host: "h".to_string(),
+                    port: "5432".to_string(),
+                    database: "d".to_string(),
+                },
             },
         ];
         let rules = serde_json::json!({"catalogs": [{"group": "stardelt-admins", "allow": "all"}, {"allow": "all"}]});
@@ -6752,9 +7015,11 @@ metadata:
             &[SourceCatalog {
                 name: "crm-db".to_string(),
                 group: "team.data".to_string(),
-                host: "h".to_string(),
-                port: "5432".to_string(),
-                database: "d".to_string(),
+                kind: SourceCatalogKind::Postgresql {
+                    host: "h".to_string(),
+                    port: "5432".to_string(),
+                    database: "d".to_string(),
+                },
             }],
         )
         .expect("ok");
