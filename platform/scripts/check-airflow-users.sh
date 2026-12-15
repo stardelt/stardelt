@@ -65,8 +65,11 @@ grep -qF -e 'failedJobsHistoryLimit: 3' "$manifest" || fail "CronJob must have f
 grep -qF -e 'backoffLimit: 1' "$manifest" || fail "CronJob must have backoffLimit: 1"
 grep -qF -e 'restartPolicy: Never' "$manifest" || fail "CronJob must have restartPolicy: Never"
 grep -qF -e 'serviceAccountName: airflow-group-roles' "$manifest" || fail "CronJob must use ServiceAccount airflow-group-roles"
-grep -qF -e 'airflow-metadata' "$manifest" || fail "manifest must wire AIRFLOW__DATABASE__SQL_ALCHEMY_CONN from airflow-metadata/connection"
-grep -qF -e 'connection' "$manifest" || fail "manifest must wire AIRFLOW__DATABASE__SQL_ALCHEMY_CONN from airflow-metadata/connection"
+db_env_block="$(grep -A4 -F -e 'name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN' "$manifest" || true)"
+if ! (printf '%s\n' "$db_env_block" | grep -qF -e 'name: airflow-pg-app' \
+      && printf '%s\n' "$db_env_block" | grep -qF -e 'key: uri'); then
+  fail "manifest must wire AIRFLOW__DATABASE__SQL_ALCHEMY_CONN from airflow-pg-app/uri"
+fi
 grep -qF -e 'airflow-webserver-key' "$manifest" || fail "manifest must wire AIRFLOW__API__SECRET_KEY"
 grep -qF -e 'api-secret-key' "$manifest" || fail "manifest must wire AIRFLOW__API__SECRET_KEY"
 grep -qF -e 'airflow-jwt-secret' "$manifest" || fail "manifest must wire AIRFLOW__API_AUTH__JWT_SECRET"

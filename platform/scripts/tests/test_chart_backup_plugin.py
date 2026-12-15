@@ -28,11 +28,29 @@ class ChartBackupPlugin(unittest.TestCase):
         self.assertIn("method: plugin", template)
         self.assertIn("pluginConfiguration:", template)
 
-    def test_the_four_object_stores_render_before_the_clusters_can_name_them(self):
+    def test_the_six_object_stores_render_before_the_clusters_can_name_them(self):
         template = (CHART / "templates" / "cnpg-objectstore.yaml").read_text()
-        for cluster in ("nova-pg", "lakekeeper-pg", "openfga-pg", "keycloak-pg"):
+        for cluster in (
+            "nova-pg",
+            "lakekeeper-pg",
+            "openfga-pg",
+            "keycloak-pg",
+            "superset-pg",
+            "airflow-pg",
+        ):
             self.assertIn(f'"{cluster}"', template)
         self.assertIn("helm.sh/hook: post-install,post-upgrade", template)
+
+    def test_superset_and_airflow_pg_name_the_plugin_and_not_the_native_store(self):
+        for name, cluster in (
+            ("superset-pg.yaml", "superset-pg"),
+            ("airflow-pg.yaml", "airflow-pg"),
+        ):
+            template = (CHART / "templates" / name).read_text()
+            self.assertNotIn("barmanObjectStore", template, name)
+            self.assertIn(f"barmanObjectName: {cluster}-backups", template, name)
+            self.assertIn("method: plugin", template, name)
+            self.assertIn("pluginConfiguration:", template, name)
 
     def test_the_chart_installs_the_crd_it_uses(self):
         # A sub-chart's crds/ directory is not installed by Helm; this chart renders its
@@ -74,6 +92,18 @@ class ChartBackupPlugin(unittest.TestCase):
                 values["nova"]["database"]["image"],
                 "nova-pg.yaml",
             ),
+            (
+                "superset-pg.yaml",
+                "{{ .Values.superset.database.image }}",
+                values["superset"]["database"]["image"],
+                "superset-pg.yaml",
+            ),
+            (
+                "airflow-pg.yaml",
+                "{{ .Values.airflow.database.image }}",
+                values["airflow"]["database"]["image"],
+                "airflow-pg.yaml",
+            ),
         ]
         for template_name, expression, value, manifest_name in cases:
             template = (CHART / "templates" / template_name).read_text()
@@ -85,6 +115,57 @@ class ChartBackupPlugin(unittest.TestCase):
             self.assertEqual(value, pinned[0], template_name)
         # 17.x stays on the catalog Cluster on purpose: 17 -> 18 is a dump/restore.
         self.assertIn("17.12-system-trixie", values["postgres"]["image"])
+
+    def test_superset_and_airflow_subcharts_are_not_half_switched_to_cnpg(self):
+        # #3644 slice (a) adds the two Clusters and their database blocks, but the
+        # umbrella chart's Superset/Airflow subcharts still use bundled Bitnami
+        # Postgres (#3644 steps 2-4). A later slice switches them; fail if only one
+        # half of that switch lands (postgresql off without CNPG wiring, or CNPG
+        # wiring present while postgresql stays on).
+        values = yaml.safe_load((CHART / "values.yaml").read_text())
+        superset = values["superset"]
+        airflow = values["airflow"]
+        self.assertTrue(superset["database"]["enabled"], "superset")
+        self.assertTrue(airflow["database"]["enabled"], "airflow")
+        superset_wired = (
+            superset.get("database", {}).get("host") == "superset-pg-rw"
+            and any(
+                entry.get("name") == "DB_PASS"
+                and entry.get("valueFrom", {})
+                .get("secretKeyRef", {})
+                .get("name") == "superset-pg-app"
+                and entry.get("valueFrom", {})
+                .get("secretKeyRef", {})
+                .get("key") == "password"
+                for entry in superset.get("extraEnvRaw", [])
+            )
+        )
+        builtins = airflow.get("enableBuiltInSecretEnvVars", {})
+        airflow_wired = (
+            airflow.get("data", {}).get("metadataSecretName") == "airflow-pg-app"
+            and builtins.get("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN") is False
+            and builtins.get("AIRFLOW_CONN_AIRFLOW_DB") is False
+            and {
+                (entry.get("envName"), entry.get("secretName"), entry.get("secretKey"))
+                for entry in airflow.get("secret", [])
+            }
+            >= {
+                ("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", "airflow-pg-app", "uri"),
+                ("AIRFLOW_CONN_AIRFLOW_DB", "airflow-pg-app", "uri"),
+            }
+        )
+        for app, wired in (("superset", superset_wired), ("airflow", airflow_wired)):
+            bundled = values[app]["postgresql"]["enabled"]
+            self.assertNotEqual(
+                bundled,
+                wired,
+                f"{app}: umbrella chart is half-wired "
+                f"(postgresql.enabled={bundled}, CNPG wiring={wired}); switch both together",
+            )
+            template = (CHART / "templates" / f"{app}-pg.yaml").read_text()
+            if bundled:
+                self.assertIn("not yet switched", template, app)
+                self.assertIn("chart/values.yaml", template, app)
 
 
 if __name__ == "__main__":

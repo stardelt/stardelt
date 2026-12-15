@@ -1,7 +1,9 @@
-//! Nightly logical dumps of the two Bitnami PostgreSQL StatefulSets the `dashboards` and
-//! `pipelines` pillars own, uploaded to the `backups` bucket (`design/operator-parity.md`,
-//! O8). Mirrors stardelt-platform/manifests/pg-dump-backup.yaml, including its limits: the
-//! unit of recovery is one day, and a restore loses the writes after the last dump.
+//! Nightly logical dumps of the Superset and Airflow metadata databases (the CNPG Clusters
+//! `superset-pg` and `airflow-pg`, platform#3275 slice a) of the `dashboards` and `pipelines`
+//! pillars, uploaded to the `backups` bucket (`design/operator-parity.md`, O8). Mirrors
+//! stardelt-platform/manifests/pg-dump-backup.yaml, including its limits: the unit of recovery
+//! is one day, and a restore loses the writes after the last dump. The dumps remain until the
+//! later slice removes them.
 
 use k8s_openapi::api::batch::v1::{CronJob, CronJobSpec, JobSpec, JobTemplateSpec};
 use k8s_openapi::api::core::v1::{
@@ -12,11 +14,11 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use std::collections::BTreeMap;
 
-/// The PostgreSQL client that dumps Superset's database. The client is newer than the server
-/// (14.17) on purpose: `pg_dump` dumps older servers, never newer ones. It is the pinned CNPG
-/// operand image the platform already runs (#1898).
+/// The PostgreSQL client that dumps Superset's database. It is the pinned CNPG operand image
+/// the `superset-pg` Cluster runs (#1898).
 pub const SUPERSET_PG_IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28";
-/// Airflow's database client: the same image (server 16.1). See `SUPERSET_PG_IMAGE`.
+/// Airflow's database client: the same image, matching the `airflow-pg` Cluster. See
+/// `SUPERSET_PG_IMAGE`.
 pub const AIRFLOW_PG_IMAGE: &str = "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28";
 /// The uploader, digest-pinned: it is the only container that holds the S3 key.
 pub const AWS_CLI_IMAGE: &str =
@@ -288,7 +290,7 @@ pub fn superset_cron_job(namespace: &str) -> CronJob {
                             init_containers: Some(vec![dump_container(
                                 "superset",
                                 SUPERSET_PG_IMAGE,
-                                "superset-postgresql",
+                                "superset-pg-rw",
                                 "superset",
                                 "superset",
                             )]),
@@ -307,7 +309,7 @@ pub fn superset_cron_job(namespace: &str) -> CronJob {
                                 Volume {
                                     name: "pg-secret".to_string(),
                                     secret: Some(k8s_openapi::api::core::v1::SecretVolumeSource {
-                                        secret_name: Some("superset-postgresql".to_string()),
+                                        secret_name: Some("superset-pg-app".to_string()),
                                         items: Some(vec![KeyToPath {
                                             key: "password".to_string(),
                                             path: "password".to_string(),
@@ -371,9 +373,9 @@ pub fn airflow_cron_job(namespace: &str) -> CronJob {
                             init_containers: Some(vec![dump_container(
                                 "airflow",
                                 AIRFLOW_PG_IMAGE,
-                                "airflow-postgresql",
-                                "postgres",
-                                "postgres",
+                                "airflow-pg-rw",
+                                "airflow",
+                                "airflow",
                             )]),
                             containers: vec![upload_container("airflow")],
                             volumes: Some(vec![
@@ -390,9 +392,9 @@ pub fn airflow_cron_job(namespace: &str) -> CronJob {
                                 Volume {
                                     name: "pg-secret".to_string(),
                                     secret: Some(k8s_openapi::api::core::v1::SecretVolumeSource {
-                                        secret_name: Some("airflow-postgresql".to_string()),
+                                        secret_name: Some("airflow-pg-app".to_string()),
                                         items: Some(vec![KeyToPath {
-                                            key: "postgres-password".to_string(),
+                                            key: "password".to_string(),
                                             path: "password".to_string(),
                                             ..Default::default()
                                         }]),
@@ -441,7 +443,7 @@ mod tests {
                 .value
                 .as_deref()
         };
-        assert_eq!(get("PGHOST"), Some("superset-postgresql"));
+        assert_eq!(get("PGHOST"), Some("superset-pg-rw"));
         assert_eq!(get("PGDATABASE"), Some("superset"));
         assert_eq!(get("PGUSER"), Some("superset"));
         let vol = pod
@@ -457,7 +459,7 @@ mod tests {
         assert_eq!(items[0].path, "password");
         assert_eq!(
             vol.secret.as_ref().unwrap().secret_name.as_deref(),
-            Some("superset-postgresql")
+            Some("superset-pg-app")
         );
         let up = &pod.containers[0];
         let uenv = up.env.as_ref().unwrap();
@@ -517,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn the_airflow_dump_runs_at_0245_against_the_bitnami_defaults() {
+    fn the_airflow_dump_runs_at_0245_against_the_airflow_cluster() {
         let cj = airflow_cron_job("stardelt");
         assert_eq!(cj.spec.schedule, "45 2 * * *");
         let pod = &cj
@@ -539,8 +541,9 @@ mod tests {
                 .value
                 .as_deref()
         };
-        assert_eq!(get("PGDATABASE"), Some("postgres"));
-        assert_eq!(get("PGUSER"), Some("postgres"));
+        assert_eq!(get("PGHOST"), Some("airflow-pg-rw"));
+        assert_eq!(get("PGDATABASE"), Some("airflow"));
+        assert_eq!(get("PGUSER"), Some("airflow"));
         let vol = pod
             .volumes
             .as_ref()
@@ -550,11 +553,11 @@ mod tests {
             .unwrap();
         let items = vol.secret.as_ref().unwrap().items.as_ref().unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].key, "postgres-password");
+        assert_eq!(items[0].key, "password");
         assert_eq!(items[0].path, "password");
         assert_eq!(
             vol.secret.as_ref().unwrap().secret_name.as_deref(),
-            Some("airflow-postgresql")
+            Some("airflow-pg-app")
         );
     }
 

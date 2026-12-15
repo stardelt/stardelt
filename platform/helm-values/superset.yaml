@@ -3,8 +3,10 @@
 #
 # kind tuning:
 #   - Single replica everywhere; celery-beat + websockets off.
-#   - Bundled Postgres + Redis (Bitnami sub-charts) — could later migrate the
-#     Postgres to CNPG to consolidate, kept bundled for MVP simplicity.
+#   - Metadata database: CloudNative-PG Cluster `superset-pg` (platform#3275
+#     slice a; `database:` below). The bundled Bitnami Postgres block is kept
+#     but disabled (`postgresql.enabled: false`) until the later slice removes it.
+#   - Redis stays the bundled Bitnami sub-chart.
 #   - bootstrapScript installs the `trino` python driver into the running pod
 #     on each startup. For production, bake this into a custom image.
 #   - Talisman / X-Frame-Options disabled so Nova can iframe Superset.
@@ -349,6 +351,17 @@ configOverrides:
 # stardelt-oidc-clients (generated per cluster by scripts/identity-bootstrap.sh).
 # The Python config below only ever sees it through os.environ, so no rendered
 # object — Secret or ConfigMap — contains the value.
+# Metadata database (platform#3275 slice a): the operator-generated CNPG Cluster
+# `superset-pg` (manifests/superset-pg.yaml). host/port/user/name render into the
+# chart's `superset-env` Secret (the init containers keep waiting on DB_HOST/DB_PORT
+# from it); the password comes from Secret `superset-pg-app` via DB_PASS in
+# extraEnvRaw below, which overrides the Secret's value at runtime. No password here.
+database:
+  host: superset-pg-rw
+  port: 5432
+  user: superset
+  name: superset
+
 extraEnvRaw:
   - name: SUPERSET_SECRET_KEY
     valueFrom:
@@ -408,6 +421,14 @@ extraEnvRaw:
         name: stardelt-oidc-clients
         key: superset
         optional: true
+  # Metadata database (platform#3275 slice a): the CNPG Cluster `superset-pg` generates
+  # Secret `superset-pg-app`. Declared in env (not envFrom), so DB_PASS overrides the
+  # chart's `superset-env` Secret value at runtime.
+  - name: DB_PASS
+    valueFrom:
+      secretKeyRef:
+        name: superset-pg-app
+        key: password
 
 # Pre-import the Trino database connection on init. Credential-free on purpose:
 # the URI carries no secret. The password is supplied at connect time by
@@ -635,8 +656,10 @@ supersetWebsockets:
   enabled: false
 
 # Bundled deps
+# Off since platform#3275 slice a: Superset's metadata database is the CNPG Cluster
+# `superset-pg`. The block and its digest pin stay until the later slice deletes them.
 postgresql:
-  enabled: true
+  enabled: false
   image:
     tag: 14.17.0-debian-12-r3@sha256:769d9d755a41e845d00c8eda9bd2c0945ee9c437d64cc215db7a4bd05cd17f17
   primary:

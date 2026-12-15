@@ -123,8 +123,8 @@ command -v jq >/dev/null 2>&1 || { err "jq is required (resources are read as JS
 # building the mechanism first. A new PVC belongs in this table only with both.
 # ---------------------------------------------------------------------------
 RULES=(
-  'data-airflow-postgresql-0|pgdump|airflow|-'
-  'data-superset-postgresql-0|pgdump|superset|-'
+  'data-airflow-postgresql-0|accepted|#3275|the bundled PostgreSQL is off; the PVC keeps the pre-slice data until the later slices move and remove it'
+  'data-superset-postgresql-0|accepted|#3275|the bundled PostgreSQL is off; the PVC keeps the pre-slice data until the later slices move and remove it'
   'data-seaweedfs-volume-*|cronjob|lakehouse-backup|-'
   'data-openbao-0|accepted|platform#368|secret store: copying it is not a pg_dump and the seal key needs a sealed transfer'
   'data-filer-seaweedfs-filer-*|accepted|platform#3|filer metadata (the S3 namespace index); the object bytes are what lakehouse-backup copies'
@@ -136,6 +136,8 @@ RULES=(
   'lakekeeper-pg-*|cnpg|lakekeeper-pg|-'
   'nova-pg-*|cnpg|nova-pg|-'
   'openfga-pg-*|cnpg|openfga-pg|-'
+  'superset-pg-*|cnpg|superset-pg|-'
+  'airflow-pg-*|cnpg|airflow-pg|-'
 )
 
 scratch_pod=""

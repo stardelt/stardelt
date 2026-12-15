@@ -10,8 +10,20 @@ import unittest
 import yaml
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-CLUSTERS = ["cnpg-postgres.yaml", "openfga-pg.yaml", "keycloak.yaml", "nova-pg.yaml"]
-SCHEDULES = ["cnpg-backup-schedule.yaml", "keycloak.yaml"]
+CLUSTERS = [
+    "cnpg-postgres.yaml",
+    "openfga-pg.yaml",
+    "keycloak.yaml",
+    "nova-pg.yaml",
+    "superset-pg.yaml",
+    "airflow-pg.yaml",
+]
+SCHEDULES = [
+    "cnpg-backup-schedule.yaml",
+    "keycloak.yaml",
+    "superset-pg.yaml",
+    "airflow-pg.yaml",
+]
 PLUGIN = "barman-cloud.cloudnative-pg.io"
 
 

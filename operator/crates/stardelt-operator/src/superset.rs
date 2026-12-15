@@ -136,18 +136,35 @@ pub fn group_roles_cron_job(namespace: &str, image: &str) -> CronJob {
             }),
             ..EnvFromSource::default()
         }]),
-        env: Some(vec![EnvVar {
-            name: "SUPERSET_SECRET_KEY".to_string(),
-            value_from: Some(EnvVarSource {
-                secret_key_ref: Some(SecretKeySelector {
-                    name: "superset-secret-key".to_string(),
-                    key: "secret-key".to_string(),
-                    optional: None,
+        env: Some(vec![
+            EnvVar {
+                // The chart's superset-env Secret carries DB_HOST/DB_PORT/DB_NAME/DB_USER,
+                // but its DB_PASS comes from the default database.password ("superset"), not
+                // CNPG's random password in superset-pg-app; explicit env wins over envFrom.
+                name: "DB_PASS".to_string(),
+                value_from: Some(EnvVarSource {
+                    secret_key_ref: Some(SecretKeySelector {
+                        name: "superset-pg-app".to_string(),
+                        key: "password".to_string(),
+                        optional: None,
+                    }),
+                    ..EnvVarSource::default()
                 }),
-                ..EnvVarSource::default()
-            }),
-            ..EnvVar::default()
-        }]),
+                ..EnvVar::default()
+            },
+            EnvVar {
+                name: "SUPERSET_SECRET_KEY".to_string(),
+                value_from: Some(EnvVarSource {
+                    secret_key_ref: Some(SecretKeySelector {
+                        name: "superset-secret-key".to_string(),
+                        key: "secret-key".to_string(),
+                        optional: None,
+                    }),
+                    ..EnvVarSource::default()
+                }),
+                ..EnvVar::default()
+            },
+        ]),
         volume_mounts: Some(vec![
             VolumeMount {
                 name: "scripts".to_string(),
@@ -375,29 +392,23 @@ mod tests {
             "superset-env"
         );
         let envs = container.env.as_ref().unwrap();
-        assert_eq!(envs[0].name, "SUPERSET_SECRET_KEY");
-        assert_eq!(
-            envs[0]
+        let secret_ref = |name: &str| {
+            envs.iter()
+                .find(|env| env.name == name)
+                .unwrap_or_else(|| panic!("env {name}"))
                 .value_from
                 .as_ref()
                 .unwrap()
                 .secret_key_ref
                 .as_ref()
                 .unwrap()
-                .name,
-            "superset-secret-key"
-        );
-        assert_eq!(
-            envs[0]
-                .value_from
-                .as_ref()
-                .unwrap()
-                .secret_key_ref
-                .as_ref()
-                .unwrap()
-                .key,
-            "secret-key"
-        );
+        };
+        let db_pass = secret_ref("DB_PASS");
+        assert_eq!(db_pass.name, "superset-pg-app");
+        assert_eq!(db_pass.key, "password");
+        let secret_key = secret_ref("SUPERSET_SECRET_KEY");
+        assert_eq!(secret_key.name, "superset-secret-key");
+        assert_eq!(secret_key.key, "secret-key");
         assert_eq!(
             pod_spec.image_pull_secrets.as_ref().unwrap()[0].name,
             "ghcr-creds"

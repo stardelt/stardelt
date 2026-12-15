@@ -40,15 +40,16 @@ use crate::{
     },
     pg_dump,
     prerequisites::{
-        CATALOG_CLUSTER, DEFAULT_BUCKET, NOVA_CLUSTER, S3_CONFIG_SECRET, S3_SECRET, S3Keys,
-        S3Location, archive_bucket_job, archive_bucket_job_name, archive_cron_job,
-        barman_cloud_object_stores, bootstrap_job, bootstrap_job_name, catalog_cluster,
-        catalog_pg_backup, config_document_has_sts, config_document_names_identity,
-        discovery_config_map, discovery_config_map_name, generate_sts_signing_key,
-        keycloak_pg_backup, keycloak_pg_cluster, notebooks_bucket_job, notebooks_bucket_job_name,
-        nova_pg_backup, nova_pg_cluster, openfga_pg_backup, openfga_pg_cluster, platform_namespace,
-        s3_creds_secret, s3_endpoint, seaweedfs_config_secret, volumes_bucket_job,
-        volumes_bucket_job_name,
+        AIRFLOW_CLUSTER, CATALOG_CLUSTER, DEFAULT_BUCKET, NOVA_CLUSTER, S3_CONFIG_SECRET,
+        S3_SECRET, S3Keys, S3Location, SUPERSET_CLUSTER, airflow_pg_backup, airflow_pg_cluster,
+        archive_bucket_job, archive_bucket_job_name, archive_cron_job, barman_cloud_object_stores,
+        bootstrap_job, bootstrap_job_name, catalog_cluster, catalog_pg_backup,
+        config_document_has_sts, config_document_names_identity, discovery_config_map,
+        discovery_config_map_name, generate_sts_signing_key, keycloak_pg_backup,
+        keycloak_pg_cluster, notebooks_bucket_job, notebooks_bucket_job_name, nova_pg_backup,
+        nova_pg_cluster, openfga_pg_backup, openfga_pg_cluster, platform_namespace,
+        s3_creds_secret, s3_endpoint, seaweedfs_config_secret, superset_pg_backup,
+        superset_pg_cluster, volumes_bucket_job, volumes_bucket_job_name,
     },
     secrets, spark, superset,
 };
@@ -1440,15 +1441,16 @@ pub async fn ensure_keycloak_pg(
     )
 }
 
-/// The four barman-cloud `ObjectStore`s (platform#1234 twin). Applied after the plan, so the
-/// plugin release has created its CRD in the same reconcile. No owner reference: a `Cluster`
-/// that is retained when the instance is deleted (D18) must keep the store it names.
+/// The six barman-cloud `ObjectStore`s (platform#1234 twin; platform#3275 slice a adds
+/// Superset and Airflow). Applied after the plan, so the plugin release has created its CRD in
+/// the same reconcile. No owner reference: a `Cluster` that is retained when the instance is
+/// deleted (D18) must keep the store it names.
 pub async fn ensure_barman_cloud(ctx: &Context, spec: &PlatformInstanceSpec) -> ComponentStatus {
     if spec.dry_run {
         return status(
             "barman-cloud-backups",
             false,
-            "planned (dry-run): four ObjectStores",
+            "planned (dry-run): six ObjectStores",
         );
     }
     for store in barman_cloud_object_stores(&spec.namespace) {
@@ -1471,11 +1473,7 @@ pub async fn ensure_barman_cloud(ctx: &Context, spec: &PlatformInstanceSpec) -> 
             };
         }
     }
-    status(
-        "barman-cloud-backups",
-        true,
-        "four ObjectStores applied (no Cluster names one yet)",
-    )
+    status("barman-cloud-backups", true, "six ObjectStores applied")
 }
 
 /// The CloudNative-PG `Cluster` of Nova (its saved queries, settings and query log) plus its
@@ -1493,6 +1491,50 @@ pub async fn ensure_nova_pg(ctx: &Context, spec: &PlatformInstanceSpec) -> Optio
             NOVA_CLUSTER,
             nova_pg_cluster(namespace),
             nova_pg_backup(namespace),
+        )
+        .await,
+    )
+}
+
+/// The CloudNative-PG `Cluster` of Superset's metadata database plus its daily base backup.
+/// `None` without the `dashboards` pillar: without Superset there is no metadata to keep.
+pub async fn ensure_superset_pg(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+) -> Option<ComponentStatus> {
+    if !spec.pillars.dashboards {
+        return None;
+    }
+    let namespace = &spec.namespace;
+    Some(
+        ensure_database(
+            ctx,
+            spec,
+            SUPERSET_CLUSTER,
+            superset_pg_cluster(namespace),
+            superset_pg_backup(namespace),
+        )
+        .await,
+    )
+}
+
+/// The CloudNative-PG `Cluster` of Airflow's metadata database plus its daily base backup.
+/// `None` without the `pipelines` pillar: without Airflow there is no metadata to keep.
+pub async fn ensure_airflow_pg(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+) -> Option<ComponentStatus> {
+    if !spec.pillars.pipelines {
+        return None;
+    }
+    let namespace = &spec.namespace;
+    Some(
+        ensure_database(
+            ctx,
+            spec,
+            AIRFLOW_CLUSTER,
+            airflow_pg_cluster(namespace),
+            airflow_pg_backup(namespace),
         )
         .await,
     )
@@ -4488,11 +4530,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn barman_cloud_applies_the_four_object_stores() {
+    async fn barman_cloud_applies_the_six_object_stores() {
         let (client, requests) = mock_client(true);
         let status = ensure_barman_cloud(&context(client), &platform("platform", false)).await;
         assert_eq!(status.name, "barman-cloud-backups");
         assert!(status.ready);
+        assert_eq!(status.message.as_deref(), Some("six ObjectStores applied"));
         let requests = requests.lock().expect("requests poisoned");
         let paths: Vec<_> = requests
             .iter()
@@ -4506,7 +4549,25 @@ mod tests {
                 "/apis/barmancloud.cnpg.io/v1/namespaces/stardelt/objectstores/lakekeeper-pg-backups",
                 "/apis/barmancloud.cnpg.io/v1/namespaces/stardelt/objectstores/openfga-pg-backups",
                 "/apis/barmancloud.cnpg.io/v1/namespaces/stardelt/objectstores/keycloak-pg-backups",
+                "/apis/barmancloud.cnpg.io/v1/namespaces/stardelt/objectstores/superset-pg-backups",
+                "/apis/barmancloud.cnpg.io/v1/namespaces/stardelt/objectstores/airflow-pg-backups",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn barman_cloud_dry_run_plans_six_object_stores() {
+        let (client, requests) = mock_client(true);
+        let status = ensure_barman_cloud(&context(client), &platform("platform", true)).await;
+        assert_eq!(status.name, "barman-cloud-backups");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("planned (dry-run): six ObjectStores")
+        );
+        assert!(
+            requests.lock().expect("requests poisoned").is_empty(),
+            "dry-run must write nothing"
         );
     }
 
@@ -5170,6 +5231,116 @@ mod tests {
             [
                 "/apis/postgresql.cnpg.io/v1/namespaces/stardelt/clusters/nova-pg",
                 "/apis/postgresql.cnpg.io/v1/namespaces/stardelt/scheduledbackups/nova-pg-daily",
+            ]
+            .map(str::to_string)
+        );
+    }
+
+    #[tokio::test]
+    async fn superset_pg_exists_only_with_the_dashboards_pillar() {
+        let (client, requests) = mock_client(true);
+        assert!(
+            ensure_superset_pg(&context(client), &platform_with_dashboards(false, false))
+                .await
+                .is_none()
+        );
+        assert!(
+            requests.lock().expect("requests poisoned").is_empty(),
+            "without the pillar the cluster must not be touched"
+        );
+    }
+
+    #[tokio::test]
+    async fn superset_pg_dry_run_plans_only_the_cluster() {
+        let (client, requests) = mock_client(true);
+        let status = ensure_superset_pg(&context(client), &platform_with_dashboards(true, true))
+            .await
+            .expect("a status");
+        assert_eq!(status.name, "superset-pg");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("planned (dry-run): Cluster superset-pg")
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            ["/apis/postgresql.cnpg.io/v1/namespaces/stardelt/clusters/superset-pg"]
+                .map(str::to_string)
+        );
+    }
+
+    #[tokio::test]
+    async fn superset_pg_applies_the_cluster_then_the_backup() {
+        let (client, requests) = mock_client(true);
+        let status = ensure_superset_pg(&context(client), &platform_with_dashboards(true, false))
+            .await
+            .expect("a status");
+        assert_eq!(status.name, "superset-pg");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("waiting for the database to become Ready")
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/postgresql.cnpg.io/v1/namespaces/stardelt/clusters/superset-pg",
+                "/apis/postgresql.cnpg.io/v1/namespaces/stardelt/scheduledbackups/superset-pg-daily",
+            ]
+            .map(str::to_string)
+        );
+    }
+
+    #[tokio::test]
+    async fn airflow_pg_exists_only_with_the_pipelines_pillar() {
+        let (client, requests) = mock_client(true);
+        assert!(
+            ensure_airflow_pg(&context(client), &platform_with_pipelines(false, false))
+                .await
+                .is_none()
+        );
+        assert!(
+            requests.lock().expect("requests poisoned").is_empty(),
+            "without the pillar the cluster must not be touched"
+        );
+    }
+
+    #[tokio::test]
+    async fn airflow_pg_dry_run_plans_only_the_cluster() {
+        let (client, requests) = mock_client(true);
+        let status = ensure_airflow_pg(&context(client), &platform_with_pipelines(true, true))
+            .await
+            .expect("a status");
+        assert_eq!(status.name, "airflow-pg");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("planned (dry-run): Cluster airflow-pg")
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            ["/apis/postgresql.cnpg.io/v1/namespaces/stardelt/clusters/airflow-pg"]
+                .map(str::to_string)
+        );
+    }
+
+    #[tokio::test]
+    async fn airflow_pg_applies_the_cluster_then_the_backup() {
+        let (client, requests) = mock_client(true);
+        let status = ensure_airflow_pg(&context(client), &platform_with_pipelines(true, false))
+            .await
+            .expect("a status");
+        assert_eq!(status.name, "airflow-pg");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("waiting for the database to become Ready")
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/postgresql.cnpg.io/v1/namespaces/stardelt/clusters/airflow-pg",
+                "/apis/postgresql.cnpg.io/v1/namespaces/stardelt/scheduledbackups/airflow-pg-daily",
             ]
             .map(str::to_string)
         );

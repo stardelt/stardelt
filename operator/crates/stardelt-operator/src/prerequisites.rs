@@ -417,10 +417,17 @@ pub fn catalog_pg_backup(lakehouse: &str, namespace: &str) -> DynamicObject {
 /// `s3://backups/<cluster>/` as well, so both forms continue the same archive chain. Every platform
 /// `Cluster` names one, through [`continuous_backup`].
 pub fn barman_cloud_object_stores(namespace: &str) -> Vec<DynamicObject> {
-    ["nova-pg", "lakekeeper-pg", "openfga-pg", "keycloak-pg"]
-        .iter()
-        .map(|cluster| barman_cloud_object_store(namespace, cluster))
-        .collect()
+    [
+        "nova-pg",
+        "lakekeeper-pg",
+        "openfga-pg",
+        "keycloak-pg",
+        "superset-pg",
+        "airflow-pg",
+    ]
+    .iter()
+    .map(|cluster| barman_cloud_object_store(namespace, cluster))
+    .collect()
 }
 
 fn barman_cloud_object_store(namespace: &str, cluster: &str) -> DynamicObject {
@@ -449,6 +456,12 @@ fn barman_cloud_object_store(namespace: &str, cluster: &str) -> DynamicObject {
 
 /// CloudNative-PG `Cluster` that stores Nova's state (saved queries, settings, the query log).
 pub const NOVA_CLUSTER: &str = "nova-pg";
+/// CloudNative-PG `Cluster` that stores Superset's metadata (dashboards, charts, datasets, saved
+/// queries, platform#3275 slice a).
+pub const SUPERSET_CLUSTER: &str = "superset-pg";
+/// CloudNative-PG `Cluster` that stores Airflow's metadata (run history, users, platform#3275
+/// slice a).
+pub const AIRFLOW_CLUSTER: &str = "airflow-pg";
 
 /// The CloudNative-PG `Cluster` of Nova: a database of its own, so Nova never shares one with the
 /// catalog or the identity provider. Mirrors `manifests/nova-pg.yaml` in stardelt-platform,
@@ -496,6 +509,99 @@ pub fn nova_pg_backup(namespace: &str) -> DynamicObject {
             "method": "plugin",
             "pluginConfiguration": {"name": BARMAN_PLUGIN},
             "cluster": {"name": NOVA_CLUSTER},
+        }}),
+    }
+}
+
+/// The CloudNative-PG `Cluster` of Superset's metadata database. Mirrors
+/// `manifests/superset-pg.yaml` in stardelt-platform: CloudNative-PG generates Secret
+/// `superset-pg-app`; its `password` key is the password the chart reads. Its `uri` key names
+/// the cluster's own database.
+pub fn superset_pg_cluster(namespace: &str) -> DynamicObject {
+    DynamicObject {
+        types: Some(TypeMeta {
+            api_version: "postgresql.cnpg.io/v1".into(),
+            kind: "Cluster".into(),
+        }),
+        metadata: platform_meta(SUPERSET_CLUSTER, namespace, SUPERSET_CLUSTER),
+        data: json!({"spec": {
+            "instances": 1,
+            "imageName": "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28",
+            "storage": {"size": "1Gi"},
+            "plugins": continuous_backup(SUPERSET_CLUSTER),
+            "bootstrap": {"initdb": {"database": "superset", "owner": "superset"}},
+            "resources": {
+                "requests": {"cpu": "50m", "memory": "256Mi"},
+                "limits": {"cpu": "500m", "memory": "2Gi"},
+            },
+            "postgresql": {"parameters": {"max_connections": "150"}},
+            "probes": {"startup": {"failureThreshold": 120}},
+        }}),
+    }
+}
+
+/// The daily base backup of Superset's database, 15 minutes after Nova's (`0 0 3`), as in the
+/// platform manifest.
+pub fn superset_pg_backup(namespace: &str) -> DynamicObject {
+    DynamicObject {
+        types: Some(TypeMeta {
+            api_version: "postgresql.cnpg.io/v1".into(),
+            kind: "ScheduledBackup".into(),
+        }),
+        metadata: platform_meta("superset-pg-daily", namespace, SUPERSET_CLUSTER),
+        data: json!({"spec": {
+            "schedule": "0 15 3 * * *",
+            "immediate": true,
+            "backupOwnerReference": "self",
+            "method": "plugin",
+            "pluginConfiguration": {"name": BARMAN_PLUGIN},
+            "cluster": {"name": SUPERSET_CLUSTER},
+        }}),
+    }
+}
+
+/// The CloudNative-PG `Cluster` of Airflow's metadata database. Mirrors
+/// `manifests/airflow-pg.yaml` in stardelt-platform: CloudNative-PG generates Secret
+/// `airflow-pg-app`; its `uri` key is the complete connection URL the chart reads.
+pub fn airflow_pg_cluster(namespace: &str) -> DynamicObject {
+    DynamicObject {
+        types: Some(TypeMeta {
+            api_version: "postgresql.cnpg.io/v1".into(),
+            kind: "Cluster".into(),
+        }),
+        metadata: platform_meta(AIRFLOW_CLUSTER, namespace, AIRFLOW_CLUSTER),
+        data: json!({"spec": {
+            "instances": 1,
+            "imageName": "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28",
+            "storage": {"size": "1Gi"},
+            "plugins": continuous_backup(AIRFLOW_CLUSTER),
+            "bootstrap": {"initdb": {"database": "airflow", "owner": "airflow"}},
+            "resources": {
+                "requests": {"cpu": "50m", "memory": "256Mi"},
+                "limits": {"cpu": "500m", "memory": "2Gi"},
+            },
+            "postgresql": {"parameters": {"max_connections": "150"}},
+            "probes": {"startup": {"failureThreshold": 120}},
+        }}),
+    }
+}
+
+/// The daily base backup of Airflow's database, 15 minutes after Superset's (`0 15 3`), as in
+/// the platform manifest.
+pub fn airflow_pg_backup(namespace: &str) -> DynamicObject {
+    DynamicObject {
+        types: Some(TypeMeta {
+            api_version: "postgresql.cnpg.io/v1".into(),
+            kind: "ScheduledBackup".into(),
+        }),
+        metadata: platform_meta("airflow-pg-daily", namespace, AIRFLOW_CLUSTER),
+        data: json!({"spec": {
+            "schedule": "0 30 3 * * *",
+            "immediate": true,
+            "backupOwnerReference": "self",
+            "method": "plugin",
+            "pluginConfiguration": {"name": BARMAN_PLUGIN},
+            "cluster": {"name": AIRFLOW_CLUSTER},
         }}),
     }
 }
@@ -1338,6 +1444,143 @@ mod tests {
         assert_eq!(spec["method"], "plugin");
         assert_eq!(spec["pluginConfiguration"]["name"], BARMAN_PLUGIN);
         assert_eq!(spec["cluster"]["name"], "nova-pg");
+        // platform#3275 slice a: the two application databases follow Nova's schedule.
+        let schedules: Vec<_> = [
+            keycloak_pg_backup("stardelt"),
+            nova_pg_backup("stardelt"),
+            superset_pg_backup("stardelt"),
+            airflow_pg_backup("stardelt"),
+        ]
+        .iter()
+        .map(|backup| backup.data["spec"]["schedule"].clone())
+        .collect();
+        assert_eq!(
+            schedules,
+            [
+                json!("0 45 2 * * *"),
+                json!("0 0 3 * * *"),
+                json!("0 15 3 * * *"),
+                json!("0 30 3 * * *"),
+            ]
+        );
+    }
+
+    #[test]
+    fn superset_pg_cluster_mirrors_the_platform_manifest() {
+        let cluster = superset_pg_cluster("stardelt");
+        assert_eq!(
+            cluster
+                .types
+                .as_ref()
+                .map(|t| (t.api_version.as_str(), t.kind.as_str())),
+            Some(("postgresql.cnpg.io/v1", "Cluster"))
+        );
+        assert_eq!(cluster.metadata.name.as_deref(), Some(SUPERSET_CLUSTER));
+        assert_eq!(cluster.metadata.namespace.as_deref(), Some("stardelt"));
+        let spec = &cluster.data["spec"];
+        assert_eq!(spec["instances"], 1);
+        assert_eq!(
+            spec["imageName"],
+            "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28"
+        );
+        assert_eq!(spec["storage"]["size"], "1Gi");
+        assert_eq!(spec["bootstrap"]["initdb"]["database"], "superset");
+        assert_eq!(spec["bootstrap"]["initdb"]["owner"], "superset");
+        assert_eq!(spec["resources"]["requests"]["cpu"], "50m");
+        assert_eq!(spec["resources"]["requests"]["memory"], "256Mi");
+        assert_eq!(spec["resources"]["limits"]["cpu"], "500m");
+        assert_eq!(spec["resources"]["limits"]["memory"], "2Gi");
+        assert_eq!(spec["postgresql"]["parameters"]["max_connections"], "150");
+        assert_eq!(spec["probes"]["startup"]["failureThreshold"], 120);
+        let plugin = &spec["plugins"][0];
+        assert_eq!(plugin["name"], BARMAN_PLUGIN);
+        assert_eq!(plugin["enabled"], true);
+        assert_eq!(plugin["isWALArchiver"], true);
+        assert_eq!(
+            plugin["parameters"]["barmanObjectName"],
+            "superset-pg-backups"
+        );
+        assert!(spec["backup"].get("barmanObjectStore").is_none());
+    }
+
+    #[test]
+    fn superset_pg_backup_runs_after_nova() {
+        let backup = superset_pg_backup("stardelt");
+        assert_eq!(
+            backup
+                .types
+                .as_ref()
+                .map(|t| (t.api_version.as_str(), t.kind.as_str())),
+            Some(("postgresql.cnpg.io/v1", "ScheduledBackup"))
+        );
+        assert_eq!(backup.metadata.name.as_deref(), Some("superset-pg-daily"));
+        assert_eq!(backup.metadata.namespace.as_deref(), Some("stardelt"));
+        let spec = &backup.data["spec"];
+        assert_eq!(spec["schedule"], "0 15 3 * * *");
+        assert_eq!(spec["immediate"], true);
+        assert_eq!(spec["backupOwnerReference"], "self");
+        assert_eq!(spec["method"], "plugin");
+        assert_eq!(spec["pluginConfiguration"]["name"], BARMAN_PLUGIN);
+        assert_eq!(spec["cluster"]["name"], SUPERSET_CLUSTER);
+    }
+
+    #[test]
+    fn airflow_pg_cluster_mirrors_the_platform_manifest() {
+        let cluster = airflow_pg_cluster("stardelt");
+        assert_eq!(
+            cluster
+                .types
+                .as_ref()
+                .map(|t| (t.api_version.as_str(), t.kind.as_str())),
+            Some(("postgresql.cnpg.io/v1", "Cluster"))
+        );
+        assert_eq!(cluster.metadata.name.as_deref(), Some(AIRFLOW_CLUSTER));
+        assert_eq!(cluster.metadata.namespace.as_deref(), Some("stardelt"));
+        let spec = &cluster.data["spec"];
+        assert_eq!(spec["instances"], 1);
+        assert_eq!(
+            spec["imageName"],
+            "ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@sha256:12865265f2a0f5bb63c3acd644bc8dc6c3bdf688e7c8a6cf77978d69bfbfca28"
+        );
+        assert_eq!(spec["storage"]["size"], "1Gi");
+        assert_eq!(spec["bootstrap"]["initdb"]["database"], "airflow");
+        assert_eq!(spec["bootstrap"]["initdb"]["owner"], "airflow");
+        assert_eq!(spec["resources"]["requests"]["cpu"], "50m");
+        assert_eq!(spec["resources"]["requests"]["memory"], "256Mi");
+        assert_eq!(spec["resources"]["limits"]["cpu"], "500m");
+        assert_eq!(spec["resources"]["limits"]["memory"], "2Gi");
+        assert_eq!(spec["postgresql"]["parameters"]["max_connections"], "150");
+        assert_eq!(spec["probes"]["startup"]["failureThreshold"], 120);
+        let plugin = &spec["plugins"][0];
+        assert_eq!(plugin["name"], BARMAN_PLUGIN);
+        assert_eq!(plugin["enabled"], true);
+        assert_eq!(plugin["isWALArchiver"], true);
+        assert_eq!(
+            plugin["parameters"]["barmanObjectName"],
+            "airflow-pg-backups"
+        );
+        assert!(spec["backup"].get("barmanObjectStore").is_none());
+    }
+
+    #[test]
+    fn airflow_pg_backup_runs_after_superset() {
+        let backup = airflow_pg_backup("stardelt");
+        assert_eq!(
+            backup
+                .types
+                .as_ref()
+                .map(|t| (t.api_version.as_str(), t.kind.as_str())),
+            Some(("postgresql.cnpg.io/v1", "ScheduledBackup"))
+        );
+        assert_eq!(backup.metadata.name.as_deref(), Some("airflow-pg-daily"));
+        assert_eq!(backup.metadata.namespace.as_deref(), Some("stardelt"));
+        let spec = &backup.data["spec"];
+        assert_eq!(spec["schedule"], "0 30 3 * * *");
+        assert_eq!(spec["immediate"], true);
+        assert_eq!(spec["backupOwnerReference"], "self");
+        assert_eq!(spec["method"], "plugin");
+        assert_eq!(spec["pluginConfiguration"]["name"], BARMAN_PLUGIN);
+        assert_eq!(spec["cluster"]["name"], AIRFLOW_CLUSTER);
     }
 
     #[test]
@@ -1381,6 +1624,8 @@ mod tests {
             keycloak_pg_cluster(namespace),
             openfga_pg_cluster(namespace),
             nova_pg_cluster(namespace),
+            superset_pg_cluster(namespace),
+            airflow_pg_cluster(namespace),
         ];
         let stores: Vec<String> = barman_cloud_object_stores(namespace)
             .iter()
@@ -1405,6 +1650,8 @@ mod tests {
             keycloak_pg_backup("stardelt"),
             openfga_pg_backup("stardelt"),
             nova_pg_backup("stardelt"),
+            superset_pg_backup("stardelt"),
+            airflow_pg_backup("stardelt"),
         ] {
             let spec = &backup.data["spec"];
             assert_eq!(
@@ -1430,7 +1677,9 @@ mod tests {
                 "nova-pg-backups",
                 "lakekeeper-pg-backups",
                 "openfga-pg-backups",
-                "keycloak-pg-backups"
+                "keycloak-pg-backups",
+                "superset-pg-backups",
+                "airflow-pg-backups"
             ]
         );
         for store in &stores {
@@ -1944,6 +2193,8 @@ mod tests {
             keycloak_pg_cluster("stardelt"),
             openfga_pg_cluster("stardelt"),
             nova_pg_cluster("stardelt"),
+            superset_pg_cluster("stardelt"),
+            airflow_pg_cluster("stardelt"),
         ] {
             let image = cluster.data["spec"]["imageName"]
                 .as_str()
