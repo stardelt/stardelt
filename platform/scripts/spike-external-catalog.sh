@@ -16,11 +16,12 @@
 #
 # Everything lives in one scratch namespace (default `spike-external-catalog`) and is
 # created and removed by the EXIT, INT and TERM trap. The platform `stardelt` namespace,
-# its releases and its values are never modified: a few ConfigMaps/Secrets (file rules,
-# OPA policies/config, `svc-catalog-bridge`, `ghcr-creds`) are read and copied by name
-# only. No token, client secret or S3 key is printed; catalog properties carry only
-# `${ENV:...}` placeholders. Open-source images only (Unity Catalog OSS, Apache Polaris,
-# SeaweedFS, OPA); the throwaway Trino and Spark images are the platform pins.
+# its releases and its values are never modified: the file rules ConfigMap, OPA
+# policies/config and the image-pull Secret `ghcr-creds` are read and copied by name only.
+# No platform bridge or catalog credential is copied, no token, client secret or S3 key is
+# printed or written outside Kubernetes, and catalog properties carry only `${ENV:...}`
+# placeholders. Open-source images only (Unity Catalog OSS, Apache Polaris, SeaweedFS,
+# OPA); the throwaway Trino and Spark images are the platform pins.
 #
 # Prints one line per question:
 #   R1: list/read + exact Trino catalog properties and credential forms
@@ -48,7 +49,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 
 NAME=spike-external-catalog
-NS="${NS:-stardelt}"
+NS="${NS:-${NAMESPACE:-stardelt}}"
 SCRATCH_NS="${SCRATCH_NS:-spike-external-catalog}"
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-300}"
 POD_TIMEOUT="${POD_TIMEOUT:-600}"
@@ -63,6 +64,15 @@ GROUP_ADMIN="stardelt-admins"
 
 command -v kubectl >/dev/null 2>&1 || { echo "$NAME: ERROR kubectl not found" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "$NAME: ERROR python3 not found" >&2; exit 1; }
+command -v git >/dev/null 2>&1 || { echo "$NAME: ERROR git not found" >&2; exit 1; }
+
+# Read image pins from origin/main's tracked files, never from a stale branch.
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "$NAME: ERROR not inside a git checkout" >&2; exit 1; }
+git fetch -q origin || { echo "$NAME: ERROR cannot reach origin" >&2; exit 1; }
+behind="$(git rev-list --count HEAD..origin/main)"
+[ "$behind" = 0 ] || { echo "$NAME: ERROR checkout is $behind commit(s) behind origin/main — pull first" >&2; exit 1; }
+drift="$(git diff --name-only origin/main -- helm-values/trino.yaml helm-values/lakekeeper.yaml chart/files/spark-runtimes.json)"
+[ -z "$drift" ] || { echo "$NAME: ERROR pin files differ from origin/main (${drift//$'\n'/, }) — run from main" >&2; exit 1; }
 
 case "$SCRATCH_NS" in
   ""|default|kube-system|kube-public|kube-node-lease|"$NS")
@@ -83,9 +93,10 @@ OPA_PORT=""
 pf_stop() {
   if [ -n "${tmp:-}" ] && [ -f "$tmp/pf.pids" ]; then
     while read -r pid; do
-      if [ -n "$pid" ]; then
-        kill "$pid" 2>/dev/null || true
-      fi
+      [ -n "$pid" ] || continue
+      case "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)" in
+        *kubectl*"$SCRATCH_NS"*port-forward*) kill "$pid" 2>/dev/null || true ;;
+      esac
     done < "$tmp/pf.pids"
     wait 2>/dev/null || true
     rm -f "$tmp/pf.pids"
@@ -321,7 +332,6 @@ PY
 copy_k8s_resource secret ghcr-creds ghcr-creds
 copy_k8s_resource configmap lakekeeper-opa-policies opa-policies
 copy_k8s_resource secret lakekeeper-opa-config opa-config
-copy_k8s_resource secret svc-catalog-bridge svc-catalog-bridge
 
 if ! kubectl -n "$NS" get configmap trino-access-control-volume-coordinator -o json > "$tmp/rules-src.json" 2>"$tmp/rules.err"; then
   echo "$NAME: ERROR cannot read configmap/trino-access-control-volume-coordinator in namespace $NS: $(cat "$tmp/rules.err")" >&2
@@ -364,20 +374,18 @@ def format_error(e):
             "errorCode": e.get("errorCode"), "message": msg, "causes": causes}
 
 class Client:
-    def __init__(self):
-        self.conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=TIMEOUT)
-
     def query(self, item):
         sql = item["sql"]
         user = item.get("user") or MEMBER
         t0 = time.time()
         cols, rows, err = [], [], None
+        conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=TIMEOUT)
         try:
-            self.conn.request("POST", "/v1/statement", body=sql.encode(),
-                              headers={"X-Trino-User": user,
-                                       "X-Trino-Source": "spike-external-catalog",
-                                       "Content-Type": "text/plain"})
-            r = self.conn.getresponse()
+            conn.request("POST", "/v1/statement", body=sql.encode(),
+                         headers={"X-Trino-User": user,
+                                  "X-Trino-Source": "spike-external-catalog",
+                                  "Content-Type": "text/plain"})
+            r = conn.getresponse()
             data = json.loads(r.read())
             while True:
                 if data.get("error"):
@@ -394,8 +402,8 @@ class Client:
                         break
                     u = urllib.parse.urlsplit(data["nextUri"])
                     path = u.path + ("?" + u.query if u.query else "")
-                    self.conn.request("GET", path, headers={"X-Trino-User": user})
-                    r = self.conn.getresponse()
+                    conn.request("GET", path, headers={"X-Trino-User": user})
+                    r = conn.getresponse()
                     data = json.loads(r.read())
                 else:
                     break
@@ -414,6 +422,8 @@ class Client:
                               "causes": []},
                     "wall_s": round(time.time() - t0, 3),
                     "server_elapsed_ms": None, "state": None}
+        finally:
+            conn.close()
 
 def main():
     requests = json.load(sys.stdin)
@@ -475,6 +485,10 @@ stop_pf() { # tag
     if [ -n "$pid" ]; then
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
+      if [ -f "$tmp/pf.pids" ]; then
+        grep -v -x -- "$pid" "$tmp/pf.pids" > "$tmp/pf.pids.new" || true
+        mv "$tmp/pf.pids.new" "$tmp/pf.pids"
+      fi
     fi
     rm -f "$tmp/pf-${tag}.pid" "$tmp/pf-${tag}.port"
   fi
@@ -1017,20 +1031,18 @@ spec:
       containers:
         - name: opa
           image: $opa_image
-          args: ["run", "--server", "--ignore=.*", "--addr=:8282", "--config-file=/etc/opa/opa-config.yaml", "--set=decision_logs.console=true", "/policies"]
+          args: ["run", "--server", "--ignore=.*", "--addr=:8282", "--config-file=/etc/opa/opa-config.yaml", "/policies"]
           env:
             - {name: TRINO_ALLOW_UNMANAGED_CATALOGS, value: "true"}
             - {name: LAKEKEEPER_URL, value: "http://localhost:8181"}
             - {name: LAKEKEEPER_MAX_BATCH_CHECK_SIZE, value: "1000"}
             - {name: TRINO_ADMIN_USERS, value: "$ADMIN"}
-            - name: LAKEKEEPER_TOKEN_ENDPOINT
-              valueFrom: {secretKeyRef: {name: svc-catalog-bridge, key: token-url}}
-            - name: LAKEKEEPER_CLIENT_ID
-              valueFrom: {secretKeyRef: {name: svc-catalog-bridge, key: client-id}}
-            - name: LAKEKEEPER_CLIENT_SECRET
-              valueFrom: {secretKeyRef: {name: svc-catalog-bridge, key: client-secret}}
-            - name: LAKEKEEPER_SCOPE
-              valueFrom: {secretKeyRef: {name: svc-catalog-bridge, key: scope}}
+            # Placeholder scratch values: the copied policy only asks about unmapped
+            # external catalogs, so no platform bridge credential is copied here.
+            - {name: LAKEKEEPER_TOKEN_ENDPOINT, value: "http://127.0.0.1:9/spike-no-token"}
+            - {name: LAKEKEEPER_CLIENT_ID, value: "spike-dummy"}
+            - {name: LAKEKEEPER_CLIENT_SECRET, value: "spike-dummy"}
+            - {name: LAKEKEEPER_SCOPE, value: "spike-dummy"}
           ports:
             - {name: opa, containerPort: 8282}
           readinessProbe:
@@ -1453,7 +1465,8 @@ line = (
     "properties: " + pstr("polaris_a") + " " + pstr("polaris_b") + " " + pstr("unity") + "; "
     "credential_forms: Polaris internal OAuth2 supports client_credentials (scope PRINCIPAL_ROLE:ALL) "
     "and a static bearer token from its token endpoint; Unity Catalog accepts a static bearer "
-    "(authorization disabled for this spike, any value accepted)."
+    "(authorization disabled for this spike, any value accepted); oidc_client_credentials=not tested: "
+    "Polaris internal OAuth2 issuer used instead and no scratch Keycloak client created."
 )
 open(out, "w").write(line + "\n")
 PY
@@ -1572,14 +1585,19 @@ open(out, "w").write(line + "\n")
 PY
 cat "$tmp/R2.txt"
 
-# R3: credential storage, expiry metadata and rotation.
-kubectl -n "$SCRATCH_NS" get secrets -o json > "$tmp/r3-secrets.json"
-kubectl -n "$SCRATCH_NS" get configmaps -o json > "$tmp/r3-configmaps.json"
-python3 - "$tmp/r3-secrets.json" "$tmp/r3-configmaps.json" "$tmp/r3-scan.json" <<'PY'
-import base64, json, re, sys
-secrets = json.load(open(sys.argv[1]))
-configmaps = json.load(open(sys.argv[2]))
-out = sys.argv[3]
+# R3: credential storage, expiry metadata and rotation. Secrets are read from the API
+# into Python memory only and never written to a scratch file; only the aggregate scan
+# result is kept.
+python3 - "$SCRATCH_NS" "$tmp/r3-scan.json" <<'PY'
+import base64, json, re, subprocess, sys
+ns, out = sys.argv[1:3]
+def get(kind):
+    return json.loads(subprocess.check_output(
+        ["kubectl", "-n", ns, "get", kind, "-o", "json"], text=True))
+secrets = get("secrets")
+configmaps = get("configmaps")
+deployments = get("deployments")
+pods = get("pods")
 secret_values = []
 for item in secrets.get("items", []):
     name = item["metadata"]["name"]
@@ -1591,14 +1609,20 @@ for item in secrets.get("items", []):
         if len(raw) >= 16:
             secret_values.append((name, key, raw))
 hits = []
+def scan_text(label, text):
+    for sname, skey, raw in secret_values:
+        if raw in text:
+            hits.append("%s<-%s/%s" % (label, sname, skey))
 for item in configmaps.get("items", []):
     cmname = item["metadata"]["name"]
     for key, val in (item.get("data") or {}).items():
-        if not isinstance(val, str):
-            continue
-        for sname, skey, raw in secret_values:
-            if raw in val:
-                hits.append("%s/%s<-%s/%s" % (cmname, key, sname, skey))
+        if isinstance(val, str):
+            scan_text("configmap/%s/%s" % (cmname, key), val)
+for kind, items in (("deployment", deployments.get("items", [])),
+                    ("pod", pods.get("items", []))):
+    for item in items:
+        name = item["metadata"]["name"]
+        scan_text("%s/%s" % (kind, name), json.dumps(item, ensure_ascii=False))
 placeholders = set()
 for item in configmaps.get("items", []):
     if item["metadata"]["name"] == "trino-catalogs":
@@ -1606,6 +1630,7 @@ for item in configmaps.get("items", []):
             placeholders.update(re.findall(r"\$\{ENV:[A-Z0-9_]+\}", val))
 res = {
     "configmaps_scanned": len(configmaps.get("items", [])),
+    "pod_specs_scanned": len(deployments.get("items", [])) + len(pods.get("items", [])),
     "secret_values_checked": len(secret_values),
     "hits": sorted(set(hits)),
     "placeholders": sorted(placeholders),
@@ -1658,28 +1683,27 @@ bad = {r["label"]: r for r in json.load(open(sys.argv[4]))}
 restored = {r["label"]: r for r in json.load(open(sys.argv[5]))}
 out = sys.argv[6]
 rows = [[1, "polaris-alpha"], [2, "polaris-beta"], [3, "polaris-gamma"]]
-for label in ("a", "b"):
-    if running[label]["error"] or running[label]["rows"] != rows:
-        raise SystemExit("R3 running pod query %s failed after Secret patch: %r / %r" %
-                         (label, running[label]["error"], running[label]["rows"]))
-    if not bad[label]["error"]:
-        raise SystemExit("R3 query %s unexpectedly succeeded after restart with bad Secret" % label)
-    if restored[label]["error"] or restored[label]["rows"] != rows:
-        raise SystemExit("R3 restored query %s failed: %r / %r" %
-                         (label, restored[label]["error"], restored[label]["rows"]))
 def j(x):
     return json.dumps(x, ensure_ascii=False, separators=(",", ":"))
 def err(r):
-    e = r["error"]
+    e = r.get("error")
+    if not e:
+        return "rows=" + j(r.get("rows"))
     causes = " -> ".join(e.get("causes") or [])
     s = "%s/%s %s" % (e.get("errorName"), e.get("errorType"), j(e.get("message")))
     if causes:
         s += " cause=" + causes
     return s
+def ok(r):
+    return r.get("error") is None and r.get("rows") == rows
+running_ok = all(ok(running[l]) for l in ("a", "b"))
+bad_failed = all(bad[l].get("error") is not None for l in ("a", "b"))
+restored_ok = all(ok(restored[l]) for l in ("a", "b"))
+requires_restart = "yes" if running_ok and bad_failed else ("no" if not running_ok else "unclear")
 line = (
     "R3: credentials: configmap_secret_value_hits=" + j(scan["hits"]) +
-    " (scanned %d ConfigMaps against %d Secret values); " % (
-        scan["configmaps_scanned"], scan["secret_values_checked"]) +
+    " (scanned %d ConfigMaps + %d pod specs against %d Secret values); " % (
+        scan["configmaps_scanned"], scan["pod_specs_scanned"], scan["secret_values_checked"]) +
     "indirection=Secret trino-env mounted envFrom + catalog properties placeholders " +
     j(scan["placeholders"]) + "; " +
     "expiry=polaris token_type=%s issued_token_type=%s expires_in=%s has_refresh_token=%s "
@@ -1687,10 +1711,12 @@ line = (
     "Trino Iceberg connector does not expose expiry); " % (
         meta.get("token_type"), meta.get("issued_token_type"), meta.get("expires_in"),
         str(meta.get("has_refresh_token")).lower(), j(meta.get("response_keys"))) +
-    "rotation=Secret patched invalid: running pod still returns rows; after rollout restart "
-    "polaris_a " + err(bad["a"]) + "; polaris_b " + err(bad["b"]) + "; "
-    "restored Secret + rollout restart returns rows again; requires_restart=yes "
-    "(Secret change is not picked up by a running Trino without restart)."
+    "rotation=Secret patched invalid: running pod polaris_a " + err(running["a"]) +
+    " polaris_b " + err(running["b"]) + "; after rollout restart polaris_a " + err(bad["a"]) +
+    " polaris_b " + err(bad["b"]) + "; restored Secret + rollout restart polaris_a " +
+    err(restored["a"]) + " polaris_b " + err(restored["b"]) + "; requires_restart=" +
+    requires_restart + " restored_ok=" + ("yes" if restored_ok else "no") +
+    " (Secret change is not picked up by a running Trino without restart)."
 )
 open(out, "w").write(line + "\n")
 PY
@@ -2126,26 +2152,13 @@ down = {r["label"]: r for r in json.load(open(sys.argv[1]))}
 restored = {r["label"]: r for r in json.load(open(sys.argv[2]))}
 out = sys.argv[3]
 timeout = float(sys.argv[4])
-for label in ("show_down", "select_down"):
-    r = down[label]
-    if not r["error"]:
-        raise SystemExit("R7 %s unexpectedly succeeded with catalog down: rows=%r" %
-                         (label, r["rows"]))
-    if r["error"].get("errorName") == "CLIENT_TIMEOUT" or r["wall_s"] >= timeout:
-        raise SystemExit("R7 %s did not return within configured timeout (wall=%ss timeout=%ss)" %
-                         (label, r["wall_s"], timeout))
-for label, want in (("show_restored", [["events"]]),
-                    ("select_restored", [[1, "alpha"], [2, "beta"], [3, "gamma"]])):
-    r = restored[label]
-    if r["error"] or r["rows"] != want:
-        raise SystemExit("R7 restored %s failed: rows=%r error=%r" %
-                         (label, r["rows"], r["error"]))
-
 def j(x):
     return json.dumps(x, ensure_ascii=False, separators=(",", ":"))
 
-def err(r):
-    e = r["error"]
+def outcome(r):
+    e = r.get("error")
+    if not e:
+        return "unexpected success rows=" + j(r.get("rows"))
     causes = " -> ".join(e.get("causes") or [])
     s = "%s/%s %s" % (e.get("errorName"), e.get("errorType"), j(e.get("message")))
     if causes:
@@ -2155,13 +2168,28 @@ def err(r):
 def timing(r):
     return "wall=%.3fs server=%sms" % (r["wall_s"], r.get("server_elapsed_ms"))
 
+bounded = all(
+    down[label]["wall_s"] < timeout and
+    (down[label].get("error") or {}).get("errorName") != "CLIENT_TIMEOUT"
+    for label in ("show_down", "select_down")
+)
+restored_ok = (
+    restored["show_restored"].get("error") is None and
+    restored["show_restored"].get("rows") == [["events"]] and
+    restored["select_restored"].get("error") is None and
+    restored["select_restored"].get("rows") == [[1, "alpha"], [2, "beta"], [3, "gamma"]]
+)
 line = (
-    "R7: down: unitycatalog scaled to 0; SHOW TABLES " + err(down["show_down"]) +
-    " " + timing(down["show_down"]) + "; SELECT " + err(down["select_down"]) +
-    " " + timing(down["select_down"]) + "; bounded=yes (returned inside query timeout " +
-    str(int(timeout)) + "s with connection-timeout=5s socket-timeout=10s max-retries=1); "
-    "restored: SHOW TABLES=" + j(restored["show_restored"]["rows"]) +
-    " SELECT=" + j(restored["select_restored"]["rows"]) + "."
+    "R7: down: unitycatalog scaled to 0; SHOW TABLES " + outcome(down["show_down"]) +
+    " " + timing(down["show_down"]) + "; SELECT " + outcome(down["select_down"]) +
+    " " + timing(down["select_down"]) + "; bounded=" + ("yes" if bounded else "no") +
+    " (query timeout " + str(int(timeout)) +
+    "s with connection-timeout=5s socket-timeout=10s max-retries=1); restored_ok=" +
+    ("yes" if restored_ok else "no") + ": SHOW TABLES=" +
+    j(restored["show_restored"].get("rows")) + " SELECT=" +
+    j(restored["select_restored"].get("rows")) + " errors=" +
+    j([restored["show_restored"].get("error"), restored["select_restored"].get("error")]) +
+    "."
 )
 open(out, "w").write(line + "\n")
 PY
@@ -2207,7 +2235,9 @@ line = (
     "no credential vending) database=in-memory persistence for this spike (production needs a "
     "persistent metastore database); object_store=SeaweedFS version=" + s["tag"] +
     " image=" + seaweed + " licence=Apache-2.0; throwaway clients: trino=" + trino +
-    " spark=" + spark + " opa=" + opa + "; keycloak_client=not-created; cleanup=yes"
+    " spark=" + spark + " opa=" + opa + "; oidc_client_credentials=not tested: Polaris internal "
+    "OAuth2 issuer (client_credentials, scope PRINCIPAL_ROLE:ALL) used instead and no scratch "
+    "Keycloak client created; keycloak_client=not-created; cleanup=yes"
 )
 open(out, "w").write(line + "\n")
 PY
