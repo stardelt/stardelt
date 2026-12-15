@@ -230,5 +230,25 @@ class CatalogConvergence(unittest.TestCase):
         )
 
 
+class ExitReadKeyShape(unittest.TestCase):
+    """X1's needle and prefix select the journey's Lakekeeper 0.15 table key (#3654)."""
+
+    def test_phase_exit_read_selects_the_journey_table_key(self):
+        try:
+            from test_journey_read import NEW_KEY
+        except ImportError:
+            from scripts.tests.test_journey_read import NEW_KEY
+        text = SCRIPT.read_text()
+        start = text.index("phase_exit_read() {")
+        end = text.index("# --- J4: a refusal", start)
+        block = text[start:end]
+        needle = re.search(r"--needle\s+(\S+)", block)
+        prefix = re.search(r"--prefix\s+(\S+)", block)
+        self.assertIsNotNone(needle, "phase_exit_read must pass --needle")
+        self.assertIsNotNone(prefix, "phase_exit_read must pass --prefix")
+        self.assertIn(needle.group(1), NEW_KEY)
+        self.assertTrue(NEW_KEY.startswith(prefix.group(1)))
+
+
 if __name__ == "__main__":
     unittest.main()
