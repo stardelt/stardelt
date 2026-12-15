@@ -183,6 +183,14 @@ if verb == "delete":
     dkind = pos[0].split(".")[0] if pos else ""
     dname = pos[1] if len(pos) > 1 else ""
     if dkind in ("namespace", "networkpolicy"):
+        if os.environ.get("FAKE_DELETE_FAIL_ONCE_KIND") == dkind:
+            sd = os.environ.get("FAKE_STATE_DIR")
+            flag = os.path.join(sd, "delete-failed-" + dkind) if sd else ""
+            if flag and not os.path.exists(flag):
+                open(flag, "w").write("1")
+                sys.stderr.write("simulated delete failure after %s/%s\\n"
+                                 % (dkind, dname))
+                sys.exit(1)
         drop_state(dkind, dname)
     sys.exit(0)
 if verb != "get":
@@ -386,6 +394,27 @@ if "/catalog/v1/" in url:
             else:
                 emit(json.dumps({"namespace": ["spike_delta_migration"]}), "201")
             sys.exit(0)
+    if mode == "iceberg_leftover_recovery_fail":
+        if method == "GET" and url.endswith("/namespaces/spike_delta_migration"):
+            if os.path.exists(state_path):
+                emit(json.dumps({"error": {"message": "not found"}}), "404")
+            else:
+                emit(json.dumps({
+                    "namespace": ["spike_delta_migration"],
+                    "properties": {"stardelt.io/spike": "delta-migration"}}), "200")
+            sys.exit(0)
+        if method == "DELETE":
+            if "/tables/" not in url:
+                fail_flag = state_path + ".nsfail"
+                if not os.path.exists(fail_flag):
+                    open(fail_flag, "w").write("1")
+                    emit(json.dumps({"error": {"message":
+                                               "simulated namespace delete failure"}}),
+                         "500")
+                    sys.exit(0)
+                open(state_path, "w").write("deleted")
+            emit("{}", "204")
+            sys.exit(0)
     emit(json.dumps({"error": {"message": "not found"}}), "404")
     sys.exit(0)
 emit("{}", "200")
@@ -477,12 +506,29 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                                       {"id": 2, "name": "beta2"},
                                       {"id": 3, "name": "gamma"}],
         }
+        delta_licences = {
+            "delta-spark_2.13-4.3.1.jar": ["Apache-2.0"],
+            "delta-storage-4.3.1.jar": ["Apache-2.0"],
+            "delta-kernel-api-4.3.1.jar": ["Apache-2.0"],
+            "delta-kernel-defaults-4.3.1.jar": ["Apache-2.0"],
+            "delta-kernel-unitycatalog-4.3.1.jar": ["Apache-2.0"],
+        }
+        snapshot_licences = {
+            "iceberg-delta-lake-1.12.0.jar": [
+                "The Apache Software License, Version 2.0"],
+            "delta-standalone_2.13-0.6.0.jar": ["Apache-2.0"],
+            "delta-storage-2.2.0.jar": ["Apache-2.0"],
+            "scala-collection-compat_2.13-2.4.3.jar": ["Apache-2.0"],
+            "shapeless_2.13-2.3.4.jar": ["Apache 2"],
+            "scala-parallel-collections_2.13-1.0.4.jar": ["Apache-2.0"],
+        }
         writer = {
             "spark_version": "4.1.4",
             "tables": {"three_versions": table, "column_mapping": table,
                        "deletion_vectors": dv_table, "liquid_clustering": table},
             "rows": feature_rows,
             "errors": {},
+            "licences": delta_licences,
             "jars_sha256_verified": 5,
             "jars_sha256_total": 5,
         }
@@ -490,6 +536,7 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             "registered": {"three_versions": {}, "deletion_vectors": {},
                            "liquid_clustering": {}},
             "errors": {"column_mapping": "RuntimeError: registration failed"},
+            "licences": delta_licences,
             "jars_sha256_verified": 5,
             "jars_sha256_total": 5,
         }
@@ -512,6 +559,7 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 "column_mapping": "Unsupported Delta protocol (2,7)",
                 "deletion_vectors": "Unsupported Delta protocol (3,7)",
             },
+            "licences": snapshot_licences,
             "jars_sha256_verified": 6,
             "jars_sha256_total": 6,
         }
@@ -715,6 +763,50 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             changed_d5 = (changed / "D5.txt").read_text()
             self.assertIn("snapshots_after=4; snapshots_unchanged=false", changed_d5)
 
+            licenced = tmp / "licenced"
+            licenced.mkdir()
+            for f in tmp.iterdir():
+                if f.is_file():
+                    shutil.copy(f, licenced / f.name)
+            for n in ("D1.txt", "D2.txt", "D3.txt", "D4.txt", "D5.txt",
+                      "D6.txt", "D7.txt"):
+                (licenced / n).unlink()
+            mit_snapshot = json.loads(json.dumps(snapshot))
+            mit_snapshot["licences"]["shapeless_2.13-2.3.4.jar"] = ["MIT"]
+            (licenced / "snapshot-result.json").write_text(
+                json.dumps(mit_snapshot))
+            licenced_result = subprocess.run(
+                [sys.executable, "-c", d_line_program(), str(licenced), "484",
+                 "4.1.4", str(SCRIPT)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(licenced_result.returncode, 0, licenced_result.stderr)
+            self.assertIn("licences_declared=Apache-2.0,MIT",
+                          (licenced / "D7.txt").read_text())
+
+            no_licence = tmp / "no-licence"
+            no_licence.mkdir()
+            for f in tmp.iterdir():
+                if f.is_file():
+                    shutil.copy(f, no_licence / f.name)
+            for n in ("D1.txt", "D2.txt", "D3.txt", "D4.txt", "D5.txt",
+                      "D6.txt", "D7.txt"):
+                (no_licence / n).unlink()
+            missing = json.loads(json.dumps(snapshot))
+            del missing["licences"]["shapeless_2.13-2.3.4.jar"]
+            (no_licence / "snapshot-result.json").write_text(json.dumps(missing))
+            no_licence_result = subprocess.run(
+                [sys.executable, "-c", d_line_program(), str(no_licence), "484",
+                 "4.1.4", str(SCRIPT)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertNotEqual(no_licence_result.returncode, 0)
+            self.assertIn("jar licence metadata incomplete: 15/16",
+                          no_licence_result.stderr)
+            for n in ("D1", "D2", "D3", "D4", "D5", "D6", "D7"):
+                self.assertFalse((no_licence / f"{n}.txt").exists(),
+                                 f"{n}.txt must not be written on missing licences")
+
             for label in ("qa", "snapshot", "causes", "d6-s3"):
                 auth = tmp / f"auth-{label}"
                 auth.mkdir()
@@ -774,6 +866,38 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                         (auth / f"{n}.txt").exists(),
                         f"{n}.txt must not be written on an auth failure",
                     )
+
+            vended = tmp / "auth-vended-catalog-cause"
+            vended.mkdir()
+            for f in tmp.iterdir():
+                if f.is_file():
+                    shutil.copy(f, vended / f.name)
+            for n in ("D1.txt", "D2.txt", "D3.txt", "D4.txt", "D5.txt",
+                      "D6.txt", "D7.txt"):
+                (vended / n).unlink()
+            bad_qa = [
+                dict(entry, error={
+                    "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
+                    "message": "S3 401 Unauthorized while opening split",
+                    "causes": [
+                        "S3Exception: underlying S3 denied",
+                        "RESTException: request to http://lakekeeper:8181/"
+                        "catalog/v1/warehouse/namespaces/spike_delta_migration "
+                        "failed"]})
+                if entry.get("label") == "d5_vended_latest" else dict(entry)
+                for entry in qa
+            ]
+            (vended / "qa.json").write_text(json.dumps(bad_qa))
+            vended_result = subprocess.run(
+                [sys.executable, "-c", d_line_program(), str(vended), "484",
+                 "4.1.4", str(SCRIPT)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(vended_result.returncode, 0, vended_result.stderr)
+            vended_d5 = (vended / "D5.txt").read_text()
+            self.assertIn("platform_vended_catalog=refused(", vended_d5)
+            self.assertIn("401 Unauthorized", vended_d5)
+            self.assertIn("catalog/v1", vended_d5)
 
             redacted = tmp / "auth-redacted"
             redacted.mkdir()
@@ -1399,6 +1523,65 @@ if has_w:
                 (tmp / "log").read_text(),
             )
 
+    def test_ensure_catalog_token_fresh_recomputes_budget_after_port_forward(self):
+        cases = [
+            ("shrinks", 40, 0, "wait-trino 12345 50", "rc=0",
+             None),
+            ("aborts", 100, 1, None, "rc=1",
+             "200s left after port-forward, need at least 210s"),
+        ]
+        for label, pf_cost, expect_rc, ready_line, rc_line, expected_log in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                tmp = root / "tmp"
+                tmp.mkdir()
+                (tmp / "token-needs-rollout").write_text("")
+                harness = root / "harness.sh"
+                harness.write_text(
+                    "set -euo pipefail\n"
+                    "NAME=spike-delta-migration\n"
+                    "SCRATCH_NS=spike-delta-migration\n"
+                    "SPIKE_ENV_CREATED=yes\n"
+                    "TRINO_DEPLOYED=yes\n"
+                    "TRINO_PORT=1\n"
+                    f"PF_COST={pf_cost}\n"
+                    f"tmp={shlex.quote(str(tmp))}\n"
+                    'printf "300\\n" > "$tmp/left"\n'
+                    'log() { echo "$NAME: $*" >> "$tmp/log"; }\n'
+                    'token_seconds_left() { cat "$tmp/left"; }\n'
+                    'bootstrap_auth() { echo bootstrap >> "$tmp/events"; }\n'
+                    'update_spike_env_secret() { echo update-secret >> "$tmp/events"; }\n'
+                    'kubectl() { echo "kubectl $*" >> "$tmp/events"; }\n'
+                    'wait_deploy() { echo "wait-deploy $*" >> "$tmp/events"; }\n'
+                    'trino_pf_start() { echo trino-pf >> "$tmp/events"; '
+                    'TRINO_PORT=12345; left=$(cat "$tmp/left"); '
+                    'echo $((left - PF_COST)) > "$tmp/left"; }\n'
+                    'wait_trino_ready() { echo "wait-trino $*" >> "$tmp/events"; }\n'
+                    + bash_function("refresh_catalog_token") + "\n"
+                    + bash_function("ensure_catalog_token_fresh") + "\n"
+                    "rc=0\n"
+                    "ensure_catalog_token_fresh 'query phase' 210 yes || rc=$?\n"
+                    "echo rc=$rc\n"
+                )
+                result = subprocess.run(
+                    ["bash", str(harness)], capture_output=True, text=True, timeout=30
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(rc_line, result.stdout, label)
+                events = (tmp / "events").read_text().splitlines()
+                self.assertIn("wait-deploy trino 90", events, label)
+                self.assertIn("trino-pf", events, label)
+                if ready_line is not None:
+                    self.assertIn(ready_line, events, label)
+                else:
+                    self.assertFalse(
+                        any(e.startswith("wait-trino ") for e in events), label)
+                log_text = (tmp / "log").read_text()
+                if expected_log:
+                    self.assertIn(expected_log, log_text, label)
+                if expect_rc == 0:
+                    self.assertFalse((tmp / "token-needs-rollout").exists(), label)
+
     def test_lk_cleanup_scratch_requires_ownership_and_purges_owned(self):
         function = bash_function("lk_cleanup_scratch")
         for owner, expect_rc, expect_deletes in (
@@ -1541,6 +1724,90 @@ if has_w:
                     for u in table_deletes), name)
             self.assertEqual(len(ns_deletes), 1)
             self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_preflight_leftover_cleanup_flags_survive_early_failure(self):
+        cases = [
+            ("namespace", "namespace", {}, "namespace-spike-delta-migration",
+             "simulated delete failure after namespace/spike-delta-migration",
+             "cleanup namespace=spike-delta-migration ok"),
+            ("networkpolicy", "networkpolicy", {},
+             "networkpolicy-spike-delta-migration-lakekeeper",
+             "simulated delete failure after networkpolicy/"
+             "spike-delta-migration-lakekeeper",
+             "cleanup networkpolicy=spike-delta-migration-lakekeeper ok"),
+            ("lakekeeper", "lakekeeper",
+             {"FAKE_CURL_MODE": "iceberg_leftover_recovery_fail"}, None,
+             "leftover spike Iceberg namespace spike_delta_migration "
+             "could not be removed",
+             "cleanup iceberg-namespace=spike_delta_migration ok"),
+        ]
+        for (label, kind, env_extra, seed_file, expected_error,
+             expected_cleanup) in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                fakebin = root / "bin"
+                fakebin.mkdir()
+                write_exec(fakebin / "git", GIT_SHIM)
+                write_exec(fakebin / "kubectl", KUBECTL_SHIM)
+                write_exec(fakebin / "curl", CURL_SHIM)
+                scratch = root / "scratch"
+                scratch.mkdir()
+                state = root / "state"
+                state.mkdir()
+                if seed_file:
+                    (state / seed_file).write_text(json.dumps({
+                        "metadata": {
+                            "name": seed_file.split("-", 1)[1],
+                            "labels": {"stardelt.io/spike": "delta-migration"},
+                        },
+                    }))
+                calls = root / "kubectl.calls"
+                curl_calls = root / "curl.calls"
+                env = dict(os.environ)
+                for key in ("NS", "NAMESPACE", "SCRATCH_NS", "SCRATCH_PREFIX",
+                            "ICEBERG_NS"):
+                    env.pop(key, None)
+                env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+                env["TMPDIR"] = str(scratch)
+                env["FAKE_CALLS"] = str(calls)
+                env["FAKE_CURL_CALLS"] = str(curl_calls)
+                env["FAKE_STATE_DIR"] = str(state)
+                if kind != "lakekeeper":
+                    env["FAKE_DELETE_FAIL_ONCE_KIND"] = kind
+                env.update(env_extra)
+                result = subprocess.run(
+                    [str(SCRIPT)], cwd=PLATFORM, env=env,
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertNotEqual(result.returncode, 0, label)
+                self.assertEqual(result.stdout, "", label)
+                self.assertNotIn("cleanup=yes", result.stdout + result.stderr)
+                self.assertIn(expected_error, result.stderr, label)
+                self.assertIn(expected_cleanup, result.stderr, label)
+                if kind == "lakekeeper":
+                    self.assertIn(
+                        "removing leftover spike Iceberg namespace "
+                        "spike_delta_migration", result.stderr, label)
+                    self.assertEqual(
+                        (root / "curl.calls.iceberg").read_text(), "deleted")
+                    requests = [json.loads(line) for line in
+                                curl_calls.read_text().splitlines()]
+                    ns_deletes = 0
+                    for args in requests:
+                        method = (args[args.index("-X") + 1]
+                                  if "-X" in args else "GET")
+                        url = next(a for a in args
+                                   if a.startswith(("http://", "https://")))
+                        if (method == "DELETE" and "/tables/" not in url
+                                and url.endswith(
+                                    "/namespaces/spike_delta_migration")):
+                            ns_deletes += 1
+                    self.assertGreaterEqual(ns_deletes, 2, label)
+                else:
+                    self.assertFalse((state / seed_file).exists(), label)
+                    self.assertTrue(
+                        (state / ("delete-failed-" + kind)).exists(), label)
+                self.assertEqual(list(scratch.iterdir()), [], label)
 
     def test_catalog_token_auth_is_token_only_in_scratch_objects(self):
         text = SCRIPT.read_text()
@@ -2183,6 +2450,132 @@ sys.exit(0)
                     self.assertIn(
                         "cleanup s3 prefix warehouse/spike-delta-migration-test/ "
                         "still has keys: 1", log_text)
+
+    def test_cleanup_time_401_with_namespace_gone_completes_single_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tmp = root / "tmp"
+            tmp.mkdir()
+            for name, value in (
+                ("client-id", "fake-client-id"),
+                ("client-secret", "fake-client-secret"),
+                ("lk-auth", "Authorization: Bearer OLD_TOKEN\n"),
+                ("catalog-token", "OLD_TOKEN"),
+                ("token.json", json.dumps({"access_token": "OLD_TOKEN"})),
+                ("pf-lakekeeper.port", "18080"),
+            ):
+                (tmp / name).write_text(value)
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            write_exec(fakebin / "kubectl", KUBECTL_SHIM)
+            write_exec(fakebin / "curl", """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+url = next((a for a in args if a.startswith(("http://", "https://"))), args[-1])
+method = args[args.index("-X") + 1] if "-X" in args else "GET"
+out = args[args.index("-o") + 1] if "-o" in args else None
+has_w = "-w" in args
+
+def emit(body, code):
+    if out:
+        open(out, "w").write(body if isinstance(body, str) else json.dumps(body))
+    if has_w:
+        sys.stdout.write(code)
+
+if "/token" in url:
+    with open(os.environ["FAKE_CURL_CALLS"] + ".tokens", "a") as f:
+        f.write("token\\n")
+    emit({"access_token": "REFRESHED_TOKEN_XYZ", "expires_in": 300}, "200")
+    sys.exit(0)
+count_path = os.environ["FAKE_CURL_CALLS"] + ".catcount"
+n = int(open(count_path).read()) if os.path.exists(count_path) else 0
+open(count_path, "w").write(str(n + 1))
+if n == 0:
+    emit({"error": {"message": "token expired"}}, "401")
+    sys.exit(0)
+state_path = os.environ["FAKE_CURL_CALLS"] + ".lk-deleted"
+if method == "GET" and url.endswith("/namespaces/spike_delta_migration"):
+    if os.path.exists(state_path):
+        emit({"error": {"message": "not found"}}, "404")
+    else:
+        emit({"namespace": ["spike_delta_migration"],
+              "properties": {"stardelt.io/spike": "delta-migration"}}, "200")
+    sys.exit(0)
+if method == "DELETE":
+    if "/tables/" not in url:
+        open(state_path, "w").write("deleted")
+    emit("{}", "204")
+    sys.exit(0)
+emit("{}", "200")
+""")
+            kubectl_calls = root / "kubectl.calls"
+            curl_calls = root / "curl.calls"
+            harness = root / "harness.sh"
+            harness.write_text(
+                "set -euo pipefail\n"
+                "NAME=spike-delta-migration\n"
+                "NS=stardelt\n"
+                "SCRATCH_NS=spike-delta-migration\n"
+                "NETPOL=spike-delta-migration-lakekeeper\n"
+                "SPIKE_LABEL=stardelt.io/spike\n"
+                "SPIKE_VALUE=delta-migration\n"
+                "ICEBERG_NS=spike_delta_migration\n"
+                "LK_PREFIX=warehouse-prefix\n"
+                "BOOTSTRAP_TOKEN_URL=http://127.0.0.1:9/token\n"
+                "CLEANUP_TIMEOUT=1\n"
+                "CLEANUP_DONE=no\n"
+                "NS_CREATED=yes\n"
+                "NETPOL_CREATED=no\n"
+                "LK_NS_CREATED=yes\n"
+                "S3_PREFIX_EMPTY=no\n"
+                "SPIKE_ENV_CREATED=yes\n"
+                "TRINO_DEPLOYED=yes\n"
+                f"tmp={shlex.quote(str(tmp))}\n"
+                'log() { echo "$NAME: $*" >> "$tmp/log"; }\n'
+                "pf_stop() { :; }\n"
+                + bash_function("bootstrap_auth") + "\n"
+                + bash_function("update_spike_env_secret") + "\n"
+                + bash_function("lk_call") + "\n"
+                + bash_function("lk_cleanup_scratch") + "\n"
+                + bash_function("run_cleanup") + "\n"
+                "rc=0\n"
+                "run_cleanup || rc=$?\n"
+                "echo rc=$rc\n"
+                'if [ "$rc" = 0 ]; then echo cleanup=yes; fi\n'
+            )
+            env = dict(os.environ)
+            env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+            env["FAKE_CALLS"] = str(kubectl_calls)
+            env["FAKE_CURL_CALLS"] = str(curl_calls)
+            result = subprocess.run(
+                ["bash", str(harness)], env=env,
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(),
+                             ["rc=0", "cleanup=yes"])
+            self.assertEqual((tmp / "catalog-token").read_text(),
+                             "REFRESHED_TOKEN_XYZ")
+            self.assertIn("REFRESHED_TOKEN_XYZ",
+                          (tmp / "lk-auth").read_text())
+            self.assertEqual(
+                (root / "curl.calls.tokens").read_text().splitlines(),
+                ["token"],
+            )
+            self.assertEqual(
+                (root / "curl.calls.catcount").read_text().strip(), "8")
+            self.assertEqual(
+                (root / "curl.calls.lk-deleted").read_text(), "deleted")
+            calls = kubectl_calls.read_text()
+            self.assertNotIn("replace -f -", calls)
+            self.assertNotIn("rollout restart", calls)
+            self.assertNotIn("create secret", calls)
+            log_text = (tmp / "log").read_text()
+            self.assertIn("cleanup namespace=spike-delta-migration ok", log_text)
+            self.assertIn(
+                "cleanup iceberg-namespace=spike_delta_migration ok", log_text)
+            self.assertNotIn("could not update spike-env", log_text)
+            self.assertNotIn("precheck answered 000", log_text)
 
     def test_create_failure_after_server_write_still_cleans_owned_objects(self):
         cases = [

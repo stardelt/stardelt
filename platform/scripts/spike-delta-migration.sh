@@ -22,7 +22,7 @@
 #   D5: Trino reads the Iceberg snapshot back through `warehouse`, history/time travel,
 #       expire_snapshots and the platform catalog's vended-credentials limitation
 #   D6: Iceberg INSERT succeeds, source Delta rows/version unchanged, tables diverge
-#   D7: versions, declared licences and measured jar SHA-256 counts
+#   D7: versions, measured POM licences and measured jar SHA-256 counts
 # Final line: cleanup=yes, printed only after all scratch state is verified gone.
 #
 # Everything lives in one scratch namespace (default `spike-delta-migration`) and is
@@ -483,6 +483,12 @@ run_cleanup() {
       fi
     fi
   fi
+  # Once the scratch namespace is gone, a cleanup-time 401 must refresh only the
+  # host token files: replacing spike-env or restarting Trino can no longer succeed.
+  if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+    SPIKE_ENV_CREATED=no
+    TRINO_DEPLOYED=no
+  fi
   if [ "$NETPOL_CREATED" = yes ]; then
     if ! kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
       log "cleanup networkpolicy=$NETPOL ok"
@@ -551,6 +557,7 @@ if kubectl --request-timeout=15s get namespace "$SCRATCH_NS" >/dev/null 2>&1; th
     die "namespace $SCRATCH_NS already exists and is not this spike's (label $SPIKE_LABEL=$SPIKE_VALUE); refusing to delete it"
   fi
   log "removing leftover spike namespace $SCRATCH_NS"
+  NS_CREATED=yes
   kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null
   for _ in $(seq 1 "$CLEANUP_TIMEOUT"); do
     kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1 || break
@@ -567,6 +574,7 @@ if kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
     die "NetworkPolicy $NETPOL already exists in $NS and is not this spike's (label $SPIKE_LABEL=$SPIKE_VALUE); refusing to delete it"
   fi
   log "removing leftover spike NetworkPolicy $NETPOL in $NS"
+  NETPOL_CREATED=yes
   kubectl -n "$NS" delete networkpolicy "$NETPOL" --wait=false >/dev/null
   for _ in $(seq 1 30); do
     kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1 || break
@@ -830,6 +838,7 @@ fi
 LK_PREFIX="$(jq -r '.defaults.prefix // .prefix // empty' "$tmp/lk-out.json" 2>/dev/null)"
 [ -n "$LK_PREFIX" ] || die "Lakekeeper catalog config has no defaults.prefix"
 log "warehouse=$WAREHOUSE prefix=$LK_PREFIX"
+LK_NS_CREATED=yes
 
 code="$(lk_call GET "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS")"
 case "$code" in
@@ -848,7 +857,6 @@ case "$code" in
 esac
 jq -n --arg ns "$ICEBERG_NS" --arg key "$SPIKE_LABEL" --arg value "$SPIKE_VALUE" \
   '{namespace: [$ns], properties: {($key): $value}}' > "$tmp/lk-create-ns.json"
-LK_NS_CREATED=yes
 code="$(lk_call POST "/catalog/v1/$LK_PREFIX/namespaces" "$tmp/lk-create-ns.json")"
 case "$code" in
   200|201|204) ;;
@@ -1010,11 +1018,16 @@ ensure_catalog_token_fresh() { # <phase> [min-seconds] [restart-trino:yes|no]
       log "Trino restart exceeded the catalog token budget for $phase: ${left}s left after rollout, need at least ${min}s"
       return 1
     fi
-    budget=$(( left - min ))
     if ! trino_pf_start; then
       log "Trino restart exceeded the catalog token budget for $phase: port-forward did not open"
       return 1
     fi
+    left="$(token_seconds_left)"
+    if [ "$left" -lt "$min" ]; then
+      log "Trino restart exceeded the catalog token budget for $phase: ${left}s left after port-forward, need at least ${min}s"
+      return 1
+    fi
+    budget=$(( left - min ))
     if ! wait_trino_ready "$TRINO_PORT" "$budget"; then
       log "Trino restart exceeded the catalog token budget for $phase: readiness did not finish within ${budget}s"
       return 1
@@ -1220,6 +1233,11 @@ from pyspark.sql import SparkSession
 prefix = os.environ["RUN_PREFIX"].rstrip("/")
 jar_sha_verified = int(os.environ.get("JARS_SHA256_VERIFIED", "0"))
 jar_sha_total = int(os.environ.get("JARS_SHA256_TOTAL", "0"))
+jar_licences = {}
+try:
+    jar_licences = json.load(open("/work/licences.json"))
+except Exception:
+    jar_licences = {}
 spark = (SparkSession.builder.appName("spike-delta-writer")
          .config("spark.ui.enabled", "false")
          .getOrCreate())
@@ -1279,7 +1297,8 @@ def table_info(loc):
             "configuration": cfg, "deletionVectorInLog": dv}
 
 result = {"prefix": prefix, "spark_version": spark.version, "tables": {}, "rows": {},
-          "errors": {}, "jars_sha256_verified": jar_sha_verified,
+          "errors": {}, "licences": jar_licences,
+          "jars_sha256_verified": jar_sha_verified,
           "jars_sha256_total": jar_sha_total}
 
 def run_table(name, fn):
@@ -1348,6 +1367,11 @@ hms = os.environ["HMS_URI"]
 hive_warehouse = os.environ["HIVE_WAREHOUSE"]
 jar_sha_verified = int(os.environ.get("JARS_SHA256_VERIFIED", "0"))
 jar_sha_total = int(os.environ.get("JARS_SHA256_TOTAL", "0"))
+jar_licences = {}
+try:
+    jar_licences = json.load(open("/work/licences.json"))
+except Exception:
+    jar_licences = {}
 spark = (SparkSession.builder.appName("spike-delta-register")
          .config("spark.ui.enabled", "false")
          .config("spark.sql.catalogImplementation", "hive")
@@ -1358,7 +1382,7 @@ spark = (SparkSession.builder.appName("spike-delta-register")
          .enableHiveSupport()
          .getOrCreate())
 spark.sparkContext.setLogLevel("ERROR")
-res = {"registered": {}, "errors": {},
+res = {"registered": {}, "errors": {}, "licences": jar_licences,
        "jars_sha256_verified": jar_sha_verified,
        "jars_sha256_total": jar_sha_total}
 schemas = {
@@ -1406,6 +1430,11 @@ s3_secret = os.environ["S3_SECRET_KEY"]
 ssl = "true" if s3_endpoint.startswith("https://") else "false"
 jar_sha_verified = int(os.environ.get("JARS_SHA256_VERIFIED", "0"))
 jar_sha_total = int(os.environ.get("JARS_SHA256_TOTAL", "0"))
+jar_licences = {}
+try:
+    jar_licences = json.load(open("/work/licences.json"))
+except Exception:
+    jar_licences = {}
 
 spark = (SparkSession.builder.appName("spike-delta-snapshot")
          .config("spark.ui.enabled", "false")
@@ -1509,6 +1538,7 @@ def err_text(e):
     return type(e).__name__ + ": " + str(e)
 
 result = {"namespace": ns, "spark_version": spark.version, "tables": {}, "errors": {},
+          "licences": jar_licences,
           "jars_sha256_verified": jar_sha_verified,
           "jars_sha256_total": jar_sha_total}
 provider = jvm.org.apache.iceberg.delta.DeltaLakeToIcebergMigrationActionsProvider.defaultActions()
@@ -1761,7 +1791,7 @@ fetch delta-kernel-unitycatalog/4.3.1/delta-kernel-unitycatalog-4.3.1.jar a28834
 
 writer_shell = r'''
 set -euo pipefail
-mkdir -p /work/jars /work/tmp /work/conf
+mkdir -p /work/jars /work/poms /work/tmp /work/conf
 cd /work
 base=https://repo1.maven.org/maven2/io/delta
 sha_ok=0
@@ -1778,6 +1808,7 @@ fetch() {
     echo "sha256 mismatch for $name" >&2
     exit 1
   fi
+  curl -fsSL --retry 3 "$base/${path%.jar}.pom" -o "/work/poms/$name.pom"
 }
 @@DELTA_JARS@@
 if [ "$sha_total" -eq 0 ] || [ "$sha_ok" -ne "$sha_total" ]; then
@@ -1785,6 +1816,23 @@ if [ "$sha_total" -eq 0 ] || [ "$sha_ok" -ne "$sha_total" ]; then
   exit 1
 fi
 export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
+python3 - /work/poms /work/licences.json <<'PYLIC'
+import json, os, re, sys
+poms, out = sys.argv[1:3]
+res = {}
+for name in sorted(os.listdir(poms)):
+    if not name.endswith(".pom"):
+        continue
+    text = open(os.path.join(poms, name), errors="replace").read()
+    names = []
+    for block in re.findall(r"(?is)<licenses>(.*?)</licenses>", text):
+        names.extend(
+            re.sub(r"\s+", " ", n).strip()
+            for n in re.findall(
+                r"(?is)<license>.*?<name>\s*(.*?)\s*</name>", block))
+    res[name[:-4]] = [n for n in names if n] or ["unknown"]
+json.dump(res, open(out, "w"), sort_keys=True)
+PYLIC
 cp /opt/spark/conf/log4j2.properties /work/conf/ 2>/dev/null || true
 ssl=false
 case "$S3_ENDPOINT" in https://*) ssl=true ;; esac
@@ -1816,7 +1864,7 @@ cp /src/write_tables.py /work/write_tables.py
 
 register_shell = r'''
 set -euo pipefail
-mkdir -p /work/jars /work/tmp /work/conf
+mkdir -p /work/jars /work/poms /work/tmp /work/conf
 cd /work
 base=https://repo1.maven.org/maven2/io/delta
 sha_ok=0
@@ -1832,6 +1880,7 @@ fetch() {
     echo "sha256 mismatch for $name" >&2
     exit 1
   fi
+  curl -fsSL --retry 3 "$base/${path%.jar}.pom" -o "/work/poms/$name.pom"
 }
 @@DELTA_JARS@@
 if [ "$sha_total" -eq 0 ] || [ "$sha_ok" -ne "$sha_total" ]; then
@@ -1839,6 +1888,23 @@ if [ "$sha_total" -eq 0 ] || [ "$sha_ok" -ne "$sha_total" ]; then
   exit 1
 fi
 export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
+python3 - /work/poms /work/licences.json <<'PYLIC'
+import json, os, re, sys
+poms, out = sys.argv[1:3]
+res = {}
+for name in sorted(os.listdir(poms)):
+    if not name.endswith(".pom"):
+        continue
+    text = open(os.path.join(poms, name), errors="replace").read()
+    names = []
+    for block in re.findall(r"(?is)<licenses>(.*?)</licenses>", text):
+        names.extend(
+            re.sub(r"\s+", " ", n).strip()
+            for n in re.findall(
+                r"(?is)<license>.*?<name>\s*(.*?)\s*</name>", block))
+    res[name[:-4]] = [n for n in names if n] or ["unknown"]
+json.dump(res, open(out, "w"), sort_keys=True)
+PYLIC
 ssl=false
 case "$S3_ENDPOINT" in https://*) ssl=true ;; esac
 cat > /work/conf/spark-defaults.conf <<CONF
@@ -1867,7 +1933,7 @@ cp /src/register_tables.py /work/register_tables.py
 
 snapshot_shell = r'''
 set -euo pipefail
-mkdir -p /work/jars /work/tmp /work/conf
+mkdir -p /work/jars /work/poms /work/tmp /work/conf
 cd /work
 sha_ok=0
 sha_total=0
@@ -1882,6 +1948,7 @@ fetch() {
     echo "sha256 mismatch for $name" >&2
     exit 1
   fi
+  curl -fsSL --retry 3 "${url%.jar}.pom" -o "/work/poms/$name.pom"
 }
 m=https://repo1.maven.org/maven2
 fetch $m/org/apache/iceberg/iceberg-delta-lake/1.12.0/iceberg-delta-lake-1.12.0.jar df33932fdb173092abe8602424e1075871f2ebe99da7bbeacd3bd3a7c5371f57 iceberg-delta-lake-1.12.0.jar
@@ -1895,6 +1962,23 @@ if [ "$sha_total" -eq 0 ] || [ "$sha_ok" -ne "$sha_total" ]; then
   exit 1
 fi
 export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
+python3 - /work/poms /work/licences.json <<'PYLIC'
+import json, os, re, sys
+poms, out = sys.argv[1:3]
+res = {}
+for name in sorted(os.listdir(poms)):
+    if not name.endswith(".pom"):
+        continue
+    text = open(os.path.join(poms, name), errors="replace").read()
+    names = []
+    for block in re.findall(r"(?is)<licenses>(.*?)</licenses>", text):
+        names.extend(
+            re.sub(r"\s+", " ", n).strip()
+            for n in re.findall(
+                r"(?is)<license>.*?<name>\s*(.*?)\s*</name>", block))
+    res[name[:-4]] = [n for n in names if n] or ["unknown"]
+json.dump(res, open(out, "w"), sort_keys=True)
+PYLIC
 cat > /work/conf/spark-defaults.conf <<CONF
 spark.master local[2]
 spark.driver.memory 1g
@@ -2289,15 +2373,14 @@ def auth_problem(label, value, vended_s3=False):
             for c in causes:
                 if isinstance(c, str) and c:
                     parts.append(c)
-        combined = "\n".join(parts)
-        if not auth_text_problem(combined, vended_s3):
-            return None
         matched = next((p for p in parts
                         if p != name and auth_text_problem(p, vended_s3)),
                        None)
         if matched is None:
             matched = next((p for p in parts
-                            if auth_text_problem(p, vended_s3)), combined)
+                            if auth_text_problem(p, vended_s3)), None)
+        if matched is None:
+            return None
         return "%s: %s: %s" % (label, name, one_line(matched))
     return None
 
@@ -2670,13 +2753,13 @@ def d7():
             "delta_storage=%s; delta_writer_jars=%s; "
             "snapshot_transitive_jars=%s; "
             "hive_metastore=%s; trino=%s; token_expires_in=%s; "
-            "licences_declared=Apache-2.0; jars_sha256_verified=%d/%d" % (
+            "licences_declared=%s; jars_sha256_verified=%d/%d" % (
                 actual_spark, ver_of(delta, "delta-spark_2.13"),
                 ver_of(snap, "iceberg-delta-lake"),
                 ver_of(snap, "delta-standalone_2.13"),
                 ver_of(snap, "delta-storage"), delta_writer_jars, snap_transitive,
                 hive_version, trino_version, token_expires_in(),
-                verified_checks, expected_checks))
+                licences_declared, verified_checks, expected_checks))
 
 delta, snap, hive_version = fetch_jars()
 if not delta or not snap:
@@ -2691,6 +2774,35 @@ for item in (writer, register, snapshot):
 if expected_checks <= 0 or verified_checks != expected_checks:
     raise SystemExit("jar SHA-256 verification incomplete: %d/%d"
                      % (verified_checks, expected_checks))
+
+def norm_licence(name):
+    s = one_line(name)
+    low = s.lower()
+    if low in ("apache 2", "apache-2.0", "apache 2.0",
+               "apache license, version 2.0",
+               "the apache software license, version 2.0"):
+        return "Apache-2.0"
+    if "apache" in low and ("2.0" in low or low.endswith("2")):
+        return "Apache-2.0"
+    return s
+
+licence_entries = 0
+licence_names = []
+for item in (writer, register, snapshot):
+    licences = item.get("licences")
+    if not isinstance(licences, dict):
+        continue
+    for _jar, raw in sorted(licences.items()):
+        licence_entries += 1
+        values = raw if isinstance(raw, list) else [raw]
+        for value in values:
+            if isinstance(value, str) and value.strip():
+                licence_names.append(norm_licence(value))
+if licence_entries != expected_checks:
+    raise SystemExit("jar licence metadata incomplete: %d/%d"
+                     % (licence_entries, expected_checks))
+licences_declared = (",".join(sorted(set(licence_names)))
+                     if licence_names else "unknown")
 
 for n, fn in (("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4),
               ("D5", d5), ("D6", d6), ("D7", d7)):
