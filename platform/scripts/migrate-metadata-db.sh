@@ -81,6 +81,8 @@ cleanup() {
 }
 
 trap 'rc=$?; if ! cleanup; then err "cleanup left scratch objects behind — delete migrate-metadata-* manually"; rc=1; fi; exit "$rc"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 preflight() {
   local app="$1" old_pod="${1}-postgresql-0"
@@ -115,26 +117,37 @@ preflight() {
     return 1
   fi
 
-  # The apps must be quiesced before the snapshot: a write after pg_dump would
-  # stay only on the old StatefulSet and be lost when the apps switch over.
+  # The apps and the 5-minute group-role CronJobs must be quiesced before the
+  # snapshot: a write after pg_dump would stay only on the old StatefulSet and
+  # be lost when the apps switch over.
+  local cronjob_json
+  if ! cronjob_json="$(kubectl -n "$NAMESPACE" get cronjob "${app}-group-roles" -o json)"; then
+    err "[$app] could not read CronJob ${app}-group-roles in namespace $NAMESPACE"
+    return 1
+  fi
+  if [ "$(printf '%s' "$cronjob_json" | jq -r '.spec.suspend // false')" != "true" ]; then
+    err "[$app] CronJob ${app}-group-roles is not suspended — suspend the Superset/Airflow metadata writers first (see docs/metadata-db.md)"
+    return 1
+  fi
+
   local pods_json running
   if ! pods_json="$(kubectl -n "$NAMESPACE" get pods -o json)"; then
     err "[$app] could not list pods in namespace $NAMESPACE"
     return 1
   fi
   if [ "$app" = airflow ]; then
-    if ! running="$(printf '%s' "$pods_json" | jq -r '[.items[] | select((.status.phase // "") == "Running" and ((.metadata.labels.release // "") == "airflow")) | .metadata.name] | join(", ")')"; then
+    if ! running="$(printf '%s' "$pods_json" | jq -r '[.items[] | select(((.status.phase // "") == "Running" or (.status.phase // "") == "Pending") and (((.metadata.labels.release // "") == "airflow") or ((.metadata.labels["app.kubernetes.io/name"] // "") == "airflow-group-roles"))) | .metadata.name] | join(", ")')"; then
       err "[$app] could not read the pod list"
       return 1
     fi
   else
-    if ! running="$(printf '%s' "$pods_json" | jq -r '[.items[] | select((.status.phase // "") == "Running" and ((.metadata.labels["app.kubernetes.io/name"] // "") == "superset")) | .metadata.name] | join(", ")')"; then
+    if ! running="$(printf '%s' "$pods_json" | jq -r '[.items[] | select(((.status.phase // "") == "Running" or (.status.phase // "") == "Pending") and (((.metadata.labels["app.kubernetes.io/name"] // "") == "superset") or ((.metadata.labels["app.kubernetes.io/name"] // "") == "superset-group-roles"))) | .metadata.name] | join(", ")')"; then
       err "[$app] could not read the pod list"
       return 1
     fi
   fi
   if [ -n "$running" ]; then
-    err "[$app] app pods are still running ($running) — scale the Superset and Airflow app pods to 0, then re-run with CONFIRM=yes"
+    err "[$app] app pods are still running ($running) — scale the Superset and Airflow app pods to 0, suspend the group-role CronJobs, then re-run with CONFIRM=yes"
     return 1
   fi
   ok "[$app] preflight"

@@ -9,9 +9,11 @@ import base64
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -26,6 +28,7 @@ SHIM = """#!/usr/bin/env python3
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 argv = sys.argv[1:]
@@ -94,6 +97,8 @@ if verb == "exec":
     match = re.search(r"migrate-metadata-(superset|airflow)", joined)
     app = match.group(1) if match else ""
     if "pg_dump" in joined:
+        if (root / "slow-exec").exists():
+            time.sleep(30)
         if (root / "fail-dump").exists():
             print("pg_dump: error: connection failed", file=sys.stderr)
             sys.exit(1)
@@ -161,6 +166,11 @@ class MigrateMetadataDb(unittest.TestCase):
                     "dbname": b64(app),
                 },
             })
+            self.write_json("cronjob-%s-group-roles.json" % app, {
+                "apiVersion": "batch/v1", "kind": "CronJob",
+                "metadata": {"name": "%s-group-roles" % app},
+                "spec": {"suspend": True},
+            })
         self.write_json("secret-superset-env.json", {
             "apiVersion": "v1", "kind": "Secret",
             "metadata": {"name": "superset-env"},
@@ -185,7 +195,7 @@ class MigrateMetadataDb(unittest.TestCase):
     def write_pods(self, items):
         self.write_json("pods.json", {"apiVersion": "v1", "kind": "List", "items": items})
 
-    def run_script(self, confirm="yes", app="all"):
+    def script_env(self, confirm="yes", app="all"):
         env = dict(os.environ)
         env.pop("CONFIRM", None)
         env.pop("APP", None)
@@ -198,8 +208,11 @@ class MigrateMetadataDb(unittest.TestCase):
         )
         if confirm is not None:
             env["CONFIRM"] = confirm
-        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True,
-                              text=True, timeout=60)
+        return env
+
+    def run_script(self, confirm="yes", app="all"):
+        return subprocess.run(["bash", str(SCRIPT)], env=self.script_env(confirm, app),
+                              capture_output=True, text=True, timeout=60)
 
     def recorded(self):
         if not self.calls.exists():
@@ -316,6 +329,28 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertIn("airflow-scheduler", done.stderr)
         self.assertEqual(self.calls_with("apply"), [])
 
+        self.write_pods([{
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "superset-group-roles-12345-abcde",
+                         "labels": {"app.kubernetes.io/name": "superset-group-roles"}},
+            "status": {"phase": "Pending"},
+        }])
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("superset-group-roles-12345-abcde", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
+    def test_unsuspended_group_roles_cronjob_refuses_before_pod_creation(self):
+        self.write_json("cronjob-superset-group-roles.json", {
+            "apiVersion": "batch/v1", "kind": "CronJob",
+            "metadata": {"name": "superset-group-roles"},
+            "spec": {"suspend": False},
+        })
+        done = self.run_script(app="superset")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("superset-group-roles is not suspended", done.stderr)
+        self.assertEqual(self.calls_with("apply"), [])
+
     def test_non_empty_target_exits_1_before_pg_dump(self):
         self.write_text("new-count-before", "5\n")
         done = self.run_script()
@@ -406,6 +441,30 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertNotIn("PASS", done.stdout)
         self.assertNotIn("moved", done.stdout)
 
+    def test_sigterm_runs_cleanup_trap(self):
+        self.write_text("slow-exec", "")
+        proc = subprocess.Popen(["bash", str(SCRIPT)], env=self.script_env(app="superset"),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, start_new_session=True)
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if "pg_dump" in (self.calls.read_text(encoding="utf-8")
+                                 if self.calls.exists() else ""):
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("script never reached pg_dump")
+            os.killpg(proc.pid, signal.SIGTERM)
+            stdout, _stderr = proc.communicate(timeout=15)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=5)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotIn("PASS", stdout)
+        self.assert_cleanup_recorded("superset")
+
     def test_delete_wait_failure_on_error_path_reports_and_retries(self):
         self.write_text("fail-dump", "")
         self.write_text("fail-wait-delete", "")
@@ -428,9 +487,11 @@ class MigrateMetadataDb(unittest.TestCase):
         self.assertIn("old PVC data-airflow-postgresql-0 kept for 7 days", done.stdout)
 
         output = done.stdout + done.stderr
+        calls_text = self.calls.read_text(encoding="utf-8")
         for old_pw, new_pw in PASSWORDS.values():
             for value in (old_pw, new_pw, b64(old_pw), b64(new_pw)):
                 self.assertNotIn(value, output)
+                self.assertNotIn(value, calls_text)
 
         docs = self.applied_docs()
         for doc in docs:
@@ -459,6 +520,18 @@ class MigrateMetadataDb(unittest.TestCase):
             for name in ("PGPASSWORD_OLD", "PGPASSWORD_NEW"):
                 self.assertIn("secretKeyRef", env[name]["valueFrom"])
                 self.assertNotIn("value", env[name])
+            self.assertEqual(env["PGPASSWORD_OLD"]["valueFrom"]["secretKeyRef"]["key"], "old")
+            self.assertEqual(env["PGPASSWORD_NEW"]["valueFrom"]["secretKeyRef"]["key"], "new")
+            app = pod["metadata"]["name"].split("-")[2]
+            old_db = "postgres" if app == "airflow" else "superset"
+            self.assertEqual(env["PGHOST_OLD"]["value"], app + "-postgresql")
+            self.assertEqual(env["PGPORT_OLD"]["value"], "5432")
+            self.assertEqual(env["PGUSER_OLD"]["value"], old_db)
+            self.assertEqual(env["PGDATABASE_OLD"]["value"], old_db)
+            self.assertEqual(env["PGHOST_NEW"]["value"], app + "-pg-rw")
+            self.assertEqual(env["PGPORT_NEW"]["value"], "5432")
+            self.assertEqual(env["PGUSER_NEW"]["value"], app)
+            self.assertEqual(env["PGDATABASE_NEW"]["value"], app)
             self.assertEqual(container["volumeMounts"][0]["mountPath"], "/tmp")
             self.assertIn("emptyDir", spec["volumes"][0])
             serialized = json.dumps(pod)
@@ -467,6 +540,9 @@ class MigrateMetadataDb(unittest.TestCase):
                     self.assertNotIn(value, serialized)
         for secret in secrets:
             self.assertEqual(set(secret["data"]), {"old", "new"})
+            app = secret["metadata"]["name"].split("-")[2]
+            self.assertEqual(secret["data"]["old"], b64(PASSWORDS[app][0]))
+            self.assertEqual(secret["data"]["new"], b64(PASSWORDS[app][1]))
 
         for app in ("superset", "airflow"):
             dump_calls = [call for call in self.recorded() if "pg_dump" in call and app in call]

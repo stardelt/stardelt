@@ -24,8 +24,10 @@ in the window below.
 The old password comes from the existing app Secret: `superset-env` key
 `DB_PASS` for Superset, `airflow-postgresql` key `postgres-password` for
 Airflow. The new credentials come from the CNPG-generated Secret
-`<app>-pg-app`. The script passes both to a scratch pod as Secret references
-and never prints, logs or puts either value in a spec or command line.
+`<app>-pg-app`. The script serves both to a scratch pod through a temporary
+Secret (applied server-side, so no `last-applied-configuration` annotation) as
+Secret references; neither value appears in a pod spec, argv, annotation or
+log.
 
 ## Creating the Clusters on an existing install
 
@@ -58,12 +60,26 @@ succeeds, to roll the apps onto the populated Clusters.
 - While the old StatefulSets still hold the data, and **before** the slice (c)
   umbrella chart values take over.
 - After the slice (a) Clusters are Ready (above).
-- With the Superset and Airflow app pods scaled to 0, so nothing writes during
-  the dump. Scale the Deployments/StatefulSets of the `superset` and `airflow`
-  releases (for example `deploy/superset`, `deploy/superset-worker`,
+- With the Superset and Airflow app pods scaled to 0 and the two 5-minute
+  group-role CronJobs suspended, so nothing writes during the dump:
+
+  ```sh
+  kubectl -n stardelt patch cronjob superset-group-roles airflow-group-roles \
+    -p '{"spec":{"suspend":true}}'
+  ```
+
+  Scale the Deployments/StatefulSets of the `superset` and `airflow` releases
+  (for example `deploy/superset`, `deploy/superset-worker`,
   `deploy/airflow-api-server`, `deploy/airflow-scheduler`, and Airflow's other
   `airflow-*` workloads) to `--replicas=0`. The script's preflight also refuses
-  to start while a Superset or Airflow app pod is still Running.
+  to start while a Superset/Airflow or group-role pod is Running or Pending, or
+  while either group-role CronJob is not suspended. Unsuspend them after
+  `make step-*`:
+
+  ```sh
+  kubectl -n stardelt patch cronjob superset-group-roles airflow-group-roles \
+    -p '{"spec":{"suspend":false}}'
+  ```
 
 **Back up the old databases first** (the #3275 maintainer condition is to back
 up first on the lab). Slice (a) rewired the `superset-pg-dump` /
@@ -72,32 +88,37 @@ up first on the lab). Slice (a) rewired the `superset-pg-dump` /
 at cutover time check the new, empty side — they do **not** dump or verify the
 Bitnami databases that hold the rows. This pre-cutover dump replaces that
 ticket step: take a custom-format dump of each old pod, copy it off the
-cluster, and check that `pg_restore --list` reads it (the password goes over
-stdin, never on a command line):
+cluster into a private directory **outside** the repository (`0600`), and
+check that `pg_restore --list` reads it (the password goes over stdin, never on
+a command line):
 
 ```sh
-cd platform
+DUMP_DIR="${HOME}/stardelt-cutover-$(date -u +%Y%m%dT%H%M%SZ)"
+install -d -m 700 "$DUMP_DIR"
+
 kubectl -n stardelt get secret superset-env -o jsonpath='{.data.DB_PASS}' | base64 -d | \
   kubectl -n stardelt exec -i superset-postgresql-0 -- sh -ec \
   'IFS= read -r PGPASSWORD || true; export PGPASSWORD; pg_dump --format=custom --no-owner --no-privileges -U superset -d superset -f /tmp/superset-pre-cutover.dump'
-kubectl -n stardelt cp superset-postgresql-0:/tmp/superset-pre-cutover.dump ./superset-pre-cutover.dump
+kubectl -n stardelt cp superset-postgresql-0:/tmp/superset-pre-cutover.dump "$DUMP_DIR/superset-pre-cutover.dump"
 kubectl -n stardelt exec superset-postgresql-0 -- rm -f /tmp/superset-pre-cutover.dump
 
 kubectl -n stardelt get secret airflow-postgresql -o jsonpath='{.data.postgres-password}' | base64 -d | \
   kubectl -n stardelt exec -i airflow-postgresql-0 -- sh -ec \
   'IFS= read -r PGPASSWORD || true; export PGPASSWORD; pg_dump --format=custom --no-owner --no-privileges -U postgres -d postgres -f /tmp/airflow-pre-cutover.dump'
-kubectl -n stardelt cp airflow-postgresql-0:/tmp/airflow-pre-cutover.dump ./airflow-pre-cutover.dump
+kubectl -n stardelt cp airflow-postgresql-0:/tmp/airflow-pre-cutover.dump "$DUMP_DIR/airflow-pre-cutover.dump"
 kubectl -n stardelt exec airflow-postgresql-0 -- rm -f /tmp/airflow-pre-cutover.dump
 
-ls -l ./superset-pre-cutover.dump ./airflow-pre-cutover.dump
-pg_restore --list ./superset-pre-cutover.dump >/dev/null
-pg_restore --list ./airflow-pre-cutover.dump >/dev/null
+chmod 600 "$DUMP_DIR"/*.dump
+ls -l "$DUMP_DIR"
+pg_restore --list "$DUMP_DIR/superset-pre-cutover.dump" >/dev/null
+pg_restore --list "$DUMP_DIR/airflow-pre-cutover.dump" >/dev/null
+git -C .. status --short   # stays clean: the archives are not in the checkout
 ```
 
-Keep both archives outside the cluster and delete the local copies once they
-are stored. Without that snapshot, the old `data-superset-postgresql-0` /
-`data-airflow-postgresql-0` PVCs (kept for 7 days, below) are the only safety
-net for the source data.
+Keep both archives outside the cluster in secure storage and delete the local
+copies once they are stored. Without that snapshot, the old
+`data-superset-postgresql-0` / `data-airflow-postgresql-0` PVCs (kept for 7
+days, below) are the only safety net for the source data.
 
 ## Migration commands
 
@@ -135,7 +156,9 @@ For each selected app the script:
 
 1. Runs a read-only preflight: Cluster `<app>-pg` exists and is Ready, old pod
    `<app>-postgresql-0` exists, old PVC `data-<app>-postgresql-0` exists,
-   Secret `<app>-pg-app` exists, and no Superset/Airflow app pod is Running.
+   Secret `<app>-pg-app` exists, CronJob `<app>-group-roles` is suspended, no
+   Superset/Airflow or group-role pod is Running or Pending, and no leftover
+   `migrate-metadata-<app>` pod or `migrate-metadata-<app>-creds` Secret exists.
 2. Creates a scratch pod `migrate-metadata-<app>` with the pinned CNPG
    PostgreSQL image (`ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie@…`)
    and temporary credential Secret `migrate-metadata-<app>-creds` (the two
@@ -162,11 +185,12 @@ For each selected app the script:
 Exit status is 0 only when every selected app moved, the table counts match and
 cleanup succeeded.
 
-A failed restore with `--single-transaction` leaves the target empty, so a
-re-run is possible after fixing the cause. If a later run reports `target
-<app>-pg is not empty (N tables) — drop and recreate database <db> ...`, the
-`<app>-pg-app` role has no `CREATEDB`; use the Cluster's superuser inside its
-primary pod:
+A failed `pg_restore` with `--single-transaction` leaves the target empty, so
+a re-run is possible after fixing the cause. A post-restore table-count
+mismatch or an interrupted run can leave a populated target; a later run then
+reports `target <app>-pg is not empty (N tables) — drop and recreate database
+<db> ...`. The `<app>-pg-app` role has no `CREATEDB`; use the Cluster's
+superuser inside its primary pod:
 
 ```sh
 kubectl -n stardelt exec superset-pg-1 -c postgres -- \
@@ -174,7 +198,14 @@ kubectl -n stardelt exec superset-pg-1 -c postgres -- \
 ```
 
 (and the same for `airflow-pg-1` / database `airflow`), then re-run
-`CONFIRM=yes make migrate-metadata-db`.
+`APP=superset CONFIRM=yes make migrate-metadata-db` (or `APP=airflow`). If one
+app already succeeded under `APP=all`, re-run only the failing app — the
+populated app will fail the empty-target check first — or drop only that app's
+database as above.
+
+A `SIGKILL` cannot run the cleanup trap; if the script was killed hard, delete
+`migrate-metadata-<app>` and `migrate-metadata-<app>-creds` by hand before
+re-running (the preflight refuses while they exist).
 
 ## What it does not do
 
