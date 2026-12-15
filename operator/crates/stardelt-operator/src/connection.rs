@@ -615,6 +615,89 @@ mod tests {
     }
 
     #[test]
+    fn an_iceberg_rest_connection_is_validated_and_readable() {
+        let valid = spec(json!({
+            "type": "iceberg-rest", "readableAsCatalog": true,
+            "config": { "uri": "https://catalog.example.com/api/catalog", "warehouse": "splic" },
+            "secret": { "keys": ["token"] }
+        }));
+        assert!(valid.validate("ext-catalog").is_ok());
+
+        let credentials = |config_extra: &str| {
+            let mut config = json!({
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic",
+            });
+            if !config_extra.is_empty() {
+                config[config_extra] =
+                    json!("https://catalog.example.com/api/catalog/v1/oauth/tokens");
+            }
+            spec(json!({
+                "type": "iceberg-rest", "readableAsCatalog": true,
+                "config": config,
+                "secret": { "keys": ["clientId", "clientSecret"] }
+            }))
+        };
+        assert!(
+            credentials("oauth2ServerUri")
+                .validate("ext-catalog")
+                .is_ok()
+        );
+        let err = credentials("").validate("ext-catalog").unwrap_err();
+        assert!(err.contains("oauth2ServerUri"), "{err}");
+
+        let no_uri = spec(json!({
+            "type": "iceberg-rest", "readableAsCatalog": true,
+            "config": { "warehouse": "splic" },
+            "secret": { "keys": ["token"] }
+        }));
+        assert!(no_uri.validate("ext-catalog").is_err());
+        let no_warehouse = spec(json!({
+            "type": "iceberg-rest", "readableAsCatalog": true,
+            "config": { "uri": "https://catalog.example.com/api/catalog" },
+            "secret": { "keys": ["token"] }
+        }));
+        assert!(no_warehouse.validate("ext-catalog").is_err());
+
+        let wrong_type = spec(json!({
+            "type": "mysql", "readableAsCatalog": true,
+            "config": { "host": "h" },
+            "secret": { "keys": ["user", "password"] }
+        }));
+        let err = wrong_type.validate("ext-catalog").unwrap_err();
+        assert!(err.contains("group postgresql"), "{err}");
+
+        let sentence = stardelt_crds::connection::ICEBERG_REST_SETTINGS_SENTENCE;
+        for config in [
+            json!({ "uri": "https://catalog.example.com/a b", "warehouse": "splic" }),
+            json!({ "uri": "ftp://catalog.example.com/api", "warehouse": "splic" }),
+            json!({ "uri": "https://catalog.example.com/api", "warehouse": "a b" }),
+            json!({
+                "uri": "https://catalog.example.com/api", "warehouse": "splic",
+                "oauth2Scope": "a b"
+            }),
+        ] {
+            let bad = spec(json!({
+                "type": "iceberg-rest", "readableAsCatalog": true,
+                "config": config,
+                "secret": { "keys": ["token"] }
+            }));
+            let err = bad.validate("ext-catalog").unwrap_err();
+            assert!(err.contains(sentence), "config must be refused: {err}");
+
+            let plain = spec(json!({
+                "type": "iceberg-rest",
+                "config": config,
+                "secret": { "keys": ["token"] }
+            }));
+            assert!(
+                plain.validate("ext-catalog").is_ok(),
+                "without the flag the type validates"
+            );
+        }
+    }
+
+    #[test]
     fn the_sync_state_follows_the_ready_condition() {
         let ready = json!({ "status": {
             "refreshTime": "2026-10-19T17:00:00Z",

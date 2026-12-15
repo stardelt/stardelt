@@ -21477,7 +21477,7 @@
           },
           "readableAsCatalog": {
             "type": "boolean",
-            "description": "Render this connection as a read-only catalog in the query engines (`src_<name>`).\nOnly a group `postgresql` connection with `config.database` may set it (stardelt#1895)."
+            "description": "Render this connection as a read-only catalog in the query engines (`src_<name>`).\nOnly a group `postgresql` connection with `config.database`, or a group `iceberg-rest`\nconnection with `config.uri` and `config.warehouse`, may set it (stardelt#1895, #71)."
           },
           "refreshInterval": {
             "type": [

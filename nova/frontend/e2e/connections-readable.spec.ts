@@ -23,6 +23,13 @@ const ROW = {
   breakGlass: null, member: true, readableAsCatalog: true,
 }
 
+const ROW_ICEBERG = {
+  name: 'ext-catalog', type: 'iceberg-rest', scope: 'group', ownerGroup: 'analytics',
+  config: { uri: 'https://catalog.example.com/api/catalog', warehouse: 'splic' },
+  secretKeys: ['token'], lastRotated: null, version: 1, sync: null,
+  breakGlass: null, member: true, readableAsCatalog: true,
+}
+
 const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -68,6 +75,60 @@ test('an administrator ticks Readable from SQL and the flag is sent (#3440)', as
   expect(body.readableAsCatalog).toBe(true)
   expect(body.scope).toBe('group')
   await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+async function openGroupIcebergDialog(page: Page, me: unknown) {
+  await page.route('**/api/**', (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/api/me') return json(route, me)
+    if (path === '/api/connections' && request.method() === 'GET') {
+      return json(route, { connections: [], store: true })
+    }
+    if (path === '/api/connections' && request.method() === 'POST') {
+      return json(route, ROW_ICEBERG, 201)
+    }
+    return json(route, {})
+  })
+
+  await page.goto('/connections')
+  await page.getByRole('button', { name: 'New connection' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('radio', { name: 'Group' }).check()
+  await dialog.getByRole('combobox', { name: 'Type', exact: true }).selectOption('iceberg-rest')
+  await dialog.getByLabel('Name', { exact: true }).fill('ext-catalog')
+  await dialog.getByLabel('Catalog URI', { exact: true }).fill('https://catalog.example.com/api/catalog')
+  await dialog.getByLabel('Warehouse', { exact: true }).fill('splic')
+  await dialog.locator('input[type="password"]').fill('t')
+  return dialog
+}
+
+test('an administrator ticks Readable from SQL for an iceberg-rest connection (#3677)', async ({ page }) => {
+  const dialog = await openGroupIcebergDialog(page, ADMIN)
+
+  const box = dialog.getByLabel('Readable from SQL', { exact: true })
+  await expect(box).toBeVisible()
+  await box.check()
+
+  const posted = page.waitForRequest(
+    (request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/connections',
+  )
+  await dialog.getByRole('button', { name: 'Create connection' }).click()
+  const body = (await posted).postDataJSON() as Record<string, unknown>
+
+  expect(body.readableAsCatalog).toBe(true)
+  expect(body.type).toBe('iceberg-rest')
+  expect(body.config).toEqual({
+    uri: 'https://catalog.example.com/api/catalog',
+    warehouse: 'splic',
+  })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('a group member sees no Readable from SQL box for an iceberg-rest connection (#3677)', async ({ page }) => {
+  const dialog = await openGroupIcebergDialog(page, MEMBER)
+
+  await expect(dialog.getByLabel('Readable from SQL', { exact: true })).toHaveCount(0)
 })
 
 test('a group member sees no Readable from SQL box (#3440)', async ({ page }) => {

@@ -5202,7 +5202,8 @@ export interface components {
             ownerGroup?: string | null;
             /**
              * @description Render this connection as a read-only catalog in the query engines (`src_<name>`).
-             *     Only a group `postgresql` connection with `config.database` may set it (stardelt#1895).
+             *     Only a group `postgresql` connection with `config.database`, or a group `iceberg-rest`
+             *     connection with `config.uri` and `config.warehouse`, may set it (stardelt#1895, #71).
              */
             readableAsCatalog?: boolean;
             refreshInterval?: string | null;
