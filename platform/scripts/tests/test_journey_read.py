@@ -12,19 +12,37 @@ SCRIPT = Path(__file__).resolve().parents[1] / "journey_read.py"
 
 OLDER = datetime.datetime(2026, 11, 26, 10, 0, 0)
 NEWER = datetime.datetime(2026, 11, 26, 11, 0, 0)
-OLD_KEY = "warehouse/journey/e2e/exit_test/metadata/00001-old.metadata.json"
-NEW_KEY = "warehouse/journey/e2e/exit_test/metadata/00002-new.metadata.json"
+NEWEST = datetime.datetime(2026, 11, 26, 12, 0, 0)
+# Lakekeeper 0.15 writes the default table location as
+# s3://<bucket>/<key-prefix>/<table>-<32hex> with no namespace segment.
+OLD_KEY = "journey/exit_test-0123456789abcdef0123456789abcdef/metadata/00001-old.metadata.json"
+NEW_KEY = "journey/exit_test-0123456789abcdef0123456789abcdef/metadata/00002-new.metadata.json"
+OTHER_KEY = "journey/other_table-fedcba9876543210fedcba9876543210/metadata/00003-other.metadata.json"
+NEAR_MISS_ARCHIVE = "journey/exit_test_archive-11111111111111111111111111111111/metadata/00004-archive.metadata.json"
+NEAR_MISS_OTHER_CATALOG = "warehouse/exit_test-22222222222222222222222222222222/metadata/00005-other.metadata.json"
 
 
-def make_modules(pages, metadata_calls, num_rows):
+def make_modules(pages, metadata_calls, num_rows, list_calls=None):
     """Install fake boto3, botocore.config and pyiceberg.table into sys.modules."""
 
     class FakeS3:
         def list_objects_v2(self, **kwargs):
             assert "Bucket" in kwargs
+            if list_calls is not None:
+                list_calls.append(kwargs)
             token = kwargs.get("ContinuationToken")
             index = 0 if token is None else int(token)
-            return pages[index]
+            page = pages[index]
+            prefix = kwargs.get("Prefix")
+            if not prefix:
+                return page
+            # S3 applies Prefix server-side; model that so a key in another Catalog's prefix
+            # cannot win even though it matches the needle.
+            filtered = dict(page)
+            filtered["Contents"] = [
+                row for row in page.get("Contents") or [] if row["Key"].startswith(prefix)
+            ]
+            return filtered
 
     fake_boto3 = types.ModuleType("boto3")
     fake_boto3.client = lambda service, **kwargs: FakeS3()
@@ -75,15 +93,20 @@ TWO_PAGES = [
         "NextContinuationToken": "1",
     },
     {
-        "Contents": [{"Key": NEW_KEY, "LastModified": NEWER}],
+        "Contents": [
+            {"Key": NEW_KEY, "LastModified": NEWER},
+            {"Key": OTHER_KEY, "LastModified": NEWER},
+            {"Key": NEAR_MISS_ARCHIVE, "LastModified": NEWEST},
+            {"Key": NEAR_MISS_OTHER_CATALOG, "LastModified": NEWEST},
+        ],
         "IsTruncated": False,
     },
 ]
 
 
 class JourneyReadTest(unittest.TestCase):
-    def run_main(self, pages, num_rows, calls):
-        modules = make_modules(pages, calls, num_rows)
+    def run_main(self, pages, num_rows, calls, list_calls=None):
+        modules = make_modules(pages, calls, num_rows, list_calls)
         saved = {name: sys.modules.get(name) for name in modules}
         sys.modules.update(modules)
         sys.path.insert(0, str(SCRIPT.parent))
@@ -103,8 +126,10 @@ class JourneyReadTest(unittest.TestCase):
                             "http://127.0.0.1:18333",
                             "--bucket",
                             "lakehouse",
+                            "--prefix",
+                            "journey/",
                             "--needle",
-                            "/e2e/exit_test/metadata/",
+                            "/exit_test-",
                             "--access-key-file",
                             str(access),
                             "--secret-key-file",
@@ -124,7 +149,8 @@ class JourneyReadTest(unittest.TestCase):
 
     def test_newest_metadata_is_read_path_style(self):
         calls = []
-        code, line = self.run_main(TWO_PAGES, 3, calls)
+        list_calls = []
+        code, line = self.run_main(TWO_PAGES, 3, calls, list_calls)
         self.assertEqual(code, 0)
         self.assertIn("3 rows from " + NEW_KEY + " (pyiceberg, no catalog)", line)
         self.assertEqual(len(calls), 1)
@@ -132,6 +158,7 @@ class JourneyReadTest(unittest.TestCase):
         properties = calls[0]["properties"]
         self.assertEqual(properties["s3.path-style-access"], "true")
         self.assertEqual(properties["s3.endpoint"], "http://127.0.0.1:18333")
+        self.assertEqual(list_calls[0].get("Prefix"), "journey/")
 
     def test_row_count_mismatch_is_a_failure(self):
         calls = []
@@ -156,6 +183,22 @@ class JourneyReadTest(unittest.TestCase):
         code, line = self.run_main(tied, 3, calls)
         self.assertEqual(code, 0)
         self.assertEqual(calls[0]["location"], "s3://lakehouse/" + NEW_KEY)
+
+    def test_no_matching_metadata_reports_the_needle(self):
+        pages = [
+            {
+                "Contents": [
+                    {"Key": OTHER_KEY, "LastModified": NEWEST},
+                    {"Key": NEAR_MISS_ARCHIVE, "LastModified": NEWEST},
+                ],
+                "IsTruncated": False,
+            }
+        ]
+        calls = []
+        code, line = self.run_main(pages, 3, calls)
+        self.assertEqual(code, 1)
+        self.assertIn("no metadata file under s3://lakehouse for /exit_test-", line)
+        self.assertEqual(len(calls), 0)
 
 
 if __name__ == "__main__":

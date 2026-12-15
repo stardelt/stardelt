@@ -4,12 +4,14 @@ import argparse
 import sys
 
 
-def newest_metadata(client, bucket, needle):
+def newest_metadata(client, bucket, needle, prefix=None):
     """The key of the newest <needle>*.metadata.json under <bucket>, or None."""
     newest = None
     token = None
     while True:
         kwargs = {"Bucket": bucket}
+        if prefix:
+            kwargs["Prefix"] = prefix
         if token:
             kwargs["ContinuationToken"] = token
         page = client.list_objects_v2(**kwargs)
@@ -30,7 +32,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", required=True, help="http://127.0.0.1:<port>")
     parser.add_argument("--bucket", required=True)
-    parser.add_argument("--needle", required=True, help="a path fragment of the table, e.g. /e2e/exit_test/metadata/")
+    parser.add_argument("--needle", required=True, help="a path fragment of the table, e.g. /exit_test- (Lakekeeper writes <key-prefix>/<table>-<uuid>/metadata/...)")
+    parser.add_argument("--prefix", default=None, help="the catalog's key prefix, e.g. journey/ (bounds the listing to that Catalog)")
     parser.add_argument("--access-key-file", required=True)
     parser.add_argument("--secret-key-file", required=True)
     parser.add_argument("--rows", type=int, required=True)
@@ -50,7 +53,7 @@ def main(argv=None):
         region_name="us-east-1",
         config=Config(s3={"addressing_style": "path"}),
     )
-    key = newest_metadata(client, args.bucket, args.needle)
+    key = newest_metadata(client, args.bucket, args.needle, args.prefix)
     if key is None:
         print("no metadata file under s3://%s for %s" % (args.bucket, args.needle))
         return 1
