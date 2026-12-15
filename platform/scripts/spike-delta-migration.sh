@@ -244,12 +244,18 @@ PY
 }
 
 pf_stop() { # <tag>
-  local tag="$1" pid
+  local tag="$1" pid cmdline
   if [ -f "$tmp/pf-$tag.pid" ]; then
     pid="$(cat "$tmp/pf-$tag.pid" 2>/dev/null || true)"
     if [ -n "$pid" ]; then
-      kill "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
+      cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+      case "$cmdline" in
+        *kubectl*"$NS"*port-forward*|*kubectl*"$SCRATCH_NS"*port-forward*|\
+        *kubectl*port-forward*"$NS"*|*kubectl*port-forward*"$SCRATCH_NS"*)
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          ;;
+      esac
     fi
     rm -f "$tmp/pf-$tag.pid" "$tmp/pf-$tag.port"
   fi
@@ -488,7 +494,8 @@ run_cleanup() {
 # shellcheck disable=SC2329  # invoked by the EXIT trap below (shellcheck >= 0.11 calls it unused)
 on_exit() {
   local rc=$? crc=0
-  trap - EXIT INT TERM
+  trap - EXIT
+  trap '' INT TERM
   if [ "$CLEANUP_DONE" != yes ]; then
     if run_cleanup; then
       crc=0
@@ -1969,21 +1976,43 @@ def format_error(e):
     return {"errorName": e.get("errorName"), "errorType": e.get("errorType"),
             "errorCode": e.get("errorCode"), "message": msg, "causes": causes}
 
+def timeout_error():
+    return {"errorName": "CLIENT_TIMEOUT", "errorType": "CLIENT",
+            "errorCode": None, "message": "client timeout %ss" % TIMEOUT,
+            "causes": []}
+
 class Client:
     def query(self, item):
         sql = item["sql"]
         user = item.get("user") or "spike"
         t0 = time.time()
+        deadline = t0 + TIMEOUT
         cols, rows, err = [], [], None
+        data = {}
         conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=TIMEOUT)
+        def arm():
+            rem = deadline - time.time()
+            if rem <= 0:
+                return False
+            conn.timeout = max(0.1, rem)
+            if conn.sock is not None:
+                conn.sock.settimeout(conn.timeout)
+            return True
         try:
+            if not arm():
+                raise TimeoutError("client timeout")
             conn.request("POST", "/v1/statement", body=sql.encode(),
                          headers={"X-Trino-User": user,
                                   "X-Trino-Source": "spike-delta-migration",
                                   "Content-Type": "text/plain"})
+            if not arm():
+                raise TimeoutError("client timeout")
             r = conn.getresponse()
             data = json.loads(r.read())
             while True:
+                if time.time() > deadline:
+                    err = timeout_error()
+                    break
                 if data.get("error"):
                     err = format_error(data["error"])
                     break
@@ -1991,14 +2020,13 @@ class Client:
                     cols = [c["name"] for c in data["columns"]]
                 rows.extend(data.get("data") or [])
                 if data.get("nextUri"):
-                    if time.time() - t0 > TIMEOUT:
-                        err = {"errorName": "CLIENT_TIMEOUT", "errorType": "CLIENT",
-                               "errorCode": None, "message": "client timeout %ss" % TIMEOUT,
-                               "causes": []}
-                        break
+                    if not arm():
+                        raise TimeoutError("client timeout")
                     u = urllib.parse.urlsplit(data["nextUri"])
                     path = u.path + ("?" + u.query if u.query else "")
                     conn.request("GET", path, headers={"X-Trino-User": user})
+                    if not arm():
+                        raise TimeoutError("client timeout")
                     r = conn.getresponse()
                     data = json.loads(r.read())
                 else:
@@ -2009,13 +2037,21 @@ class Client:
                     "wall_s": round(time.time() - t0, 3),
                     "server_elapsed_ms": stats.get("elapsedTimeMillis"),
                     "state": stats.get("state")}
-        except Exception as exc:
+        except TimeoutError:
             return {"label": item.get("label"), "sql": sql, "user": user,
                     "columns": cols, "rows": rows,
-                    "error": {"errorName": "CLIENT_ERROR", "errorType": "CLIENT",
-                              "errorCode": None,
-                              "message": type(exc).__name__ + ": " + str(exc),
-                              "causes": []},
+                    "error": timeout_error(),
+                    "wall_s": round(time.time() - t0, 3),
+                    "server_elapsed_ms": None, "state": None}
+        except Exception as exc:
+            error = timeout_error() if time.time() >= deadline else {
+                "errorName": "CLIENT_ERROR", "errorType": "CLIENT",
+                "errorCode": None,
+                "message": type(exc).__name__ + ": " + str(exc),
+                "causes": []}
+            return {"label": item.get("label"), "sql": sql, "user": user,
+                    "columns": cols, "rows": rows,
+                    "error": error,
                     "wall_s": round(time.time() - t0, 3),
                     "server_elapsed_ms": None, "state": None}
         finally:
@@ -2182,43 +2218,44 @@ AUTH_STATUS_RE = re.compile(r"(?i)\b401\b|unauthori[sz]ed|unauthenticated")
 AUTH_CATALOG_CONTEXT_RE = re.compile(
     r"(?i)lakekeeper|catalog/v1|rest[ _-]?catalog|restsessioncatalog|"
     r"restexception|notauthorizedexception|invalid_token|oauth2/token|/oauth/")
-S3_OR_FILE_RE = re.compile(
-    r"(?i)iceberg_cannot_open_split|failed to open s3|\bs3\b|s3://|"
-    r"seaweedfs|amazon s3")
 
-def auth_text_problem(text):
+def auth_text_problem(text, vended_s3=False):
     if not isinstance(text, str):
         return False
     if AUTH_TOKEN_RE.search(text):
         return True
     if AUTH_STATUS_RE.search(text):
-        if S3_OR_FILE_RE.search(text) and not AUTH_CATALOG_CONTEXT_RE.search(text):
+        if vended_s3 and not AUTH_CATALOG_CONTEXT_RE.search(text):
             return False
         return True
     return False
 
-def auth_problem(label, value):
+def auth_problem(label, value, vended_s3=False):
     if isinstance(value, str):
         return ("%s: %s" % (label, one_line(value))
-                if auth_text_problem(value) else None)
+                if auth_text_problem(value, vended_s3) else None)
     if isinstance(value, dict):
         name = value.get("errorName") or value.get("errorType") or "ERROR"
-        details = []
-        for key in ("errorType", "message"):
+        parts = []
+        for key in ("errorName", "errorType", "message"):
             v = value.get(key)
-            if isinstance(v, str) and auth_text_problem(v):
-                details.append(one_line(v))
+            if isinstance(v, str) and v:
+                parts.append(v)
         causes = value.get("causes")
         if isinstance(causes, list):
             for c in causes:
-                if isinstance(c, str) and auth_text_problem(c):
-                    c_line = one_line(c)
-                    if c_line not in details:
-                        details.append(c_line)
-        if not details and isinstance(name, str) and auth_text_problem(name):
-            details.append(one_line(name))
-        if details:
-            return "%s: %s: %s" % (label, name, " | ".join(details))
+                if isinstance(c, str) and c:
+                    parts.append(c)
+        combined = "\n".join(parts)
+        if not auth_text_problem(combined, vended_s3):
+            return None
+        matched = next((p for p in parts
+                        if p != name and auth_text_problem(p, vended_s3)),
+                       None)
+        if matched is None:
+            matched = next((p for p in parts
+                            if auth_text_problem(p, vended_s3)), combined)
+        return "%s: %s: %s" % (label, name, one_line(matched))
     return None
 
 def check_auth_failures():
@@ -2233,7 +2270,9 @@ def check_auth_failures():
         for name, item in batch.items():
             err = item.get("error") if isinstance(item, dict) else None
             if err:
-                p = auth_problem("%s.%s" % (label, name), err)
+                p = auth_problem(
+                    "%s.%s" % (label, name), err,
+                    vended_s3=(label == "qa" and name == "d5_vended_latest"))
                 if p:
                     problems.append(p)
     if problems:

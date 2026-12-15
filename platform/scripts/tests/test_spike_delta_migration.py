@@ -311,6 +311,8 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
         self.assertIn("set -euo pipefail", text)
         self.assertIn("umask 077", text)
         self.assertIn("trap on_exit EXIT", text)
+        self.assertIn("trap - EXIT\n  trap '' INT TERM", text)
+        self.assertNotIn("trap - EXIT INT TERM", text)
         self.assertIn(
             'for n, fn in (("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4),\n'
             '              ("D5", d5), ("D6", d6), ("D7", d7)):',
@@ -444,7 +446,8 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
                 "message": "S3 401 Unauthorized while opening split "
                            '{"oauth2.token":"UNLISTED_TOKEN_VALUE_XYZ"}',
-                "causes": ["S3Exception: underlying S3 denied"]}},
+                "causes": ["S3Exception: underlying S3 denied",
+                           "401 Unauthorized"]}},
         ]
         qb = [{"label": "d5_time_travel", "columns": ["id", "name"],
                "rows": [[1, "alpha"], [2, "beta"]]}]
@@ -512,7 +515,10 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertIn("[redacted]", lines["D2"])
             self.assertIn("platform_vended_catalog=refused(", lines["D5"])
             self.assertIn("401 Unauthorized", lines["D5"])
-            self.assertIn("causes: S3Exception: underlying S3 denied", lines["D5"])
+            self.assertIn(
+                "causes: S3Exception: underlying S3 denied | 401 Unauthorized",
+                lines["D5"],
+            )
             self.assertIn("[redacted]", lines["D5"])
             self.assertIn("column_mapping=not_registered(", lines["D3"])
             self.assertIn("protocol=1,2", lines["D3"])
@@ -601,7 +607,7 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             changed_d5 = (changed / "D5.txt").read_text()
             self.assertIn("snapshots_after=4; snapshots_unchanged=false", changed_d5)
 
-            for label in ("qa", "snapshot", "causes"):
+            for label in ("qa", "snapshot", "causes", "d6-s3"):
                 auth = tmp / f"auth-{label}"
                 auth.mkdir()
                 for f in tmp.iterdir():
@@ -632,12 +638,21 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                         for entry in qa
                     ]
                     (auth / "qa.json").write_text(json.dumps(bad_qa))
-                else:
+                elif label == "snapshot":
                     bad_snap = json.loads(json.dumps(snapshot))
                     bad_snap["errors"]["three_versions"] = (
                         "requests.exceptions.HTTPError: 401 Client Error: Unauthorized"
                     )
                     (auth / "snapshot-result.json").write_text(json.dumps(bad_snap))
+                else:
+                    bad_qc = [
+                        dict(entry, error={
+                            "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
+                            "message": "S3 401 Unauthorized"})
+                        if entry.get("label") == "d6_iceberg_latest" else dict(entry)
+                        for entry in qc
+                    ]
+                    (auth / "qc.json").write_text(json.dumps(bad_qc))
                 auth_result = subprocess.run(
                     [sys.executable, "-c", d_line_program(), str(auth), "484",
                      "4.1.4", str(SCRIPT)],
@@ -1685,6 +1700,106 @@ sys.exit("unexpected method " + method)
         )
         self.assertIn('"fs.s3a.connection.ssl.enabled": ssl,', text)
         self.assertNotIn('"fs.s3a.connection.ssl.enabled": "false"', text)
+
+    def test_pf_stop_ignores_reused_pid_and_kills_only_matching_port_forward(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tmp = root / "tmp"
+            tmp.mkdir()
+            harness = root / "harness.sh"
+            harness.write_text(
+                "set -euo pipefail\n"
+                "NS=stardelt\n"
+                "SCRATCH_NS=spike-delta-migration\n"
+                f"tmp={shlex.quote(str(tmp))}\n"
+                + bash_function("pf_stop") + "\n"
+                "sleep 30 &\n"
+                "old=$!\n"
+                "printf '%s\\n' \"$old\" > \"$tmp/pf-old.pid\"\n"
+                "pf_stop old\n"
+                "kill -0 \"$old\"\n"
+                "kill \"$old\" 2>/dev/null || true\n"
+                "wait \"$old\" 2>/dev/null || true\n"
+                "bash -c 'exec -a \"kubectl -n stardelt port-forward svc/s3 18000:8333\" sleep 30' &\n"
+                "cur=$!\n"
+                "printf '%s\\n' \"$cur\" > \"$tmp/pf-cur.pid\"\n"
+                "sleep 0.2\n"
+                "pf_stop cur\n"
+                "if kill -0 \"$cur\" 2>/dev/null; then exit 7; fi\n"
+                "echo ok\n"
+            )
+            result = subprocess.run(
+                ["bash", str(harness)], capture_output=True, text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "ok")
+
+    def test_run_trino_phase_gates_every_query_before_client(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tmp = root / "tmp"
+            tmp.mkdir()
+            (tmp / "req.json").write_text(json.dumps([
+                {"label": "q1", "sql": "SELECT 1"},
+                {"label": "q2", "sql": "SELECT 2"},
+                {"label": "q3", "sql": "SELECT 3"},
+            ]))
+            client_log = tmp / "client.log"
+            (tmp / "trino_client.py").write_text(
+                "import json, sys\n"
+                f"with open({str(client_log)!r}, 'a') as f:\n"
+                "    f.write('client\\n')\n"
+                "arr = json.load(sys.stdin)\n"
+                "print(json.dumps([{'label': x.get('label'), 'rows': []} "
+                "for x in arr]))\n"
+            )
+            harness = root / "harness.sh"
+            harness.write_text(
+                "set -euo pipefail\n"
+                "NAME=spike-delta-migration\n"
+                f"tmp={shlex.quote(str(tmp))}\n"
+                "TRINO_PORT=1234\n"
+                "QUERY_TIMEOUT=180\n"
+                "TOKEN_SAFETY_MARGIN=30\n"
+                'log() { echo "$*" >> "$tmp/log"; }\n'
+                "ensure_catalog_token_fresh() {\n"
+                '  printf "%s\\n" "$*" >> "$tmp/gate.log"\n'
+                '  [ ! -f "$tmp/gate-fail" ]\n'
+                "}\n"
+                + bash_function("run_trino_phase") + "\n"
+                'run_trino_phase qa "$tmp/req.json" "$tmp/out.json"\n'
+            )
+            result = subprocess.run(
+                ["bash", str(harness)], capture_output=True, text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((tmp / "gate.log").read_text().splitlines(), [
+                "Trino qa query 1/3 210 yes",
+                "Trino qa query 2/3 210 yes",
+                "Trino qa query 3/3 210 yes",
+            ])
+            self.assertEqual(len(client_log.read_text().splitlines()), 3)
+            self.assertEqual(
+                [x["label"] for x in json.loads((tmp / "out.json").read_text())],
+                ["q1", "q2", "q3"],
+            )
+
+            (tmp / "gate.log").unlink()
+            client_log.unlink()
+            (tmp / "out.json").unlink()
+            (tmp / "gate-fail").write_text("")
+            failed = subprocess.run(
+                ["bash", str(harness)], capture_output=True, text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual((tmp / "gate.log").read_text().splitlines(), [
+                "Trino qa query 1/3 210 yes",
+            ])
+            self.assertFalse(client_log.exists())
+            self.assertFalse((tmp / "out.json").exists())
 
     def test_cleanup_gate_and_trap_retry_when_verification_fails(self):
         tail_marker = (
