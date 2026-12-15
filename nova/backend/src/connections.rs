@@ -32,13 +32,14 @@ pub const MAX_SETTING_BYTES: usize = 512;
 /// The kinds of connection and what each needs. The operator's `Connection` resource enforces the
 /// same table at admission (stardelt-operator `crd.rs`); a personal connection has no resource, so
 /// Nova must enforce it itself.
-pub const TYPES: [&str; 10] = [
+pub const TYPES: [&str; 11] = [
     "postgresql",
     "mysql",
     "sqlserver",
     "oracle",
     "rest-api",
     "s3",
+    "iceberg-rest",
     "kafka",
     "sftp",
     "mlflow",
@@ -79,7 +80,8 @@ pub struct NewConnection {
     #[serde(default)]
     pub config: BTreeMap<String, String>,
     /// Render this connection as a read-only catalog in the query engines (`src_<name>`).
-    /// Only a group `postgresql` connection with `config.database` may set it (stardelt#1895).
+    /// Only a group `postgresql` connection with `config.database`, or a group `iceberg-rest`
+    /// connection with `config.uri` and `config.warehouse`, may set it (stardelt#1895, #71).
     #[serde(default, rename = "readableAsCatalog")]
     pub readable_as_catalog: bool,
     /// `secrets.mode: external`: the path of the value in the enterprise store. A request with
@@ -259,9 +261,11 @@ pub fn validate_new(req: &NewConnection, who: &Identity) -> Result<(), String> {
 pub const READABLE_ADMIN_SENTENCE: &str =
     "only administrators may mark a connection readable from SQL";
 
-/// `readableAsCatalog` is read-only and needs a database to read: a group postgresql
-/// connection whose `config.database` names it (stardelt#1895). The host, port and database
-/// must be plain names (`source_catalog_settings_ok`).
+/// `readableAsCatalog` is read-only and needs a source to read: a group postgresql
+/// connection whose `config.database` names it (stardelt#1895), or a group iceberg-rest
+/// connection with `config.uri` and `config.warehouse` (#71). The host, port and database
+/// must be plain names (`source_catalog_settings_ok`); the iceberg-rest settings are checked
+/// by `iceberg_rest_catalog_settings_ok`.
 fn validate_readable_as_catalog(req: &NewConnection, who: &Identity) -> Result<(), String> {
     if !req.readable_as_catalog {
         return Ok(());
@@ -269,16 +273,29 @@ fn validate_readable_as_catalog(req: &NewConnection, who: &Identity) -> Result<(
     if !who.is_admin {
         return Err(READABLE_ADMIN_SENTENCE.into());
     }
-    let has_database = req
-        .config
-        .get("database")
-        .is_some_and(|database| !database.trim().is_empty());
-    if !(req.scope == Scope::Group && req.kind == "postgresql" && has_database) {
-        return Err(
-            "readableAsCatalog needs a group postgresql connection with config.database".into(),
-        );
+    let non_empty = |key: &str| {
+        req.config
+            .get(key)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    match req.kind.as_str() {
+        "postgresql" if req.scope == Scope::Group && non_empty("database") => {
+            stardelt_crds::connection::source_catalog_settings_ok(&req.config)
+        }
+        "iceberg-rest"
+            if req.scope == Scope::Group
+                && non_empty("uri")
+                && non_empty("warehouse") =>
+        {
+            let token = req.secret.contains_key("token")
+                || req.secret_keys.iter().any(|key| key == "token");
+            stardelt_crds::connection::iceberg_rest_catalog_settings_ok(&req.config, token)
+        }
+        _ => Err(
+            "readableAsCatalog needs a group postgresql connection with config.database, or a group iceberg-rest connection with config.uri and config.warehouse"
+                .into(),
+        ),
     }
-    stardelt_crds::connection::source_catalog_settings_ok(&req.config)
 }
 
 /// Check a connection by reference (`secrets.mode: external`): a path and field names, and no
@@ -371,6 +388,13 @@ fn type_rules(
         "s3" => ok(
             has_c("bucket") && has_k("accessKeyId") && has_k("secretAccessKey"),
             "an s3 connection needs the setting bucket and the secret fields accessKeyId and secretAccessKey",
+        ),
+        "iceberg-rest" => ok(
+            has_c("uri")
+                && has_c("warehouse")
+                && (has_k("token")
+                    || (has_k("clientId") && has_k("clientSecret") && has_c("oauth2ServerUri"))),
+            "an iceberg-rest connection needs the settings uri and warehouse and the secret field token, or clientId and clientSecret with the setting oauth2ServerUri",
         ),
         "sftp" => ok(
             has_c("host") && has_k("user") && (has_k("password") || has_k("privateKey")),
@@ -1086,6 +1110,136 @@ mod tests {
                 &member()
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn an_iceberg_rest_connection_is_validated_and_can_be_readable() {
+        let token = json!({
+            "name": "ext-catalog", "type": "iceberg-rest", "scope": "group",
+            "ownerGroup": "analytics",
+            "config": {
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic",
+            },
+            "secret": { "token": "t" },
+        });
+        let credentials = json!({
+            "name": "ext-catalog", "type": "iceberg-rest", "scope": "group",
+            "ownerGroup": "analytics",
+            "config": {
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic",
+                "oauth2ServerUri": "https://catalog.example.com/api/catalog/v1/oauth/tokens",
+            },
+            "secret": { "clientId": "a", "clientSecret": "b" },
+        });
+        for body in [token.clone(), credentials] {
+            let req: NewConnection = serde_json::from_value(body).unwrap();
+            assert!(validate_new(&req, &member()).is_ok());
+        }
+
+        let sentence = "an iceberg-rest connection needs the settings uri and warehouse and the secret field token, or clientId and clientSecret with the setting oauth2ServerUri";
+        for bad in [
+            json!({
+                "name": "ext-catalog", "type": "iceberg-rest", "scope": "group",
+                "ownerGroup": "analytics",
+                "config": { "warehouse": "splic" }, "secret": { "token": "t" },
+            }),
+            json!({
+                "name": "ext-catalog", "type": "iceberg-rest", "scope": "group",
+                "ownerGroup": "analytics",
+                "config": { "uri": "https://catalog.example.com/api/catalog" },
+                "secret": { "token": "t" },
+            }),
+            json!({
+                "name": "ext-catalog", "type": "iceberg-rest", "scope": "group",
+                "ownerGroup": "analytics",
+                "config": {
+                    "uri": "https://catalog.example.com/api/catalog", "warehouse": "splic",
+                },
+                "secret": { "clientId": "a", "clientSecret": "b" },
+            }),
+        ] {
+            let req: NewConnection = serde_json::from_value(bad).unwrap();
+            let err = validate_new(&req, &member()).unwrap_err();
+            assert!(err.contains(sentence), "{err}");
+        }
+
+        // readableAsCatalog: true as admin passes for a group iceberg-rest connection.
+        let readable = json!({
+            "name": "ext-catalog", "type": "iceberg-rest", "scope": "group",
+            "ownerGroup": "analytics", "readableAsCatalog": true,
+            "config": {
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic",
+            },
+            "secret": { "token": "t" },
+        });
+        let req: NewConnection = serde_json::from_value(readable.clone()).unwrap();
+        assert!(validate_new(&req, &admin()).is_ok());
+
+        // fails for a member with READABLE_ADMIN_SENTENCE
+        let req: NewConnection = serde_json::from_value(readable).unwrap();
+        let err = validate_new(&req, &member()).unwrap_err();
+        assert_eq!(err, READABLE_ADMIN_SENTENCE);
+
+        // fails with an unsafe uri (space)
+        let unsafe_uri = json!({
+            "name": "ext-catalog", "type": "iceberg-rest", "scope": "group",
+            "ownerGroup": "analytics", "readableAsCatalog": true,
+            "config": {
+                "uri": "https://catalog.example.com/api cat",
+                "warehouse": "splic",
+            },
+            "secret": { "token": "t" },
+        });
+        let req: NewConnection = serde_json::from_value(unsafe_uri).unwrap();
+        let err = validate_new(&req, &admin()).unwrap_err();
+        assert_eq!(
+            err,
+            stardelt_crds::connection::ICEBERG_REST_SETTINGS_SENTENCE
+        );
+
+        // fails in validate_reference mode when secretKeys is ["token"] vs
+        // ["clientId","clientSecret"] without oauth2ServerUri
+        let reference = |keys: Vec<&str>, config: Value| -> NewConnection {
+            serde_json::from_value(json!({
+                "name": "ext-catalog", "type": "iceberg-rest", "scope": "group",
+                "ownerGroup": "analytics", "readableAsCatalog": true,
+                "config": config, "secret": {},
+                "remoteRef": "apps/ext/catalog", "secretKeys": keys,
+            }))
+            .unwrap()
+        };
+        let ok_ref = reference(
+            vec!["token"],
+            json!({
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic",
+            }),
+        );
+        assert!(validate_reference(&ok_ref, &admin()).is_ok());
+        let missing_server = reference(
+            vec!["clientId", "clientSecret"],
+            json!({
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic",
+            }),
+        );
+        let err = validate_reference(&missing_server, &admin()).unwrap_err();
+        assert!(err.contains("oauth2ServerUri"), "{err}");
+        let unsafe_ref = reference(
+            vec!["token"],
+            json!({
+                "uri": "https://catalog.example.com/api cat",
+                "warehouse": "splic",
+            }),
+        );
+        let err = validate_reference(&unsafe_ref, &admin()).unwrap_err();
+        assert_eq!(
+            err,
+            stardelt_crds::connection::ICEBERG_REST_SETTINGS_SENTENCE
         );
     }
 

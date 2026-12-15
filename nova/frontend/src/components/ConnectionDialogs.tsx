@@ -330,10 +330,16 @@ export function NewConnectionDialog({
     if (scope === 'group' && !ownerGroup && groups.length > 0) setOwnerGroup(groups[0])
   }, [scope, ownerGroup, groups])
 
-  // The readable-catalog box shows only for a group PostgreSQL connection with a database,
-  // and only to an administrator; leaving that shape unticks it so a hidden box sends nothing.
+  // The readable-catalog box shows only for a group PostgreSQL connection with a database or a
+  // group iceberg-rest connection with a URI and warehouse, and only to an administrator;
+  // leaving that shape unticks it so a hidden box sends nothing.
   const showReadable =
-    scope === 'group' && type === 'postgresql' && (config.database ?? '').trim() !== '' && admin
+    scope === 'group' && admin && (
+      (type === 'postgresql' && (config.database ?? '').trim() !== '')
+      || (type === 'iceberg-rest'
+        && (config.uri ?? '').trim() !== ''
+        && (config.warehouse ?? '').trim() !== '')
+    )
   useEffect(() => {
     if (!showReadable) setReadable(false)
   }, [showReadable])

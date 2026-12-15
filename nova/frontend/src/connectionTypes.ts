@@ -103,6 +103,39 @@ export const CONNECTION_TYPES: Record<string, TypeSpec> = {
       },
     ],
   },
+  'iceberg-rest': {
+    label: 'Iceberg REST catalog',
+    config: [
+      {
+        name: 'uri',
+        label: 'Catalog URI',
+        required: true,
+        placeholder: 'https://catalog.example.com/api/catalog',
+      },
+      { name: 'warehouse', label: 'Warehouse', required: true },
+      {
+        name: 'oauth2ServerUri',
+        label: 'OAuth token URL',
+        placeholder: 'https://catalog.example.com/api/catalog/v1/oauth/tokens',
+      },
+      { name: 'oauth2Scope', label: 'OAuth scope', placeholder: 'PRINCIPAL_ROLE:ALL' },
+    ],
+    variants: [
+      {
+        id: 'token',
+        label: 'Bearer token',
+        secret: [{ name: 'token', label: 'Bearer token', required: true }],
+      },
+      {
+        id: 'client-credentials',
+        label: 'Client credentials',
+        secret: [
+          { name: 'clientId', label: 'Client ID', required: true },
+          { name: 'clientSecret', label: 'Client secret', required: true },
+        ],
+      },
+    ],
+  },
   kafka: {
     label: 'Kafka',
     config: [

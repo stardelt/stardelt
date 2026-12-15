@@ -37,6 +37,7 @@ pub enum ConnectionType {
     Oracle,
     RestApi,
     S3,
+    IcebergRest,
     Kafka,
     Sftp,
     Mlflow,
@@ -112,6 +113,10 @@ pub struct ConnectionSecret {
         "message": "an s3 connection needs config.bucket and the secret keys accessKeyId and secretAccessKey"
     },
     {
+        "rule": "self.type != 'iceberg-rest' || (has(self.config) && 'uri' in self.config && 'warehouse' in self.config && has(self.secret) && ('token' in self.secret.keys || ('clientId' in self.secret.keys && 'clientSecret' in self.secret.keys && 'oauth2ServerUri' in self.config)))",
+        "message": "an iceberg-rest connection needs config.uri, config.warehouse and the secret keys token, or clientId and clientSecret with config.oauth2ServerUri"
+    },
+    {
         "rule": "self.type != 'sftp' || (has(self.config) && 'host' in self.config && has(self.secret) && 'user' in self.secret.keys && ('password' in self.secret.keys || 'privateKey' in self.secret.keys))",
         "message": "an sftp connection needs config.host and the secret keys user and password or privateKey"
     },
@@ -124,8 +129,8 @@ pub struct ConnectionSecret {
         "message": "an mlflow connection needs the setting trackingUrl"
     },
     {
-        "rule": "!self.readableAsCatalog || (self.scope == 'group' && self.type == 'postgresql' && has(self.config) && 'database' in self.config)",
-        "message": "readableAsCatalog needs a group postgresql connection with config.database"
+        "rule": "!self.readableAsCatalog || (self.scope == 'group' && ((self.type == 'postgresql' && has(self.config) && 'database' in self.config) || (self.type == 'iceberg-rest' && has(self.config) && 'uri' in self.config && 'warehouse' in self.config)))",
+        "message": "readableAsCatalog needs a group postgresql connection with config.database, or a group iceberg-rest connection with config.uri and config.warehouse"
     }
 ]))]
 pub struct ConnectionSpec {
@@ -293,6 +298,15 @@ impl ConnectionSpec {
                 has_config("bucket") && has_key("accessKeyId") && has_key("secretAccessKey"),
                 "an s3 connection needs config.bucket and the secret keys accessKeyId and secretAccessKey",
             )?,
+            ConnectionType::IcebergRest => needs(
+                has_config("uri")
+                    && has_config("warehouse")
+                    && (has_key("token")
+                        || (has_key("clientId")
+                            && has_key("clientSecret")
+                            && has_config("oauth2ServerUri"))),
+                "an iceberg-rest connection needs config.uri, config.warehouse and the secret keys token, or clientId and clientSecret with config.oauth2ServerUri",
+            )?,
             ConnectionType::Sftp => needs(
                 has_config("host")
                     && has_key("user")
@@ -310,13 +324,20 @@ impl ConnectionSpec {
             ConnectionType::Generic => {}
         }
         if self.readable_as_catalog {
-            if self.scope != ConnectionScope::Group || self.type_ != ConnectionType::Postgresql {
-                return Err(
-                    "readableAsCatalog needs a group postgresql connection with config.database"
-                        .to_string(),
-                );
+            match (self.scope, self.type_) {
+                (ConnectionScope::Group, ConnectionType::Postgresql) => {
+                    source_catalog_settings_ok(&self.config)?;
+                }
+                (ConnectionScope::Group, ConnectionType::IcebergRest) => {
+                    iceberg_rest_catalog_settings_ok(&self.config, has_key("token"))?;
+                }
+                _ => {
+                    return Err(
+                        "readableAsCatalog needs a group postgresql connection with config.database, or a group iceberg-rest connection with config.uri and config.warehouse"
+                            .to_string(),
+                    );
+                }
             }
-            source_catalog_settings_ok(&self.config)?;
         }
         let digits: String = self
             .refresh_interval
@@ -378,6 +399,81 @@ pub fn source_catalog_settings_ok(config: &BTreeMap<String, String>) -> Result<(
         Ok(())
     } else {
         Err(SOURCE_SETTINGS_SENTENCE.to_string())
+    }
+}
+
+/// The sentence for an iceberg-rest catalog whose settings are not plain names (#71).
+pub const ICEBERG_REST_SETTINGS_SENTENCE: &str = "readableAsCatalog needs config.uri as an http:// or https:// URL without spaces, quotes, $, backslash or control characters, config.warehouse of 1 to 63 letters, digits, _ and - (starting with a letter or digit), config.oauth2ServerUri as such a URL when token is not the secret key, and config.oauth2Scope, when set, of 1 to 128 letters, digits, :, _, ., - and /";
+
+/// Check the settings of a readable `iceberg-rest` connection (#71). `token` is true when
+/// the secret keys hold `token` (the bearer form needs no token endpoint).
+pub fn iceberg_rest_catalog_settings_ok(
+    config: &BTreeMap<String, String>,
+    token: bool,
+) -> Result<(), String> {
+    let plain_url = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 512
+            && (value.starts_with("http://") || value.starts_with("https://"))
+            && {
+                let rest = &value[value.find("://").map_or(0, |i| i + 3)..];
+                let authority = rest.split('/').next().unwrap_or("");
+                !authority.is_empty()
+            }
+            && value.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'.' | b'_'
+                            | b'~'
+                            | b':'
+                            | b'/'
+                            | b'?'
+                            | b'#'
+                            | b'@'
+                            | b'!'
+                            | b'&'
+                            | b'('
+                            | b')'
+                            | b'*'
+                            | b'+'
+                            | b','
+                            | b';'
+                            | b'='
+                            | b'%'
+                            | b'-'
+                    )
+            })
+    };
+    let uri_ok = config.get("uri").is_some_and(|uri| plain_url(uri));
+    let warehouse_ok = config.get("warehouse").is_some_and(|warehouse| {
+        !warehouse.is_empty()
+            && warehouse.len() <= 63
+            && warehouse.as_bytes()[0].is_ascii_alphanumeric()
+            && warehouse
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    });
+    let server_uri_ok = if token {
+        config
+            .get("oauth2ServerUri")
+            .is_none_or(|uri| plain_url(uri))
+    } else {
+        config
+            .get("oauth2ServerUri")
+            .is_some_and(|uri| plain_url(uri))
+    };
+    let scope_ok = config.get("oauth2Scope").is_none_or(|scope| {
+        !scope.is_empty()
+            && scope.len() <= 128
+            && scope
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-' | b'/'))
+    });
+    if uri_ok && warehouse_ok && server_uri_ok && scope_ok {
+        Ok(())
+    } else {
+        Err(ICEBERG_REST_SETTINGS_SENTENCE.to_string())
     }
 }
 
