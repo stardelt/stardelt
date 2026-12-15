@@ -39,6 +39,188 @@ def bash_function(name):
     return text[start:end]
 
 
+def embedded_python(marker):
+    text = SCRIPT.read_text()
+    start = text.index(marker) + len(marker)
+    end = text.index("\nPY\n", start)
+    return text[start:end]
+
+
+def write_exec(path, body):
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+GIT_SHIM = """#!/usr/bin/env bash
+case "${1-}" in
+  rev-parse) echo .git ;;
+  fetch) exit 0 ;;
+  rev-list) echo 0 ;;
+  diff) exit 0 ;;
+  *) exit 2 ;;
+esac
+"""
+
+KUBECTL_SHIM = """#!/usr/bin/env python3
+import base64, json, os, socket, sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_CALLS"], "a") as f:
+    f.write(" ".join(args) + "\\n")
+
+if "port-forward" in args:
+    mapping = next((a for a in args if ":" in a), "0:0")
+    port = int(mapping.split(":")[0])
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", port))
+    srv.listen(16)
+    while True:
+        conn, _ = srv.accept()
+        conn.close()
+
+verb = next((v for v in ("get", "delete", "create", "rollout") if v in args), None)
+if verb is None:
+    sys.exit(0)
+vi = args.index(verb)
+if verb != "get":
+    sys.exit(0)
+rest = args[vi + 1:]
+out_mode = None
+pos = []
+i = 0
+while i < len(rest):
+    a = rest[i]
+    if a in ("-o", "--output"):
+        out_mode = rest[i + 1] if i + 1 < len(rest) else None
+        i += 2
+    elif a in ("-n", "--namespace"):
+        i += 2
+    elif a.startswith("-"):
+        i += 1
+    else:
+        pos.append(a)
+        i += 1
+kind = pos[0].split(".")[0] if pos else ""
+name = pos[1] if len(pos) > 1 else ""
+
+if kind == "namespace":
+    if name == os.environ.get("FAKE_SCRATCH_NS", "spike-delta-migration"):
+        if os.environ.get("FAKE_SCRATCH_NS_EXISTS") == "1":
+            if out_mode and "jsonpath" in out_mode:
+                print(os.environ.get("FAKE_NAMESPACE_OWNER", ""))
+            sys.exit(0)
+        sys.stderr.write('Error from server (NotFound): namespaces "%s" not found\\n' % name)
+        sys.exit(1)
+    if name == "stardelt":
+        sys.exit(0)
+    sys.exit(0)
+
+if kind == "networkpolicy":
+    if name == os.environ.get("FAKE_NETPOL_SHIM", "spike-delta-migration-lakekeeper"):
+        if os.environ.get("FAKE_NETPOL_EXISTS") == "1":
+            if out_mode and "jsonpath" in out_mode:
+                print(os.environ.get("FAKE_NETPOL_OWNER", ""))
+            elif out_mode == "json":
+                print("{}")
+            sys.exit(0)
+        sys.exit(1)
+    if name == "lakekeeper-ingress":
+        print("{}")
+        sys.exit(0)
+    sys.exit(1)
+
+def b64(value):
+    return base64.b64encode(value.encode()).decode()
+
+if kind == "secret" and name == "stardelt-s3-creds":
+    print(json.dumps({"data": {
+        "access-key": b64("FAKEACCESS"),
+        "secret-key": b64("FAKESECRET"),
+        "bucket": b64("lakehouse"),
+        "endpoint": b64("http://127.0.0.1:8333"),
+        "region": b64("us-east-1"),
+    }}))
+    sys.exit(0)
+if kind == "secret" and name == "svc-catalog-bootstrap":
+    print(json.dumps({"data": {
+        "client-id": b64("fake-client-id"),
+        "client-secret": b64("fake-client-secret"),
+    }}))
+    sys.exit(0)
+if kind == "configmap" and name == "stardelt-identity":
+    print(json.dumps({"data": {
+        "tokenEndpoint": "http://127.0.0.1:9/token",
+        "issuerUrl": "http://127.0.0.1:9/realms/fake",
+    }}))
+    sys.exit(0)
+if kind == "secret" and name == "ghcr-creds":
+    print(json.dumps({"type": "kubernetes.io/dockerconfigjson",
+                      "data": {".dockerconfigjson": b64("{}")}}))
+    sys.exit(0)
+if kind == "service" and name == "seaweedfs-s3":
+    print(json.dumps({"spec": {"ports": [{"port": 8333}]}}))
+    sys.exit(0)
+if kind == "service" and name == "lakekeeper":
+    print(json.dumps({"spec": {"ports": [{"port": 8181}]}}))
+    sys.exit(0)
+sys.stderr.write("fake kubectl: unsupported get %s/%s\\n" % (kind, name))
+sys.exit(2)
+"""
+
+CURL_SHIM = """#!/usr/bin/env python3
+import json, os, sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_CURL_CALLS"], "a") as f:
+    f.write(json.dumps(args) + "\\n")
+url = next((a for a in args if a.startswith(("http://", "https://"))), args[-1])
+mode = os.environ.get("FAKE_CURL_MODE", "empty")
+out = None
+has_w = False
+i = 0
+while i < len(args):
+    if args[i] == "-o" and i + 1 < len(args):
+        out = args[i + 1]
+        i += 2
+    elif args[i] == "-w":
+        has_w = True
+        i += 1
+    else:
+        i += 1
+
+def emit(body, code):
+    if out:
+        open(out, "w").write(body)
+    if has_w:
+        sys.stdout.write(code)
+
+if "list-type=2" in url:
+    if mode == "prefix_nonempty":
+        sys.stdout.write(
+            '<?xml version="1.0"?><ListBucketResult><Contents><Key>'
+            'warehouse/one</Key></Contents></ListBucketResult>')
+    else:
+        sys.stdout.write('<?xml version="1.0"?><ListBucketResult/>')
+    sys.exit(0)
+if "/token" in url:
+    if out:
+        open(out, "w").write(json.dumps({"access_token": "fake-access-token"}))
+    sys.exit(0)
+if "/catalog/v1/config" in url:
+    emit(json.dumps({"defaults": {"prefix": "warehouse-prefix"}}), "200")
+    sys.exit(0)
+if "/catalog/v1/" in url:
+    if mode == "iceberg_exists":
+        emit(json.dumps({"namespace": ["spike_delta_migration"],
+                         "properties": {}}), "200")
+    else:
+        emit(json.dumps({"error": {"message": "not found"}}), "404")
+    sys.exit(0)
+emit("{}", "200")
+"""
+
+
 class SpikeDeltaMigrationContract(unittest.TestCase):
     def test_the_make_target_exists_and_propagates_namespace(self):
         text = MAKEFILE.read_text()
@@ -195,19 +377,6 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
              "rows": [["111", "t1"], ["222", "t2"], ["333", "t3"]]},
             {"label": "d5_history", "columns": ["made_current_at", "snapshot_id"],
              "rows": [["t1", "111"], ["t2", "222"], ["t3", "333"]]},
-            {"label": "d5_expire_call", "error": {
-                "errorName": "PROCEDURE_NOT_FOUND",
-                "message": "Procedure not registered: system.expire_snapshots"}},
-            {"label": "d5_expire_zero", "error": {
-                "errorName": "INVALID_PROCEDURE_ARGUMENT",
-                "message": "Retention specified (0.00s) is shorter than the minimum "
-                           "retention configured in the system (7.00d)"}},
-            {"label": "d5_expire_retain", "columns": [], "rows": []},
-            {"label": "d5_snapshots_after", "columns": ["snapshot_id"],
-             "rows": [["111"], ["222"], ["333"]]},
-            {"label": "d5_vended_latest", "error": {
-                "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
-                "message": "S3 403 while opening split"}},
         ]
         qb = [{"label": "d5_time_travel", "columns": ["id", "name"],
                "rows": [[1, "alpha"], [2, "beta"]]}]
@@ -217,12 +386,30 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
              "rows": latest + [[4, "delta"]]},
             {"label": "d6_delta_latest", "columns": ["id", "name"], "rows": latest},
         ]
+        qd = [
+            {"label": "d5_snapshots_before_expire", "columns": ["snapshot_id"],
+             "rows": [["111"], ["222"], ["333"], ["444"]]},
+            {"label": "d5_expire_call", "error": {
+                "errorName": "PROCEDURE_NOT_FOUND",
+                "message": "Procedure not registered: system.expire_snapshots"}},
+            {"label": "d5_expire_zero", "error": {
+                "errorName": "INVALID_PROCEDURE_ARGUMENT",
+                "message": "Retention specified (0.00s) is shorter than the minimum "
+                           "retention configured in the system (7.00d)"}},
+            {"label": "d5_expire_retain", "columns": [], "rows": []},
+            {"label": "d5_snapshots_after", "columns": ["snapshot_id"],
+             "rows": [["111"], ["222"], ["333"], ["444"]]},
+            {"label": "d5_vended_latest", "error": {
+                "errorName": "ICEBERG_CANNOT_OPEN_SPLIT",
+                "message": "S3 403 while opening split"}},
+        ]
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             for name, obj in (("writer-result.json", writer),
                               ("register-result.json", register),
                               ("snapshot-result.json", snapshot),
                               ("qa.json", qa), ("qb.json", qb), ("qc.json", qc),
+                              ("qd.json", qd),
                               ("token.json", {"access_token": sentinel,
                                               "refresh_token": "SENTINEL_REFRESH_XYZ",
                                               "id_token": "SENTINEL_ID_XYZ"})):
@@ -272,11 +459,14 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertIn("diverges=true", lines["D6"])
             self.assertIn("spark=4.1.4", lines["D7"])
             self.assertIn("iceberg_delta_lake=1.12.0", lines["D7"])
+            self.assertNotIn("iceberg=1.12.0", lines["D7"])
             self.assertIn("delta_spark=4.3.1", lines["D7"])
             self.assertIn("delta_standalone=0.6.0", lines["D7"])
             self.assertIn("delta_storage=2.2.0", lines["D7"])
             self.assertIn("hive_metastore=3.1.3", lines["D7"])
             self.assertIn("trino=484", lines["D7"])
+            self.assertIn("licences_declared=Apache-2.0", lines["D7"])
+            self.assertNotIn("(Apache-2.0)", lines["D7"])
             self.assertIn("jars_sha256_verified=16/16", lines["D7"])
             self.assertNotIn("jars_sha256_checked", lines["D7"])
             decls = re.findall(
@@ -307,10 +497,12 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                  "4.1.4", str(SCRIPT)],
                 capture_output=True, text=True, timeout=60,
             )
-            self.assertEqual(short_result.returncode, 0, short_result.stderr)
-            short_d7 = (short / "D7.txt").read_text().rstrip("\n")
-            self.assertIn("jars_sha256_verified=6/16", short_d7)
-            self.assertNotIn("jars_sha256_verified=16/16", short_d7)
+            self.assertNotEqual(short_result.returncode, 0)
+            self.assertIn("jar SHA-256 verification incomplete: 6/16",
+                          short_result.stderr)
+            for n in ("D1", "D2", "D3", "D4", "D5", "D6", "D7"):
+                self.assertFalse((short / f"{n}.txt").exists(),
+                                 f"{n}.txt must not be written on partial verification")
 
     def test_redact_file_removes_sentinel_secrets_from_pod_log(self):
         with tempfile.TemporaryDirectory() as td:
@@ -322,14 +514,25 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
                 ("s3-secret-key", "SENTINEL_S3_SECRET"),
                 ("client-id", "SENTINEL_CLIENT_ID"),
                 ("client-secret", "SENTINEL_CLIENT_SECRET"),
-                ("token.json", json.dumps({"access_token": "SENTINEL_ACCESS_TOKEN"})),
+                ("catalog-token", "SENTINEL_CATALOG_TOKEN"),
+                ("token.json", json.dumps({
+                    "access_token": "SENTINEL_ACCESS_TOKEN",
+                    "refresh_token": "SENTINEL_REFRESH_TOKEN",
+                    "id_token": "SENTINEL_ID_TOKEN",
+                })),
                 ("lk-auth", "Authorization: Bearer SENTINEL_LK_TOKEN\n"),
             ):
                 (tmp / name).write_text(value)
             podlog = root / "pod.log"
             podlog.write_text(
                 "token=SENTINEL_ACCESS_TOKEN key=SENTINEL_S3_SECRET "
-                "id=SENTINEL_CLIENT_ID auth=SENTINEL_LK_TOKEN password=hunter2\n"
+                "id=SENTINEL_CLIENT_ID auth=SENTINEL_LK_TOKEN "
+                "catalog=SENTINEL_CATALOG_TOKEN password=hunter2\n"
+                '{"refresh_token":"SENTINEL_REFRESH_TOKEN"}\n'
+                '{"id_token":"SENTINEL_ID_TOKEN"}\n'
+                '"oauth2.token":"UNLISTED_TOKEN_VALUE_XYZ"\n'
+                "id_token: UNLISTED_ID_VALUE_XYZ\n"
+                '{"unknown_token":"UNLISTED_JSON_TOKEN_VALUE_XYZ"}\n'
             )
             harness = root / "redact.sh"
             harness.write_text(
@@ -344,8 +547,325 @@ class SpikeDeltaMigrationContract(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "")
             self.assertIn("[redacted]", result.stderr)
-            for word in ("SENTINEL_", "hunter2"):
+            for word in ("SENTINEL_", "hunter2", "UNLISTED_"):
                 self.assertNotIn(word, result.stderr)
+
+    def test_catalog_token_auth_is_token_only_in_scratch_objects(self):
+        text = SCRIPT.read_text()
+        self.assertIn('--from-file=CATALOG_TOKEN="$tmp/catalog-token"', text)
+        self.assertIn("iceberg.rest-catalog.oauth2.token=${ENV:CATALOG_TOKEN}", text)
+        self.assertIn('secret_env("CATALOG_TOKEN", "CATALOG_TOKEN")', text)
+        self.assertNotIn("CATALOG_CLIENT_ID", text)
+        self.assertNotIn("CATALOG_CLIENT_SECRET", text)
+        self.assertNotIn("CATALOG_TOKEN_URL", text)
+        self.assertNotIn("CATALOG_TOKEN_INCLUSTER", text)
+        self.assertNotIn("token-url-incluster", text)
+        self.assertNotIn("oauth2.credential", text)
+        self.assertNotIn("oauth2.server-uri", text)
+        self.assertNotIn("oauth2.scope", text)
+        self.assertNotIn('"credential": client_id', text)
+        self.assertNotIn('"oauth2-server-uri"', text)
+        self.assertNotIn('"scope": "openid"', text)
+        snapshot_py = embedded_python('cat > "$tmp/snapshot.py" <<\'PY\'\n')
+        self.assertIn('"token": token,', snapshot_py)
+        self.assertIn('token = os.environ["CATALOG_TOKEN"]', snapshot_py)
+        self.assertNotIn("CATALOG_CLIENT", snapshot_py)
+        self.assertIn('open(p, "w").write(t)\nos.chmod(p, 0o600)',
+                      bash_function("bootstrap_auth"))
+
+    def test_every_embedded_python_heredoc_compiles(self):
+        text = SCRIPT.read_text()
+        matches = list(re.finditer(r"<<'PY'[^\n]*\n(.*?)\nPY(?=\n|\Z)",
+                                   text, re.S))
+        self.assertGreaterEqual(len(matches), 28)
+        for index, match in enumerate(matches):
+            compile(match.group(1), f"heredoc-{index}.py", "exec")
+
+    def test_expire_and_vended_queries_run_after_time_travel_and_d6(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            qa_out = root / "qa.json"
+            qc_out = root / "qc.json"
+            qd_out = root / "qd.json"
+            subprocess.run(
+                [sys.executable, "-c",
+                 embedded_python(
+                     'python3 - "$ICEBERG_NS" "$S3_PREFIX_URI" "$tmp/qa-request.json" <<\'PY\'\n'),
+                 "spike_delta_migration", "s3://lakehouse/prefix", str(qa_out)],
+                check=True, timeout=30,
+            )
+            subprocess.run(
+                [sys.executable, "-c",
+                 embedded_python(
+                     'python3 - "$ICEBERG_NS" "$tmp/qc-request.json" <<\'PY\'\n'),
+                 "spike_delta_migration", str(qc_out)],
+                check=True, timeout=30,
+            )
+            subprocess.run(
+                [sys.executable, "-c",
+                 embedded_python(
+                     'python3 - "$ICEBERG_NS" "$tmp/qd-request.json" <<\'PY\'\n'),
+                 "spike_delta_migration", str(qd_out)],
+                check=True, timeout=30,
+            )
+            qa_labels = [r["label"] for r in json.loads(qa_out.read_text())]
+            qc_labels = [r["label"] for r in json.loads(qc_out.read_text())]
+            qd_labels = [r["label"] for r in json.loads(qd_out.read_text())]
+            for label in ("d5_expire_call", "d5_expire_zero", "d5_expire_retain",
+                          "d5_snapshots_after", "d5_vended_latest"):
+                self.assertNotIn(label, qa_labels)
+            self.assertEqual(qa_labels, [
+                "d1_show", "d1_latest", "d1_v1", "d2_insert", "d2_create",
+                "d2_delete", "d2_register", "d3_deletion_vectors",
+                "d3_column_mapping", "d3_liquid_clustering", "d5_show",
+                "d5_latest", "d5_snapshots", "d5_history",
+            ])
+            self.assertEqual(qc_labels, [
+                "d6_insert", "d6_iceberg_latest", "d6_delta_latest",
+            ])
+            self.assertEqual(qd_labels, [
+                "d5_snapshots_before_expire", "d5_expire_call",
+                "d5_expire_zero", "d5_expire_retain",
+                "d5_snapshots_after", "d5_vended_latest",
+            ])
+            text = SCRIPT.read_text()
+            order = [
+                text.index(
+                    'python3 "$tmp/trino_client.py" < "$tmp/%s-request.json"'
+                    % name)
+                for name in ("qa", "qb", "qc", "qd")
+            ]
+            self.assertEqual(order, sorted(order))
+
+    def test_wrong_jar_digest_fails_closed_before_spark_submit(self):
+        marker = '  "$WAREHOUSE" "$spark_image" "$tmp" <<\'PY\'\n'
+        generator = embedded_python(marker)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out = root / "out"
+            out.mkdir()
+            subprocess.run(
+                [sys.executable, "-c", generator,
+                 "stardelt", "spike-delta-migration", "lakehouse",
+                 "warehouse/test", "spike_delta_migration", "warehouse",
+                 "example.invalid/spark:tag", str(out)],
+                check=True, timeout=30,
+            )
+            src = root / "src"
+            src.mkdir()
+            for name in ("write_tables.py", "register_tables.py", "snapshot.py"):
+                (src / name).write_text("pass\n")
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            write_exec(fakebin / "curl", """#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+p = args[args.index("-o") + 1] if "-o" in args else None
+if p:
+    open(p, "wb").write(b"not-the-pinned-jar")
+""")
+            spark_log = root / "spark.log"
+            write_exec(fakebin / "spark-submit",
+                       "#!/usr/bin/env bash\n"
+                       "printf '%s\\n' \"$*\" >> \"$FAKE_SPARK_LOG\"\n")
+            for pod_name in ("writer", "register", "snapshot"):
+                with self.subTest(pod=pod_name):
+                    pod = json.loads(
+                        (out / f"{pod_name}-pod.json").read_text())
+                    shell = pod["spec"]["containers"][0]["args"][0]
+                    lines = shell.splitlines()
+                    for i, line in enumerate(lines):
+                        if line.startswith(("fetch ", "fetch $m/")):
+                            parts = line.split()
+                            parts[2] = "0" * 64
+                            lines[i] = " ".join(parts)
+                            break
+                    else:
+                        self.fail(f"no fetch declaration in {pod_name} shell")
+                    work = root / f"work-{pod_name}"
+                    shell = "\n".join(lines)
+                    shell = shell.replace("/work", str(work))
+                    shell = shell.replace(
+                        "/opt/spark/bin/spark-submit",
+                        str(fakebin / "spark-submit"))
+                    shell = shell.replace("/src", str(src))
+                    script = root / f"{pod_name}.sh"
+                    script.write_text(shell + "\n")
+                    if spark_log.exists():
+                        spark_log.unlink()
+                    env = dict(os.environ)
+                    env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+                    env["FAKE_SPARK_LOG"] = str(spark_log)
+                    result = subprocess.run(
+                        ["bash", str(script)], env=env,
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("sha256 mismatch for", result.stderr)
+                    self.assertNotIn("cleanup=yes", result.stdout + result.stderr)
+                    self.assertFalse(
+                        spark_log.exists() and spark_log.read_text().strip(),
+                        "spark-submit ran despite a jar digest mismatch")
+
+    def test_preflight_guards_refuse_without_cleanup_or_delete(self):
+        cases = [
+            ("scratch-ns-default", {"SCRATCH_NS": "default"},
+             "refusing SCRATCH_NS=default"),
+            ("scratch-ns-kube-system", {"SCRATCH_NS": "kube-system"},
+             "refusing SCRATCH_NS=kube-system"),
+            ("scratch-ns-platform", {"SCRATCH_NS": "stardelt"},
+             "refusing SCRATCH_NS=stardelt"),
+            ("scratch-prefix-absolute", {"SCRATCH_PREFIX": "/abs/prefix"},
+             "refusing SCRATCH_PREFIX=/abs/prefix"),
+            ("scratch-prefix-trailing", {"SCRATCH_PREFIX": "warehouse/x/"},
+             "refusing SCRATCH_PREFIX=warehouse/x/"),
+            ("scratch-prefix-dotdot", {"SCRATCH_PREFIX": "warehouse/../x"},
+             "refusing SCRATCH_PREFIX=warehouse/../x"),
+            ("iceberg-ns-invalid", {"ICEBERG_NS": "bad/ns"},
+             "refusing ICEBERG_NS=bad/ns"),
+            ("namespace-unowned", {
+                "FAKE_SCRATCH_NS_EXISTS": "1",
+                "FAKE_NAMESPACE_OWNER": "someone-else",
+            }, "already exists and is not this spike's"),
+            ("networkpolicy-unowned", {
+                "FAKE_NETPOL_EXISTS": "1",
+                "FAKE_NETPOL_OWNER": "someone-else",
+            }, "already exists in stardelt and is not this spike's"),
+            ("s3-prefix-nonempty", {
+                "FAKE_CURL_MODE": "prefix_nonempty",
+            }, "already has 1 object(s); refusing to touch it"),
+            ("iceberg-namespace-exists", {
+                "FAKE_CURL_MODE": "iceberg_exists",
+            }, "already exists in warehouse warehouse; refusing to touch it"),
+        ]
+        for name, env_extra, expected in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                fakebin = root / "bin"
+                fakebin.mkdir()
+                write_exec(fakebin / "git", GIT_SHIM)
+                write_exec(fakebin / "kubectl", KUBECTL_SHIM)
+                write_exec(fakebin / "curl", CURL_SHIM)
+                scratch = root / "scratch"
+                scratch.mkdir()
+                calls = root / "kubectl.calls"
+                curl_calls = root / "curl.calls"
+                env = dict(os.environ)
+                for key in ("NS", "NAMESPACE", "SCRATCH_NS", "SCRATCH_PREFIX",
+                            "ICEBERG_NS"):
+                    env.pop(key, None)
+                env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+                env["TMPDIR"] = str(scratch)
+                env["FAKE_CALLS"] = str(calls)
+                env["FAKE_CURL_CALLS"] = str(curl_calls)
+                env.update(env_extra)
+                result = subprocess.run(
+                    [str(SCRIPT)], cwd=PLATFORM, env=env,
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertNotEqual(result.returncode, 0, name)
+                self.assertEqual(result.stdout, "", name)
+                self.assertNotIn("cleanup=yes", result.stdout + result.stderr)
+                self.assertIn(expected, result.stderr)
+                if calls.exists():
+                    for line in calls.read_text().splitlines():
+                        self.assertNotIn("delete", line.split(), name)
+                if curl_calls.exists():
+                    self.assertNotIn('"DELETE"', curl_calls.read_text(), name)
+                self.assertEqual(list(scratch.iterdir()), [], name)
+
+    def test_s3tool_parses_count_version_and_deletes_in_batches(self):
+        s3tool_src = embedded_python('cat > "$tmp/s3tool.py" <<\'PY\'\n')
+        fake_curl = """#!/usr/bin/env python3
+import json, sys, urllib.parse
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
+
+args = sys.argv[1:]
+url = args[-1]
+method = "GET"
+if "-X" in args:
+    method = args[args.index("-X") + 1]
+state_path = __STATE__
+log_path = __LOG__
+keys = json.load(open(state_path))
+record = {"method": method, "url": url, "args": args}
+if method == "GET":
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    prefix = (query.get("prefix") or [""])[0]
+    body = "".join(
+        "<Contents><Key>%s</Key></Contents>" % escape(k)
+        for k in keys if k.startswith(prefix))
+    with open(log_path, "a") as f:
+        f.write(json.dumps(record) + "\\n")
+    sys.stdout.write(
+        '<?xml version="1.0"?><ListBucketResult>' + body + "</ListBucketResult>")
+    sys.exit(0)
+if method == "POST":
+    body = sys.stdin.buffer.read()
+    root = ET.fromstring(body)
+    deleted = [e.text or "" for e in root.iter()
+               if e.tag.split("}")[-1] == "Key"]
+    record["deleted"] = len(deleted)
+    remaining = [k for k in keys if k not in set(deleted)]
+    json.dump(remaining, open(state_path, "w"))
+    with open(log_path, "a") as f:
+        f.write(json.dumps(record) + "\\n")
+    sys.exit(0)
+sys.exit("unexpected method " + method)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            s3tool = root / "s3tool.py"
+            s3tool.write_text(s3tool_src)
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            state = root / "state.json"
+            log = root / "curl.jsonl"
+            write_exec(
+                fakebin / "curl",
+                fake_curl.replace("__STATE__", json.dumps(str(state)))
+                        .replace("__LOG__", json.dumps(str(log))))
+            env = dict(os.environ)
+            env["PATH"] = f"{fakebin}{os.pathsep}{env.get('PATH', '')}"
+
+            # Build the call explicitly: cmd, base, bucket, region, config, prefix.
+            def s3(cmd, prefix, keys):
+                state.write_text(json.dumps(keys))
+                if log.exists():
+                    log.unlink()
+                return subprocess.run(
+                    [sys.executable, str(s3tool), cmd,
+                     "http://127.0.0.1:8333", "lakehouse", "us-east-1",
+                     str(root / "curl.conf"), prefix],
+                    capture_output=True, text=True, env=env, timeout=30,
+                )
+
+            count = s3("count", "p/", ["p/a", "p/b", "q/c", "p/a&<b>"])
+            self.assertEqual(count.returncode, 0, count.stderr)
+            self.assertEqual(count.stdout, "3\n")
+
+            version = s3("version", "p/", [
+                "p/_delta_log/00000000000000000000.json",
+                "p/_delta_log/00000000000000000002.json",
+                "p/_delta_log/_last_checkpoint",
+                "p/part-00000.snappy.parquet",
+            ])
+            self.assertEqual(version.returncode, 0, version.stderr)
+            self.assertEqual(version.stdout, "log_files=2 max_version=2\n")
+
+            keys = [f"p/k{i:04d}" for i in range(1204)] + ["p/a&<b>", "q/keep"]
+            deleted = s3("delete", "p/", keys)
+            self.assertEqual(deleted.returncode, 0, deleted.stderr)
+            self.assertEqual(deleted.stdout, "deleted=1205 remaining=0\n")
+            records = [json.loads(line) for line in log.read_text().splitlines()]
+            batches = [r["deleted"] for r in records if "deleted" in r]
+            self.assertEqual(batches, [1000, 205])
+            self.assertEqual(json.loads(state.read_text()), ["q/keep"])
+            post = [r for r in records if r["method"] == "POST"][0]
+            self.assertIn("?delete=", post["url"])
+            self.assertTrue(any(a.startswith("Content-MD5:") for a in post["args"]))
+            self.assertIn("--data-binary", post["args"])
 
     def test_snapshot_pod_derives_s3_ssl_from_endpoint(self):
         text = SCRIPT.read_text()

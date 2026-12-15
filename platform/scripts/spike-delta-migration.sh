@@ -22,13 +22,16 @@
 #   D5: Trino reads the Iceberg snapshot back through `warehouse`, history/time travel,
 #       expire_snapshots and the platform catalog's vended-credentials limitation
 #   D6: Iceberg INSERT succeeds, source Delta rows/version unchanged, tables diverge
-#   D7: versions and licences, ending with cleanup=yes after all scratch state is gone
+#   D7: versions, declared licences and measured jar SHA-256 counts
+# Final line: cleanup=yes, printed only after all scratch state is verified gone.
 #
 # Everything lives in one scratch namespace (default `spike-delta-migration`) and is
 # created and removed by the EXIT, INT and TERM trap. The `stardelt` namespace releases
-# and values are never modified: the S3 Secret, the catalog bootstrap Secret and
-# `ghcr-creds` are read and copied by name only; no Secret value is printed (D lines go
-# through the same redaction as diagnostics). The only object created in `$NS` is one
+# and values are never modified: the S3 Secret and `ghcr-creds` are read and copied by
+# name only, and `svc-catalog-bootstrap` is read on the host to mint a short-lived catalog
+# token; only that token goes into the scratch Secret, never the client id/secret. No
+# Secret value is printed (D lines go through the same redaction as diagnostics). The
+# only object created in `$NS` is one
 # additive NetworkPolicy (default `spike-delta-migration-lakekeeper`) admitting the
 # scratch namespace to Lakekeeper:8181; the cleanup removes it and verifies it is gone.
 # Delta and Iceberg data live under one scratch prefix of the `lakehouse` bucket and a
@@ -175,7 +178,7 @@ redact_file() { # <path> [max-lines]
 import os, re, sys
 path, max_lines, tmp = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 words = []
-for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret"):
+for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret", "catalog-token"):
     p = os.path.join(tmp, name)
     try:
         v = open(p).read().strip()
@@ -185,15 +188,19 @@ for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret"):
         pass
 try:
     import json
-    token = json.load(open(os.path.join(tmp, "token.json"))).get("access_token")
-    if token:
-        words.append(token)
+    token_doc = json.load(open(os.path.join(tmp, "token.json")))
+    for key in ("access_token", "refresh_token", "id_token"):
+        token = token_doc.get(key)
+        if token and len(str(token)) >= 4:
+            words.append(str(token))
 except Exception:
     pass
 try:
     auth = open(os.path.join(tmp, "lk-auth")).read().strip()
     if auth.lower().startswith("authorization: bearer "):
-        words.append(auth.split(" ", 2)[2].strip())
+        v = auth.split(" ", 2)[2].strip()
+        if len(v) >= 4:
+            words.append(v)
 except OSError:
     pass
 try:
@@ -204,6 +211,8 @@ except OSError as e:
 for w in sorted(set(words), key=len, reverse=True):
     text = text.replace(w, "[redacted]")
 text = re.sub(r"(?i)(password|secret|token|access[_-]?key)\s*[=:]\s*\S+", r"\1=[redacted]", text)
+text = re.sub(r'(?i)(["\']?(?:[a-z0-9_-]+[._-])?token["\']?\s*[:=]\s*["\']?)[^\s"\',}]+',
+              r"\1[redacted]", text)
 lines = text.splitlines()
 if len(lines) > max_lines:
     lines = ["... (%d earlier lines omitted)" % (len(lines) - max_lines)] + lines[-max_lines:]
@@ -327,7 +336,22 @@ cleanup_s3_prefix() {
 }
 
 lk_cleanup_scratch() {
-  local rc=0 code t
+  local rc=0 code owner t
+  code="$(lk_call GET "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS")"
+  case "$code" in
+    404)
+      log "cleanup iceberg-namespace=$ICEBERG_NS absent"
+      return 0 ;;
+    200)
+      owner="$(jq -r --arg key "$SPIKE_LABEL" '.properties[$key] // empty' "$tmp/lk-out.json" 2>/dev/null || true)"
+      if [ "$owner" != "$SPIKE_VALUE" ]; then
+        log "cleanup refusing to purge Iceberg namespace $ICEBERG_NS: missing property $SPIKE_LABEL=$SPIKE_VALUE"
+        return 1
+      fi ;;
+    *)
+      log "cleanup Iceberg namespace $ICEBERG_NS precheck answered $code: $(lk_detail)"
+      return 1 ;;
+  esac
   for t in three_versions deletion_vectors column_mapping liquid_clustering; do
     code="$(lk_call DELETE "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS/tables/$t?purgeRequested=true")"
     case "$code" in
@@ -494,18 +518,12 @@ for k in ("client-id", "client-secret"):
 decode(bs, "client-id", "client-id")
 decode(bs, "client-secret", "client-secret")
 idm = json.load(open(os.path.join(tmp, "identity.json"))).get("data") or {}
-tok_in = idm.get("tokenEndpointInCluster", "")
 tok_host = idm.get("tokenEndpoint", "")
 issuer = idm.get("issuerUrl", "").rstrip("/")
-if not tok_in:
-    if not issuer:
-        raise SystemExit("ConfigMap stardelt-identity has neither tokenEndpointInCluster nor issuerUrl")
-    tok_in = issuer + "/protocol/openid-connect/token"
 if not tok_host:
     if not issuer:
         raise SystemExit("ConfigMap stardelt-identity has neither tokenEndpoint nor issuerUrl")
     tok_host = issuer + "/protocol/openid-connect/token"
-open(os.path.join(tmp, "token-url-incluster"), "w").write(tok_in)
 open(os.path.join(tmp, "token-url-host"), "w").write(tok_host)
 gh = json.load(open(os.path.join(tmp, "ghcr-secret.json")))
 if gh.get("type") != "kubernetes.io/dockerconfigjson":
@@ -582,7 +600,7 @@ bootstrap_auth() {
     log "token endpoint refused svc-catalog-bootstrap: ${body:-curl failed: $(tail -n 1 "$tmp/token.err" 2>/dev/null || true)}"
     return 1
   fi
-  python3 - "$tmp/token.json" "$tmp/lk-auth" <<'PY'
+  python3 - "$tmp/token.json" "$tmp/lk-auth" "$tmp/catalog-token" <<'PY'
 import json, os, sys
 d = json.load(open(sys.argv[1]))
 t = d.get("access_token")
@@ -590,6 +608,9 @@ if not t:
     sys.exit("token response has no access_token")
 p = sys.argv[2]
 open(p, "w").write("Authorization: Bearer %s\n" % t)
+os.chmod(p, 0o600)
+p = sys.argv[3]
+open(p, "w").write(t)
 os.chmod(p, 0o600)
 PY
 }
@@ -641,13 +662,14 @@ case "$code" in
   200) die "Iceberg namespace $ICEBERG_NS already exists in warehouse $WAREHOUSE; refusing to touch it" ;;
   *) die "Lakekeeper namespace check answered $code: $(lk_detail)" ;;
 esac
-jq -n --arg ns "$ICEBERG_NS" '{namespace: [$ns], properties: {}}' > "$tmp/lk-create-ns.json"
-LK_NS_CREATED=yes
+jq -n --arg ns "$ICEBERG_NS" --arg key "$SPIKE_LABEL" --arg value "$SPIKE_VALUE" \
+  '{namespace: [$ns], properties: {($key): $value}}' > "$tmp/lk-create-ns.json"
 code="$(lk_call POST "/catalog/v1/$LK_PREFIX/namespaces" "$tmp/lk-create-ns.json")"
 case "$code" in
   200|201|204) ;;
   *) die "creating Iceberg namespace $ICEBERG_NS answered $code: $(lk_detail)" ;;
 esac
+LK_NS_CREATED=yes
 log "created scratch Iceberg namespace $ICEBERG_NS"
 
 wait_pod_succeeded() { # pod
@@ -764,8 +786,8 @@ ns, label, value, out = sys.argv[1:5]
 json.dump({"apiVersion": "v1", "kind": "Namespace",
            "metadata": {"name": ns, "labels": {label: value}}}, open(out, "w"))
 PY
-NS_CREATED=yes
 kubectl create -f "$tmp/scratch-ns.json" >/dev/null
+NS_CREATED=yes
 log "created scratch namespace $SCRATCH_NS"
 
 kubectl -n "$SCRATCH_NS" create secret generic spike-env \
@@ -774,9 +796,7 @@ kubectl -n "$SCRATCH_NS" create secret generic spike-env \
   --from-file=S3_ENDPOINT="$tmp/s3-endpoint" \
   --from-file=S3_BUCKET="$tmp/s3-bucket" \
   --from-file=S3_REGION="$tmp/s3-region" \
-  --from-file=CATALOG_CLIENT_ID="$tmp/client-id" \
-  --from-file=CATALOG_CLIENT_SECRET="$tmp/client-secret" \
-  --from-file=CATALOG_TOKEN_URL="$tmp/token-url-incluster" \
+  --from-file=CATALOG_TOKEN="$tmp/catalog-token" \
   --dry-run=client -o yaml 2>/dev/null | kubectl -n "$SCRATCH_NS" create -f - >/dev/null
 
 python3 - "$tmp/ghcr-secret.json" "$SCRATCH_NS" "$tmp/ghcr-secret-copy.json" <<'PY'
@@ -813,8 +833,8 @@ np = {
       "ports": [{"port": 8181, "protocol": "TCP"}]}]}}
 json.dump(np, open(out, "w"))
 PY
-NETPOL_CREATED=yes
 kubectl -n "$NS" create -f "$tmp/np.json" >/dev/null
+NETPOL_CREATED=yes
 log "created additive NetworkPolicy $NETPOL in $NS"
 
 # Reachability from inside the scratch namespace (before S3/Lakekeeper are used).
@@ -1058,9 +1078,7 @@ prefix = os.environ["RUN_PREFIX"].rstrip("/")
 ns = os.environ["ICEBERG_NS"]
 warehouse = os.environ.get("WAREHOUSE", "warehouse")
 catalog_uri = os.environ["CATALOG_URI"]
-token_url = os.environ["CATALOG_TOKEN_URL"]
-client_id = os.environ["CATALOG_CLIENT_ID"]
-client_secret = os.environ["CATALOG_CLIENT_SECRET"]
+token = os.environ["CATALOG_TOKEN"]
 s3_endpoint = os.environ["S3_ENDPOINT"]
 s3_region = os.environ["S3_REGION"]
 s3_access = os.environ["S3_ACCESS_KEY"]
@@ -1097,9 +1115,8 @@ for k, v in {
     "uri": catalog_uri,
     "io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
     "rest.auth.type": "oauth2",
-    "credential": client_id + ":" + client_secret,
-    "oauth2-server-uri": token_url,
-    "scope": "openid",
+    # Iceberg's OAuth2Manager reads OAuth2Properties.TOKEN, the bare key "token".
+    "token": token,
     "s3.endpoint": s3_endpoint,
     "s3.path-style-access": "true",
     "s3.access-key-id": s3_access,
@@ -1217,9 +1234,7 @@ iceberg.rest-catalog.uri=http://lakekeeper.@@NS@@.svc.cluster.local:8181/catalog
 iceberg.rest-catalog.warehouse=@@WAREHOUSE@@
 iceberg.rest-catalog.vended-credentials-enabled=false
 iceberg.rest-catalog.security=OAUTH2
-iceberg.rest-catalog.oauth2.server-uri=${ENV:CATALOG_TOKEN_URL}
-iceberg.rest-catalog.oauth2.credential=${ENV:CATALOG_CLIENT_ID}:${ENV:CATALOG_CLIENT_SECRET}
-iceberg.rest-catalog.oauth2.scope=openid
+iceberg.rest-catalog.oauth2.token=${ENV:CATALOG_TOKEN}
 fs.s3.enabled=true
 s3.endpoint=${ENV:S3_ENDPOINT}
 s3.region=${ENV:S3_REGION}
@@ -1440,9 +1455,14 @@ fetch() {
     sha_ok=$((sha_ok + 1))
   else
     echo "sha256 mismatch for $name" >&2
+    exit 1
   fi
 }
 @@DELTA_JARS@@
+if [ "$sha_total" -eq 0 ] || [ "$sha_ok" -ne "$sha_total" ]; then
+  echo "jar SHA-256 verification incomplete: $sha_ok/$sha_total" >&2
+  exit 1
+fi
 export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
 cp /opt/spark/conf/log4j2.properties /work/conf/ 2>/dev/null || true
 ssl=false
@@ -1489,9 +1509,14 @@ fetch() {
     sha_ok=$((sha_ok + 1))
   else
     echo "sha256 mismatch for $name" >&2
+    exit 1
   fi
 }
 @@DELTA_JARS@@
+if [ "$sha_total" -eq 0 ] || [ "$sha_ok" -ne "$sha_total" ]; then
+  echo "jar SHA-256 verification incomplete: $sha_ok/$sha_total" >&2
+  exit 1
+fi
 export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
 ssl=false
 case "$S3_ENDPOINT" in https://*) ssl=true ;; esac
@@ -1534,6 +1559,7 @@ fetch() {
     sha_ok=$((sha_ok + 1))
   else
     echo "sha256 mismatch for $name" >&2
+    exit 1
   fi
 }
 m=https://repo1.maven.org/maven2
@@ -1543,6 +1569,10 @@ fetch $m/io/delta/delta-storage/2.2.0/delta-storage-2.2.0.jar 00a0767a5af5731c29
 fetch $m/org/scala-lang/modules/scala-collection-compat_2.13/2.4.3/scala-collection-compat_2.13-2.4.3.jar 7f71f1404ce6b54b2f854b0f6c5a5e06c0d915043e44b697a25adf2da573a09e scala-collection-compat_2.13-2.4.3.jar
 fetch $m/com/chuusai/shapeless_2.13/2.3.4/shapeless_2.13-2.3.4.jar f964a956c56eb4f26dc1bc04deb6e82507aa6895973a988725e20385baac0d75 shapeless_2.13-2.3.4.jar
 fetch $m/org/scala-lang/modules/scala-parallel-collections_2.13/1.0.4/scala-parallel-collections_2.13-1.0.4.jar 68f266c4fa37cb20a76e905ad940e241190ce288b7e4a9877f1dd1261cd1a9a7 scala-parallel-collections_2.13-1.0.4.jar
+if [ "$sha_total" -eq 0 ] || [ "$sha_ok" -ne "$sha_total" ]; then
+  echo "jar SHA-256 verification incomplete: $sha_ok/$sha_total" >&2
+  exit 1
+fi
 export JARS_SHA256_VERIFIED="$sha_ok" JARS_SHA256_TOTAL="$sha_total"
 cat > /work/conf/spark-defaults.conf <<CONF
 spark.master local[2]
@@ -1607,9 +1637,7 @@ snapshot = pod("snapshot", snapshot_shell, [
     {"name": "ICEBERG_NS", "value": iceberg_ns},
     {"name": "WAREHOUSE", "value": warehouse},
     {"name": "CATALOG_URI", "value": catalog_uri},
-    secret_env("CATALOG_CLIENT_ID", "CATALOG_CLIENT_ID"),
-    secret_env("CATALOG_CLIENT_SECRET", "CATALOG_CLIENT_SECRET"),
-    secret_env("CATALOG_TOKEN_URL", "CATALOG_TOKEN_URL"),
+    secret_env("CATALOG_TOKEN", "CATALOG_TOKEN"),
 ] + common_s3, "snapshot-src", "snapshot")
 for name, obj in (("writer", writer), ("register", register), ("snapshot", snapshot)):
     json.dump(obj, open(os.path.join(tmp, name + "-pod.json"), "w"))
@@ -1770,11 +1798,6 @@ req = [
   {"label": "d5_latest", "sql": "SELECT id, name FROM warehouse.%s.three_versions ORDER BY id" % ns},
   {"label": "d5_snapshots", "sql": "SELECT snapshot_id, committed_at FROM warehouse.%s.\"three_versions$snapshots\" ORDER BY committed_at ASC" % ns},
   {"label": "d5_history", "sql": "SELECT * FROM warehouse.%s.\"three_versions$history\"" % ns},
-  {"label": "d5_expire_call", "sql": "CALL warehouse.system.expire_snapshots(schema_name => '%s', table_name => 'three_versions', retain_last => 1)" % ns},
-  {"label": "d5_expire_zero", "sql": "ALTER TABLE warehouse.%s.three_versions EXECUTE expire_snapshots(retention_threshold => '0s')" % ns},
-  {"label": "d5_expire_retain", "sql": "ALTER TABLE warehouse.%s.three_versions EXECUTE expire_snapshots(retain_last => 1)" % ns},
-  {"label": "d5_snapshots_after", "sql": "SELECT snapshot_id FROM warehouse.%s.\"three_versions$snapshots\"" % ns},
-  {"label": "d5_vended_latest", "sql": "SELECT id, name FROM warehouse_vended.%s.three_versions ORDER BY id" % ns},
 ]
 json.dump(req, open(out, "w"))
 PY
@@ -1828,6 +1851,25 @@ S3_AFTER="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/")" \
 printf '%s\n' "$S3_BEFORE" > "$tmp/s3-before.txt"
 printf '%s\n' "$S3_AFTER" > "$tmp/s3-after.txt"
 
+# Expiry and the vended-credentials catalog run only after time travel and D6,
+# so a successful expiry cannot hide the snapshots or files they measure.
+python3 - "$ICEBERG_NS" "$tmp/qd-request.json" <<'PY'
+import json, sys
+ns, out = sys.argv[1:3]
+req = [
+  {"label": "d5_snapshots_before_expire", "sql": "SELECT snapshot_id FROM warehouse.%s.\"three_versions$snapshots\"" % ns},
+  {"label": "d5_expire_call", "sql": "CALL warehouse.system.expire_snapshots(schema_name => '%s', table_name => 'three_versions', retain_last => 1)" % ns},
+  {"label": "d5_expire_zero", "sql": "ALTER TABLE warehouse.%s.three_versions EXECUTE expire_snapshots(retention_threshold => '0s')" % ns},
+  {"label": "d5_expire_retain", "sql": "ALTER TABLE warehouse.%s.three_versions EXECUTE expire_snapshots(retain_last => 1)" % ns},
+  {"label": "d5_snapshots_after", "sql": "SELECT snapshot_id FROM warehouse.%s.\"three_versions$snapshots\"" % ns},
+  {"label": "d5_vended_latest", "sql": "SELECT id, name FROM warehouse_vended.%s.three_versions ORDER BY id" % ns},
+]
+json.dump(req, open(out, "w"))
+PY
+TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
+  python3 "$tmp/trino_client.py" < "$tmp/qd-request.json" > "$tmp/qd.json" \
+  || die "Trino final query client failed"
+
 # ---------------------------------------------------------------------------
 # 7. Turn the measured JSON into one D line per question (stdout only after
 #    cleanup has been verified); errors are normalized to one line.
@@ -1849,9 +1891,10 @@ snapshot = load("snapshot-result.json")
 qa = by_label(load("qa.json"))
 qb = by_label(load("qb.json"))
 qc = by_label(load("qc.json"))
+qd = by_label(load("qd.json"))
 
 secret_words = []
-for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret"):
+for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret", "catalog-token"):
     try:
         v = open(os.path.join(tmp, name)).read().strip()
         if len(v) >= 4:
@@ -2094,24 +2137,26 @@ def d5():
                 matches.append(label)
         parts.append("time_travel_rows=%s" % rows_json(tt))
         parts.append("time_travel_matches=%s" % (",".join(matches) if matches else "none"))
-    ec = qa.get("d5_expire_call")
+    ec = qd.get("d5_expire_call")
     eec = err_text(ec)
     parts.append("expire_procedure=%s" % (("refused(%s)" % eec) if eec else (
         "missing" if ec is None else "accepted(rows=%s)" % rows_json(ec))))
-    ez = qa.get("d5_expire_zero")
+    ez = qd.get("d5_expire_zero")
     eez = err_text(ez)
     parts.append("expire_retention_0s=%s" % (("refused(%s)" % eez) if eez else (
         "missing" if ez is None else "accepted(rows=%s)" % rows_json(ez))))
-    er = qa.get("d5_expire_retain")
+    er = qd.get("d5_expire_retain")
     eer = err_text(er)
     if eer:
         parts.append("expire_retain_last=refused(%s)" % eer)
     elif er is None:
         parts.append("expire_retain_last=missing")
     else:
-        after = qa.get("d5_snapshots_after")
+        after = qd.get("d5_snapshots_after")
         ea = err_text(after)
-        before_count = len(snaps.get("rows") or []) if snaps and not snaps.get("error") else None
+        pre = qd.get("d5_snapshots_before_expire")
+        before_count = (len(pre.get("rows") or [])
+                        if pre and not pre.get("error") else None)
         if ea:
             parts.append("expire_retain_last=accepted; snapshots_after=refused(%s)" % ea)
         elif after is None:
@@ -2123,7 +2168,7 @@ def d5():
             else:
                 parts.append("expire_retain_last=accepted; snapshots_after=%d; snapshots_unchanged=%s" % (
                     after_count, "true" if before_count == after_count else "false"))
-    vv = qa.get("d5_vended_latest")
+    vv = qd.get("d5_vended_latest")
     evv = err_text(vv)
     if evv:
         parts.append("platform_vended_catalog=refused(%s)" % evv)
@@ -2203,38 +2248,40 @@ def fetch_jars():
 
 def d7():
     actual_spark = writer.get("spark_version") or snapshot.get("spark_version") or spark_pin
-    delta, snap, hive_version = fetch_jars()
-    if not delta or not snap:
-        raise SystemExit("cannot read jar fetch declarations from %s" % script_path)
     def ver_of(items, artifact):
         return next((v for a, v, _ in items if a == artifact), "unknown")
-    expected_checks = 2 * len(delta) + len(snap)
-    verified_checks = 0
-    for item in (writer, register, snapshot):
-        try:
-            verified_checks += int(item.get("jars_sha256_verified", 0))
-        except (TypeError, ValueError):
-            pass
     delta_writer_jars = ",".join("%s:%s" % (a, v) for a, v, _ in delta)
     transitive = [a for a, v, _ in snap
                   if a not in ("iceberg-delta-lake", "delta-standalone_2.13",
                                "delta-storage")]
     snap_transitive = ",".join("%s:%s" % (a, v) for a, v, _ in snap
                                if a in transitive)
-    return ("D7: spark=%s (Apache-2.0); iceberg=%s (Apache-2.0); "
-            "delta_spark=%s (Apache-2.0; 4.5.0 requires Spark 4.3.0); "
-            "iceberg_delta_lake=%s (Apache-2.0); delta_standalone=%s (Apache-2.0); "
-            "delta_storage=%s (Apache-2.0); delta_writer_jars=%s (Apache-2.0); "
-            "snapshot_transitive_jars=%s (Apache-2.0); "
-            "hive_metastore=%s (Apache-2.0); trino=%s (Apache-2.0); "
-            "jars_sha256_verified=%d/%d" % (
-                actual_spark, ver_of(snap, "iceberg-delta-lake"),
-                ver_of(delta, "delta-spark_2.13"),
+    return ("D7: spark=%s; delta_spark=%s (4.5.0 requires Spark 4.3.0); "
+            "iceberg_delta_lake=%s; delta_standalone=%s; "
+            "delta_storage=%s; delta_writer_jars=%s; "
+            "snapshot_transitive_jars=%s; "
+            "hive_metastore=%s; trino=%s; "
+            "licences_declared=Apache-2.0; jars_sha256_verified=%d/%d" % (
+                actual_spark, ver_of(delta, "delta-spark_2.13"),
                 ver_of(snap, "iceberg-delta-lake"),
                 ver_of(snap, "delta-standalone_2.13"),
                 ver_of(snap, "delta-storage"), delta_writer_jars, snap_transitive,
                 hive_version, trino_version,
                 verified_checks, expected_checks))
+
+delta, snap, hive_version = fetch_jars()
+if not delta or not snap:
+    raise SystemExit("cannot read jar fetch declarations from %s" % script_path)
+expected_checks = 2 * len(delta) + len(snap)
+verified_checks = 0
+for item in (writer, register, snapshot):
+    try:
+        verified_checks += int(item.get("jars_sha256_verified", 0))
+    except (TypeError, ValueError):
+        pass
+if expected_checks <= 0 or verified_checks != expected_checks:
+    raise SystemExit("jar SHA-256 verification incomplete: %d/%d"
+                     % (verified_checks, expected_checks))
 
 for n, fn in (("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4),
               ("D5", d5), ("D6", d6), ("D7", d7)):
