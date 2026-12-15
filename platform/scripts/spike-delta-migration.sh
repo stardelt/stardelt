@@ -27,9 +27,12 @@
 # Everything lives in one scratch namespace (default `spike-delta-migration`) and is
 # created and removed by the EXIT, INT and TERM trap. The `stardelt` namespace releases
 # and values are never modified: the S3 Secret, the catalog bootstrap Secret and
-# `ghcr-creds` are read and copied by name only; no Secret value is printed. Delta and
-# Iceberg data live under one scratch prefix of the `lakehouse` bucket and a scratch
-# Iceberg namespace in Lakekeeper; the cleanup drop deletes the tables, namespace,
+# `ghcr-creds` are read and copied by name only; no Secret value is printed (D lines go
+# through the same redaction as diagnostics). The only object created in `$NS` is one
+# additive NetworkPolicy (default `spike-delta-migration-lakekeeper`) admitting the
+# scratch namespace to Lakekeeper:8181; the cleanup removes it and verifies it is gone.
+# Delta and Iceberg data live under one scratch prefix of the `lakehouse` bucket and a
+# scratch Iceberg namespace in Lakekeeper; the cleanup drop deletes the tables, namespace,
 # S3 prefix, additive NetworkPolicy and scratch namespace, including after a failed check.
 # The Hive metastore is throwaway (Derby + emptyDir) and its version is recorded in D7.
 # Delta Spark is pinned to 4.3.1 rather than the ticket's 4.5.0 because Delta Spark 4.5.0
@@ -72,9 +75,17 @@ HIVE_IMAGE="apache/hive:3.1.3@sha256:d102ba29ad07e93c303894896203a80b903c0001d80
 log() { echo "$NAME: $*" >&2; }
 die() { echo "$NAME: ERROR $*" >&2; exit 1; }
 
-for tool in kubectl curl jq python3 base64; do
+for tool in kubectl curl jq python3 base64 git; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
 done
+
+# Read image pins from origin/main's tracked files, never from a stale branch.
+git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git checkout"
+git fetch -q origin || die "cannot reach origin"
+behind="$(git rev-list --count HEAD..origin/main)"
+[ "$behind" = 0 ] || die "checkout is $behind commit(s) behind origin/main — pull first"
+drift="$(git diff --name-only origin/main -- helm-values/trino.yaml chart/files/spark-runtimes.json)"
+[ -z "$drift" ] || die "pin files differ from origin/main (${drift//$'\n'/, }) — run from main"
 
 case "$SCRATCH_NS" in
   ""|default|kube-system|kube-public|kube-node-lease|"$NS")
@@ -341,7 +352,6 @@ lk_cleanup_scratch() {
 run_cleanup() {
   local rc=0 code
   set +e
-  CLEANUP_DONE=yes
   pf_stop trino
   if [ "$LK_NS_CREATED" = yes ]; then
     lk_cleanup_scratch || rc=1
@@ -376,6 +386,8 @@ run_cleanup() {
   fi
   pf_stop lakekeeper
   pf_stop s3
+  if [ "$rc" = 0 ]; then CLEANUP_DONE=yes; fi
+  set -e
   return "$rc"
 }
 
@@ -383,7 +395,16 @@ on_exit() {
   local rc=$? crc=0
   trap - EXIT INT TERM
   if [ "$CLEANUP_DONE" != yes ]; then
-    run_cleanup || crc=$?
+    if run_cleanup; then
+      crc=0
+    else
+      crc=$?
+      if [ "$CLEANUP_DONE" != yes ]; then
+        log "retrying cleanup after a partial failure"
+        sleep 2
+        if run_cleanup; then crc=0; else crc=$?; fi
+      fi
+    fi
   fi
   rm -rf "$tmp"
   if [ "$rc" = 0 ] && [ "$crc" != 0 ]; then rc=1; fi
@@ -510,9 +531,8 @@ get("service", "seaweedfs-s3", "svc-s3.json")
 get("service", "lakekeeper", "svc-lakekeeper.json")
 get("networkpolicy", "lakekeeper-ingress", "np-lakekeeper-ingress.json")
 svc = json.load(open(tmp + "/svc-s3.json"))
-if not any(any(pp.get("port") == 8333 for pp in p.get("ports", [])) for p in svc.get("spec", {}).get("ports", [])):
-    if not any(p.get("port") == 8333 for p in svc.get("spec", {}).get("ports", [])):
-        raise SystemExit("Service seaweedfs-s3 has no port 8333")
+if not any(p.get("port") == 8333 for p in svc.get("spec", {}).get("ports", [])):
+    raise SystemExit("Service seaweedfs-s3 has no port 8333")
 lk = json.load(open(tmp + "/svc-lakekeeper.json"))
 if not any(p.get("port") == 8181 for p in lk.get("spec", {}).get("ports", [])):
     raise SystemExit("Service lakekeeper has no port 8181")
@@ -1193,6 +1213,9 @@ for name in ("delta.properties", "warehouse.properties"):
 t = open(os.path.join(tmp, "warehouse.properties")).read()
 t = t.replace("iceberg.rest-catalog.vended-credentials-enabled=false",
               "iceberg.rest-catalog.vended-credentials-enabled=true")
+# Drop the static S3 fallback so the vended catalog measures vending alone.
+t = "\n".join(line for line in t.splitlines()
+              if not line.startswith(("s3.aws-access-key=", "s3.aws-secret-key="))) + "\n"
 open(os.path.join(tmp, "warehouse_vended.properties"), "w").write(t)
 PY
 
@@ -1541,17 +1564,17 @@ PY
 
 kubectl -n "$SCRATCH_NS" create -f "$tmp/writer-pod.json" >/dev/null
 pod_result writer "$tmp/writer-result.json" || die "Delta writer pod failed"
-if ! jq -e '(.errors | length) == 0 and (.tables | length) == 4' "$tmp/writer-result.json" >/dev/null; then
-  die "Delta writer did not build all four tables: $(jq -c '.errors' "$tmp/writer-result.json")"
+if ! jq -e '.tables.three_versions != null' "$tmp/writer-result.json" >/dev/null; then
+  die "Delta writer did not build three_versions: $(jq -c '.errors' "$tmp/writer-result.json")"
 fi
-log "Delta writer built four source tables under s3://$S3_BUCKET/$SCRATCH_PREFIX"
+log "Delta writer built three_versions ($(jq -r '(.errors // {}) | length' "$tmp/writer-result.json") feature-table error(s)) under s3://$S3_BUCKET/$SCRATCH_PREFIX"
 
 kubectl -n "$SCRATCH_NS" create -f "$tmp/register-pod.json" >/dev/null
 pod_result register "$tmp/register-result.json" || die "Delta metastore registration pod failed"
-if ! jq -e '(.registered | length) == 4' "$tmp/register-result.json" >/dev/null; then
-  die "Delta metastore registration did not register all four tables: $(jq -c '.errors' "$tmp/register-result.json")"
+if ! jq -e '.registered.three_versions != null' "$tmp/register-result.json" >/dev/null; then
+  die "Delta metastore registration did not register three_versions: $(jq -c '.errors' "$tmp/register-result.json")"
 fi
-log "registered four Delta tables in throwaway Hive metastore"
+log "registered three_versions and $(jq -r '(.registered | length) - 1' "$tmp/register-result.json") feature table(s) in throwaway Hive metastore"
 
 kubectl -n "$SCRATCH_NS" create -f "$tmp/snapshot-pod.json" >/dev/null
 pod_result snapshot "$tmp/snapshot-result.json" || die "iceberg-delta-lake snapshot pod failed"
@@ -1757,7 +1780,7 @@ printf '%s\n' "$S3_AFTER" > "$tmp/s3-after.txt"
 #    cleanup has been verified); errors are normalized to one line.
 # ---------------------------------------------------------------------------
 python3 - "$tmp" "$trino_version" "$spark_version" <<'PY'
-import json, os, sys
+import json, os, re, sys
 
 tmp, trino_version, spark_pin = sys.argv[1:4]
 
@@ -1768,10 +1791,43 @@ def by_label(arr):
     return {r.get("label"): r for r in arr}
 
 writer = load("writer-result.json")
+register = load("register-result.json")
 snapshot = load("snapshot-result.json")
 qa = by_label(load("qa.json"))
 qb = by_label(load("qb.json"))
 qc = by_label(load("qc.json"))
+
+secret_words = []
+for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret"):
+    try:
+        v = open(os.path.join(tmp, name)).read().strip()
+        if len(v) >= 4:
+            secret_words.append(v)
+    except OSError:
+        pass
+try:
+    token_doc = json.load(open(os.path.join(tmp, "token.json")))
+    for key in ("access_token", "refresh_token", "id_token"):
+        v = token_doc.get(key)
+        if v and len(str(v)) >= 4:
+            secret_words.append(str(v))
+except Exception:
+    pass
+try:
+    auth = open(os.path.join(tmp, "lk-auth")).read().strip()
+    if auth.lower().startswith("authorization: bearer "):
+        v = auth.split(" ", 2)[2].strip()
+        if len(v) >= 4:
+            secret_words.append(v)
+except OSError:
+    pass
+secret_words = sorted(set(secret_words), key=len, reverse=True)
+secret_re = re.compile(r"(?i)(password|secret|token|access[_-]?key)\s*[=:]\s*\S+")
+
+def redact(s):
+    for w in secret_words:
+        s = s.replace(w, "[redacted]")
+    return secret_re.sub(r"\1=[redacted]", s)
 
 def one_line(s):
     return " ".join(str(s).split())
@@ -1781,6 +1837,21 @@ def err_text(r):
         return None
     e = r["error"]
     return one_line("%s: %s" % (e.get("errorName") or "ERROR", e.get("message") or ""))
+
+def built_state(name):
+    if name in (writer.get("tables") or {}):
+        return None
+    err = (writer.get("errors") or {}).get(name)
+    return ("not_built(%s)" % one_line(err)) if err else "not_built"
+
+def registered_state(name):
+    state = built_state(name)
+    if state:
+        return state
+    if name in (register.get("registered") or {}):
+        return None
+    err = (register.get("errors") or {}).get(name)
+    return ("not_registered(%s)" % one_line(err)) if err else "not_registered"
 
 def rows_json(r):
     return json.dumps(r.get("rows") if r else None, separators=(",", ":"), ensure_ascii=False)
@@ -1842,6 +1913,10 @@ def d3():
     for key, name in (("d3_column_mapping", "column_mapping"),
                       ("d3_deletion_vectors", "deletion_vectors"),
                       ("d3_liquid_clustering", "liquid_clustering")):
+        state = registered_state(name)
+        if state:
+            out.append("%s=%s" % (name, state))
+            continue
         r = qa.get(key)
         e = err_text(r)
         if e:
@@ -1854,6 +1929,9 @@ def d3():
     return "D3: " + "; ".join(out)
 
 def snap_status(name):
+    state = built_state(name)
+    if state:
+        return state
     if name in snapshot.get("tables", {}):
         info = snapshot["tables"][name]
         props = info.get("properties") or {}
@@ -1891,8 +1969,11 @@ def d5():
         parts.append("read_back=missing")
     else:
         d1_latest = qa.get("d1_latest")
-        same = (trino_pairs(latest) == trino_pairs(d1_latest)) if not err_text(d1_latest) else False
-        parts.append("samedelta=%s" % ("true" if same else "false"))
+        if d1_latest is None or err_text(d1_latest):
+            parts.append("samedelta=unknown")
+        else:
+            same = trino_pairs(latest) == trino_pairs(d1_latest)
+            parts.append("samedelta=%s" % ("true" if same else "false"))
         parts.append("read_back_rows=%s" % rows_json(latest))
     snaps = qa.get("d5_snapshots")
     snap_ids = []
@@ -1956,8 +2037,11 @@ def d5():
             parts.append("expire_retain_last=accepted; snapshots_after=missing")
         else:
             after_count = len(after.get("rows") or [])
-            parts.append("expire_retain_last=accepted; snapshots_after=%d; snapshots_unchanged=%s" % (
-                after_count, "true" if before_count == after_count else "false"))
+            if before_count is None:
+                parts.append("expire_retain_last=accepted; snapshots_after=%d; snapshots_unchanged=unknown" % after_count)
+            else:
+                parts.append("expire_retain_last=accepted; snapshots_after=%d; snapshots_unchanged=%s" % (
+                    after_count, "true" if before_count == after_count else "false"))
     vv = qa.get("d5_vended_latest")
     evv = err_text(vv)
     if evv:
@@ -1983,12 +2067,16 @@ def d6():
     eice = err_text(ice)
     if eice:
         parts.append("iceberg_latest=refused(%s)" % eice)
+    elif ice is None:
+        parts.append("iceberg_latest=missing")
     else:
         parts.append("iceberg_latest=%s" % rows_json(ice))
     delta = qc.get("d6_delta_latest")
     edelta = err_text(delta)
     if edelta:
         parts.append("delta_latest=refused(%s)" % edelta)
+    elif delta is None:
+        parts.append("delta_latest=missing")
     else:
         parts.append("delta_latest=%s" % rows_json(delta))
     before = open(os.path.join(tmp, "s3-before.txt")).read().strip()
@@ -2001,13 +2089,13 @@ def d6():
         parts.append("source_rows_unchanged=%s" % (
             "true" if trino_pairs(delta) == trino_pairs(d1_latest) else "false"))
     else:
-        parts.append("source_rows_unchanged=false")
+        parts.append("source_rows_unchanged=unknown")
     if (ins is not None and not eins and ice is not None and not eice
             and delta is not None and not edelta):
         parts.append("diverges=%s" % (
             "true" if trino_pairs(ice) != trino_pairs(delta) else "false"))
     else:
-        parts.append("diverges=false")
+        parts.append("diverges=unknown")
     return "D6: " + "; ".join(parts)
 
 def d7():
@@ -2025,14 +2113,25 @@ def d7():
 
 for n, fn in (("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4),
               ("D5", d5), ("D6", d6), ("D7", d7)):
-    line = fn()
+    line = redact(fn())
     if "\n" in line or "\r" in line:
         raise SystemExit("%s line contains a newline" % n)
+    for w in secret_words:
+        if w in line:
+            raise SystemExit("%s line still contains a known secret value" % n)
     open(os.path.join(tmp, n + ".txt"), "w").write(line + "\n")
 PY
 
-run_cleanup || die "cleanup did not verify every scratch resource gone"
 for n in D1 D2 D3 D4 D5 D6 D7; do
+  [ -s "$tmp/$n.txt" ] || die "measurement line $n was not produced"
+done
+run_cleanup || {
+  log "cleanup did not verify every scratch resource gone; retrying once"
+  sleep 2
+  run_cleanup || die "cleanup did not verify every scratch resource gone"
+}
+for n in D1 D2 D3 D4 D5 D6 D7; do
+  [ -s "$tmp/$n.txt" ] || die "measurement line $n is missing"
   cat "$tmp/$n.txt"
 done
 echo "cleanup=yes"

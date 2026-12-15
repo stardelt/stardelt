@@ -443,7 +443,7 @@ spike-pyiceberg-catalog-token: _context ## Measure PyIceberg with the projected 
 
 .PHONY: spike-delta-migration
 spike-delta-migration: _context ## Can Trino read a Delta table in place and iceberg-delta-lake snapshot it into Iceberg (#81)
-	@bash scripts/spike-delta-migration.sh
+	@NS=$(NAMESPACE) bash scripts/spike-delta-migration.sh
 
 .PHONY: spike-external-catalog
 spike-external-catalog: _context ## Can Trino and Spark read a remote Iceberg REST catalog while writes are refused (#71)
