@@ -20,10 +20,12 @@
 #   L6  scratch table create + append + readback (PyIceberg and DuckDB)
 #   L7  client versions, Lakekeeper version, cleanup
 #
-# Scratch data only: one uniquely named table `spike_laptop_<epoch>` in
+# Scratch data only: one uniquely named table `spike_laptop_<epoch>_<pid>` in
 # WRITE_CATALOG/WRITE_SCHEMA (default sandbox/spike_laptop), dropped in cleanup together with
 # a schema the run itself created. No other table, schema or catalog is created, modified or
-# deleted. No token or password is printed, passed on a command line or written under $tmp.
+# deleted. Calling `/catalog/v1/config?warehouse=...` may record the person's principal in
+# Lakekeeper (`config-call-creation`, #538); that is expected for the path being measured.
+# No token or password is printed, passed on a command line or written under $tmp.
 #
 # Exit 0 = measured (a refusal or an unreachable S3 endpoint is a finding),
 #      1 = FAIL, 3 = UNVERIFIED (no kubectl, no python3, no sign-in, no catalog/S3 answer
@@ -66,7 +68,7 @@ DENY_TABLE="${DENY_TABLE:-finance.seed.nation}"
 WRITE_CATALOG="${WRITE_CATALOG:-sandbox}"
 WRITE_SCHEMA="${WRITE_SCHEMA:-spike_laptop}"
 TIMEOUT="${TIMEOUT:-30}"
-SCRATCH_TABLE="spike_laptop_$(date +%s)"
+SCRATCH_TABLE="spike_laptop_$(date +%s)_$$"
 
 unverified() { echo "$NAME: UNVERIFIED ($*)"; exit 3; }
 
@@ -130,7 +132,8 @@ cleanup() {
   trap - EXIT INT TERM
   local drop_ok=yes
   if [ "$WORK_DONE" != yes ] && [ -n "$tmp" ] && [ -f "$tmp/probe.py" ] &&
-     { [ -f "$tmp/created-table" ] || [ -f "$tmp/created-namespace" ]; }; then
+     { [ -f "$tmp/created-table" ] || [ -f "$tmp/pending-table" ] ||
+       [ -f "$tmp/created-namespace" ] || [ -f "$tmp/pending-namespace" ]; }; then
     if ! run_drop; then drop_ok=no; fi
   fi
   stop_forwards
@@ -162,21 +165,28 @@ fi
 
 if [ "${#PF_PIDS[@]}" -gt 0 ]; then
   TUNNEL_STARTED=yes
-  TRANSPORT=port-forward
-  LK_BASE="http://127.0.0.1:${LK_PORT}"
-  S3_BASE="http://127.0.0.1:${S3_PORT}"
-  LK_HEALTH="${LK_BASE}/management/v1/info"
-  S3_HEALTH="${S3_BASE}/"
 else
-  TRANSPORT=direct
+  TUNNEL_STARTED=no
+fi
+if [ "$CATALOG_DIRECT" != yes ]; then
+  TRANSPORT="catalog:port-forward"
+  LK_BASE="http://127.0.0.1:${LK_PORT}"
+  LK_HEALTH="${LK_BASE}/management/v1/info"
+else
+  TRANSPORT="catalog:direct"
   LK_BASE=""
-  S3_BASE=""
   LK_HEALTH="$(python3 - "$CATALOG_URL" <<'PY'
 import sys, urllib.parse
 u = urllib.parse.urlsplit(sys.argv[1])
 print("%s://%s/management/v1/info" % (u.scheme, u.netloc))
 PY
 )"
+fi
+if [ "$S3_DIRECT" != yes ]; then
+  TRANSPORT="${TRANSPORT},s3:port-forward"
+  S3_HEALTH="http://127.0.0.1:${S3_PORT}/"
+else
+  TRANSPORT="${TRANSPORT},s3:direct"
   S3_HEALTH="${S3_ENDPOINT%/}/"
 fi
 
@@ -208,9 +218,11 @@ fi
 # ---------------------------------------------------------------------------
 mkdir -p "$tmp/home"
 cat > "$tmp/probe.py" <<'PY'
+import base64
 import importlib.metadata as md
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -238,12 +250,28 @@ class NoSignIn(Exception):
     pass
 
 
+SECRET_PATTERNS = (
+    (re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?"), "<redacted-token>"),
+    (re.compile(r"Bearer\s+\S+", re.I), "Bearer <redacted>"),
+    (re.compile(r"X-Amz-[A-Za-z0-9-]+=[^&\s]+"), "<redacted-sig>"),
+    (re.compile(r"(?i)(s3\.(?:access-key-id|secret-access-key|session-token)[=:]\s*)\S+"), r"\1<redacted>"),
+    (re.compile(r"\bAKIA[A-Z0-9]{12,}\b"), "<redacted-key>"),
+)
+
+
+def redact(text):
+    text = str(text)
+    for pattern, replacement in SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def out(line):
-    print(line, flush=True)
+    print(redact(line), flush=True)
 
 
 def described(exc, limit=80):
-    text = " ".join(str(exc).split())[-limit:]
+    text = redact(" ".join(str(exc).split()))[-limit:]
     return "%s: %s" % (type(exc).__name__, text) if text else type(exc).__name__
 
 
@@ -279,12 +307,12 @@ def short_http_error(body):
             name = err.get("type") or err.get("message") or ""
             msg = err.get("message") or ""
             text = "%s: %s" % (name, msg) if name and msg and name != msg else (name or msg)
-            return " ".join(str(text).split())[:80] or "-"
+            return redact(" ".join(str(text).split()))[-80:] or "-"
         if isinstance(err, str):
-            return " ".join(err.split())[:80]
+            return redact(" ".join(err.split()))[-80:] or "-"
     except ValueError:
         pass
-    return " ".join(body.split())[-80:] or "-"
+    return redact(" ".join(body.split()))[-80:] or "-"
 
 
 def management_base():
@@ -373,12 +401,44 @@ def no_signin(detail):
 
 def marker(name, value="1"):
     if not MARKER_DIR:
-        return
+        raise OSError("no marker directory")
+    with open(os.path.join(MARKER_DIR, name), "w") as handle:
+        handle.write(value)
+
+
+def token_expiry_seconds(token):
     try:
-        with open(os.path.join(MARKER_DIR, name), "w") as handle:
-            handle.write(value)
-    except OSError:
-        pass
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload.encode()).decode())
+        exp = data.get("exp")
+        if exp is None:
+            return None
+        return int(float(exp) - time.time())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def remember_token(token):
+    seconds = token_expiry_seconds(token)
+    if seconds is not None:
+        try:
+            marker("token-expires-in", str(seconds))
+        except OSError:
+            pass
+    return seconds
+
+
+def token_for_phase():
+    try:
+        token, _host = load_token()
+    except NoSignIn as exc:
+        no_signin(str(exc))
+    seconds = remember_token(token)
+    if seconds is not None and seconds <= 0:
+        out("%s: UNVERIFIED (token expired during the run; refresh STARDELT_TOKEN/TOKEN_FILE)" % NAME)
+        sys.exit(3)
+    return token
 
 
 def marker_exists(name):
@@ -395,6 +455,17 @@ def pyiceberg_props(token, warehouse):
         "s3.region": "us-east-1",
         "s3.path-style-access": "true",
     }
+
+
+def sql_literal(value):
+    text = str(value)
+    if any(ord(ch) < 32 for ch in text):
+        raise ValueError("control character in SQL literal")
+    return "'" + text.replace("'", "''") + "'"
+
+
+def sql_ident_path(path):
+    return ".".join('"%s"' % part.replace('"', '""') for part in str(path).split(".") if part)
 
 
 def vended(table):
@@ -426,6 +497,7 @@ def signin_main():
         token, host = load_token()
     except NoSignIn as exc:
         no_signin(str(exc))
+    remember_token(token)
     fetch_lakekeeper_version(token)
     url = management_base() + "/management/v1/whoami"
     status, body = http_request("GET", url, token)
@@ -447,10 +519,7 @@ def signin_main():
 
 
 def measure_main():
-    try:
-        token, _host = load_token()
-    except NoSignIn as exc:
-        no_signin(str(exc))
+    token = token_for_phase()
     fetch_lakekeeper_version(token)
 
     # --- L2: catalog reachability and visibility ---------------------------------------
@@ -465,7 +534,7 @@ def measure_main():
         allow_catalog = load_catalog("allow", **pyiceberg_props(token, ALLOW_CATALOG))
         ns_count = str(len(allow_catalog.list_namespaces()))
     except Exception as exc:  # noqa: BLE001 (class and message are the answer)
-        l2_error = " error=%s" % described(exc, 80)[:160]
+        l2_error = " error=%s" % described(exc, 80)
         allow_catalog = None
     wh_status, wh_body = http_request("GET", management_base() + "/management/v1/warehouse", token)
     if wh_status == 200:
@@ -479,6 +548,22 @@ def measure_main():
             pass
     out("L2: config=%s namespaces=%s warehouses=%s transport=%s%s" % (
         config_status or "000", ns_count, warehouse_count, TRANSPORT, l2_error))
+    after_status, after_body = http_request("GET", management_base() + "/management/v1/whoami", token)
+    principal_after = "none"
+    if after_status == 200:
+        try:
+            after_data = json.loads(after_body)
+            if isinstance(after_data, dict) and (after_data.get("id") or after_data.get("name")):
+                principal_after = "present"
+        except ValueError:
+            pass
+    try:
+        marker("principal-after", principal_after)
+    except OSError:
+        pass
+    if config_status == 401 or wh_status == 401 or after_status == 401:
+        out("%s: UNVERIFIED (catalog answered 401 with this token)" % NAME)
+        sys.exit(3)
 
     # --- L3: storage access and vending -------------------------------------------------
     plain_table = None
@@ -492,7 +577,7 @@ def measure_main():
         try:
             plain_table = allow_catalog.load_table(ALLOW_TABLE)
         except Exception as exc:  # noqa: BLE001
-            l3_error = " error=%s" % described(exc, 80)[:160]
+            l3_error = " error=%s" % described(exc, 80)
         try:
             from pyiceberg.catalog import load_catalog
             deleg_props = pyiceberg_props(token, ALLOW_CATALOG)
@@ -502,7 +587,7 @@ def measure_main():
             header_accepted = "yes"
         except Exception as exc:  # noqa: BLE001
             if not l3_error:
-                l3_error = " error=%s" % described(exc, 80)[:160]
+                l3_error = " error=%s" % described(exc, 80)
         vended_present = (plain_table is not None and vended(plain_table)) or (
             deleg_table is not None and vended(deleg_table))
         scan_target = deleg_table if deleg_table is not None else plain_table
@@ -513,7 +598,7 @@ def measure_main():
             except Exception as exc:  # noqa: BLE001
                 scan_state = "error"
                 scan_rows = "-"
-                l3_error = " error=%s" % described(exc, 80)[:160]
+                l3_error = " error=%s" % described(exc, 80)
     else:
         l3_error = " error=no_catalog"
     out("L3: vended-s3=%s header-accepted=%s scan=%s rows=%s%s" % (
@@ -535,18 +620,21 @@ def measure_main():
         con.execute("LOAD iceberg")
         con.execute("CREATE SECRET iceberg_spike (TYPE iceberg, TOKEN ?)", [token])
         con.execute(
-            "ATTACH ? AS spike_cat (TYPE iceberg, URI ?, SECRET 'iceberg_spike', "
-            "ACCESS_DELEGATION_MODE 'vended_credentials', DEFAULT_REGION 'us-east-1')",
-            [ALLOW_CATALOG, CATALOG_URL],
-        )
+            "ATTACH %s AS spike_cat (TYPE iceberg, URI %s, SECRET 'iceberg_spike', "
+            "ACCESS_DELEGATION_MODE 'vended_credentials', DEFAULT_REGION 'us-east-1')" % (
+                sql_literal(ALLOW_CATALOG), sql_literal(CATALOG_URL)))
         l4_attach = "ok"
-        row = con.execute("SELECT count(*) FROM spike_cat." + ALLOW_TABLE).fetchall()
+        row = con.execute(
+            "SELECT count(*) FROM spike_cat." + sql_ident_path(ALLOW_TABLE)).fetchall()
         l4_rows = str(row[0][0]) if row else "0"
     except Exception as exc:  # noqa: BLE001
-        l4_error = " error=%s" % described(exc, 80)[:160]
+        l4_error = " error=%s" % described(exc, 80)
     pyice_side = ("%s" % scan_rows) if scan_state == "ok" else ("error" if scan_rows == "-" else scan_rows)
     out("L4: duckdb=%s attach=%s rows=%s pyiceberg_rows=%s%s" % (
         duckdb_version, l4_attach, l4_rows, pyice_side, l4_error))
+
+    # Refresh an expiring login token before the later phases.
+    token = token_for_phase()
 
     # --- L5: denied read ----------------------------------------------------------------
     deny_parts = DENY_TABLE.split(".")
@@ -570,11 +658,14 @@ def measure_main():
         deny_state = "no"
     except Exception as exc:  # noqa: BLE001
         deny_class = type(exc).__name__
-        deny_message = " ".join(str(exc).split())[-80:] or "-"
+        deny_message = redact(" ".join(str(exc).split()))[-80:] or "-"
         # The REST catalog status: config first, then the load-table endpoint.
         cfg_status, cfg_body = http_request(
             "GET", CATALOG_URL.rstrip("/") + "/v1/config?warehouse=" + urllib.parse.quote(deny_catalog), token)
         deny_code = str(cfg_status or "000")
+        if cfg_status == 401:
+            out("%s: UNVERIFIED (catalog answered 401 during the denied read)" % NAME)
+            sys.exit(3)
         if cfg_status == 200:
             prefix = ""
             try:
@@ -589,6 +680,9 @@ def measure_main():
             )
             path = path.replace("/v1//", "/v1/")
             table_status, _ = http_request("GET", CATALOG_URL.rstrip("/") + path, token)
+            if table_status == 401:
+                out("%s: UNVERIFIED (catalog answered 401 during the denied read)" % NAME)
+                sys.exit(3)
             deny_code = str(table_status or "000")
         if deny_code in ("403", "404"):
             deny_state = "yes"
@@ -601,12 +695,14 @@ def measure_main():
     py_error = ""
     duck_error = ""
     write_cat = None
+    token = token_for_phase()
     try:
         from pyiceberg.catalog import load_catalog
         write_cat = load_catalog("write", **pyiceberg_props(token, WRITE_CATALOG))
         namespaces = [tuple(ns) for ns in write_cat.list_namespaces()]
         schema_parts = tuple(WRITE_SCHEMA.split("."))
         if schema_parts not in namespaces:
+            marker("pending-namespace")
             write_cat.create_namespace(WRITE_SCHEMA)
             marker("created-namespace")
         from pyiceberg.schema import Schema
@@ -616,6 +712,7 @@ def measure_main():
             NestedField(2, "note", StringType(), required=False),
         )
         table_ident = WRITE_SCHEMA + "." + SCRATCH_TABLE
+        marker("pending-table")
         table = write_cat.create_table(table_ident, schema=schema)
         marker("created-table")
         try:
@@ -623,7 +720,7 @@ def measure_main():
             table.append(pa.table({"id": [1], "note": ["spike"]}))
             py_append = "ok"
         except Exception as exc:  # noqa: BLE001
-            py_error = described(exc, 120)[:200]
+            py_error = described(exc, 80)
         # Read back through the catalog (fresh handle).
         try:
             fresh = load_catalog("write-read", **pyiceberg_props(token, WRITE_CATALOG))
@@ -631,7 +728,7 @@ def measure_main():
         except Exception as exc:  # noqa: BLE001
             readback_rows = "0"
             if not py_error:
-                py_error = described(exc, 120)[:200]
+                py_error = described(exc, 80)
         # DuckDB write attempt against the created table.
         try:
             import duckdb
@@ -640,13 +737,12 @@ def measure_main():
             con2.execute("LOAD iceberg")
             con2.execute("CREATE SECRET iceberg_write (TYPE iceberg, TOKEN ?)", [token])
             con2.execute(
-                "ATTACH ? AS spike_wr (TYPE iceberg, URI ?, SECRET 'iceberg_write', "
-                "ACCESS_DELEGATION_MODE 'vended_credentials', DEFAULT_REGION 'us-east-1')",
-                [WRITE_CATALOG, CATALOG_URL],
-            )
+                "ATTACH %s AS spike_wr (TYPE iceberg, URI %s, SECRET 'iceberg_write', "
+                "ACCESS_DELEGATION_MODE 'vended_credentials', DEFAULT_REGION 'us-east-1')" % (
+                    sql_literal(WRITE_CATALOG), sql_literal(CATALOG_URL)))
             con2.execute(
-                'INSERT INTO spike_wr."%s"."%s" VALUES (2, \'spike-duckdb\')' % (
-                    WRITE_SCHEMA.replace('"', '""'), SCRATCH_TABLE.replace('"', '""')))
+                "INSERT INTO spike_wr.%s VALUES (2, 'spike-duckdb')" % (
+                    sql_ident_path(WRITE_SCHEMA + "." + SCRATCH_TABLE)))
             duck_append = "ok"
             try:
                 fresh2 = load_catalog("write-read2", **pyiceberg_props(token, WRITE_CATALOG))
@@ -655,9 +751,9 @@ def measure_main():
                 pass
         except Exception as exc:  # noqa: BLE001
             duck_append = "error"
-            duck_error = described(exc, 120)[:200]
+            duck_error = described(exc, 80)
     except Exception as exc:  # noqa: BLE001
-        py_error = described(exc, 120)[:200]
+        py_error = described(exc, 80)
     append_part = "pyiceberg:" + py_append
     if duck_append:
         append_part += "|duckdb:" + duck_append
@@ -682,18 +778,18 @@ def cleanup_main():
         sys.exit(1)
     ok = True
     table_ident = WRITE_SCHEMA + "." + SCRATCH_TABLE
-    if marker_exists("created-table"):
+    schema_parts = tuple(WRITE_SCHEMA.split("."))
+    if marker_exists("created-table") or marker_exists("pending-table"):
         try:
             write_cat.drop_table(table_ident)
         except Exception:  # noqa: BLE001 (already gone is fine)
             pass
         try:
-            write_cat.load_table(table_ident)
-            ok = False  # still there
-        except Exception:  # noqa: BLE001
+            if SCRATCH_TABLE in [tuple(t)[-1] for t in write_cat.list_tables(schema_parts)]:
+                ok = False  # still there
+        except Exception:  # noqa: BLE001 (namespace or table absent is fine)
             pass
-    if marker_exists("created-namespace"):
-        schema_parts = tuple(WRITE_SCHEMA.split("."))
+    if marker_exists("created-namespace") or marker_exists("pending-namespace"):
         try:
             write_cat.drop_namespace(WRITE_SCHEMA)
         except Exception:  # noqa: BLE001
@@ -770,7 +866,8 @@ fi
 # stop the port-forwards and wait for them to exit, then print L7.
 # ---------------------------------------------------------------------------
 drop_ok=yes
-if [ -f "$tmp/created-table" ] || [ -f "$tmp/created-namespace" ]; then
+if [ -f "$tmp/created-table" ] || [ -f "$tmp/pending-table" ] ||
+   [ -f "$tmp/created-namespace" ] || [ -f "$tmp/pending-namespace" ]; then
   if ! run_drop; then drop_ok=no; fi
 fi
 stop_forwards
@@ -785,7 +882,17 @@ if [ -f "$tmp/lakekeeper-version" ]; then
   lk_version="$(tr -d '\n' < "$tmp/lakekeeper-version")"
   [ -n "$lk_version" ] || lk_version="-"
 fi
-HOME="$tmp/home" "$tmp/venv/bin/python" - "$lk_version" "$cleanup_flag" <<'PY'
+principal_after="-"
+if [ -f "$tmp/principal-after" ]; then
+  principal_after="$(tr -d '\n' < "$tmp/principal-after")"
+  [ -n "$principal_after" ] || principal_after="-"
+fi
+token_expires_in="-"
+if [ -f "$tmp/token-expires-in" ]; then
+  token_expires_in="$(tr -d '\n' < "$tmp/token-expires-in")"
+  [ -n "$token_expires_in" ] || token_expires_in="-"
+fi
+HOME="$tmp/home" "$tmp/venv/bin/python" - "$lk_version" "$cleanup_flag" "$principal_after" "$token_expires_in" <<'PY'
 import importlib.metadata as md
 import sys
 
@@ -811,9 +918,10 @@ try:
 except Exception:
     pass
 print("L7: pyiceberg=%s pyarrow=%s duckdb=%s iceberg-extension=%s "
-      "iceberg-options=token,vended_credentials lakekeeper=%s cleanup=%s" % (
+      "iceberg-options=token,vended_credentials lakekeeper=%s principal=%s "
+      "token-expires-in=%s cleanup=%s" % (
           version("pyiceberg"), version("pyarrow"), version("duckdb"),
-          extension, sys.argv[1], sys.argv[2]))
+          extension, sys.argv[1], sys.argv[3], sys.argv[4], sys.argv[2]))
 PY
 
 echo "$NAME: OK"
