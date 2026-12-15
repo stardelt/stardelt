@@ -88,15 +88,13 @@ STATSD_PINNED = (
 STATSD = "quay.io/prometheus/statsd-exporter:v0.30.0"
 
 OPENBAO_PINNED = "quay.io/openbao/openbao:2.7.3" "@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9"
-SUPERSET_PG_PINNED = "docker.io/bitnamilegacy/postgresql:14.17.0-debian-12-r3" "@sha256:769d9d755a41e845d00c8eda9bd2c0945ee9c437d64cc215db7a4bd05cd17f17"
 SUPERSET_REDIS_PINNED = "docker.io/bitnamilegacy/redis:7.0.10-debian-11-r4" "@sha256:224a79826b42869bdc72a70933efd840c5a5f10a70caafca68e57be6901e36fb"
-AIRFLOW_PG_PINNED = "docker.io/bitnamilegacy/postgresql:16.1.0-debian-11-r15" "@sha256:29e3dd0e7e7a740eabdbae6f82673507d180701a719bbdb6d6308a58cf723e64"
 PAUSE_PINNED = "registry.k8s.io/pause:3.10.1" "@sha256:278fb9dbcca9518083ad1e11276933a2e96f23de604a3a08cc3c80002767d24c"
 HUB_PINNED = "quay.io/jupyterhub/k8s-hub:4.4.5" "@sha256:6ce210488f5598e2dd5130d82e84d9f74b72538b66895861240bd84926ec50bd"
 PROXY_PINNED = "quay.io/jupyterhub/configurable-http-proxy:5.4.0" "@sha256:7977d796d372642aa9eb962ff36590b3019f8f24493fcf9f1d07d2c81e8e6080"
 SCHEDULER_PINNED = "registry.k8s.io/kube-scheduler:v1.30.14" "@sha256:74a5cf9cfa9fcc2246f68c650f1f5c7add20da2145f13800fd97ba1d69fc06c8"
 CHART_ROWS = (
-    "superset-postgresql,superset-redis-master,airflow-postgresql,openbao,user-placeholder,"
+    "superset-redis-master,openbao,user-placeholder,"
     "continuous-image-puller,hub-image,proxy,user-scheduler"
 )
 
@@ -465,7 +463,7 @@ class VerifyPins(unittest.TestCase):
         self.assert_read_only()
 
     def test_chart_images_pass(self):
-        """#1604 and #1605 pinned the chart-default images by digest: five StatefulSets, the
+        """#1604 and #1605 pinned the chart-default images by digest: three StatefulSets, the
         continuous-image-puller DaemonSet and the three JupyterHub Deployments. Nothing read
         them, so a rollback to a floating tag stayed green (the #1594 class, one step on)."""
         done = self.run_script(
@@ -473,9 +471,7 @@ class VerifyPins(unittest.TestCase):
             deploys={"hub": HUB_PINNED, "proxy": PROXY_PINNED, "user-scheduler": SCHEDULER_PINNED},
             statefulsets={
                 "openbao": OPENBAO_PINNED,
-                "superset-postgresql": SUPERSET_PG_PINNED,
                 "superset-redis-master": SUPERSET_REDIS_PINNED,
-                "airflow-postgresql": AIRFLOW_PG_PINNED,
                 "user-placeholder": PAUSE_PINNED,
             },
             daemonsets={"continuous-image-puller": PAUSE_PINNED},
@@ -484,11 +480,10 @@ class VerifyPins(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("verify-pins: PASS", done.stdout)
         self.assertIn("matches helm-values/superset.yaml", done.stdout)
-        self.assertIn("matches helm-values/airflow.yaml", done.stdout)
         self.assertIn("matches helm-values/openbao.yaml", done.stdout)
         self.assertIn("matches helm-values/jupyterhub.yaml", done.stdout)
-        # One ✓ per row: four files, nine rows, plus the ungated airflow-worker-tag row.
-        self.assertEqual(done.stdout.count("✓"), 10, done.stdout)
+        # One ✓ per row: three files, seven rows, plus the ungated airflow-worker-tag row.
+        self.assertEqual(done.stdout.count("✓"), 8, done.stdout)
         self.assertNotIn("✗", done.stdout)
         self.assert_read_only()
 
@@ -500,9 +495,7 @@ class VerifyPins(unittest.TestCase):
             deploys={"hub": HUB_PINNED, "proxy": PROXY_PINNED, "user-scheduler": SCHEDULER_PINNED},
             statefulsets={
                 "openbao": "quay.io/openbao/openbao:2.7.3",
-                "superset-postgresql": SUPERSET_PG_PINNED,
                 "superset-redis-master": SUPERSET_REDIS_PINNED,
-                "airflow-postgresql": AIRFLOW_PG_PINNED,
                 "user-placeholder": PAUSE_PINNED,
             },
             daemonsets={"continuous-image-puller": PAUSE_PINNED},

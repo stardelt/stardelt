@@ -69,10 +69,18 @@ class ListingPodContract(unittest.TestCase):
         shim.write_text(SHIM)
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         (self.dir / "pvc.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": "data-airflow-postgresql-0"}}]})
+            json.dumps({"items": [{"metadata": {"name": "test-pgdump-pvc"}}]})
         )
         (self.dir / "cronjob.json").write_text(
             json.dumps({"items": [{"metadata": {"name": "airflow-pg-dump"}, "status": {}}]})
+        )
+        self.script = self.dir / "verify-backups-all.sh"
+        # #3644 moved Superset/Airflow to CNPG, so RULES now has no pgdump PVC. The listing
+        # pod's contract still needs coverage; add one synthetic pgdump rule to a copy.
+        self.script.write_text(
+            SCRIPT.read_text(encoding="utf-8").replace(
+                "RULES=(\n", "RULES=(\n  'test-pgdump-pvc|pgdump|airflow|-'\n", 1
+            )
         )
         self.logs = self.dir / "logs.txt"
         self.now = int(time.time())
@@ -88,7 +96,7 @@ class ListingPodContract(unittest.TestCase):
             FAKE_WAIT_EXIT=str(wait_exit),
             LIST_ATTEMPTS=str(attempts),
         )
-        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
+        return subprocess.run(["bash", str(self.script)], env=env, capture_output=True, text=True, timeout=120)
 
     def names(self):
         path = self.dir / "run-names"
@@ -120,7 +128,7 @@ class ListingPodContract(unittest.TestCase):
     def test_a_complete_answer_passes_on_the_first_attempt_and_the_pod_is_deleted(self):
         done = self.run_script(f"NOW {self.now}\nSOURCE pgdump/airflow {self.now - 3600} pgdump/airflow/x.sql.gz\n")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("airflow-postgresql-0", done.stdout)
+        self.assertIn("test-pgdump-pvc", done.stdout)
         self.assertIn("PASS", done.stdout)
         self.assertIn("verify-backups-all: PASS", done.stdout)
         self.assertEqual(len(self.names()), 1)

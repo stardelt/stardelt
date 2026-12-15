@@ -66,16 +66,24 @@ class ListingPod(unittest.TestCase):
         shim = self.dir / "kubectl"
         shim.write_text(SHIM)
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
-        (self.dir / "pvc.json").write_text(json.dumps({"items": [{"metadata": {"name": "data-airflow-postgresql-0"}}]}))
+        (self.dir / "pvc.json").write_text(json.dumps({"items": [{"metadata": {"name": "test-pgdump-pvc"}}]}))
         (self.dir / "cronjob.json").write_text(
             json.dumps({"items": [{"metadata": {"name": "airflow-pg-dump"}, "status": {}}]})
+        )
+        self.script = self.dir / "verify-backups-all.sh"
+        # #3644 moved Superset/Airflow to CNPG, so RULES now has no pgdump PVC. The listing
+        # pod's contract still needs coverage; add one synthetic pgdump rule to a copy.
+        self.script.write_text(
+            SCRIPT.read_text(encoding="utf-8").replace(
+                "RULES=(\n", "RULES=(\n  'test-pgdump-pvc|pgdump|airflow|-'\n", 1
+            )
         )
 
     def run_script(self, fails, **extra):
         env = dict(os.environ, PATH=f"{self.dir}:{os.environ['PATH']}", NAMESPACE="stardelt",
                    FAKE_DIR=str(self.dir), FAKE_FAILS=str(fails))
         env.update(extra)
-        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["bash", str(self.script)], env=env, capture_output=True, text=True, timeout=60)
 
     def names(self):
         path = self.dir / "run-names"
