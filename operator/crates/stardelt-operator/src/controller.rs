@@ -776,7 +776,7 @@ fn add_source_catalogs(
             )),
         );
         rule_entries.push(serde_json::json!({
-            "catalog": name, "group": catalog.group, "allow": "read-only"
+            "catalog": name, "group": format!("\\Q{}\\E", catalog.group), "allow": "read-only"
         }));
         rule_entries.push(serde_json::json!({"catalog": name, "allow": "none"}));
     }
@@ -899,7 +899,7 @@ fn add_catalog_domains(
         for (group, broad) in groups {
             entries.push(serde_json::json!({
                 "catalog": domain.name,
-                "group": group,
+                "group": format!("\\Q{}\\E", group),
                 "allow": if broad { "all" } else { "read-only" }
             }));
         }
@@ -6226,7 +6226,7 @@ metadata:
         let catalogs_rules = rules["catalogs"].as_array().expect("catalogs rules");
         let idx_ro = catalogs_rules
             .iter()
-            .position(|r| r == &serde_json::json!({"catalog": "src_crm_db", "group": "analytics", "allow": "read-only"}))
+            .position(|r| r == &serde_json::json!({"catalog": "src_crm_db", "group": "\\Qanalytics\\E", "allow": "read-only"}))
             .expect("read-only rule");
         let idx_none = catalogs_rules
             .iter()
@@ -6372,7 +6372,7 @@ metadata:
         assert_eq!(arr.last().unwrap(), &serde_json::json!({"allow": "all"}));
         assert_eq!(
             arr[0],
-            serde_json::json!({"catalog": "src_crm_db", "group": "analytics", "allow": "read-only"})
+            serde_json::json!({"catalog": "src_crm_db", "group": "\\Qanalytics\\E", "allow": "read-only"})
         );
         assert_eq!(
             arr[1],
@@ -6413,9 +6413,9 @@ metadata:
         assert_eq!(
             arr,
             &vec![
-                serde_json::json!({"catalog": "src_crm_db", "group": "analytics", "allow": "read-only"}),
+                serde_json::json!({"catalog": "src_crm_db", "group": "\\Qanalytics\\E", "allow": "read-only"}),
                 serde_json::json!({"catalog": "src_crm_db", "allow": "none"}),
-                serde_json::json!({"catalog": "src_erp_db", "group": "finance", "allow": "read-only"}),
+                serde_json::json!({"catalog": "src_erp_db", "group": "\\Qfinance\\E", "allow": "read-only"}),
                 serde_json::json!({"catalog": "src_erp_db", "allow": "none"}),
                 serde_json::json!({"group": "stardelt-admins", "allow": "all"}),
                 serde_json::json!({"allow": "all"}),
@@ -6479,12 +6479,14 @@ metadata:
         let readers = rules
             .iter()
             .position(|r| {
-                r == &json!({"catalog": "journey", "group": "readers", "allow": "read-only"})
+                r == &json!({"catalog": "journey", "group": "\\Qreaders\\E", "allow": "read-only"})
             })
             .expect("read-only rule");
         let writers = rules
             .iter()
-            .position(|r| r == &json!({"catalog": "journey", "group": "writers", "allow": "all"}))
+            .position(|r| {
+                r == &json!({"catalog": "journey", "group": "\\Qwriters\\E", "allow": "all"})
+            })
             .expect("allow rule");
         let none = rules
             .iter()
@@ -6600,7 +6602,7 @@ metadata:
         let rules = rules["catalogs"].as_array().expect("catalog rules");
         assert_eq!(
             rules[0],
-            json!({"catalog": "src_crm_db", "group": "analytics", "allow": "read-only"})
+            json!({"catalog": "src_crm_db", "group": "\\Qanalytics\\E", "allow": "read-only"})
         );
         assert_eq!(rules[1], json!({"catalog": "src_crm_db", "allow": "none"}));
         assert_eq!(
@@ -6609,7 +6611,7 @@ metadata:
         );
         assert_eq!(
             rules[3],
-            json!({"catalog": "journey", "group": "writers", "allow": "all"})
+            json!({"catalog": "journey", "group": "\\Qwriters\\E", "allow": "all"})
         );
         assert_eq!(rules[4], json!({"catalog": "journey", "allow": "none"}));
         let system = rules
@@ -6688,11 +6690,90 @@ metadata:
             rules["catalogs"],
             json!([
                 {"group": "stardelt-admins", "allow": "all"},
-                {"catalog": "journey", "group": "readers", "allow": "read-only"},
+                {"catalog": "journey", "group": "\\Qreaders\\E", "allow": "read-only"},
                 {"catalog": "journey", "allow": "none"},
                 {"catalog": "system", "allow": "read-only"},
                 {"allow": "all"}
             ])
+        );
+    }
+
+    #[test]
+    fn dotted_group_names_are_quoted_in_file_rules() {
+        let warehouse = "connector.name=iceberg\niceberg.rest-catalog.warehouse=warehouse\n";
+        let rules = json!({"catalogs": [
+            {"group": "stardelt-admins", "allow": "all"},
+            {"catalog": "system", "allow": "read-only"},
+            {"allow": "all"}
+        ]});
+        let mut values = serde_json::json!({
+            "catalogs": { "warehouse": warehouse },
+            "accessControl": { "rules": { "rules.json": serde_json::to_string(&rules).unwrap() } }
+        });
+        add_catalog_domains(
+            &mut values,
+            &[CatalogDomain {
+                name: "journey".to_string(),
+                grants: vec![CatalogGrant {
+                    group: "team.data".to_string(),
+                    verb: DataVerb::Write,
+                }],
+            }],
+        )
+        .expect("ok");
+        let rules: serde_json::Value = serde_json::from_str(
+            values["accessControl"]["rules"]["rules.json"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let rules = rules["catalogs"].as_array().unwrap();
+        let rule = rules
+            .iter()
+            .position(|r| {
+                r == &serde_json::json!({"catalog": "journey", "group": "\\Qteam.data\\E", "allow": "all"})
+            })
+            .expect("quoted catalog domain rule");
+        assert_eq!(
+            rules[rule],
+            serde_json::json!({"catalog": "journey", "group": "\\Qteam.data\\E", "allow": "all"})
+        );
+
+        let rules = json!({
+            "catalogs": [{"group": "stardelt-admins", "allow": "all"}, {"allow": "all"}]
+        });
+        let mut values = serde_json::json!({
+            "catalogs": {},
+            "env": [],
+            "accessControl": { "rules": { "rules.json": serde_json::to_string(&rules).unwrap() } }
+        });
+        add_source_catalogs(
+            &mut values,
+            &[SourceCatalog {
+                name: "crm-db".to_string(),
+                group: "team.data".to_string(),
+                host: "h".to_string(),
+                port: "5432".to_string(),
+                database: "d".to_string(),
+            }],
+        )
+        .expect("ok");
+        let rules: serde_json::Value = serde_json::from_str(
+            values["accessControl"]["rules"]["rules.json"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let rules = rules["catalogs"].as_array().unwrap();
+        let rule = rules
+            .iter()
+            .position(|r| {
+                r == &serde_json::json!({"catalog": "src_crm_db", "group": "\\Qteam.data\\E", "allow": "read-only"})
+            })
+            .expect("quoted source catalog rule");
+        assert_eq!(
+            rules[rule],
+            serde_json::json!({"catalog": "src_crm_db", "group": "\\Qteam.data\\E", "allow": "read-only"})
         );
     }
 
