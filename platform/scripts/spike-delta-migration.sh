@@ -1,0 +1,2038 @@
+#!/usr/bin/env bash
+# Spike (#3647 for #81): can Trino 484 read a Delta Lake table in place, and can
+# `iceberg-delta-lake` 1.12.0 snapshot it zero-copy into the platform's Iceberg catalog?
+#
+#   bash scripts/spike-delta-migration.sh
+#   (or: make spike-delta-migration)
+#
+# #81 needs three answers before it can design the `delta` Connection, the zero-copy
+# snapshot task and the copy fallback: Trino's Delta Lake connector needs a Hive
+# metastore or Glue and is configured read-only; `iceberg-delta-lake` declares Delta
+# Standalone 0.6.0 and Delta protocol (1,2) while a current Delta Spark writer emits
+# newer protocols and table features. This script measures those facts on the dev lab
+# with a throwaway Trino coordinator, a throwaway Hive 3.1.3 metastore, a Spark 4.1.4
+# writer/register pair and an `iceberg-delta-lake` snapshot pod, all in one scratch
+# namespace. It changes no product file, no operator value and no pinned image.
+#
+# Prints one line per question on stdout (progress and diagnostics go to stderr):
+#   D1: list/read + time travel through Trino's delta_lake catalog
+#   D2: INSERT, CREATE TABLE, DELETE and register_table refused with exact errors
+#   D3: column mapping, deletion vectors and liquid clustering read or refused in Trino
+#   D4: iceberg-delta-lake snapshot result, properties and feature-table refusals
+#   D5: Trino reads the Iceberg snapshot back through `warehouse`, history/time travel,
+#       expire_snapshots and the platform catalog's vended-credentials limitation
+#   D6: Iceberg INSERT succeeds, source Delta rows/version unchanged, tables diverge
+#   D7: versions and licences, ending with cleanup=yes after all scratch state is gone
+#
+# Everything lives in one scratch namespace (default `spike-delta-migration`) and is
+# created and removed by the EXIT, INT and TERM trap. The `stardelt` namespace releases
+# and values are never modified: the S3 Secret, the catalog bootstrap Secret and
+# `ghcr-creds` are read and copied by name only; no Secret value is printed. Delta and
+# Iceberg data live under one scratch prefix of the `lakehouse` bucket and a scratch
+# Iceberg namespace in Lakekeeper; the cleanup drop deletes the tables, namespace,
+# S3 prefix, additive NetworkPolicy and scratch namespace, including after a failed check.
+# The Hive metastore is throwaway (Derby + emptyDir) and its version is recorded in D7.
+# Delta Spark is pinned to 4.3.1 rather than the ticket's 4.5.0 because Delta Spark 4.5.0
+# requires Spark 4.3.0 while the platform Spark image carries Spark 4.1.4; no jar is
+# added to a product image (jars are fetched into the scratch pods, SHA-256 verified).
+#
+# Exit 0 when every measurement ran (a refusal or unsupported feature is a finding);
+# non-zero on an unreachable cluster or a setup error, leaving nothing behind.
+#
+# Environment:
+#   NS               platform namespace read for Secrets, services and values, default stardelt
+#   SCRATCH_NS       scratch namespace, default spike-delta-migration
+#   SCRATCH_PREFIX   object prefix under the warehouse bucket, default
+#                    warehouse/spike-delta-migration-<UTC timestamp>-<pid>
+#   ICEBERG_NS       scratch Iceberg namespace, default spike_delta_migration
+#   ROLLOUT_TIMEOUT  rollout/readiness seconds, default 300
+#   POD_TIMEOUT      Spark pod seconds, default 700
+#   QUERY_TIMEOUT    Trino HTTP client seconds, default 180
+#   CLEANUP_TIMEOUT  namespace deletion seconds, default 180
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+umask 077
+
+NAME=spike-delta-migration
+NS="${NS:-${NAMESPACE:-stardelt}}"
+SCRATCH_NS="${SCRATCH_NS:-spike-delta-migration}"
+SCRATCH_PREFIX="${SCRATCH_PREFIX:-warehouse/spike-delta-migration-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+ICEBERG_NS="${ICEBERG_NS:-spike_delta_migration}"
+ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-300}"
+POD_TIMEOUT="${POD_TIMEOUT:-700}"
+QUERY_TIMEOUT="${QUERY_TIMEOUT:-180}"
+CLEANUP_TIMEOUT="${CLEANUP_TIMEOUT:-180}"
+
+SPIKE_LABEL=stardelt.io/spike
+SPIKE_VALUE=delta-migration
+NETPOL=spike-delta-migration-lakekeeper
+WAREHOUSE=warehouse
+HIVE_IMAGE="apache/hive:3.1.3@sha256:d102ba29ad07e93c303894896203a80b903c0001d80221f1cb9fea92dcac06e4"
+
+log() { echo "$NAME: $*" >&2; }
+die() { echo "$NAME: ERROR $*" >&2; exit 1; }
+
+for tool in kubectl curl jq python3 base64; do
+  command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
+done
+
+case "$SCRATCH_NS" in
+  ""|default|kube-system|kube-public|kube-node-lease|"$NS")
+    die "refusing SCRATCH_NS=$SCRATCH_NS (must be a separate scratch namespace)" ;;
+esac
+case "$SCRATCH_PREFIX" in
+  ""|/*|*/|*..*|*//*|*[!A-Za-z0-9._/-]*)
+    die "refusing SCRATCH_PREFIX=$SCRATCH_PREFIX (must be a relative object prefix)" ;;
+esac
+case "$ICEBERG_NS" in
+  ""|*[!A-Za-z0-9_-]*) die "refusing ICEBERG_NS=$ICEBERG_NS" ;;
+esac
+SCRATCH_PREFIX="${SCRATCH_PREFIX%/}"
+
+scratch_root="${TMPDIR:-$HOME/.cache/opencode-scratch}"
+mkdir -p "$scratch_root"
+tmp="$(mktemp -d "$scratch_root/spike-delta-migration.XXXXXX")"
+
+# Cleanup flags: only touch resources this run proved it created, or emptiness it proved.
+NS_CREATED=no
+NETPOL_CREATED=no
+LK_NS_CREATED=no
+S3_PREFIX_EMPTY=no
+LK_PREFIX=""
+CLEANUP_DONE=no
+
+# ---------------------------------------------------------------------------
+# Port-forwards and redaction helpers
+# ---------------------------------------------------------------------------
+free_port() {
+  python3 - <<'PY'
+import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()
+PY
+}
+
+pf_start() { # <tag> <svc> <svc-port>
+  local tag="$1" svc="$2" svc_port="$3" port pid _
+  pf_stop "$tag"
+  port="$(free_port)"
+  kubectl -n "$NS" port-forward "svc/$svc" "${port}:${svc_port}" >"$tmp/pf-$tag.log" 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" > "$tmp/pf-$tag.pid"
+  printf '%s\n' "$port" > "$tmp/pf-$tag.port"
+  for _ in $(seq 1 120); do
+    if python3 - "$port" <<'PY'
+import socket, sys
+try:
+    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=0.5)
+    s.close()
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+PY
+    then return 0; fi
+    if ! kill -0 "$pid" 2>/dev/null; then return 1; fi
+    sleep 0.25
+  done
+  return 1
+}
+
+pf_stop() { # <tag>
+  local tag="$1" pid
+  if [ -f "$tmp/pf-$tag.pid" ]; then
+    pid="$(cat "$tmp/pf-$tag.pid" 2>/dev/null || true)"
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+    rm -f "$tmp/pf-$tag.pid" "$tmp/pf-$tag.port"
+  fi
+}
+
+pf_reopen() { # <tag> <svc> <svc-port>; retry with a fresh local port
+  local _
+  for _ in 1 2 3; do
+    if pf_start "$1" "$2" "$3"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+# Print a log file to stderr with known secret values removed. Used only on failure.
+redact_file() { # <path> [max-lines]
+  python3 - "$1" "${2:-120}" "$tmp" <<'PY' >&2
+import os, re, sys
+path, max_lines, tmp = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+words = []
+for name in ("s3-access-key", "s3-secret-key", "client-id", "client-secret"):
+    p = os.path.join(tmp, name)
+    try:
+        v = open(p).read().strip()
+        if len(v) >= 4:
+            words.append(v)
+    except OSError:
+        pass
+try:
+    import json
+    token = json.load(open(os.path.join(tmp, "token.json"))).get("access_token")
+    if token:
+        words.append(token)
+except Exception:
+    pass
+try:
+    auth = open(os.path.join(tmp, "lk-auth")).read().strip()
+    if auth.lower().startswith("authorization: bearer "):
+        words.append(auth.split(" ", 2)[2].strip())
+except OSError:
+    pass
+try:
+    text = open(path, errors="replace").read()
+except OSError as e:
+    print("cannot read log: %s" % e)
+    sys.exit(0)
+for w in sorted(set(words), key=len, reverse=True):
+    text = text.replace(w, "[redacted]")
+text = re.sub(r"(?i)(password|secret|token|access[_-]?key)\s*[=:]\s*\S+", r"\1=[redacted]", text)
+lines = text.splitlines()
+if len(lines) > max_lines:
+    lines = ["... (%d earlier lines omitted)" % (len(lines) - max_lines)] + lines[-max_lines:]
+print("\n".join(lines))
+PY
+}
+
+# ---------------------------------------------------------------------------
+# S3 helper (curl AWS SigV4; credentials live only in a mode-0600 curl config)
+# ---------------------------------------------------------------------------
+write_s3tool() {
+  cat > "$tmp/s3tool.py" <<'PY'
+#!/usr/bin/env python3
+import base64, hashlib, re, subprocess, sys, urllib.parse
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
+
+def tag(e):
+    return e.tag.split("}")[-1]
+
+class S3:
+    def __init__(self, base, bucket, region, config):
+        self.base = base.rstrip("/"); self.bucket = bucket
+        self.region = region; self.config = config
+    def call(self, url, method="GET", body=None, extra=None):
+        cmd = ["curl", "-fsS", "-m", "60", "-K", self.config,
+               "--aws-sigv4", "aws:amz:%s:s3" % self.region, "-X", method]
+        for h in (extra or []):
+            cmd += ["-H", h]
+        if body is not None:
+            cmd += ["--data-binary", "@-"]
+        cmd.append(url)
+        p = subprocess.run(cmd, input=body, capture_output=True)
+        if p.returncode != 0:
+            msg = p.stderr.decode(errors="replace").strip().splitlines()
+            sys.stderr.write("s3 request failed: %s\n" % (msg[-1] if msg else "curl exit %d" % p.returncode))
+            sys.exit(1)
+        return p.stdout
+    def list_keys(self, prefix):
+        q = urllib.parse.quote(prefix, safe="")
+        url = "%s/%s?list-type=2&prefix=%s" % (self.base, self.bucket, q)
+        data = self.call(url)
+        root = ET.fromstring(data)
+        return [e.text or "" for e in root.iter() if tag(e) == "Key"]
+    def delete_prefix(self, prefix):
+        if not prefix.endswith("/"):
+            prefix += "/"
+        total = 0
+        for _ in range(50):
+            keys = self.list_keys(prefix)
+            if not keys:
+                print("deleted=%d remaining=0" % total)
+                return
+            batch = keys[:1000]
+            xml = "<Delete><Quiet>true</Quiet>" + "".join(
+                "<Object><Key>%s</Key></Object>" % escape(k) for k in batch) + "</Delete>"
+            md5 = base64.b64encode(hashlib.md5(xml.encode()).digest()).decode()
+            url = "%s/%s?delete=" % (self.base, self.bucket)
+            self.call(url, method="POST", body=xml.encode(),
+                      extra=["Content-MD5: " + md5, "Content-Type: application/xml"])
+            total += len(batch)
+        sys.stderr.write("s3 prefix still has objects after 50 delete batches\n"); sys.exit(1)
+    def version(self, prefix):
+        if not prefix.endswith("/"):
+            prefix += "/"
+        keys = self.list_keys(prefix)
+        versions = []
+        for k in keys:
+            m = re.search(r"/(\d{20})\.json$", k)
+            if m:
+                versions.append(int(m.group(1)))
+        count = sum(1 for k in keys if re.search(r"/\d{20}\.json$", k))
+        print("log_files=%d max_version=%s" % (count, max(versions) if versions else "none"))
+
+def main():
+    cmd, base, bucket, region, config = sys.argv[1:6]
+    s3 = S3(base, bucket, region, config)
+    if cmd == "count":
+        print(len(s3.list_keys(sys.argv[6])))
+    elif cmd == "delete":
+        s3.delete_prefix(sys.argv[6])
+    elif cmd == "version":
+        s3.version(sys.argv[6])
+    else:
+        sys.exit("unknown command " + cmd)
+if __name__ == "__main__":
+    main()
+PY
+}
+write_s3tool
+
+s3_cmd() { # count|delete|version <url-prefix>
+  local base
+  base="http://127.0.0.1:$(cat "$tmp/pf-s3.port")"
+  python3 "$tmp/s3tool.py" "$1" "$base" "$S3_BUCKET" "$S3_REGION" "$tmp/s3-curl.conf" "$2"
+}
+
+# ---------------------------------------------------------------------------
+# Cleanup: remove the scratch Iceberg namespace and tables, the scratch S3 prefix,
+# the additive NetworkPolicy, every object in the scratch namespace and the namespace
+# itself. Every step is idempotent and verified; cleanup=yes claims only what is gone.
+# ---------------------------------------------------------------------------
+cleanup_s3_prefix() {
+  local out left
+  if ! out="$(s3_cmd delete "${SCRATCH_PREFIX}/" 2>&1)"; then
+    pf_stop s3
+    if ! pf_reopen s3 seaweedfs-s3 8333; then
+      log "cleanup s3 port-forward failed: $out"
+      return 1
+    fi
+    out="$(s3_cmd delete "${SCRATCH_PREFIX}/" 2>&1)" || {
+      log "cleanup s3 delete failed: $out"; return 1; }
+  fi
+  log "cleanup s3 $out"
+  left="$(s3_cmd count "${SCRATCH_PREFIX}/" 2>/dev/null || echo unknown)"
+  if [ "$left" != 0 ]; then
+    log "cleanup s3 prefix ${SCRATCH_PREFIX}/ still has keys: $left"
+    return 1
+  fi
+  return 0
+}
+
+lk_cleanup_scratch() {
+  local rc=0 code t
+  for t in three_versions deletion_vectors column_mapping liquid_clustering; do
+    code="$(lk_call DELETE "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS/tables/$t?purgeRequested=true")"
+    case "$code" in
+      200|204|404) ;;
+      *) log "cleanup Iceberg table $ICEBERG_NS.$t answered $code: $(lk_detail)"; rc=1 ;;
+    esac
+  done
+  code="$(lk_call DELETE "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS")"
+  case "$code" in
+    200|204|404) ;;
+    *) log "cleanup Iceberg namespace $ICEBERG_NS answered $code: $(lk_detail)"; rc=1 ;;
+  esac
+  code="$(lk_call GET "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS")"
+  if [ "$code" = 404 ]; then
+    log "cleanup iceberg-namespace=$ICEBERG_NS ok"
+  else
+    log "cleanup Iceberg namespace $ICEBERG_NS still present (HTTP $code)"
+    rc=1
+  fi
+  return "$rc"
+}
+
+run_cleanup() {
+  local rc=0 code
+  set +e
+  CLEANUP_DONE=yes
+  pf_stop trino
+  if [ "$LK_NS_CREATED" = yes ]; then
+    lk_cleanup_scratch || rc=1
+  fi
+  if [ "$S3_PREFIX_EMPTY" = yes ]; then
+    cleanup_s3_prefix || rc=1
+  fi
+  if [ "$NETPOL_CREATED" = yes ]; then
+    if kubectl -n "$NS" delete networkpolicy "$NETPOL" --ignore-not-found >/dev/null 2>&1 \
+       && ! kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
+      log "cleanup networkpolicy=$NETPOL ok"
+    else
+      log "cleanup networkpolicy=$NETPOL failed"
+      rc=1
+    fi
+  fi
+  if [ "$NS_CREATED" = yes ]; then
+    kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null 2>&1
+    local waited=0
+    while [ "$waited" -lt "$CLEANUP_TIMEOUT" ]; do
+      if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then break; fi
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+      log "cleanup namespace $SCRATCH_NS still exists after ${CLEANUP_TIMEOUT}s"
+      kubectl delete namespace "$SCRATCH_NS" --force --grace-period=0 >/dev/null 2>&1
+      rc=1
+    else
+      log "cleanup namespace=$SCRATCH_NS ok"
+    fi
+  fi
+  pf_stop lakekeeper
+  pf_stop s3
+  return "$rc"
+}
+
+on_exit() {
+  local rc=$? crc=0
+  trap - EXIT INT TERM
+  if [ "$CLEANUP_DONE" != yes ]; then
+    run_cleanup || crc=$?
+  fi
+  rm -rf "$tmp"
+  if [ "$rc" = 0 ] && [ "$crc" != 0 ]; then rc=1; fi
+  exit "$rc"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ---------------------------------------------------------------------------
+# 1. Preflight: reach the cluster and read every input before creating anything.
+#    An unreachable cluster exits non-zero with kubectl's exact error and no leftovers.
+# ---------------------------------------------------------------------------
+if ! cluster_err="$(kubectl --request-timeout=15s get namespace "$NS" 2>&1 >/dev/null)"; then
+  die "cannot reach cluster or read namespace $NS: $cluster_err"
+fi
+if kubectl --request-timeout=15s get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+  owner="$(kubectl --request-timeout=15s get namespace "$SCRATCH_NS" \
+    -o jsonpath='{.metadata.labels.stardelt\.io/spike}' 2>/dev/null || true)"
+  if [ "$owner" != "$SPIKE_VALUE" ]; then
+    die "namespace $SCRATCH_NS already exists and is not this spike's (label $SPIKE_LABEL=$SPIKE_VALUE); refusing to delete it"
+  fi
+  log "removing leftover spike namespace $SCRATCH_NS"
+  kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null
+  for _ in $(seq 1 "$CLEANUP_TIMEOUT"); do
+    kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1 || break
+    sleep 1
+  done
+  if kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+    die "leftover scratch namespace $SCRATCH_NS did not go away"
+  fi
+fi
+if kubectl -n "$NS" get networkpolicy "$NETPOL" >/dev/null 2>&1; then
+  die "NetworkPolicy $NETPOL already exists in $NS; refusing to overwrite something this run did not create"
+fi
+
+get_res() { # kind name out.json
+  if ! kubectl -n "$NS" get "$1" "$2" -o json > "$3" 2>"$tmp/get.err"; then
+    die "cannot read $1/$2 in namespace $NS: $(cat "$tmp/get.err")"
+  fi
+}
+get_res secret stardelt-s3-creds "$tmp/s3-secret.json"
+get_res secret svc-catalog-bootstrap "$tmp/bootstrap-secret.json"
+get_res configmap stardelt-identity "$tmp/identity.json"
+get_res secret ghcr-creds "$tmp/ghcr-secret.json"
+
+python3 - "$tmp" <<'PY'
+import base64, json, os, sys
+tmp = sys.argv[1]
+def data(name):
+    o = json.load(open(os.path.join(tmp, name)))
+    return o.get("data") or {}
+def decode(d, key, outname):
+    if key not in d:
+        raise SystemExit("missing key %s in source Secret" % key)
+    v = base64.b64decode(d[key]).decode()
+    p = os.path.join(tmp, outname)
+    open(p, "w").write(v)
+    os.chmod(p, 0o600)
+    return v
+s3 = data("s3-secret.json")
+for k in ("access-key", "secret-key", "bucket", "endpoint", "region"):
+    if k not in s3:
+        raise SystemExit("stardelt-s3-creds missing key: " + k)
+for k, n in (("access-key", "s3-access-key"), ("secret-key", "s3-secret-key"),
+             ("bucket", "s3-bucket"), ("endpoint", "s3-endpoint"), ("region", "s3-region")):
+    decode(s3, k, n)
+bs = data("bootstrap-secret.json")
+for k in ("client-id", "client-secret"):
+    if k not in bs:
+        raise SystemExit("svc-catalog-bootstrap missing key: " + k)
+decode(bs, "client-id", "client-id")
+decode(bs, "client-secret", "client-secret")
+idm = json.load(open(os.path.join(tmp, "identity.json"))).get("data") or {}
+tok_in = idm.get("tokenEndpointInCluster", "")
+tok_host = idm.get("tokenEndpoint", "")
+issuer = idm.get("issuerUrl", "").rstrip("/")
+if not tok_in:
+    if not issuer:
+        raise SystemExit("ConfigMap stardelt-identity has neither tokenEndpointInCluster nor issuerUrl")
+    tok_in = issuer + "/protocol/openid-connect/token"
+if not tok_host:
+    if not issuer:
+        raise SystemExit("ConfigMap stardelt-identity has neither tokenEndpoint nor issuerUrl")
+    tok_host = issuer + "/protocol/openid-connect/token"
+open(os.path.join(tmp, "token-url-incluster"), "w").write(tok_in)
+open(os.path.join(tmp, "token-url-host"), "w").write(tok_host)
+gh = json.load(open(os.path.join(tmp, "ghcr-secret.json")))
+if gh.get("type") != "kubernetes.io/dockerconfigjson":
+    raise SystemExit("Secret ghcr-creds is not kubernetes.io/dockerconfigjson")
+PY
+S3_BUCKET="$(cat "$tmp/s3-bucket")"
+S3_REGION="$(cat "$tmp/s3-region")"
+S3_ENDPOINT="$(cat "$tmp/s3-endpoint")"
+BOOTSTRAP_TOKEN_URL="$(cat "$tmp/token-url-host")"
+if [ -z "$S3_BUCKET" ] || [ -z "$S3_REGION" ] || [ -z "$S3_ENDPOINT" ]; then
+  die "stardelt-s3-creds has an empty bucket, endpoint or region"
+fi
+
+python3 - "$tmp" <<'PY'
+import os, sys
+tmp = sys.argv[1]
+ak = open(os.path.join(tmp, "s3-access-key")).read().strip()
+sk = open(os.path.join(tmp, "s3-secret-key")).read().strip()
+if not ak or not sk:
+    raise SystemExit("stardelt-s3-creds has an empty access-key or secret-key")
+p = os.path.join(tmp, "s3-curl.conf")
+open(p, "w").write('user = "%s:%s"\n' % (ak, sk))
+os.chmod(p, 0o600)
+PY
+
+# Services and the platform NetworkPolicy the additive policy sits beside.
+python3 - "$tmp" "$NS" <<'PY'
+import json, subprocess, sys
+tmp = sys.argv[1]; ns = sys.argv[2]
+def get(kind, name, out):
+    p = subprocess.run(["kubectl", "-n", ns, "get", kind, name, "-o", "json"],
+                       capture_output=True)
+    if p.returncode != 0:
+        raise SystemExit("cannot read %s/%s in %s: %s" % (
+            kind, name, ns, p.stderr.decode(errors="replace").strip()))
+    json.dump(json.loads(p.stdout), open("%s/%s" % (tmp, out), "w"))
+get("service", "seaweedfs-s3", "svc-s3.json")
+get("service", "lakekeeper", "svc-lakekeeper.json")
+get("networkpolicy", "lakekeeper-ingress", "np-lakekeeper-ingress.json")
+svc = json.load(open(tmp + "/svc-s3.json"))
+if not any(any(pp.get("port") == 8333 for pp in p.get("ports", [])) for p in svc.get("spec", {}).get("ports", [])):
+    if not any(p.get("port") == 8333 for p in svc.get("spec", {}).get("ports", [])):
+        raise SystemExit("Service seaweedfs-s3 has no port 8333")
+lk = json.load(open(tmp + "/svc-lakekeeper.json"))
+if not any(p.get("port") == 8181 for p in lk.get("spec", {}).get("ports", [])):
+    raise SystemExit("Service lakekeeper has no port 8181")
+PY
+
+if ! pf_start s3 seaweedfs-s3 8333; then
+  die "port-forward to svc/seaweedfs-s3:8333 failed"
+fi
+if ! pf_start lakekeeper lakekeeper 8181; then
+  die "port-forward to svc/lakekeeper:8181 failed"
+fi
+
+count="$(s3_cmd count "${SCRATCH_PREFIX}/" 2>"$tmp/s3-count.err")" \
+  || die "cannot list scratch S3 prefix ${SCRATCH_PREFIX}/: $(cat "$tmp/s3-count.err")"
+if [ "$count" != 0 ]; then
+  die "scratch S3 prefix ${SCRATCH_PREFIX}/ already has $count object(s); refusing to touch it"
+fi
+S3_PREFIX_EMPTY=yes
+
+# ---------------------------------------------------------------------------
+# 2. Lakekeeper: mint a bootstrap catalog token on the host, read the warehouse
+#    prefix and create the scratch Iceberg namespace (verified absent first).
+# ---------------------------------------------------------------------------
+bootstrap_auth() {
+  if ! curl -fsS -m 30 -X POST "$BOOTSTRAP_TOKEN_URL" \
+      --data-urlencode grant_type=client_credentials \
+      --data-urlencode client_id@"$tmp/client-id" \
+      --data-urlencode client_secret@"$tmp/client-secret" \
+      -o "$tmp/token.json" 2>"$tmp/token.err"; then
+    local body
+    body="$(jq -r '.error // .error_description // empty' "$tmp/token.json" 2>/dev/null || true)"
+    log "token endpoint refused svc-catalog-bootstrap: ${body:-curl failed: $(tail -n 1 "$tmp/token.err" 2>/dev/null || true)}"
+    return 1
+  fi
+  python3 - "$tmp/token.json" "$tmp/lk-auth" <<'PY'
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+t = d.get("access_token")
+if not t:
+    sys.exit("token response has no access_token")
+p = sys.argv[2]
+open(p, "w").write("Authorization: Bearer %s\n" % t)
+os.chmod(p, 0o600)
+PY
+}
+
+lk_call() { # <method> <path> [data-file] -> status code in $tmp/lk-code, body $tmp/lk-out.json
+  local method="$1" path="$2" data="${3-}" code refreshed=no reopened=no port
+  while :; do
+    port="$(cat "$tmp/pf-lakekeeper.port" 2>/dev/null || true)"
+    if [ -z "$port" ]; then code=000
+    elif [ -n "$data" ]; then
+      code="$(curl -sS -m 30 -H @"$tmp/lk-auth" -H 'Content-Type: application/json' \
+        -X "$method" -d @"$data" "http://127.0.0.1:$port$path" \
+        -o "$tmp/lk-out.json" -w '%{http_code}' 2>"$tmp/lk-curl.err")" || code=000
+    else
+      code="$(curl -sS -m 30 -H @"$tmp/lk-auth" -X "$method" \
+        "http://127.0.0.1:$port$path" -o "$tmp/lk-out.json" -w '%{http_code}' \
+        2>"$tmp/lk-curl.err")" || code=000
+    fi
+    if [ "$code" = 401 ] && [ "$refreshed" = no ]; then
+      refreshed=yes; bootstrap_auth || { echo 000; return 0; }; continue
+    fi
+    if [ "$code" = 000 ] && [ "$reopened" = no ]; then
+      reopened=yes
+      if pf_reopen lakekeeper lakekeeper 8181; then continue; fi
+    fi
+    break
+  done
+  echo "${code:-000}"
+}
+
+lk_detail() {
+  jq -r '(.error.message // .message // .error // empty) | if type == "string" then . else tostring end' \
+    "$tmp/lk-out.json" 2>/dev/null | head -c 400 || true
+}
+
+bootstrap_auth || die "cannot mint bootstrap catalog token"
+
+code="$(lk_call GET "/catalog/v1/config?warehouse=$WAREHOUSE")"
+if [ "$code" != 200 ]; then
+  die "Lakekeeper GET /catalog/v1/config?warehouse=$WAREHOUSE answered $code: $(lk_detail)"
+fi
+LK_PREFIX="$(jq -r '.defaults.prefix // .prefix // empty' "$tmp/lk-out.json" 2>/dev/null)"
+[ -n "$LK_PREFIX" ] || die "Lakekeeper catalog config has no defaults.prefix"
+log "warehouse=$WAREHOUSE prefix=$LK_PREFIX"
+
+code="$(lk_call GET "/catalog/v1/$LK_PREFIX/namespaces/$ICEBERG_NS")"
+case "$code" in
+  404) : ;;
+  200) die "Iceberg namespace $ICEBERG_NS already exists in warehouse $WAREHOUSE; refusing to touch it" ;;
+  *) die "Lakekeeper namespace check answered $code: $(lk_detail)" ;;
+esac
+jq -n --arg ns "$ICEBERG_NS" '{namespace: [$ns], properties: {}}' > "$tmp/lk-create-ns.json"
+code="$(lk_call POST "/catalog/v1/$LK_PREFIX/namespaces" "$tmp/lk-create-ns.json")"
+case "$code" in
+  200|201|204) LK_NS_CREATED=yes ;;
+  *) die "creating Iceberg namespace $ICEBERG_NS answered $code: $(lk_detail)" ;;
+esac
+log "created scratch Iceberg namespace $ICEBERG_NS"
+
+wait_pod_succeeded() { # pod
+  local pod="$1" deadline phase
+  deadline=$(( $(date +%s) + POD_TIMEOUT ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    phase="$(kubectl -n "$SCRATCH_NS" get pod "$pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    case "$phase" in
+      Succeeded) return 0 ;;
+      Failed)
+        log "pod $pod failed"
+        kubectl -n "$SCRATCH_NS" logs "$pod" > "$tmp/$pod.fail.log" 2>&1 || true
+        redact_file "$tmp/$pod.fail.log" 120
+        return 1
+        ;;
+    esac
+    sleep 2
+  done
+  log "pod $pod did not finish within ${POD_TIMEOUT}s (phase=${phase:-unknown})"
+  kubectl -n "$SCRATCH_NS" describe pod "$pod" > "$tmp/$pod.describe" 2>&1 || true
+  redact_file "$tmp/$pod.describe" 80
+  return 1
+}
+
+pod_result() { # pod out.json
+  local pod="$1" out="$2"
+  wait_pod_succeeded "$pod" || return 1
+  if ! kubectl -n "$SCRATCH_NS" logs "$pod" > "$tmp/$pod.log" 2>"$tmp/$pod.log.err"; then
+    log "cannot read logs of pod $pod: $(cat "$tmp/$pod.log.err")"
+    return 1
+  fi
+  if ! python3 - "$tmp/$pod.log" "$out" <<'PY'
+import json, sys
+path, out = sys.argv[1], sys.argv[2]
+found = None
+for line in open(path, errors="replace"):
+    if line.startswith("RESULT_JSON: "):
+        found = json.loads(line[len("RESULT_JSON: "):])
+if found is None:
+    sys.exit("no RESULT_JSON marker in pod log")
+json.dump(found, open(out, "w"), sort_keys=True)
+PY
+  then
+    log "pod $pod did not print a parseable RESULT_JSON marker"
+    redact_file "$tmp/$pod.log" 100
+    return 1
+  fi
+}
+
+wait_deploy() { # deployment
+  kubectl -n "$SCRATCH_NS" rollout status "deployment/$1" \
+    --timeout="${ROLLOUT_TIMEOUT}s" >/dev/null
+}
+
+wait_trino_ready() { # local port
+  local port="$1"
+  python3 - "$port" "$ROLLOUT_TIMEOUT" <<'PY'
+import json, sys, time, urllib.request
+port = int(sys.argv[1]); timeout = float(sys.argv[2])
+deadline = time.time() + timeout
+while time.time() < deadline:
+    try:
+        data = json.loads(urllib.request.urlopen(
+            "http://127.0.0.1:%d/v1/info" % port, timeout=2).read())
+        if data.get("starting") is False:
+            sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(0.25)
+sys.exit("Trino did not leave starting state within %ss" % timeout)
+PY
+}
+
+# Read pins from tracked files, as a run-time measurement of what this checkout uses.
+trino_pin="$(python3 - <<'PY'
+import re, sys
+t = open("helm-values/trino.yaml").read()
+m = re.search(r'(?m)^image:\s*\n(?:^[ \t]+.*\n)*?^[ \t]+tag:\s*"?([^"\n]+)"?', t)
+if not m:
+    sys.exit("cannot read image.tag from helm-values/trino.yaml")
+pin = m.group(1).strip()
+if "@sha256:" not in pin:
+    sys.exit("Trino image pin in helm-values/trino.yaml is not a digest: " + pin)
+print(pin)
+PY
+)"
+trino_version="${trino_pin%%@*}"
+trino_image="trinodb/trino:${trino_pin}"
+
+spark_meta="$(python3 - <<'PY'
+import json, sys
+d = json.load(open("chart/files/spark-runtimes.json"))
+v = d.get("spark-4.1-py3.13")
+if not v:
+    for k, val in d.items():
+        if "4.1" in k and "image" in val:
+            v = val; break
+if not v or not v.get("image") or not v.get("sparkVersion"):
+    sys.exit("cannot read spark-4.1-py3.13 image/sparkVersion from chart/files/spark-runtimes.json")
+if "@sha256:" not in v["image"]:
+    sys.exit("Spark image is not pinned by digest: " + v["image"])
+print(v["image"] + "\n" + v["sparkVersion"])
+PY
+)"
+spark_image="${spark_meta%%$'\n'*}"
+spark_version="${spark_meta#*$'\n'}"
+
+# ---------------------------------------------------------------------------
+# 3. Scratch namespace and copies of the credentials by Secret name only.
+# ---------------------------------------------------------------------------
+python3 - "$SCRATCH_NS" "$SPIKE_LABEL" "$SPIKE_VALUE" "$tmp/scratch-ns.json" <<'PY'
+import json, sys
+ns, label, value, out = sys.argv[1:5]
+json.dump({"apiVersion": "v1", "kind": "Namespace",
+           "metadata": {"name": ns, "labels": {label: value}}}, open(out, "w"))
+PY
+kubectl create -f "$tmp/scratch-ns.json" >/dev/null
+NS_CREATED=yes
+log "created scratch namespace $SCRATCH_NS"
+
+kubectl -n "$SCRATCH_NS" create secret generic spike-env \
+  --from-file=S3_ACCESS_KEY="$tmp/s3-access-key" \
+  --from-file=S3_SECRET_KEY="$tmp/s3-secret-key" \
+  --from-file=S3_ENDPOINT="$tmp/s3-endpoint" \
+  --from-file=S3_BUCKET="$tmp/s3-bucket" \
+  --from-file=S3_REGION="$tmp/s3-region" \
+  --from-file=CATALOG_CLIENT_ID="$tmp/client-id" \
+  --from-file=CATALOG_CLIENT_SECRET="$tmp/client-secret" \
+  --from-file=CATALOG_TOKEN_URL="$tmp/token-url-incluster" \
+  --dry-run=client -o yaml 2>/dev/null | kubectl -n "$SCRATCH_NS" create -f - >/dev/null
+
+python3 - "$tmp/ghcr-secret.json" "$SCRATCH_NS" "$tmp/ghcr-secret-copy.json" <<'PY'
+import json, os, sys
+o = json.load(open(sys.argv[1]))
+ns = sys.argv[2]
+new = {"apiVersion": "v1", "kind": "Secret",
+       "metadata": {"name": "ghcr-creds", "namespace": ns},
+       "type": o.get("type", "kubernetes.io/dockerconfigjson")}
+for k in ("data", "stringData"):
+    if k in o:
+        new[k] = o[k]
+p = sys.argv[3]
+json.dump(new, open(p, "w"))
+os.chmod(p, 0o600)
+PY
+kubectl -n "$SCRATCH_NS" create -f "$tmp/ghcr-secret-copy.json" >/dev/null
+
+python3 - "$NS" "$SCRATCH_NS" "$NETPOL" "$SPIKE_VALUE" "$tmp/np.json" <<'PY'
+import json, sys
+ns, scratch, name, spike, out = sys.argv[1:6]
+np = {
+  "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+  "metadata": {"name": name, "namespace": ns,
+               "labels": {"stardelt.io/spike": spike}},
+  "spec": {
+    "podSelector": {"matchLabels": {
+      "app.kubernetes.io/name": "lakekeeper",
+      "app.kubernetes.io/component": "catalog"}},
+    "policyTypes": ["Ingress"],
+    "ingress": [{
+      "from": [{"namespaceSelector": {"matchLabels": {
+        "kubernetes.io/metadata.name": scratch}}}],
+      "ports": [{"port": 8181, "protocol": "TCP"}]}]}}
+json.dump(np, open(out, "w"))
+PY
+kubectl -n "$NS" create -f "$tmp/np.json" >/dev/null
+NETPOL_CREATED=yes
+log "created additive NetworkPolicy $NETPOL in $NS"
+
+# Reachability from inside the scratch namespace (before S3/Lakekeeper are used).
+python3 - "$SCRATCH_NS" "$spark_image" "$NS" "$tmp/reach-pod.json" <<'PY'
+import json, sys
+ns, image, platform_ns, out = sys.argv[1:5]
+script = r'''
+import json, socket, sys, time
+targets = {
+  "s3": ("seaweedfs-s3.%s.svc.cluster.local", 8333),
+  "lakekeeper": ("lakekeeper.%s.svc.cluster.local", 8181),
+}
+res = {}
+for name, (host, port) in targets.items():
+    ok = False; last = ""
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        try:
+            s = socket.create_connection((host, port), 2); s.close(); ok = True; break
+        except OSError as e:
+            last = str(e); time.sleep(1)
+    res[name] = {"reachable": ok, "error": None if ok else last}
+print("RESULT_JSON: " + json.dumps(res, sort_keys=True))
+sys.exit(0 if all(v["reachable"] for v in res.values()) else 1)
+''' % (platform_ns, platform_ns)
+pod = {
+  "apiVersion": "v1", "kind": "Pod",
+  "metadata": {"name": "reach", "namespace": ns,
+               "labels": {"app": "reach", "stardelt.io/spike": "delta-migration"}},
+  "spec": {
+    "restartPolicy": "Never", "automountServiceAccountToken": False,
+    "imagePullSecrets": [{"name": "ghcr-creds"}],
+    "securityContext": {"runAsUser": 185, "runAsGroup": 185, "fsGroup": 185,
+                        "runAsNonRoot": True,
+                        "seccompProfile": {"type": "RuntimeDefault"}},
+    "containers": [{
+      "name": "reach", "image": image,
+      "command": ["python3", "-c"], "args": [script],
+      "securityContext": {"allowPrivilegeEscalation": False,
+                          "capabilities": {"drop": ["ALL"]}},
+      "resources": {"requests": {"cpu": "50m", "memory": "64Mi"},
+                    "limits": {"cpu": "200m", "memory": "256Mi"}},
+    }],
+  },
+}
+json.dump(pod, open(out, "w"))
+PY
+kubectl -n "$SCRATCH_NS" create -f "$tmp/reach-pod.json" >/dev/null
+pod_result reach "$tmp/reach.json" || die "scratch pod cannot reach S3:8333 and Lakekeeper:8181"
+if ! jq -e '.s3.reachable == true and .lakekeeper.reachable == true' "$tmp/reach.json" >/dev/null; then
+  die "scratch pod reachability failed: $(jq -c . "$tmp/reach.json")"
+fi
+log "scratch namespace reaches S3:8333 and Lakekeeper:8181"
+
+# ---------------------------------------------------------------------------
+# 4. Throwaway Hive 3.1.3 metastore (Trino's delta_lake connector needs a metastore)
+#    and the Spark source/registration programs used by the scratch pods.
+# ---------------------------------------------------------------------------
+cat > "$tmp/write_tables.py" <<'PY'
+import json, os, sys, traceback
+from pyspark.sql import SparkSession
+
+prefix = os.environ["RUN_PREFIX"].rstrip("/")
+spark = (SparkSession.builder.appName("spike-delta-writer")
+         .config("spark.ui.enabled", "false")
+         .getOrCreate())
+spark.sparkContext.setLogLevel("ERROR")
+
+def log_texts(loc):
+    jvm = spark._jvm
+    conf = spark._jsc.hadoopConfiguration()
+    Path = jvm.org.apache.hadoop.fs.Path
+    p = Path(loc + "/_delta_log")
+    fs = p.getFileSystem(conf)
+    out = []
+    if not fs.exists(p):
+        return out
+    for st in fs.listStatus(p):
+        name = st.getPath().getName()
+        if name.endswith(".json"):
+            stream = fs.open(st.getPath())
+            try:
+                scanner = jvm.java.util.Scanner(stream, "UTF-8").useDelimiter("\\A")
+                txt = scanner.next() if scanner.hasNext() else ""
+                scanner.close()
+            finally:
+                stream.close()
+            out.append((int(name[:-5]), txt))
+    out.sort()
+    return out
+
+def table_info(loc):
+    logs = log_texts(loc)
+    versions = [v for v, _ in logs]
+    prot = {}
+    cfg = {}
+    features = []
+    dv = False
+    for v, txt in logs:
+        for line in txt.splitlines():
+            if not line.strip():
+                continue
+            obj = json.loads(line)
+            if "protocol" in obj:
+                pr = obj["protocol"]
+                prot = {
+                    "minReaderVersion": pr.get("minReaderVersion"),
+                    "minWriterVersion": pr.get("minWriterVersion"),
+                    "readerFeatures": pr.get("readerFeatures"),
+                    "writerFeatures": pr.get("writerFeatures"),
+                }
+            if "metaData" in obj:
+                md = obj["metaData"]
+                cfg = md.get("configuration", {})
+                if prot.get("readerFeatures") is not None:
+                    features = prot.get("readerFeatures") or []
+            if "deletionVector" in line:
+                dv = True
+    return {"location": loc, "versions": versions, "protocol": prot,
+            "configuration": cfg, "deletionVectorInLog": dv}
+
+result = {"prefix": prefix, "spark_version": spark.version, "tables": {}, "rows": {}, "errors": {}}
+
+def run_table(name, fn):
+    loc = prefix + "/" + name
+    try:
+        fn(loc)
+        result["tables"][name] = table_info(loc)
+    except Exception as e:
+        result["errors"][name] = "".join(traceback.format_exception_only(type(e), e)).strip()
+        traceback.print_exc()
+
+def read_rows(loc, version=None):
+    r = spark.read.format("delta")
+    if version is not None:
+        r = r.option("versionAsOf", version)
+    rows = r.load(loc).orderBy("id").collect()
+    return [row.asDict() for row in rows]
+
+def three_versions(loc):
+    spark.sql(f"""CREATE TABLE delta.`{loc}`
+                  USING delta
+                  TBLPROPERTIES ('delta.minReaderVersion'='1', 'delta.minWriterVersion'='2')
+                  AS SELECT * FROM VALUES (1, 'alpha'), (2, 'beta') AS t(id, name)""")
+    spark.sql(f"INSERT INTO delta.`{loc}` VALUES (3, 'gamma')")
+    spark.sql(f"UPDATE delta.`{loc}` SET name = 'beta2' WHERE id = 2")
+    result["rows"]["three_versions_v0"] = read_rows(loc, 0)
+    result["rows"]["three_versions_v1"] = read_rows(loc, 1)
+    result["rows"]["three_versions_latest"] = read_rows(loc)
+
+def deletion_vectors(loc):
+    spark.sql(f"""CREATE TABLE delta.`{loc}` (id BIGINT, name STRING)
+                  USING delta
+                  TBLPROPERTIES ('delta.enableDeletionVectors'='true')""")
+    spark.sql(f"INSERT INTO delta.`{loc}` VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma')")
+    spark.sql(f"DELETE FROM delta.`{loc}` WHERE id = 2")
+    result["rows"]["deletion_vectors_latest"] = read_rows(loc)
+
+def column_mapping(loc):
+    spark.sql(f"""CREATE TABLE delta.`{loc}` (id BIGINT, name STRING)
+                  USING delta
+                  TBLPROPERTIES ('delta.columnMapping.mode'='name')""")
+    spark.sql(f"INSERT INTO delta.`{loc}` VALUES (1, 'alpha'), (2, 'beta')")
+    spark.sql(f"ALTER TABLE delta.`{loc}` RENAME COLUMN name TO label")
+    result["rows"]["column_mapping_latest"] = read_rows(loc)
+
+def liquid_clustering(loc):
+    spark.sql(f"""CREATE TABLE delta.`{loc}` (id BIGINT, name STRING)
+                  USING delta
+                  CLUSTER BY (id)""")
+    spark.sql(f"INSERT INTO delta.`{loc}` VALUES (1, 'alpha'), (2, 'beta')")
+    result["rows"]["liquid_clustering_latest"] = read_rows(loc)
+
+run_table("three_versions", three_versions)
+run_table("column_mapping", column_mapping)
+run_table("deletion_vectors", deletion_vectors)
+run_table("liquid_clustering", liquid_clustering)
+print("RESULT_JSON: " + json.dumps(result, sort_keys=True))
+PY
+
+cat > "$tmp/register_tables.py" <<'PY'
+import json, os, traceback
+from pyspark.sql import SparkSession
+
+prefix = os.environ["RUN_PREFIX"].rstrip("/")
+hms = os.environ["HMS_URI"]
+hive_warehouse = os.environ["HIVE_WAREHOUSE"]
+spark = (SparkSession.builder.appName("spike-delta-register")
+         .config("spark.ui.enabled", "false")
+         .config("spark.sql.catalogImplementation", "hive")
+         .config("spark.hadoop.hive.metastore.uris", hms)
+         .config("spark.sql.warehouse.dir", hive_warehouse)
+         .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+         .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
+         .enableHiveSupport()
+         .getOrCreate())
+spark.sparkContext.setLogLevel("ERROR")
+res = {"registered": {}, "errors": {}}
+schemas = {
+  "three_versions": "id BIGINT, name STRING",
+  "deletion_vectors": "id BIGINT, name STRING",
+  "column_mapping": "id BIGINT, label STRING",
+  "liquid_clustering": "id BIGINT, name STRING",
+}
+spark.sql("CREATE DATABASE IF NOT EXISTS default")
+for t, cols in schemas.items():
+    loc = f"{prefix}/{t}"
+    try:
+        spark.sql(f"CREATE TABLE default.{t} ({cols}) USING delta LOCATION '{loc}'")
+        res["registered"][t] = loc
+    except Exception as e:
+        res["errors"][t] = "".join(traceback.format_exception_only(type(e), e)).strip()
+        try:
+            df = spark.read.format("delta").load(loc)
+            df.createOrReplaceTempView(t)
+            spark.sql(f"CREATE TABLE default.{t} USING delta LOCATION '{loc}'")
+            res["registered"][t] = loc
+            res["errors"][t] += " (second attempt ok)"
+        except Exception as e2:
+            res["errors"][t] += " | second: " + "".join(traceback.format_exception_only(type(e2), e2)).strip()
+try:
+    res["tables"] = [r.tableName for r in spark.sql("SHOW TABLES IN default").collect()]
+except Exception as e:
+    res["errors"]["show"] = str(e)
+print("RESULT_JSON: " + json.dumps(res, sort_keys=True))
+PY
+
+cat > "$tmp/snapshot.py" <<'PY'
+import json, os, traceback
+from pyspark.sql import SparkSession
+
+prefix = os.environ["RUN_PREFIX"].rstrip("/")
+ns = os.environ["ICEBERG_NS"]
+warehouse = os.environ.get("WAREHOUSE", "warehouse")
+catalog_uri = os.environ["CATALOG_URI"]
+token_url = os.environ["CATALOG_TOKEN_URL"]
+client_id = os.environ["CATALOG_CLIENT_ID"]
+client_secret = os.environ["CATALOG_CLIENT_SECRET"]
+s3_endpoint = os.environ["S3_ENDPOINT"]
+s3_region = os.environ["S3_REGION"]
+s3_access = os.environ["S3_ACCESS_KEY"]
+s3_secret = os.environ["S3_SECRET_KEY"]
+
+spark = (SparkSession.builder.appName("spike-delta-snapshot")
+         .config("spark.ui.enabled", "false")
+         .config("spark.master", "local[2]")
+         .config("spark.driver.memory", "1g")
+         .getOrCreate())
+spark.sparkContext.setLogLevel("ERROR")
+jvm = spark._jvm
+hc = spark._jsc.hadoopConfiguration()
+for k, v in {
+    "fs.s3.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
+    "fs.s3a.impl": "org.apache.hadoop.fs.s3a.S3AFileSystem",
+    "fs.s3a.endpoint": s3_endpoint,
+    "fs.s3a.endpoint.region": s3_region,
+    "fs.s3a.region": s3_region,
+    "fs.s3a.path.style.access": "true",
+    "fs.s3a.connection.ssl.enabled": "false",
+    "fs.s3a.access.key": s3_access,
+    "fs.s3a.secret.key": s3_secret,
+    "fs.s3a.aws.credentials.provider": "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider",
+}.items():
+    hc.set(k, v)
+
+props = jvm.java.util.HashMap()
+for k, v in {
+    "warehouse": warehouse,
+    "uri": catalog_uri,
+    "io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
+    "rest.auth.type": "oauth2",
+    "credential": client_id + ":" + client_secret,
+    "oauth2-server-uri": token_url,
+    "scope": "openid",
+    "s3.endpoint": s3_endpoint,
+    "s3.path-style-access": "true",
+    "s3.access-key-id": s3_access,
+    "s3.secret-access-key": s3_secret,
+    "client.region": s3_region,
+    "header.X-Iceberg-Access-Delegation": "vended-credentials",
+}.items():
+    props.put(k, v)
+
+catalog = jvm.org.apache.iceberg.rest.RESTCatalog()
+catalog.initialize(warehouse, props)
+
+def jmap(jm):
+    out = {}
+    it = jm.entrySet().iterator()
+    while it.hasNext():
+        e = it.next()
+        out[str(e.getKey())] = str(e.getValue())
+    return out
+
+def jprops(p):
+    out = {}
+    it = p.keySet().iterator()
+    while it.hasNext():
+        k = str(it.next())
+        out[k] = str(p.get(k))
+    return out
+
+def summarize_table(table):
+    snaps = []
+    it = table.snapshots().iterator()
+    while it.hasNext():
+        s = it.next()
+        snaps.append({
+            "id": str(s.snapshotId()),
+            "sequenceNumber": str(s.sequenceNumber()),
+            "timestampMillis": str(s.timestampMillis()),
+            "summary": jmap(s.summary()),
+        })
+    refs = {}
+    it2 = table.refs().entrySet().iterator()
+    while it2.hasNext():
+        e = it2.next()
+        ref = e.getValue()
+        refs[str(e.getKey())] = {
+            "snapshotId": str(ref.snapshotId()),
+            "type": str(ref.type()),
+        }
+    p = jprops(table.properties())
+    return {
+        "identifier": str(table),
+        "location": str(table.location()),
+        "properties": {
+            "snapshot_source": p.get("snapshot_source"),
+            "original_location": p.get("original_location"),
+            "schema.name-mapping.default": p.get("schema.name-mapping.default"),
+            "all_keys": sorted(p.keys()),
+        },
+        "snapshots": snaps,
+        "refs": refs,
+    }
+
+def err_text(e):
+    je = getattr(e, "java_exception", None)
+    if je is not None:
+        try:
+            return je.getClass().getName() + ": " + str(je.getMessage())
+        except Exception:
+            return str(je)
+    return type(e).__name__ + ": " + str(e)
+
+result = {"namespace": ns, "spark_version": spark.version, "tables": {}, "errors": {}}
+provider = jvm.org.apache.iceberg.delta.DeltaLakeToIcebergMigrationActionsProvider.defaultActions()
+for name in ["three_versions", "column_mapping", "deletion_vectors", "liquid_clustering"]:
+    loc = prefix + "/" + name
+    tid = jvm.org.apache.iceberg.catalog.TableIdentifier.parse(ns + "." + name)
+    try:
+        target_loc = prefix + "/iceberg/" + name
+        action = provider.snapshotDeltaLakeTable(loc)
+        action = getattr(action, "as")(tid)
+        action = action.tableLocation(target_loc)
+        action = action.icebergCatalog(catalog)
+        action = action.deltaLakeConfiguration(hc)
+        res = action.execute()
+        info = {"imported_files_count": str(res.snapshotDataFilesCount())}
+        table = catalog.loadTable(tid)
+        info.update(summarize_table(table))
+        result["tables"][name] = info
+    except Exception as e:
+        result["errors"][name] = err_text(e)
+        traceback.print_exc()
+
+print("RESULT_JSON: " + json.dumps(result, sort_keys=True))
+PY
+
+cat > "$tmp/delta.properties" <<'PROPS'
+connector.name=delta_lake
+hive.metastore.uri=thrift://hive.@@SCRATCH_NS@@.svc.cluster.local:9083
+fs.s3.enabled=true
+s3.endpoint=${ENV:S3_ENDPOINT}
+s3.region=${ENV:S3_REGION}
+s3.path-style-access=true
+s3.aws-access-key=${ENV:S3_ACCESS_KEY}
+s3.aws-secret-key=${ENV:S3_SECRET_KEY}
+delta.register-table-procedure.enabled=true
+delta.security=read_only
+PROPS
+
+cat > "$tmp/warehouse.properties" <<'PROPS'
+connector.name=iceberg
+iceberg.catalog.type=rest
+iceberg.rest-catalog.uri=http://lakekeeper.@@NS@@.svc.cluster.local:8181/catalog
+iceberg.rest-catalog.warehouse=@@WAREHOUSE@@
+iceberg.rest-catalog.vended-credentials-enabled=false
+iceberg.rest-catalog.security=OAUTH2
+iceberg.rest-catalog.oauth2.server-uri=${ENV:CATALOG_TOKEN_URL}
+iceberg.rest-catalog.oauth2.credential=${ENV:CATALOG_CLIENT_ID}:${ENV:CATALOG_CLIENT_SECRET}
+iceberg.rest-catalog.oauth2.scope=openid
+fs.s3.enabled=true
+s3.endpoint=${ENV:S3_ENDPOINT}
+s3.region=${ENV:S3_REGION}
+s3.path-style-access=true
+s3.aws-access-key=${ENV:S3_ACCESS_KEY}
+s3.aws-secret-key=${ENV:S3_SECRET_KEY}
+s3.max-connections=16
+iceberg.split-manager-threads=4
+iceberg.metadata.parallelism=2
+PROPS
+
+python3 - "$tmp" "$NS" "$SCRATCH_NS" "$WAREHOUSE" <<'PY'
+import os, sys
+tmp, ns, scratch, warehouse = sys.argv[1:5]
+for name in ("delta.properties", "warehouse.properties"):
+    p = os.path.join(tmp, name)
+    t = open(p).read()
+    t = t.replace("@@SCRATCH_NS@@", scratch).replace("@@NS@@", ns).replace("@@WAREHOUSE@@", warehouse)
+    open(p, "w").write(t)
+t = open(os.path.join(tmp, "warehouse.properties")).read()
+t = t.replace("iceberg.rest-catalog.vended-credentials-enabled=false",
+              "iceberg.rest-catalog.vended-credentials-enabled=true")
+open(os.path.join(tmp, "warehouse_vended.properties"), "w").write(t)
+PY
+
+kubectl -n "$SCRATCH_NS" create configmap writer-src \
+  --from-file=write_tables.py="$tmp/write_tables.py" >/dev/null
+kubectl -n "$SCRATCH_NS" create configmap register-src \
+  --from-file=register_tables.py="$tmp/register_tables.py" >/dev/null
+kubectl -n "$SCRATCH_NS" create configmap snapshot-src \
+  --from-file=snapshot.py="$tmp/snapshot.py" >/dev/null
+
+cat > "$tmp/trino-config.properties" <<'PROPS'
+coordinator=true
+node-scheduler.include-coordinator=true
+http-server.http.port=8080
+discovery.uri=http://localhost:8080
+query.max-memory=512MB
+query.max-memory-per-node=384MB
+memory.heap-headroom-per-node=192MB
+query.max-execution-time=2m
+query.max-run-time=5m
+PROPS
+cat > "$tmp/trino-node.properties" <<'PROPS'
+node.environment=spike
+node.data-dir=/data/trino
+plugin.dir=/usr/lib/trino/plugin
+PROPS
+cat > "$tmp/trino-jvm.config" <<'PROPS'
+-server
+-Xmx768M
+-XX:+UseG1GC
+-XX:G1HeapRegionSize=32M
+-XX:+ExplicitGCInvokesConcurrent
+-XX:+ExitOnOutOfMemoryError
+PROPS
+cat > "$tmp/trino-log.properties" <<'PROPS'
+io.trino=INFO
+PROPS
+
+kubectl -n "$SCRATCH_NS" create configmap trino-config \
+  --from-file=config.properties="$tmp/trino-config.properties" \
+  --from-file=node.properties="$tmp/trino-node.properties" \
+  --from-file=jvm.config="$tmp/trino-jvm.config" \
+  --from-file=log.properties="$tmp/trino-log.properties" >/dev/null
+kubectl -n "$SCRATCH_NS" create configmap trino-catalogs \
+  --from-file=delta.properties="$tmp/delta.properties" \
+  --from-file=warehouse.properties="$tmp/warehouse.properties" \
+  --from-file=warehouse_vended.properties="$tmp/warehouse_vended.properties" >/dev/null
+
+python3 - "$SCRATCH_NS" "$HIVE_IMAGE" "$trino_image" "$tmp" <<'PY'
+import json, os, sys
+ns, hive_image, trino_image, tmp = sys.argv[1:5]
+
+def labels(app):
+    return {"app": app, "stardelt.io/spike": "delta-migration"}
+
+hive = [
+  {"apiVersion": "apps/v1", "kind": "Deployment",
+   "metadata": {"name": "hive", "namespace": ns, "labels": labels("hive")},
+   "spec": {
+     "replicas": 1, "strategy": {"type": "Recreate"},
+     "selector": {"matchLabels": {"app": "hive"}},
+     "template": {
+       "metadata": {"labels": labels("hive")},
+       "spec": {
+         "automountServiceAccountToken": False,
+         "securityContext": {"runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
+                             "runAsNonRoot": True,
+                             "seccompProfile": {"type": "RuntimeDefault"}},
+         "containers": [{
+           "name": "hive", "image": hive_image,
+           "env": [{"name": "SERVICE_NAME", "value": "metastore"},
+                   {"name": "DB_DRIVER", "value": "derby"}],
+           "ports": [{"name": "thrift", "containerPort": 9083}],
+           "readinessProbe": {"tcpSocket": {"port": 9083},
+                              "initialDelaySeconds": 5, "periodSeconds": 3,
+                              "failureThreshold": 60},
+           "resources": {"requests": {"cpu": "200m", "memory": "512Mi"},
+                         "limits": {"cpu": "1", "memory": "1536Mi"}},
+           "securityContext": {"allowPrivilegeEscalation": False,
+                               "capabilities": {"drop": ["ALL"]}},
+           "volumeMounts": [{"name": "data", "mountPath": "/opt/hive/data"},
+                            {"name": "tmp", "mountPath": "/tmp"}],
+         }],
+         "volumes": [{"name": "data", "emptyDir": {}},
+                     {"name": "tmp", "emptyDir": {}}],
+       }}},
+  },
+  {"apiVersion": "v1", "kind": "Service",
+   "metadata": {"name": "hive", "namespace": ns, "labels": labels("hive")},
+   "spec": {"selector": {"app": "hive"},
+            "ports": [{"name": "thrift", "port": 9083, "targetPort": 9083}]}},
+]
+trino = [
+  {"apiVersion": "apps/v1", "kind": "Deployment",
+   "metadata": {"name": "trino", "namespace": ns, "labels": labels("trino")},
+   "spec": {
+     "replicas": 1, "strategy": {"type": "Recreate"},
+     "selector": {"matchLabels": {"app": "trino"}},
+     "template": {
+       "metadata": {"labels": labels("trino")},
+       "spec": {
+         "automountServiceAccountToken": False,
+         "imagePullSecrets": [{"name": "ghcr-creds"}],
+         "securityContext": {"runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
+                             "runAsNonRoot": True,
+                             "seccompProfile": {"type": "RuntimeDefault"}},
+         "containers": [{
+           "name": "trino", "image": trino_image,
+           "envFrom": [{"secretRef": {"name": "spike-env"}}],
+           "ports": [{"name": "http", "containerPort": 8080}],
+           "readinessProbe": {"httpGet": {"path": "/v1/info", "port": 8080, "scheme": "HTTP"},
+                              "initialDelaySeconds": 10, "periodSeconds": 3,
+                              "failureThreshold": 80},
+           "resources": {"requests": {"cpu": "200m", "memory": "512Mi"},
+                         "limits": {"cpu": "1", "memory": "1536Mi"}},
+           "securityContext": {"allowPrivilegeEscalation": False,
+                               "capabilities": {"drop": ["ALL"]}},
+           "volumeMounts": [
+             {"name": "config", "mountPath": "/etc/trino/config.properties",
+              "subPath": "config.properties", "readOnly": True},
+             {"name": "config", "mountPath": "/etc/trino/node.properties",
+              "subPath": "node.properties", "readOnly": True},
+             {"name": "config", "mountPath": "/etc/trino/jvm.config",
+              "subPath": "jvm.config", "readOnly": True},
+             {"name": "config", "mountPath": "/etc/trino/log.properties",
+              "subPath": "log.properties", "readOnly": True},
+             {"name": "catalogs", "mountPath": "/etc/trino/catalog", "readOnly": True},
+             {"name": "data", "mountPath": "/data"},
+           ],
+         }],
+         "volumes": [{"name": "config", "configMap": {"name": "trino-config"}},
+                     {"name": "catalogs", "configMap": {"name": "trino-catalogs"}},
+                     {"name": "data", "emptyDir": {}}],
+       }}},
+  },
+  {"apiVersion": "v1", "kind": "Service",
+   "metadata": {"name": "trino", "namespace": ns, "labels": labels("trino")},
+   "spec": {"selector": {"app": "trino"},
+            "ports": [{"name": "http", "port": 8080, "targetPort": 8080}]}},
+]
+for name, objs in (("hive", hive), ("trino", trino)):
+    for idx, obj in enumerate(objs):
+        json.dump(obj, open(os.path.join(tmp, "%s-%d.json" % (name, idx)), "w"))
+PY
+
+for f in "$tmp"/hive-*.json; do
+  kubectl -n "$SCRATCH_NS" create -f "$f" >/dev/null
+done
+wait_deploy hive || die "Hive 3.1.3 metastore did not become ready"
+log "Hive 3.1.3 metastore ready"
+for f in "$tmp"/trino-*.json; do
+  kubectl -n "$SCRATCH_NS" create -f "$f" >/dev/null
+done
+wait_deploy trino || die "throwaway Trino $trino_version did not become ready"
+log "throwaway Trino $trino_version ready"
+
+# ---------------------------------------------------------------------------
+# 5. Spark writer, metastore registration and iceberg-delta-lake snapshot pods.
+#    All jars are fetched from Maven Central into the pod emptyDir and SHA-256
+#    verified; no jar is added to a product image.
+# ---------------------------------------------------------------------------
+python3 - "$NS" "$SCRATCH_NS" "$S3_BUCKET" "$SCRATCH_PREFIX" "$ICEBERG_NS" \
+  "$WAREHOUSE" "$spark_image" "$tmp" <<'PY'
+import json, os, sys
+ns, scratch, bucket, prefix, iceberg_ns, warehouse, spark_image, tmp = sys.argv[1:9]
+run_prefix = "s3://%s/%s" % (bucket, prefix.rstrip("/"))
+hms_uri = "thrift://hive.%s.svc.cluster.local:9083" % scratch
+catalog_uri = "http://lakekeeper.%s.svc.cluster.local:8181/catalog" % ns
+hive_warehouse = run_prefix + "/hive-warehouse"
+
+delta_jars = """
+fetch delta-spark_2.13/4.3.1/delta-spark_2.13-4.3.1.jar ebf35a4383f0a653c3ee3c7882c0edcac2f846be31ac61af4b96ccfaaf36c171
+fetch delta-storage/4.3.1/delta-storage-4.3.1.jar 577c12c7e371be4c041714fb48e88ad86e3c3512beea2bdaffbe7a4debf79718
+fetch delta-kernel-api/4.3.1/delta-kernel-api-4.3.1.jar b081b818d6f5686c7d6406588af72c9f8baf6765a41ada8197364aef90a260e8
+fetch delta-kernel-defaults/4.3.1/delta-kernel-defaults-4.3.1.jar 27471cca7dd7a36289af2c8d52d2babb37e9e5a13cdaaea76730120f4c72e62f
+fetch delta-kernel-unitycatalog/4.3.1/delta-kernel-unitycatalog-4.3.1.jar a288342b7e53da34a608a1a227c8109aa4681fcb582da499ed19347f2193362b
+""".strip("\n")
+
+writer_shell = r'''
+set -euo pipefail
+mkdir -p /work/jars /work/tmp /work/conf
+cd /work
+base=https://repo1.maven.org/maven2/io/delta
+fetch() {
+  local path="$1" sum="$2"
+  local name="$(basename "$path")"
+  echo "fetching $name"
+  curl -fsSL --retry 3 "$base/$path" -o "/work/jars/$name"
+  echo "$sum  /work/jars/$name" | sha256sum -c - >/dev/null
+}
+@@DELTA_JARS@@
+cp /opt/spark/conf/log4j2.properties /work/conf/ 2>/dev/null || true
+ssl=false
+case "$S3_ENDPOINT" in https://*) ssl=true ;; esac
+cat > /work/conf/spark-defaults.conf <<CONF
+spark.master local[2]
+spark.driver.memory 1g
+spark.sql.extensions io.delta.sql.DeltaSparkSessionExtension
+spark.sql.catalog.spark_catalog org.apache.spark.sql.delta.catalog.DeltaCatalog
+spark.hadoop.fs.s3.impl org.apache.hadoop.fs.s3a.S3AFileSystem
+spark.hadoop.fs.s3a.impl org.apache.hadoop.fs.s3a.S3AFileSystem
+spark.hadoop.fs.s3a.endpoint ${S3_ENDPOINT}
+spark.hadoop.fs.s3a.endpoint.region ${S3_REGION}
+spark.hadoop.fs.s3a.region ${S3_REGION}
+spark.hadoop.fs.s3a.path.style.access true
+spark.hadoop.fs.s3a.connection.ssl.enabled ${ssl}
+spark.hadoop.fs.s3a.access.key ${S3_ACCESS_KEY}
+spark.hadoop.fs.s3a.secret.key ${S3_SECRET_KEY}
+spark.hadoop.fs.s3a.aws.credentials.provider org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+spark.log.level ERROR
+CONF
+chmod 600 /work/conf/spark-defaults.conf
+export SPARK_CONF_DIR=/work/conf
+export PYSPARK_PYTHON=python3
+export TMPDIR=/work/tmp
+jars=$(ls /work/jars/*.jar | paste -sd, -)
+cp /src/write_tables.py /work/write_tables.py
+/opt/spark/bin/spark-submit --jars "$jars" /work/write_tables.py
+'''.replace("@@DELTA_JARS@@", delta_jars)
+
+register_shell = r'''
+set -euo pipefail
+mkdir -p /work/jars /work/tmp /work/conf
+cd /work
+base=https://repo1.maven.org/maven2/io/delta
+fetch() {
+  local path="$1" sum="$2"
+  local name="$(basename "$path")"
+  curl -fsSL --retry 3 "$base/$path" -o "/work/jars/$name"
+  echo "$sum  /work/jars/$name" | sha256sum -c - >/dev/null
+}
+@@DELTA_JARS@@
+ssl=false
+case "$S3_ENDPOINT" in https://*) ssl=true ;; esac
+cat > /work/conf/spark-defaults.conf <<CONF
+spark.master local[2]
+spark.driver.memory 1g
+spark.hadoop.fs.s3.impl org.apache.hadoop.fs.s3a.S3AFileSystem
+spark.hadoop.fs.s3a.impl org.apache.hadoop.fs.s3a.S3AFileSystem
+spark.hadoop.fs.s3a.endpoint ${S3_ENDPOINT}
+spark.hadoop.fs.s3a.endpoint.region ${S3_REGION}
+spark.hadoop.fs.s3a.region ${S3_REGION}
+spark.hadoop.fs.s3a.path.style.access true
+spark.hadoop.fs.s3a.connection.ssl.enabled ${ssl}
+spark.hadoop.fs.s3a.access.key ${S3_ACCESS_KEY}
+spark.hadoop.fs.s3a.secret.key ${S3_SECRET_KEY}
+spark.hadoop.fs.s3a.aws.credentials.provider org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+spark.log.level ERROR
+CONF
+chmod 600 /work/conf/spark-defaults.conf
+export SPARK_CONF_DIR=/work/conf
+export PYSPARK_PYTHON=python3
+export TMPDIR=/work/tmp
+jars=$(ls /work/jars/*.jar | paste -sd, -)
+cp /src/register_tables.py /work/register_tables.py
+/opt/spark/bin/spark-submit --jars "$jars" /work/register_tables.py
+'''.replace("@@DELTA_JARS@@", delta_jars)
+
+snapshot_shell = r'''
+set -euo pipefail
+mkdir -p /work/jars /work/tmp /work/conf
+cd /work
+fetch() {
+  local url="$1" sum="$2" name="$3"
+  curl -fsSL --retry 3 "$url" -o "/work/jars/$name"
+  printf '%s  %s\n' "$sum" "/work/jars/$name" > "/work/jars/$name.sha256"
+  sha256sum -c "/work/jars/$name.sha256" >/dev/null
+}
+m=https://repo1.maven.org/maven2
+fetch $m/org/apache/iceberg/iceberg-delta-lake/1.12.0/iceberg-delta-lake-1.12.0.jar df33932fdb173092abe8602424e1075871f2ebe99da7bbeacd3bd3a7c5371f57 iceberg-delta-lake-1.12.0.jar
+fetch $m/io/delta/delta-standalone_2.13/0.6.0/delta-standalone_2.13-0.6.0.jar bd7cecf2d785afabbe7a457744dd26f4ecfbd6ca388fb001c8d2da3d0ea09af5 delta-standalone_2.13-0.6.0.jar
+fetch $m/io/delta/delta-storage/2.2.0/delta-storage-2.2.0.jar 00a0767a5af5731c29f3b4be44b0435a76719a204127d4055a55fa5d4cd51c64 delta-storage-2.2.0.jar
+fetch $m/org/scala-lang/modules/scala-collection-compat_2.13/2.4.3/scala-collection-compat_2.13-2.4.3.jar 7f71f1404ce6b54b2f854b0f6c5a5e06c0d915043e44b697a25adf2da573a09e scala-collection-compat_2.13-2.4.3.jar
+fetch $m/com/chuusai/shapeless_2.13/2.3.4/shapeless_2.13-2.3.4.jar f964a956c56eb4f26dc1bc04deb6e82507aa6895973a988725e20385baac0d75 shapeless_2.13-2.3.4.jar
+fetch $m/org/scala-lang/modules/scala-parallel-collections_2.13/1.0.4/scala-parallel-collections_2.13-1.0.4.jar 68f266c4fa37cb20a76e905ad940e241190ce288b7e4a9877f1dd1261cd1a9a7 scala-parallel-collections_2.13-1.0.4.jar
+cat > /work/conf/spark-defaults.conf <<CONF
+spark.master local[2]
+spark.driver.memory 1g
+spark.log.level ERROR
+CONF
+chmod 600 /work/conf/spark-defaults.conf
+export SPARK_CONF_DIR=/work/conf
+export PYSPARK_PYTHON=python3
+export TMPDIR=/work/tmp
+jars=$(ls /work/jars/*.jar | paste -sd, -)
+cp /src/snapshot.py /work/snapshot.py
+/opt/spark/bin/spark-submit --jars "$jars" /work/snapshot.py
+'''
+
+def secret_env(name, key):
+    return {"name": name, "valueFrom": {"secretKeyRef": {"name": "spike-env", "key": key}}}
+
+def pod(name, shell, env, src_cm, display_name):
+    return {
+      "apiVersion": "v1", "kind": "Pod",
+      "metadata": {"name": name, "namespace": scratch,
+                   "labels": {"app": display_name, "stardelt.io/spike": "delta-migration"}},
+      "spec": {
+        "restartPolicy": "Never", "automountServiceAccountToken": False,
+        "imagePullSecrets": [{"name": "ghcr-creds"}],
+        "securityContext": {"runAsUser": 185, "runAsGroup": 185, "fsGroup": 185,
+                            "runAsNonRoot": True,
+                            "seccompProfile": {"type": "RuntimeDefault"}},
+        "containers": [{
+          "name": display_name, "image": spark_image,
+          "env": env + [{"name": "HOME", "value": "/work"}],
+          "command": ["bash", "-c"], "args": [shell],
+          "securityContext": {"allowPrivilegeEscalation": False,
+                              "capabilities": {"drop": ["ALL"]}},
+          "resources": {"requests": {"cpu": "250m", "memory": "512Mi"},
+                        "limits": {"cpu": "2", "memory": "2Gi"}},
+          "volumeMounts": [{"name": "work", "mountPath": "/work"},
+                           {"name": "src", "mountPath": "/src", "readOnly": True}],
+        }],
+        "volumes": [{"name": "work", "emptyDir": {}},
+                    {"name": "src", "configMap": {"name": src_cm}}],
+      },
+    }
+
+common_s3 = [
+    secret_env("S3_ACCESS_KEY", "S3_ACCESS_KEY"),
+    secret_env("S3_SECRET_KEY", "S3_SECRET_KEY"),
+    secret_env("S3_ENDPOINT", "S3_ENDPOINT"),
+    secret_env("S3_REGION", "S3_REGION"),
+]
+writer = pod("writer", writer_shell, [
+    {"name": "RUN_PREFIX", "value": run_prefix},
+] + common_s3, "writer-src", "writer")
+register = pod("register", register_shell, [
+    {"name": "RUN_PREFIX", "value": run_prefix},
+    {"name": "HMS_URI", "value": hms_uri},
+    {"name": "HIVE_WAREHOUSE", "value": hive_warehouse},
+] + common_s3, "register-src", "register")
+snapshot = pod("snapshot", snapshot_shell, [
+    {"name": "RUN_PREFIX", "value": run_prefix},
+    {"name": "ICEBERG_NS", "value": iceberg_ns},
+    {"name": "WAREHOUSE", "value": warehouse},
+    {"name": "CATALOG_URI", "value": catalog_uri},
+    secret_env("CATALOG_CLIENT_ID", "CATALOG_CLIENT_ID"),
+    secret_env("CATALOG_CLIENT_SECRET", "CATALOG_CLIENT_SECRET"),
+    secret_env("CATALOG_TOKEN_URL", "CATALOG_TOKEN_URL"),
+] + common_s3, "snapshot-src", "snapshot")
+for name, obj in (("writer", writer), ("register", register), ("snapshot", snapshot)):
+    json.dump(obj, open(os.path.join(tmp, name + "-pod.json"), "w"))
+PY
+
+kubectl -n "$SCRATCH_NS" create -f "$tmp/writer-pod.json" >/dev/null
+pod_result writer "$tmp/writer-result.json" || die "Delta writer pod failed"
+if ! jq -e '(.errors | length) == 0 and (.tables | length) == 4' "$tmp/writer-result.json" >/dev/null; then
+  die "Delta writer did not build all four tables: $(jq -c '.errors' "$tmp/writer-result.json")"
+fi
+log "Delta writer built four source tables under s3://$S3_BUCKET/$SCRATCH_PREFIX"
+
+kubectl -n "$SCRATCH_NS" create -f "$tmp/register-pod.json" >/dev/null
+pod_result register "$tmp/register-result.json" || die "Delta metastore registration pod failed"
+if ! jq -e '(.registered | length) == 4' "$tmp/register-result.json" >/dev/null; then
+  die "Delta metastore registration did not register all four tables: $(jq -c '.errors' "$tmp/register-result.json")"
+fi
+log "registered four Delta tables in throwaway Hive metastore"
+
+kubectl -n "$SCRATCH_NS" create -f "$tmp/snapshot-pod.json" >/dev/null
+pod_result snapshot "$tmp/snapshot-result.json" || die "iceberg-delta-lake snapshot pod failed"
+if ! jq -e '.tables.three_versions != null' "$tmp/snapshot-result.json" >/dev/null; then
+  die "snapshot did not produce three_versions: $(jq -c '.errors' "$tmp/snapshot-result.json")"
+fi
+log "iceberg-delta-lake snapshot pod finished"
+
+# ---------------------------------------------------------------------------
+# 6. Query the throwaway Trino coordinator over one HTTP connection per query.
+#    Outputs JSON only; credentials stay in pod/Secret environment, never argv.
+# ---------------------------------------------------------------------------
+cat > "$tmp/trino_client.py" <<'PY'
+#!/usr/bin/env python3
+import http.client, json, os, sys, time, urllib.parse
+
+PORT = int(os.environ["TRINO_PORT"])
+TIMEOUT = float(os.environ.get("QUERY_TIMEOUT", "180"))
+
+def format_error(e):
+    msg = e.get("message")
+    seen = {msg}
+    causes = []
+    fi = e.get("failureInfo") or {}
+    while isinstance(fi, dict) and fi:
+        m = fi.get("message")
+        t = fi.get("type") or ""
+        if m and m not in seen:
+            short = t.rsplit(".", 1)[-1]
+            causes.append((short + ": " + m) if short else m)
+            seen.add(m)
+        cause = fi.get("cause")
+        fi = cause if isinstance(cause, dict) else {}
+    return {"errorName": e.get("errorName"), "errorType": e.get("errorType"),
+            "errorCode": e.get("errorCode"), "message": msg, "causes": causes}
+
+class Client:
+    def query(self, item):
+        sql = item["sql"]
+        user = item.get("user") or "spike"
+        t0 = time.time()
+        cols, rows, err = [], [], None
+        conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=TIMEOUT)
+        try:
+            conn.request("POST", "/v1/statement", body=sql.encode(),
+                         headers={"X-Trino-User": user,
+                                  "X-Trino-Source": "spike-delta-migration",
+                                  "Content-Type": "text/plain"})
+            r = conn.getresponse()
+            data = json.loads(r.read())
+            while True:
+                if data.get("error"):
+                    err = format_error(data["error"])
+                    break
+                if data.get("columns") and not cols:
+                    cols = [c["name"] for c in data["columns"]]
+                rows.extend(data.get("data") or [])
+                if data.get("nextUri"):
+                    if time.time() - t0 > TIMEOUT:
+                        err = {"errorName": "CLIENT_TIMEOUT", "errorType": "CLIENT",
+                               "errorCode": None, "message": "client timeout %ss" % TIMEOUT,
+                               "causes": []}
+                        break
+                    u = urllib.parse.urlsplit(data["nextUri"])
+                    path = u.path + ("?" + u.query if u.query else "")
+                    conn.request("GET", path, headers={"X-Trino-User": user})
+                    r = conn.getresponse()
+                    data = json.loads(r.read())
+                else:
+                    break
+            stats = data.get("stats") or {}
+            return {"label": item.get("label"), "sql": sql, "user": user,
+                    "columns": cols, "rows": rows, "error": err,
+                    "wall_s": round(time.time() - t0, 3),
+                    "server_elapsed_ms": stats.get("elapsedTimeMillis"),
+                    "state": stats.get("state")}
+        except Exception as exc:
+            return {"label": item.get("label"), "sql": sql, "user": user,
+                    "columns": cols, "rows": rows,
+                    "error": {"errorName": "CLIENT_ERROR", "errorType": "CLIENT",
+                              "errorCode": None,
+                              "message": type(exc).__name__ + ": " + str(exc),
+                              "causes": []},
+                    "wall_s": round(time.time() - t0, 3),
+                    "server_elapsed_ms": None, "state": None}
+        finally:
+            conn.close()
+
+def main():
+    requests = json.load(sys.stdin)
+    c = Client()
+    out = []
+    for r in requests:
+        out.append(c.query(r))
+    print(json.dumps(out, ensure_ascii=False))
+
+if __name__ == "__main__":
+    main()
+PY
+
+TRINO_PORT="$(free_port)"
+kubectl -n "$SCRATCH_NS" port-forward svc/trino "$TRINO_PORT:8080" >"$tmp/pf-trino.log" 2>&1 &
+trino_pf_pid=$!
+printf '%s\n' "$trino_pf_pid" > "$tmp/pf-trino.pid"
+printf '%s\n' "$TRINO_PORT" > "$tmp/pf-trino.port"
+if ! python3 - "$TRINO_PORT" <<'PY'
+import socket, sys, time
+port = int(sys.argv[1])
+for _ in range(240):
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+        s.close(); sys.exit(0)
+    except OSError:
+        time.sleep(0.25)
+sys.exit(1)
+PY
+then
+  die "port-forward to trino:8080 did not open on $TRINO_PORT"
+fi
+wait_trino_ready "$TRINO_PORT" || die "throwaway Trino did not answer /v1/info"
+log "Trino HTTP endpoint at 127.0.0.1:$TRINO_PORT"
+
+S3_PREFIX_URI="s3://$S3_BUCKET/${SCRATCH_PREFIX%/}"
+
+python3 - "$ICEBERG_NS" "$S3_PREFIX_URI" "$tmp/qa-request.json" <<'PY'
+import json, sys
+ns, src, out = sys.argv[1:4]
+req = [
+  {"label": "d1_show", "sql": "SHOW TABLES FROM delta.default"},
+  {"label": "d1_latest", "sql": "SELECT id, name FROM delta.default.three_versions ORDER BY id"},
+  {"label": "d1_v1", "sql": "SELECT id, name FROM delta.default.three_versions FOR VERSION AS OF 1 ORDER BY id"},
+  {"label": "d2_insert", "sql": "INSERT INTO delta.default.three_versions VALUES (4, 'spike')"},
+  {"label": "d2_create", "sql": "CREATE TABLE delta.default.spike_new (id BIGINT)"},
+  {"label": "d2_delete", "sql": "DELETE FROM delta.default.three_versions WHERE id = 1"},
+  {"label": "d2_register", "sql": "CALL delta.system.register_table(schema_name => 'default', table_name => 'spike_reg', table_location => '%s/three_versions')" % src},
+  {"label": "d3_deletion_vectors", "sql": "SELECT id, name FROM delta.default.deletion_vectors ORDER BY id"},
+  {"label": "d3_column_mapping", "sql": "SELECT id, label FROM delta.default.column_mapping ORDER BY id"},
+  {"label": "d3_liquid_clustering", "sql": "SELECT id, name FROM delta.default.liquid_clustering ORDER BY id"},
+  {"label": "d5_show", "sql": "SHOW TABLES FROM warehouse.%s" % ns},
+  {"label": "d5_latest", "sql": "SELECT id, name FROM warehouse.%s.three_versions ORDER BY id" % ns},
+  {"label": "d5_snapshots", "sql": "SELECT snapshot_id, committed_at FROM warehouse.%s.\"three_versions$snapshots\" ORDER BY committed_at ASC" % ns},
+  {"label": "d5_history", "sql": "SELECT * FROM warehouse.%s.\"three_versions$history\"" % ns},
+  {"label": "d5_expire_call", "sql": "CALL warehouse.system.expire_snapshots(schema_name => '%s', table_name => 'three_versions', retain_last => 1)" % ns},
+  {"label": "d5_expire_zero", "sql": "ALTER TABLE warehouse.%s.three_versions EXECUTE expire_snapshots(retention_threshold => '0s')" % ns},
+  {"label": "d5_expire_retain", "sql": "ALTER TABLE warehouse.%s.three_versions EXECUTE expire_snapshots(retain_last => 1)" % ns},
+  {"label": "d5_snapshots_after", "sql": "SELECT snapshot_id FROM warehouse.%s.\"three_versions$snapshots\"" % ns},
+  {"label": "d5_vended_latest", "sql": "SELECT id, name FROM warehouse_vended.%s.three_versions ORDER BY id" % ns},
+]
+json.dump(req, open(out, "w"))
+PY
+
+TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
+  python3 "$tmp/trino_client.py" < "$tmp/qa-request.json" > "$tmp/qa.json" \
+  || die "Trino query client failed"
+
+# Pick the earliest imported snapshot for the time-travel measurement.
+python3 - "$tmp/qa.json" "$tmp/qb-request.json" <<'PY'
+import json, sys
+arr = json.load(open(sys.argv[1]))
+snap = next((r for r in arr if r.get("label") == "d5_snapshots"), None)
+req = []
+if snap and not snap.get("error"):
+    cols = snap.get("columns") or []
+    rows = snap.get("rows") or []
+    idx = next((i for i, c in enumerate(cols) if "snapshot_id" in c.lower()), None)
+    if idx is not None and rows:
+        sid = str(rows[0][idx])
+        if sid.isdigit():
+            ns = next((r["sql"].split("warehouse.")[1].split(".")[0]
+                       for r in arr if r.get("label") == "d5_latest" and "warehouse." in r.get("sql", "")), None)
+            if ns:
+                req = [{"label": "d5_time_travel",
+                        "sql": "SELECT id, name FROM warehouse.%s.three_versions FOR VERSION AS OF %s ORDER BY id" % (ns, sid)}]
+json.dump(req, open(sys.argv[2], "w"))
+PY
+TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
+  python3 "$tmp/trino_client.py" < "$tmp/qb-request.json" > "$tmp/qb.json" \
+  || die "Trino time-travel query client failed"
+
+S3_BEFORE="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/")" \
+  || die "cannot inspect source Delta log version before D6"
+
+python3 - "$ICEBERG_NS" "$tmp/qc-request.json" <<'PY'
+import json, sys
+ns, out = sys.argv[1:3]
+req = [
+  {"label": "d6_insert", "sql": "INSERT INTO warehouse.%s.three_versions VALUES (4, 'delta')" % ns},
+  {"label": "d6_iceberg_latest", "sql": "SELECT id, name FROM warehouse.%s.three_versions ORDER BY id" % ns},
+  {"label": "d6_delta_latest", "sql": "SELECT id, name FROM delta.default.three_versions ORDER BY id"},
+]
+json.dump(req, open(out, "w"))
+PY
+TRINO_PORT="$TRINO_PORT" QUERY_TIMEOUT="$QUERY_TIMEOUT" \
+  python3 "$tmp/trino_client.py" < "$tmp/qc-request.json" > "$tmp/qc.json" \
+  || die "Trino post-insert query client failed"
+S3_AFTER="$(s3_cmd version "${SCRATCH_PREFIX}/three_versions/")" \
+  || die "cannot inspect source Delta log version after D6"
+printf '%s\n' "$S3_BEFORE" > "$tmp/s3-before.txt"
+printf '%s\n' "$S3_AFTER" > "$tmp/s3-after.txt"
+
+# ---------------------------------------------------------------------------
+# 7. Turn the measured JSON into one D line per question (stdout only after
+#    cleanup has been verified); errors are normalized to one line.
+# ---------------------------------------------------------------------------
+python3 - "$tmp" "$trino_version" "$spark_version" <<'PY'
+import json, os, sys
+
+tmp, trino_version, spark_pin = sys.argv[1:4]
+
+def load(name):
+    return json.load(open(os.path.join(tmp, name)))
+
+def by_label(arr):
+    return {r.get("label"): r for r in arr}
+
+writer = load("writer-result.json")
+snapshot = load("snapshot-result.json")
+qa = by_label(load("qa.json"))
+qb = by_label(load("qb.json"))
+qc = by_label(load("qc.json"))
+
+def one_line(s):
+    return " ".join(str(s).split())
+
+def err_text(r):
+    if not r or not r.get("error"):
+        return None
+    e = r["error"]
+    return one_line("%s: %s" % (e.get("errorName") or "ERROR", e.get("message") or ""))
+
+def rows_json(r):
+    return json.dumps(r.get("rows") if r else None, separators=(",", ":"), ensure_ascii=False)
+
+def show_names(r):
+    if not r or r.get("error"):
+        return None
+    out = []
+    for row in r.get("rows") or []:
+        if row:
+            out.append(str(row[-1]))
+    return sorted(out)
+
+def trino_pairs(r):
+    if not r or r.get("error"):
+        return None
+    out = []
+    for row in r.get("rows") or []:
+        if len(row) >= 2:
+            out.append([row[0], row[1]])
+    return out
+
+def spark_pairs(rows):
+    return [[x.get("id"), x.get("name")] for x in (rows or [])]
+
+def outcome(r):
+    if r is None:
+        return "missing"
+    e = err_text(r)
+    if e:
+        return e
+    return "UNEXPECTED_SUCCESS(rows=%s)" % rows_json(r)
+
+def d1():
+    parts = []
+    names = show_names(qa.get("d1_show"))
+    if names is None:
+        parts.append("show_tables=" + (err_text(qa.get("d1_show")) or "missing"))
+    else:
+        parts.append("tables=" + ",".join(names))
+    for key, label in (("d1_latest", "latest"), ("d1_v1", "version_1")):
+        r = qa.get(key)
+        e = err_text(r)
+        if e:
+            parts.append("%s=refused(%s)" % (label, e))
+        elif r is None:
+            parts.append("%s=missing" % label)
+        else:
+            parts.append("%s=rows(%s)" % (label, rows_json(r)))
+    return "D1: " + "; ".join(parts)
+
+def d2():
+    return "D2: insert=%s; create_table=%s; delete=%s; register_table=%s" % (
+        outcome(qa.get("d2_insert")), outcome(qa.get("d2_create")),
+        outcome(qa.get("d2_delete")), outcome(qa.get("d2_register")))
+
+def d3():
+    out = []
+    for key, name in (("d3_column_mapping", "column_mapping"),
+                      ("d3_deletion_vectors", "deletion_vectors"),
+                      ("d3_liquid_clustering", "liquid_clustering")):
+        r = qa.get(key)
+        e = err_text(r)
+        if e:
+            out.append("%s=refused(%s)" % (name, e))
+        elif r is None:
+            out.append("%s=missing" % name)
+        else:
+            out.append("%s=read(columns=%s,rows=%s)" % (
+                name, ",".join(r.get("columns") or []), rows_json(r)))
+    return "D3: " + "; ".join(out)
+
+def snap_status(name):
+    if name in snapshot.get("tables", {}):
+        info = snapshot["tables"][name]
+        props = info.get("properties") or {}
+        return ("success(imported_files_count=%s, identifier=%s, location=%s, "
+                "snapshot_source=%s, original_location=%s, "
+                "schema.name-mapping.default=%s, snapshots=%d)" % (
+                    info.get("imported_files_count"), one_line(info.get("identifier")),
+                    one_line(info.get("location")),
+                    one_line(props.get("snapshot_source")),
+                    one_line(props.get("original_location")),
+                    one_line(props.get("schema.name-mapping.default")),
+                    len(info.get("snapshots") or [])))
+    if name in snapshot.get("errors", {}):
+        return "refused(%s)" % one_line(snapshot["errors"][name])
+    return "missing"
+
+def d4():
+    return ("D4: three_versions=%s; column_mapping=%s; deletion_vectors=%s; "
+            "liquid_clustering=%s" % (
+                snap_status("three_versions"), snap_status("column_mapping"),
+                snap_status("deletion_vectors"), snap_status("liquid_clustering")))
+
+def d5():
+    parts = []
+    names = show_names(qa.get("d5_show"))
+    if names is None:
+        parts.append("warehouse_tables=" + (err_text(qa.get("d5_show")) or "missing"))
+    else:
+        parts.append("warehouse_tables=" + ",".join(names))
+    latest = qa.get("d5_latest")
+    e = err_text(latest)
+    if e:
+        parts.append("read_back=refused(%s)" % e)
+    elif latest is None:
+        parts.append("read_back=missing")
+    else:
+        d1_latest = qa.get("d1_latest")
+        same = (trino_pairs(latest) == trino_pairs(d1_latest)) if not err_text(d1_latest) else False
+        parts.append("samedelta=%s" % ("true" if same else "false"))
+        parts.append("read_back_rows=%s" % rows_json(latest))
+    snaps = qa.get("d5_snapshots")
+    snap_ids = []
+    if snaps and not snaps.get("error"):
+        for row in snaps.get("rows") or []:
+            if row:
+                snap_ids.append(str(row[0]))
+        parts.append("snapshots=%d" % len(snaps.get("rows") or []))
+        parts.append("snapshot_ids=%s" % ",".join(snap_ids))
+    else:
+        parts.append("snapshots=refused(%s)" % (err_text(snaps) or "missing"))
+    hist = qa.get("d5_history")
+    if hist and not hist.get("error"):
+        hcols = hist.get("columns") or []
+        hidx = next((i for i, c in enumerate(hcols) if "snapshot_id" in c.lower()), None)
+        hids = [str(row[hidx]) for row in (hist.get("rows") or []) if hidx is not None and row]
+        parts.append("history_entries=%d" % len(hist.get("rows") or []))
+        if hids:
+            parts.append("history_snapshot_ids=%s" % ",".join(hids))
+        if snap_ids:
+            parts.append("history_covers_snapshots=%s" % (
+                "true" if set(snap_ids).issubset(set(hids)) else "false"))
+    else:
+        parts.append("history=refused(%s)" % (err_text(hist) or "missing"))
+    tt = qb.get("d5_time_travel")
+    et = err_text(tt)
+    if et:
+        parts.append("time_travel=refused(%s)" % et)
+    elif tt is None:
+        parts.append("time_travel=unavailable")
+    else:
+        pairs = trino_pairs(tt)
+        matches = []
+        for label, key in (("delta_v0", "three_versions_v0"), ("delta_v1", "three_versions_v1"),
+                           ("delta_latest", "three_versions_latest")):
+            if pairs == spark_pairs(writer.get("rows", {}).get(key)):
+                matches.append(label)
+        parts.append("time_travel_rows=%s" % rows_json(tt))
+        parts.append("time_travel_matches=%s" % (",".join(matches) if matches else "none"))
+    ec = qa.get("d5_expire_call")
+    eec = err_text(ec)
+    parts.append("expire_procedure=%s" % (("refused(%s)" % eec) if eec else (
+        "missing" if ec is None else "accepted(rows=%s)" % rows_json(ec))))
+    ez = qa.get("d5_expire_zero")
+    eez = err_text(ez)
+    parts.append("expire_retention_0s=%s" % (("refused(%s)" % eez) if eez else (
+        "missing" if ez is None else "accepted(rows=%s)" % rows_json(ez))))
+    er = qa.get("d5_expire_retain")
+    eer = err_text(er)
+    if eer:
+        parts.append("expire_retain_last=refused(%s)" % eer)
+    elif er is None:
+        parts.append("expire_retain_last=missing")
+    else:
+        after = qa.get("d5_snapshots_after")
+        ea = err_text(after)
+        before_count = len(snaps.get("rows") or []) if snaps and not snaps.get("error") else None
+        if ea:
+            parts.append("expire_retain_last=accepted; snapshots_after=refused(%s)" % ea)
+        elif after is None:
+            parts.append("expire_retain_last=accepted; snapshots_after=missing")
+        else:
+            after_count = len(after.get("rows") or [])
+            parts.append("expire_retain_last=accepted; snapshots_after=%d; snapshots_unchanged=%s" % (
+                after_count, "true" if before_count == after_count else "false"))
+    vv = qa.get("d5_vended_latest")
+    evv = err_text(vv)
+    if evv:
+        parts.append("platform_vended_catalog=refused(%s)" % evv)
+    elif vv is None:
+        parts.append("platform_vended_catalog=missing")
+    else:
+        parts.append("platform_vended_catalog=success(rows=%s)" % rows_json(vv))
+    return "D5: " + "; ".join(parts)
+
+def d6():
+    parts = []
+    ins = qc.get("d6_insert")
+    eins = err_text(ins)
+    if eins:
+        parts.append("insert=refused(%s)" % eins)
+    elif ins is None:
+        parts.append("insert=missing")
+    else:
+        parts.append("insert=success(columns=%s,rows=%s)" % (
+            ",".join(ins.get("columns") or []), rows_json(ins)))
+    ice = qc.get("d6_iceberg_latest")
+    eice = err_text(ice)
+    if eice:
+        parts.append("iceberg_latest=refused(%s)" % eice)
+    else:
+        parts.append("iceberg_latest=%s" % rows_json(ice))
+    delta = qc.get("d6_delta_latest")
+    edelta = err_text(delta)
+    if edelta:
+        parts.append("delta_latest=refused(%s)" % edelta)
+    else:
+        parts.append("delta_latest=%s" % rows_json(delta))
+    before = open(os.path.join(tmp, "s3-before.txt")).read().strip()
+    after = open(os.path.join(tmp, "s3-after.txt")).read().strip()
+    parts.append("source_log_before=%s" % before)
+    parts.append("source_log_after=%s" % after)
+    parts.append("source_version_unchanged=%s" % ("true" if before == after and before else "false"))
+    d1_latest = qa.get("d1_latest")
+    if not err_text(delta) and delta is not None and not err_text(d1_latest) and d1_latest is not None:
+        parts.append("source_rows_unchanged=%s" % (
+            "true" if trino_pairs(delta) == trino_pairs(d1_latest) else "false"))
+    else:
+        parts.append("source_rows_unchanged=false")
+    if (ins is not None and not eins and ice is not None and not eice
+            and delta is not None and not edelta):
+        parts.append("diverges=%s" % (
+            "true" if trino_pairs(ice) != trino_pairs(delta) else "false"))
+    else:
+        parts.append("diverges=false")
+    return "D6: " + "; ".join(parts)
+
+def d7():
+    actual_spark = writer.get("spark_version") or snapshot.get("spark_version") or spark_pin
+    return ("D7: spark=%s (Apache-2.0); iceberg=1.12.0 (Apache-2.0); "
+            "delta_spark=4.3.1 (Apache-2.0; 4.5.0 requires Spark 4.3.0); "
+            "iceberg_delta_lake=1.12.0 (Apache-2.0); delta_standalone=0.6.0 (Apache-2.0); "
+            "delta_storage=2.2.0 (Apache-2.0); delta_writer_jars=delta-spark_2.13:4.3.1,"
+            "delta-storage:4.3.1,delta-kernel-api:4.3.1,delta-kernel-defaults:4.3.1,"
+            "delta-kernel-unitycatalog:4.3.1 (Apache-2.0); "
+            "snapshot_transitive_jars=scala-collection-compat_2.13:2.4.3,"
+            "shapeless_2.13:2.3.4,scala-parallel-collections_2.13:1.0.4 (Apache-2.0); "
+            "hive_metastore=3.1.3 (Apache-2.0); trino=%s (Apache-2.0); "
+            "jars_sha256_verified=true" % (actual_spark, trino_version))
+
+for n, fn in (("D1", d1), ("D2", d2), ("D3", d3), ("D4", d4),
+              ("D5", d5), ("D6", d6), ("D7", d7)):
+    line = fn()
+    if "\n" in line or "\r" in line:
+        raise SystemExit("%s line contains a newline" % n)
+    open(os.path.join(tmp, n + ".txt"), "w").write(line + "\n")
+PY
+
+run_cleanup || die "cleanup did not verify every scratch resource gone"
+for n in D1 D2 D3 D4 D5 D6 D7; do
+  cat "$tmp/$n.txt"
+done
+echo "cleanup=yes"
