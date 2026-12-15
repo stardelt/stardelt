@@ -16580,6 +16580,33 @@
           }
         }
       },
+      "AgentBudgetRequest": {
+        "type": "object",
+        "description": "The hard ceilings of an `agent` task (#26): model tokens, tool calls and minutes.",
+        "required": [
+          "maxModelTokens",
+          "maxToolCalls",
+          "maxMinutes"
+        ],
+        "properties": {
+          "maxMinutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 1440."
+          },
+          "maxModelTokens": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 10000000."
+          },
+          "maxToolCalls": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 1000."
+          }
+        },
+        "additionalProperties": false
+      },
       "AgentPlan": {
         "type": "object",
         "description": "One of the caller's plans as the Proposals page lists it (#123): the plan, how it stands\nand, once decided, how it ended.",
@@ -16722,6 +16749,40 @@
             "description": "The Pod the operator rendered, when there is one."
           }
         }
+      },
+      "AgentRequest": {
+        "type": "object",
+        "description": "An `agent` task of a task list (#26): the goal, the image and model the sandbox uses, the\ntools it may call and its hard budget. Nothing executes it yet.",
+        "required": [
+          "goal",
+          "budget"
+        ],
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/AgentBudgetRequest",
+            "description": "The hard ceilings of the task."
+          },
+          "goal": {
+            "type": "string",
+            "description": "What the agent is asked to do, 1 to 4000 characters."
+          },
+          "image": {
+            "type": "string",
+            "description": "`default` (the platform-built image) or `ghcr.io/stardelt/agent`, by tag, by digest or both."
+          },
+          "model": {
+            "type": "string",
+            "description": "`default` (the calling group's default `ModelEndpoint`) or a `ModelEndpoint` name."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tools from `catalog`, `sql_read`, `sql_explain`, `pipeline_logs`, `propose`; empty means all."
+          }
+        },
+        "additionalProperties": false
       },
       "AppDetail": {
         "type": "object",
@@ -19215,7 +19276,7 @@
             "items": {
               "$ref": "#/components/schemas/PipelineTaskRequest"
             },
-            "description": "A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a\npinned notebook, a dbt run or SQL checks, with dependencies. Exclusive with `sql` and\n`notebook`."
+            "description": "A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a\npinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with\ndependencies. Exclusive with `sql` and `notebook`."
           },
           "triggers": {
             "type": [
@@ -22489,7 +22550,7 @@
             "items": {
               "$ref": "#/components/schemas/PipelineTaskRequest"
             },
-            "description": "The tasks of a task-list pipeline (`sql`, `notebook` and `dbt` tasks), in the shape\n`pipelines_validate` accepts; left out for a single-task pipeline."
+            "description": "The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,\n`spark-pipeline` and `agent` tasks), in the shape `pipelines_validate` accepts; left out\nfor a single-task pipeline."
           },
           "triggers": {
             "type": [
@@ -22629,7 +22690,7 @@
           },
           "editable": {
             "type": "boolean",
-            "description": "True when Nova may change it: Nova wrote it and it has the shape the form edits (one\n`run` task, a statement or a notebook) or a task list (every task `sql`, `notebook` or\n`dbt`), which an update replaces whole. A pipeline that is not editable is still shown."
+            "description": "True when Nova may change it: Nova wrote it and it has the shape the form edits (one\n`run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,\n`python`, `dbt`, `quality`, `spark-pipeline` or `agent`), which an update replaces whole.\nA pipeline that is not editable is still shown."
           },
           "managedBy": {
             "type": "string",
@@ -22646,16 +22707,27 @@
       },
       "PipelineTaskRequest": {
         "type": "object",
-        "description": "One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a\nnotebook, a python task, a dbt run, a quality run and a spark-pipeline graph, and the tasks\nthat must succeed first.",
+        "description": "One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a\nnotebook, a python task, a dbt run, a quality run, a spark-pipeline graph and an agent task,\nand the tasks that must succeed first.",
         "required": [
           "name"
         ],
         "properties": {
+          "agent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentRequest",
+                "description": "An agent task instead of a statement, a notebook, a python task, a dbt run, SQL checks\nor a Spark graph (#26): exactly one of the seven."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "dbt": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DbtRequest",
-                "description": "A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the six."
+                "description": "A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the seven."
               },
               {
                 "type": "null"
@@ -22677,7 +22749,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/NotebookRequest",
-                "description": "A published notebook version to run instead (#237): exactly one of the six."
+                "description": "A published notebook version to run instead (#237): exactly one of the seven."
               },
               {
                 "type": "null"
@@ -22699,7 +22771,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/QualityRequest",
-                "description": "SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of\nthe six."
+                "description": "SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of\nthe seven."
               },
               {
                 "type": "null"
@@ -22710,7 +22782,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SparkPipelineRequest",
-                "description": "A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks\n(#80): exactly one of the six."
+                "description": "A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks\n(#80): exactly one of the seven."
               },
               {
                 "type": "null"
@@ -22719,7 +22791,7 @@
           },
           "sql": {
             "type": "string",
-            "description": "The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality` and\n`sparkPipeline` is given."
+            "description": "The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,\n`sparkPipeline` and `agent` is given."
           },
           "writes": {
             "type": "array",
@@ -26168,7 +26240,7 @@
             "items": {
               "$ref": "#/components/schemas/PipelineTaskRequest"
             },
-            "description": "A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a\npinned notebook, a dbt run or SQL checks, with dependencies. Exclusive with `sql` and\n`notebook`."
+            "description": "A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a\npinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with\ndependencies. Exclusive with `sql` and `notebook`."
           },
           "triggers": {
             "type": [

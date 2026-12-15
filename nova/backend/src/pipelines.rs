@@ -961,7 +961,7 @@ const MAX_NOTEBOOK_PARAMS_JSON_CHARS: usize = 4096;
 /// The longest a python task's `config.params` JSON object string may be — the CRD's CEL limit.
 const MAX_PYTHON_PARAMS_JSON_CHARS: usize = 4096;
 
-const ONE_OF_STATEMENT_NOTEBOOK_OR_DBT: &str = "give a statement, a notebook, a python task, a dbt run, a quality run or a spark-pipeline graph";
+const ONE_OF_STATEMENT_NOTEBOOK_OR_DBT: &str = "give a statement, a notebook, a python task, a dbt run, a quality run or a spark-pipeline graph or an agent task";
 const NOTEBOOK_NAME_RULE: &str = "the notebook name is a .ipynb file name (letters, digits, \
                                   dots, dashes, underscores and spaces)";
 const PYTHON_NAME_RULE: &str = "a python task names a .py file: a letter or digit, then \
@@ -1058,6 +1058,104 @@ fn python_config(request: &PythonRequest) -> Result<(String, String, String), St
         return Err(PYTHON_PARAMS_TOO_LONG.into());
     }
     Ok((request.file.clone(), request.object_version.clone(), params))
+}
+
+/// `ghcr.io/stardelt/agent` by tag, by digest or both — the CRD's rule and `AgentPod`'s.
+fn agent_image_ok(image: &str) -> bool {
+    const REPOSITORY: &str = "ghcr.io/stardelt/agent";
+    let Some(rest) = image.strip_prefix(REPOSITORY) else {
+        return false;
+    };
+    let (tag, digest) = match rest.split_once('@') {
+        Some((tag, digest)) => (tag, Some(digest)),
+        None => (rest, None),
+    };
+    if let Some(digest) = digest {
+        let Some(hex) = digest.strip_prefix("sha256:") else {
+            return false;
+        };
+        let lower_hex = hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !lower_hex {
+            return false;
+        }
+    }
+    if tag.is_empty() {
+        return digest.is_some();
+    }
+    let Some(tag) = tag.strip_prefix(':') else {
+        return false;
+    };
+    let bytes = tag.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && (bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// A `ModelEndpoint` name: 1 to 63 bytes, lower-case letters, digits and dashes, starting and
+/// ending with a letter or digit.
+fn agent_model_ok(model: &str) -> bool {
+    let bytes = model.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 63
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// The default agent tools: `catalog`, `sql_read`, `sql_explain`, `pipeline_logs`, `propose`.
+const AGENT_TOOLS: [&str; 5] = [
+    "catalog",
+    "sql_read",
+    "sql_explain",
+    "pipeline_logs",
+    "propose",
+];
+
+/// The rules of an `agent` task (#26), with the same sentences as the CRD's `validate_agent_task`.
+fn agent_config(agent: &AgentRequest) -> Result<AgentRequest, String> {
+    let goal_len = agent.goal.chars().count();
+    if !(1..=4000).contains(&goal_len) {
+        return Err("an agent goal is 1 to 4000 characters".to_string());
+    }
+    if agent.image != "default" && !agent_image_ok(&agent.image) {
+        return Err(
+            "an agent image is `default` or ghcr.io/stardelt/agent, by tag, by digest, or both"
+                .to_string(),
+        );
+    }
+    if agent.model != "default" && !agent_model_ok(&agent.model) {
+        return Err("an agent model is `default` or the name of a ModelEndpoint".to_string());
+    }
+    if agent.tools.len() > 16 {
+        return Err("an agent task names at most 16 tools".to_string());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for tool in &agent.tools {
+        if !AGENT_TOOLS.contains(&tool.as_str()) {
+            return Err(format!("an agent task names an unknown tool `{tool}`"));
+        }
+        if !seen.insert(tool.as_str()) {
+            return Err("an agent task names each tool once".to_string());
+        }
+    }
+    if !(1..=10000000).contains(&agent.budget.max_model_tokens) {
+        return Err("an agent budget's maxModelTokens is 1 to 10000000".to_string());
+    }
+    if !(1..=1000).contains(&agent.budget.max_tool_calls) {
+        return Err("an agent budget's maxToolCalls is 1 to 1000".to_string());
+    }
+    if !(1..=1440).contains(&agent.budget.max_minutes) {
+        return Err("an agent budget's maxMinutes is 1 to 1440".to_string());
+    }
+    Ok(agent.clone())
 }
 
 /// The CRD's rule for `tasks[].connection` (`crd.rs`: `^[a-z]([a-z0-9-]*[a-z0-9])?$`, ≤ 40).
@@ -1480,6 +1578,8 @@ enum Statement {
     Quality(Vec<QualityCheck>),
     /// A `spark-pipeline` task of a task list (`#80`): the declared graph, checked.
     SparkPipeline(SparkPipelineShape),
+    /// An `agent` task of a task list (#26): goal, image, model, tools and budget, checked.
+    Agent(AgentRequest),
     /// A whole task list, each task checked (`#905`).
     Tasks(Vec<TaskStatement>),
 }
@@ -1488,10 +1588,11 @@ enum Statement {
 /// parameters, placeholders), the notebook ones (name, parameters, and a pinned version that
 /// exists in the group), the python ones (the CRD's file and version rules, and a version that
 /// exists in the group), the dbt ones (`plan.py`'s config rules), the quality ones (`plan.py`'s
-/// check rules), or the spark-pipeline ones (the CRD's project, refresh and fullRefresh rules).
+/// check rules), the spark-pipeline ones (the CRD's project, refresh and fullRefresh rules), or
+/// the agent ones (#26: goal, image, model, tools and budget).
 /// `Err` is the sentence and the audit's reason. A body gives exactly one of a non-empty `sql`,
-/// a `notebook`, a `python` task, a `dbt` run, a `quality` run and a `sparkPipeline` graph; two
-/// of them or none is the same sentence (#237, #112, #114, #80, #14).
+/// a `notebook`, a `python` task, a `dbt` run, a `quality` run, a `sparkPipeline` graph and an
+/// `agent` task; two of them or none is the same sentence (#237, #112, #114, #80, #14).
 #[allow(clippy::too_many_arguments)]
 async fn checked_statement(
     sql: &str,
@@ -1503,6 +1604,7 @@ async fn checked_statement(
     quality: Option<&QualityRequest>,
     spark_pipeline: Option<&SparkPipelineRequest>,
     python: Option<&PythonRequest>,
+    agent: Option<&AgentRequest>,
     publish: Option<Publish>,
 ) -> Result<Statement, ActionError> {
     let refused = |reason: &'static str, message: String| {
@@ -1515,8 +1617,9 @@ async fn checked_statement(
         quality,
         spark_pipeline,
         python,
+        agent,
     ) {
-        (true, None, Some(dbt), None, None, None) => {
+        (true, None, Some(dbt), None, None, None, None) => {
             let config = dbt_config(dbt).map_err(|message| refused("dbt", message))?;
             if let (Some(version), Some(sha256)) = (&dbt.project_version, &dbt.project_sha256) {
                 match notebooks::head_pipeline_file(
@@ -1537,13 +1640,13 @@ async fn checked_statement(
             }
             Ok(Statement::Dbt(config))
         }
-        (true, None, None, Some(quality), None, None) => quality_config(quality, publish)
+        (true, None, None, Some(quality), None, None, None) => quality_config(quality, publish)
             .map(Statement::Quality)
             .map_err(|message| refused("quality", message)),
-        (true, None, None, None, Some(graph), None) => spark_pipeline_config(graph)
+        (true, None, None, None, Some(graph), None, None) => spark_pipeline_config(graph)
             .map(Statement::SparkPipeline)
             .map_err(|message| refused("spark-pipeline", message)),
-        (true, None, None, None, None, Some(python)) => {
+        (true, None, None, None, None, Some(python), None) => {
             let (file, object_version, params) =
                 python_config(python).map_err(|message| refused("python", message))?;
             if !notebooks::object_version_ok(&object_version) {
@@ -1559,14 +1662,14 @@ async fn checked_statement(
                 Err(fail) => Err(ActionError::refused("store", fail)),
             }
         }
-        (false, None, None, None, None, None) => {
+        (false, None, None, None, None, None, None) => {
             let sql = validate_sql(sql).map_err(|message| refused("sql", message))?;
             validate_params(template_params).map_err(|message| refused("params", message))?;
             check_placeholders(&sql, template_params)
                 .map_err(|message| refused("params", message))?;
             Ok(Statement::Sql(sql))
         }
-        (true, Some(notebook), None, None, None, None) => {
+        (true, Some(notebook), None, None, None, None, None) => {
             let params =
                 validate_notebook(notebook).map_err(|message| refused("notebook", message))?;
             if !notebooks::object_version_ok(&notebook.object_version) {
@@ -1592,6 +1695,9 @@ async fn checked_statement(
                 Err(fail) => Err(ActionError::refused("store", fail)),
             }
         }
+        (true, None, None, None, None, None, Some(agent)) => agent_config(agent)
+            .map(Statement::Agent)
+            .map_err(|message| refused("agent", message)),
         _ => Err(refused("body", ONE_OF_STATEMENT_NOTEBOOK_OR_DBT.into())),
     }
 }
@@ -1656,6 +1762,7 @@ fn task_json(task: &TaskStatement) -> Value {
             }
             task
         }
+        Statement::Agent(agent) => json!({ "name": task.name, "kind": "agent", "agent": agent }),
         Statement::Tasks(_) => unreachable!("a task carries one statement, not a list"),
     };
     if !task.depends_on.is_empty() {
@@ -1858,6 +1965,7 @@ async fn checked_tasks(
             task.quality.as_ref(),
             task.spark_pipeline.as_ref(),
             task.python.as_ref(),
+            task.agent.as_ref(),
             publish,
         )
         .await
@@ -1984,6 +2092,7 @@ async fn checked_run(
                 None,
                 None,
                 None,
+                None,
                 publish,
             )
             .await
@@ -2009,15 +2118,15 @@ async fn checked_run(
 enum StoredShape {
     /// The form's single `run` task, of this kind (`sql` or `notebook`).
     Run(&'static str),
-    /// A task list: every task is `sql`, `notebook`, `python`, `dbt`, `quality` or
-    /// `spark-pipeline`, and it is not the single `run` task.
+    /// A task list: every task is `sql`, `notebook`, `python`, `dbt`, `quality`,
+    /// `spark-pipeline` or `agent`, and it is not the single `run` task.
     Tasks,
     /// A shape Nova does not write (another kind, or no tasks at all).
     Other,
 }
 
 /// A task list is a task list whatever each task runs: `sql`, `notebook`, `python`, `dbt`,
-/// `quality` or `spark-pipeline`.
+/// `quality`, `spark-pipeline` or `agent`.
 fn is_task_list(resource: &Value) -> bool {
     if run_task_kind(resource).is_some() {
         return false;
@@ -2033,6 +2142,7 @@ fn is_task_list(resource: &Value) -> bool {
                         task.get("kind").and_then(Value::as_str),
                         Some("sql" | "notebook" | "dbt" | "quality" | "spark-pipeline")
                     ) || is_python_task(task)
+                        || is_agent_task(task)
                 })
         })
 }
@@ -2048,6 +2158,12 @@ fn is_python_task(task: &Value) -> bool {
                     .and_then(Value::as_str)
                     .is_some()
         })
+}
+
+/// An `agent` task the form can read back: `kind: agent` with an `agent` object (#26).
+fn is_agent_task(task: &Value) -> bool {
+    task.get("kind").and_then(Value::as_str) == Some("agent")
+        && task.get("agent").is_some_and(Value::is_object)
 }
 
 fn stored_shape(resource: &Value) -> StoredShape {
@@ -2604,6 +2720,8 @@ fn pipeline_resource(
         Statement::SparkPipeline(_) => {
             unreachable!("a spark-pipeline graph is one task of a task list")
         }
+        // Nor an agent task (#26).
+        Statement::Agent(_) => unreachable!("an agent task is one task of a task list"),
     };
     let mut spec = json!({
         "ownerGroup": group,
@@ -2707,6 +2825,8 @@ fn updated_resource(
         Statement::SparkPipeline(_) => {
             unreachable!("a spark-pipeline graph is one task of a task list")
         }
+        // Nor an agent task (#26).
+        Statement::Agent(_) => unreachable!("an agent task is one task of a task list"),
     }
     updated["spec"]["concurrency"] = json!(options.concurrency);
     updated["spec"]["retries"] = json!({
@@ -3060,6 +3180,46 @@ pub struct PythonRequest {
     pub params: BTreeMap<String, String>,
 }
 
+/// The hard ceilings of an `agent` task (#26): model tokens, tool calls and minutes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentBudgetRequest {
+    /// 1 to 10000000.
+    pub max_model_tokens: i32,
+    /// 1 to 1000.
+    pub max_tool_calls: i32,
+    /// 1 to 1440.
+    pub max_minutes: i32,
+}
+
+fn default_agent_image() -> String {
+    "default".to_string()
+}
+
+fn default_agent_model() -> String {
+    "default".to_string()
+}
+
+/// An `agent` task of a task list (#26): the goal, the image and model the sandbox uses, the
+/// tools it may call and its hard budget. Nothing executes it yet.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRequest {
+    /// What the agent is asked to do, 1 to 4000 characters.
+    pub goal: String,
+    /// `default` (the platform-built image) or `ghcr.io/stardelt/agent`, by tag, by digest or both.
+    #[serde(default = "default_agent_image")]
+    pub image: String,
+    /// `default` (the calling group's default `ModelEndpoint`) or a `ModelEndpoint` name.
+    #[serde(default = "default_agent_model")]
+    pub model: String,
+    /// Tools from `catalog`, `sql_read`, `sql_explain`, `pipeline_logs`, `propose`; empty means all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// The hard ceilings of the task.
+    pub budget: AgentBudgetRequest,
+}
+
 /// A `dbt` task of a task list (`#112`): a project of the tool image, one selector or a chain
 /// of batches, the threads and the `--vars` text. The rules are `demos/dags/stardelt_pipelines/
 /// plan.py`'s, so Nova refuses what the loader would refuse.
@@ -3142,34 +3302,38 @@ pub enum Publish {
 }
 
 /// One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a
-/// notebook, a python task, a dbt run, a quality run and a spark-pipeline graph, and the tasks
-/// that must succeed first.
+/// notebook, a python task, a dbt run, a quality run, a spark-pipeline graph and an agent task,
+/// and the tasks that must succeed first.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineTaskRequest {
     /// Unique within the pipeline: `[a-z0-9][a-z0-9_-]{0,62}` (the CRD also accepts capitals).
     pub name: String,
-    /// The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality` and
-    /// `sparkPipeline` is given.
+    /// The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,
+    /// `sparkPipeline` and `agent` is given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sql: String,
-    /// A published notebook version to run instead (#237): exactly one of the six.
+    /// A published notebook version to run instead (#237): exactly one of the seven.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notebook: Option<NotebookRequest>,
     /// A published `.py` file to run instead (#14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python: Option<PythonRequest>,
-    /// A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the six.
+    /// A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the seven.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dbt: Option<DbtRequest>,
     /// SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of
-    /// the six.
+    /// the seven.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<QualityRequest>,
     /// A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks
-    /// (#80): exactly one of the six.
+    /// (#80): exactly one of the seven.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spark_pipeline: Option<SparkPipelineRequest>,
+    /// An agent task instead of a statement, a notebook, a python task, a dbt run, SQL checks
+    /// or a Spark graph (#26): exactly one of the seven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentRequest>,
     /// The tables a `sql`, `spark-pipeline` or `notebook` task writes, as `catalog.schema.table`; at most 16.
     /// `spec.publish: wap` audits exactly these tables (#114).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3196,8 +3360,8 @@ pub struct CreatePipelineRequest {
     #[serde(default)]
     pub notebook: Option<NotebookRequest>,
     /// A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a
-    /// pinned notebook, a dbt run or SQL checks, with dependencies. Exclusive with `sql` and
-    /// `notebook`.
+    /// pinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with
+    /// dependencies. Exclusive with `sql` and `notebook`.
     #[serde(default)]
     pub tasks: Option<Vec<PipelineTaskRequest>>,
     #[serde(default)]
@@ -3251,8 +3415,8 @@ pub struct UpdatePipelineRequest {
     #[serde(default)]
     pub notebook: Option<NotebookRequest>,
     /// A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a
-    /// pinned notebook, a dbt run or SQL checks, with dependencies. Exclusive with `sql` and
-    /// `notebook`.
+    /// pinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with
+    /// dependencies. Exclusive with `sql` and `notebook`.
     #[serde(default)]
     pub tasks: Option<Vec<PipelineTaskRequest>>,
     /// Omitted means no schedule: the pipeline then runs on demand only.
@@ -3442,8 +3606,9 @@ pub struct PipelineDocument {
     /// The pinned notebook of a notebook pipeline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notebook: Option<NotebookRequest>,
-    /// The tasks of a task-list pipeline (`sql`, `notebook` and `dbt` tasks), in the shape
-    /// `pipelines_validate` accepts; left out for a single-task pipeline.
+    /// The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,
+    /// `spark-pipeline` and `agent` tasks), in the shape `pipelines_validate` accepts; left out
+    /// for a single-task pipeline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<PipelineTaskRequest>>,
     /// The cron and its zone; a resource without a zone is `UTC`, as the loader reads it.
@@ -3479,8 +3644,9 @@ pub struct PipelineSpecResponse {
     /// `nova` when Nova wrote the pipeline, `other` for one made with kubectl or by GitOps.
     pub managed_by: String,
     /// True when Nova may change it: Nova wrote it and it has the shape the form edits (one
-    /// `run` task, a statement or a notebook) or a task list (every task `sql`, `notebook` or
-    /// `dbt`), which an update replaces whole. A pipeline that is not editable is still shown.
+    /// `run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,
+    /// `python`, `dbt`, `quality`, `spark-pipeline` or `agent`), which an update replaces whole.
+    /// A pipeline that is not editable is still shown.
     pub editable: bool,
 }
 
@@ -5107,6 +5273,7 @@ fn task_requests_of(spec: &Value) -> Option<Vec<PipelineTaskRequest>> {
             dbt: None,
             quality: None,
             spark_pipeline: None,
+            agent: None,
             writes,
             depends_on,
         };
@@ -5225,6 +5392,10 @@ fn task_requests_of(spec: &Value) -> Option<Vec<PipelineTaskRequest>> {
                         None => BTreeMap::new(),
                     },
                 });
+            }
+            "agent" => {
+                request.agent =
+                    Some(serde_json::from_value::<AgentRequest>(task.get("agent")?.clone()).ok()?);
             }
             _ => return None,
         }

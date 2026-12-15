@@ -145,6 +145,99 @@
           "items": {
             "description": "One task of a `Pipeline`. A task starts when every task in `dependsOn` has succeeded.\n\nA `notebook` task names its source in `config`: `notebook` is the `.ipynb`\nfile name and `objectVersion` the immutable published version; `params` is a\nJSON object string that papermill passes to the notebook. A `python` task\nnames `config.file`, a published `.py` file, and its `objectVersion` the\nsame way. Nothing else is accepted, so a typo cannot silently become a\ndefault.",
             "properties": {
+              "agent": {
+                "description": "An `agent` task's agent block (#26): goal, image, model, tools and budget. Present only on\na `kind: agent` task.",
+                "nullable": true,
+                "properties": {
+                  "budget": {
+                    "description": "The hard ceilings of the task.",
+                    "properties": {
+                      "maxMinutes": {
+                        "description": "Longest the task may run, in minutes, 1 to 1440.",
+                        "format": "int32",
+                        "maximum": 1440.0,
+                        "minimum": 1.0,
+                        "type": "integer"
+                      },
+                      "maxModelTokens": {
+                        "description": "Most model tokens the task may use, 1 to 10000000.",
+                        "format": "int32",
+                        "maximum": 10000000.0,
+                        "minimum": 1.0,
+                        "type": "integer"
+                      },
+                      "maxToolCalls": {
+                        "description": "Most tool calls the task may make, 1 to 1000.",
+                        "format": "int32",
+                        "maximum": 1000.0,
+                        "minimum": 1.0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "maxMinutes",
+                      "maxModelTokens",
+                      "maxToolCalls"
+                    ],
+                    "type": "object"
+                  },
+                  "goal": {
+                    "description": "What the agent is asked to do, 1 to 4000 characters.",
+                    "maxLength": 4000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "image": {
+                    "default": "default",
+                    "description": "`default` (the platform-built image) or `ghcr.io/stardelt/agent`, by tag, by digest or both.",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "model": {
+                    "default": "default",
+                    "description": "`default` (the calling group's default `ModelEndpoint`) or a `ModelEndpoint` name.",
+                    "maxLength": 63,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "tools": {
+                    "description": "The tools the agent may use; absent or empty means all five defaults.",
+                    "items": {
+                      "description": "A tool an agent task may use (#26).",
+                      "enum": [
+                        "catalog",
+                        "sql_read",
+                        "sql_explain",
+                        "pipeline_logs",
+                        "propose"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "budget",
+                  "goal"
+                ],
+                "type": "object",
+                "x-kubernetes-validations": [
+                  {
+                    "message": "an agent image is `default` or ghcr.io/stardelt/agent, by tag, by digest, or both",
+                    "rule": "self.image == 'default' || self.image.matches('^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$')"
+                  },
+                  {
+                    "message": "an agent model is `default` or the name of a ModelEndpoint",
+                    "rule": "self.model == 'default' || self.model.matches('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')"
+                  },
+                  {
+                    "message": "an agent task names each tool once",
+                    "rule": "!has(self.tools) || self.tools.all(t, self.tools.exists_one(x, x == t))"
+                  }
+                ]
+              },
               "checks": {
                 "description": "A `quality` task's assertions; empty on every other kind.",
                 "items": {
@@ -227,14 +320,15 @@
                 "type": "array"
               },
               "kind": {
-                "description": "What a pipeline task does — the task contract behind `Pipeline`\n(master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs\nphases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`\nand `spark-pipeline` run today.",
+                "description": "What a pipeline task does — the task contract behind `Pipeline`\n(master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs\nphases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`\nand `spark-pipeline` run today; `agent` (#26) declares its contract here and\nruns in a later slice.",
                 "enum": [
                   "sql",
                   "notebook",
                   "python",
                   "dbt",
                   "quality",
-                  "spark-pipeline"
+                  "spark-pipeline",
+                  "agent"
                 ],
                 "type": "string"
               },
@@ -359,6 +453,18 @@
               {
                 "message": "a spark-pipeline task sets refresh: full or fullRefresh, not both",
                 "rule": "!has(self.refresh) || self.refresh != 'full' || !has(self.fullRefresh)"
+              },
+              {
+                "message": "an agent task needs an agent block",
+                "rule": "self.kind != 'agent' || has(self.agent)"
+              },
+              {
+                "message": "only an agent task has an agent block",
+                "rule": "self.kind == 'agent' || !has(self.agent)"
+              },
+              {
+                "message": "an agent task cannot name a connection: its pod reaches only Nova",
+                "rule": "self.kind != 'agent' || !has(self.connection)"
               }
             ]
           },
