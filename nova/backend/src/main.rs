@@ -101,6 +101,7 @@
 mod access_requests;
 mod admin_catalogs;
 mod agent_actions;
+mod agent_evals;
 mod agent_pods;
 mod agent_prompt;
 mod agent_routes;
@@ -966,6 +967,8 @@ fn api_router() -> Router<Arc<AppState>> {
         .route("/evals/{id}", delete(evals::delete).put(evals::update))
         // The history of an eval (#125 slice 2): an answer the runner posted, and the verdict.
         .route("/evals/{id}/runs", get(evals::runs).post(evals::create_run))
+        // Nightly Agent eval suite: six fixed tasks scored on API facts (#3727).
+        .route("/agent-evals", get(agent_evals::list))
         .route("/catalog/tables/{ns}/{tbl}", get(catalog::table_metadata))
         .route(
             "/catalog/tables/{ns}/{tbl}/documentation",
@@ -1235,6 +1238,8 @@ fn admin_router() -> Router<Arc<AppState>> {
         // The administrator's update check (#55 slice 2a): one read of the release feed, only
         // when this is called. Same administrator gate as the rest of this table.
         .route("/update-check", post(update::check))
+        // Start one Agent eval suite run now instead of waiting for 05:00 UTC (#3727).
+        .route("/admin/agent-evals/run", post(agent_evals::run_now))
 }
 
 #[tokio::main]
@@ -1706,6 +1711,7 @@ async fn main() -> anyhow::Result<()> {
         lineage_store::spawn_retention(pool.clone());
         shared_accounts::spawn_nightly(pool, state.shared_accounts.clone());
     }
+    agent_evals::spawn_nightly(Arc::clone(&state));
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     axum::serve(listener, app).await?;
     Ok(())

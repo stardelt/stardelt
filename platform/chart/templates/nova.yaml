@@ -532,6 +532,19 @@ spec:
             - name: NOVA_CATALOG_TOKEN_URL
               valueFrom:
                 secretKeyRef: { name: svc-catalog-nova, key: token-url, optional: true }
+            # Nightly Agent eval suite (#3727): the `agent-evals` ServicePrincipal
+            # (`platform/manifests/agent-evals.yaml`) mints client-credentials tokens
+            # for the six fixed tasks. Optional refs: without the Secret the three
+            # variables are unset and the suite stays off.
+            - name: NOVA_AGENT_EVAL_CLIENT_ID
+              valueFrom:
+                secretKeyRef: { name: sp-agent-evals, key: client-id, optional: true }
+            - name: NOVA_AGENT_EVAL_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: sp-agent-evals, key: client-secret, optional: true }
+            - name: NOVA_AGENT_EVAL_TOKEN_URL
+              valueFrom:
+                secretKeyRef: { name: sp-agent-evals, key: token-url, optional: true }
             # Published notebooks (platform#290): Nova writes notebook versions into the
             # versioned `notebooks` bucket over S3, with the platform identity in
             # `s3Credentials` — the same Secret the object store and every other consumer

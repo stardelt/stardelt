@@ -52,6 +52,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/agent-evals/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/admin/agent-evals/run`: start one suite run now; administrator-only.
+         * @description Start one Agent eval suite run now instead of waiting for the nightly 05:00 UTC tick: the six fixed tasks against every ready Agent-mode endpoint in a fresh `agent_eval_<YYYYMMDD>` sandbox namespace that is dropped after the run, scored on API facts and stored per endpoint, task and day. Administrator-only (the administrator gate is `main`'s, so a non-administrator answers 403). Answers `202 {"started":true}` with `Cache-Control: no-store`, `409` while a run is in progress, or `503` when the three `NOVA_AGENT_EVAL_*` credentials are not configured.
+         */
+        post: operations["admin_agent_evals_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/catalogs": {
         parameters: {
             query?: never;
@@ -212,6 +232,26 @@ export interface paths {
         };
         /** @description The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `change`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation, the model endpoint and the mode (`ask` or `agent`). Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
         get: operations["agent_calls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-evals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/agent-evals`: the latest (or requested) day's scores and regressions.
+         * @description Scores of the nightly Agent eval suite (05:00 UTC): the six fixed tasks against every ready Agent-mode model endpoint in a fresh sandbox namespace that is dropped after the run, scored on API facts and stored one row per endpoint, task and UTC day. Absent `day` picks the newest stored day; an explicit day must be `YYYY-MM-DD`. Each endpoint carries its tasks in the fixed order, its `passed` and `total` counts, and the one-line API-fact `detail`. `regressions` names every task that passed on the newest day before the requested one and failed on the requested day, sorted by endpoint then task. Before the first run the answer is `{"day":null,"results":[],"regressions":[]}`. Answers `Cache-Control: no-store`. Without a state store the answer is 503.
+         */
+        get: operations["agent_evals_list"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3401,6 +3441,36 @@ export interface components {
              * @description 1 to 1000.
              */
             maxToolCalls: number;
+        };
+        AgentEvalEndpointResult: {
+            endpoint: string;
+            model: string;
+            passed: number;
+            tasks: components["schemas"]["AgentEvalTaskResult"][];
+            total: number;
+        };
+        AgentEvalRegression: {
+            endpoint: string;
+            /** @description The requested day on which it failed. */
+            failedOn: string;
+            /** @description The earlier day on which the task passed. */
+            passedOn: string;
+            task: string;
+        };
+        AgentEvalTaskResult: {
+            /** @description When the row was last written, RFC 3339 UTC. */
+            createdAt: string;
+            /** @description One line saying what the API facts showed. */
+            detail: string;
+            passed: boolean;
+            /** @description One of the six fixed task names. */
+            task: string;
+        };
+        AgentEvalsResponse: {
+            /** @description The UTC day these rows describe; `null` when the table is empty. */
+            day?: string | null;
+            regressions: components["schemas"]["AgentEvalRegression"][];
+            results: components["schemas"]["AgentEvalEndpointResult"][];
         };
         /**
          * @description One of the caller's plans as the Proposals page lists it (#123): the plan, how it stands
@@ -7513,6 +7583,62 @@ export interface operations {
             };
         };
     };
+    admin_agent_evals_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One run was started in the background */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An agent eval run is already in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Agent evals are not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     admin_catalogs_list: {
         parameters: {
             query?: never;
@@ -8125,6 +8251,56 @@ export interface operations {
                 };
             };
             /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_evals_list: {
+        parameters: {
+            query?: {
+                /** @description The UTC day as YYYY-MM-DD; absent picks the newest stored day */
+                day?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The day's scores and regressions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEvalsResponse"];
+                };
+            };
+            /** @description day is not YYYY-MM-DD */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
             401: {
                 headers: {
                     [name: string]: unknown;
