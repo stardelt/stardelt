@@ -192,33 +192,37 @@ CLEANUP_REPORTED=no
 
 # shellcheck disable=SC2329  # called by the trap below
 run_cleanup() {
-  local rc=0
+  local rc=0 labels=""
   if [ "$SCRATCH_CREATED" != yes ]; then
     return 0
   fi
   set +e
   if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
     log "cleanup namespace=$SCRATCH_NS ok"
-  elif ! kubectl get namespace -l "stardelt.io/spike=delta-sharing" \
-      -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
-      | grep -Fxq "$SCRATCH_NS"; then
-    log "cleanup refusing to delete namespace $SCRATCH_NS: missing label stardelt.io/spike=delta-sharing"
-    rc=1
   else
-    kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null 2>&1
-    local waited=0
-    while [ "$waited" -lt "$CLEANUP_TIMEOUT" ]; do
-      if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
-        break
-      fi
-      sleep 1
-      waited=$((waited + 1))
-    done
-    if kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
-      log "cleanup namespace $SCRATCH_NS still exists after ${CLEANUP_TIMEOUT}s"
+    if ! labels="$(kubectl get namespace -l "stardelt.io/spike=delta-sharing" \
+      -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>"$tmp/kubectl.err")"; then
+      log "cleanup cannot read labelled namespaces: $(cat "$tmp/kubectl.err")"
+      rc=1
+    elif ! printf '%s\n' "$labels" | grep -Fxq "$SCRATCH_NS"; then
+      log "cleanup refusing to delete namespace $SCRATCH_NS: missing label stardelt.io/spike=delta-sharing"
       rc=1
     else
-      log "cleanup namespace=$SCRATCH_NS ok"
+      kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null 2>&1
+      local waited=0
+      while [ "$waited" -lt "$CLEANUP_TIMEOUT" ]; do
+        if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+          break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+      done
+      if kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+        log "cleanup namespace $SCRATCH_NS still exists after ${CLEANUP_TIMEOUT}s"
+        rc=1
+      else
+        log "cleanup namespace=$SCRATCH_NS ok"
+      fi
     fi
   fi
   set -e
@@ -228,12 +232,20 @@ run_cleanup() {
 # shellcheck disable=SC2329  # called by the trap below
 on_exit() {
   local rc=$? crc=0
-  trap - EXIT INT TERM
+  trap - EXIT
+  trap '' INT TERM
   if [ "$CLEANUP_DONE" != yes ]; then
     if run_cleanup; then
       crc=0
     else
       crc=$?
+      log "retrying cleanup after a partial failure"
+      sleep 2
+      if run_cleanup; then
+        crc=0
+      else
+        crc=$?
+      fi
     fi
   fi
   if [ "$SCRATCH_CREATED" = yes ] && [ "$CLEANUP_DONE" = yes ] \
@@ -250,7 +262,9 @@ on_exit() {
   if [ "$rc" = 0 ] && [ "$crc" != 0 ]; then rc=1; fi
   exit "$rc"
 }
-trap on_exit EXIT INT TERM
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ---------------------------------------------------------------------------
 # 0. Reach the cluster and check the existing scratch namespace before creating
@@ -267,7 +281,8 @@ if kubectl --request-timeout=15s get namespace "$SCRATCH_NS" >/dev/null 2>&1; th
     die "namespace $SCRATCH_NS already exists and is not this spike's (label stardelt.io/spike=delta-sharing); refusing to delete it"
   fi
   log "removing leftover spike namespace $SCRATCH_NS"
-  kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null
+  kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null 2>"$tmp/kubectl.err" \
+    || die "removing leftover namespace $SCRATCH_NS: $(cat "$tmp/kubectl.err")"
   for _ in $(seq 1 "$CLEANUP_TIMEOUT"); do
     kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1 || break
     sleep 1
@@ -481,7 +496,11 @@ def out(line):
     print(redact(line), flush=True)
 
 
+EMITTED_LINES = []
+
+
 def err(line):
+    EMITTED_LINES.append(str(line))
     print(redact(line), file=sys.stderr, flush=True)
 
 
@@ -514,7 +533,8 @@ from pyiceberg.types import LongType, NestedField, StringType
 
 PROXY_REQUESTS = []
 DELTA_REQUESTS = []
-REQUEST_HEADERS = []
+PROXY_HEADERS = []
+DELTA_HEADERS = []
 PAYLOAD_KEYS = set()
 TARGET = urllib.parse.urlsplit(S3_ENDPOINT)
 
@@ -545,7 +565,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 continue
             hdrs[k] = v
         hdrs["Host"] = self.headers.get("Host", "127.0.0.1:%d" % proxy_port)
-        REQUEST_HEADERS.append(
+        PROXY_HEADERS.append(
             "; ".join("%s: %s" % (k, v) for k, v in self.headers.items()))
         status = 502
         try:
@@ -634,7 +654,7 @@ catalog = load_catalog("spike", **{
     "warehouse": "s3://%s/warehouse" % S3_BUCKET,
     "s3.endpoint": S3_ENDPOINT,
     "s3.region": "us-east-1",
-    "s3.path-style-access": "true",
+    "s3.force-virtual-addressing": "false",
     "s3.access-key-id": S3_ACCESS,
     "s3.secret-access-key": S3_SECRET,
     "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
@@ -837,7 +857,7 @@ class DeltaHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         DELTA_REQUESTS.append((method, path))
-        REQUEST_HEADERS.append(
+        DELTA_HEADERS.append(
             "; ".join("%s: %s" % (k, v) for k, v in self.headers.items()))
         err("SERVER_REQ %s %s" % (method, path))
         auth = self.headers.get("Authorization", "")
@@ -939,6 +959,7 @@ mark = len(DELTA_REQUESTS)
 PROXY_REQUESTS.clear()
 df = delta_sharing.load_as_pandas(profile_path + "#spike.spike.events")
 calls = list(DELTA_REQUESTS[mark:])
+time.sleep(0.2)
 proxy_records = list(PROXY_REQUESTS)
 
 read_rows = sorted(
@@ -986,25 +1007,32 @@ r2 = ("R2: read_rows=%d rows=%s format=parquet presigned=%s payload_keys=%s"
 try:
     delta_sharing.load_as_pandas(profile_path + "#spike.spike.events_mor")
     r4 = "R4: delete_files=listed reason=client read the merge-on-read table"
-except urllib.error.HTTPError as exc:
-    r4_body = exc.read().decode("utf-8", "replace")
-    try:
-        error_obj = json.loads(r4_body)
-        reason = "%s: %s" % (
-            error_obj.get("errorCode", "ERROR"), error_obj.get("message", ""))
-    except ValueError:
-        reason = one_line(r4_body, 120)
-    if 400 <= exc.code < 500:
-        r4 = "R4: delete_files=refused reason=HTTP %d %s" % (
-            exc.code, one_line(reason, 160))
-    else:
-        raise RuntimeError("unexpected R4 status %d: %s" % (exc.code, reason))
 except Exception as exc:
-    status_code = getattr(exc, "status_code", None) or getattr(
-        getattr(exc, "response", None), "status_code", None)
-    r4 = "R4: delete_files=refused reason=%s" % one_line(
-        "HTTP %s %s" % (status_code, exc) if status_code else
-        "%s: %s" % (type(exc).__name__, exc), 160)
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None) or getattr(exc, "code", None)
+    body = getattr(response, "text", None)
+    if body is None and isinstance(exc, urllib.error.HTTPError):
+        try:
+            body = exc.read().decode("utf-8", "replace")
+        except Exception:
+            body = None
+    reason = ""
+    if body:
+        try:
+            error_obj = json.loads(body)
+            reason = "%s: %s" % (
+                error_obj.get("errorCode", "ERROR"),
+                error_obj.get("message", ""))
+        except (ValueError, TypeError):
+            reason = one_line(body, 120)
+    if not reason:
+        reason = one_line(str(exc), 120)
+    if status is not None and 400 <= int(status) < 500:
+        r4 = "R4: delete_files=refused reason=HTTP %d %s" % (
+            int(status), one_line(reason, 120))
+    else:
+        raise RuntimeError(
+            "unexpected R4 failure (%s): %s" % (status, reason))
 
 first_data = next(iter(events.scan().plan_files())).file
 bucket, key = credentials_of_file(first_data.file_path)
@@ -1034,14 +1062,20 @@ presigned_action = (
     if primary else "none,0")
 range_used = "yes" if any(rec["range"] for rec in proxy_records) else "no"
 lines_preview = [r1, r2, r4, r5, r6prep]
+haystacks = PROXY_HEADERS + EMITTED_LINES + lines_preview
 leak = any(
-    (secret and secret in header)
-    for header in REQUEST_HEADERS
-    for secret in (S3_ACCESS, S3_SECRET))
-leak = leak or any(
-    (secret and secret in line) or "X-Amz-Signature=" in line
-    for line in lines_preview
+    secret and secret in text
+    for text in haystacks
     for secret in (BEARER, S3_ACCESS, S3_SECRET))
+leak = leak or any(
+    marker in text
+    for text in haystacks
+    for marker in ("X-Amz-Credential=", "X-Amz-Signature=",
+                   "X-Amz-Security-Token="))
+leak = leak or any(
+    secret and secret in header
+    for header in DELTA_HEADERS
+    for secret in (S3_ACCESS, S3_SECRET))
 credential_leak = "yes" if leak else "no"
 r3 = ("R3: presigned=%s range_used=%s credential_leak=%s"
       % (presigned_action, range_used, credential_leak))

@@ -48,7 +48,7 @@ esac
 """
 
 KUBECTL_SHIM = """#!/usr/bin/env python3
-import json, os, sys
+import base64, json, os, sys
 
 args = sys.argv[1:]
 with open(os.environ["FAKE_CALLS"], "a") as f:
@@ -103,6 +103,9 @@ if verb == "get":
     kind = pos[0].split(".")[0] if pos else ""
     name = pos[1] if len(pos) > 1 else ""
     if kind == "namespace":
+        if os.environ.get("FAKE_FAIL_GET_NS") == "1" and name and name != scratch:
+            sys.stderr.write("unable to connect SENTINEL_CLUSTER\\n")
+            sys.exit(1)
         state = load()
         if name:
             if name == scratch:
@@ -118,9 +121,31 @@ if verb == "get":
                 sys.exit(1)
             sys.exit(0)
         if selector == "stardelt.io/spike=delta-sharing":
+            if os.environ.get("FAKE_GET_LABEL_FAIL_ONCE") == "1":
+                if not state.get("label_query_failed"):
+                    state["label_query_failed"] = True
+                    save(state)
+                    sys.stderr.write("injected label query failure\\n")
+                    sys.exit(1)
             if state["exists"] and state["labeled"]:
                 print(scratch)
             sys.exit(0)
+        sys.exit(0)
+    if kind == "pod":
+        if out_mode and "jsonpath" in out_mode:
+            if "waiting.reason" in out_mode:
+                print("")
+            elif "status.phase" in out_mode:
+                print(os.environ.get("FAKE_POD_PHASE", "Succeeded"))
+        sys.exit(0)
+    if kind == "secret":
+        auth = base64.b64encode(b"user:SENTINEL_GHCR_TOKEN_X").decode()
+        cfg = {"auths": {"ghcr.io": {"auth": auth}}}
+        raw = json.dumps(cfg).encode()
+        print(json.dumps({
+            "type": "kubernetes.io/dockerconfigjson",
+            "data": {".dockerconfigjson": base64.b64encode(raw).decode()},
+        }))
         sys.exit(0)
     sys.exit(0)
 
@@ -145,10 +170,20 @@ if verb == "label":
 
 if verb == "delete":
     if "namespace" in rest:
+        if os.environ.get("FAKE_FAIL_LEFTOVER_DELETE") == "1":
+            sys.stderr.write(
+                "injected delete failure: secret=SENTINEL_LEFTOVER_ERR\\n")
+            sys.exit(1)
         state = load()
         state["exists"] = False
         state["labeled"] = False
         save(state)
+    sys.exit(0)
+
+if verb == "logs":
+    path = os.environ.get("FAKE_POD_LOGS")
+    if path:
+        sys.stdout.write(open(path).read())
     sys.exit(0)
 
 if verb == "apply":
@@ -297,11 +332,20 @@ STUB_MODULES = {
         "def load_catalog(*a, **kw): return _CATALOG\n"
     ),
     "delta_sharing.py": (
-        "import json, urllib.error, urllib.request\n"
+        "import json, time, urllib.error, urllib.request\n"
         "class _FakeDF:\n"
         "    def iterrows(self):\n"
         "        yield 0, {'id': 1, 'note': 'alpha'}\n"
         "        yield 1, {'id': 2, 'note': 'beta'}\n"
+        "class _Response:\n"
+        "    def __init__(self, status_code, text):\n"
+        "        self.status_code = status_code\n"
+        "        self.text = text\n"
+        "class _HTTPError(Exception):\n"
+        "    def __init__(self, msg, response):\n"
+        "        super().__init__(msg)\n"
+        "        self.response = response\n"
+        "        self.status_code = response.status_code\n"
         "def load_as_pandas(url):\n"
         "    base, table = url.split('#', 1)\n"
         "    profile = json.load(open(base))\n"
@@ -309,9 +353,15 @@ STUB_MODULES = {
         "    share, schema, table_name = table.split('.')\n"
         "    root = '%s/shares/%s/schemas/%s/tables/%s' % (endpoint, share, schema, table_name)\n"
         "    auth = {'Authorization': 'Bearer ' + profile['bearerToken']}\n"
-        "    with urllib.request.urlopen(\n"
-        "            urllib.request.Request(root + '/metadata', headers=auth), timeout=10) as r:\n"
-        "        meta_body = r.read().decode()\n"
+        "    try:\n"
+        "        with urllib.request.urlopen(\n"
+        "                urllib.request.Request(root + '/metadata', headers=auth), timeout=10) as r:\n"
+        "            meta_body = r.read().decode()\n"
+        "    except urllib.error.HTTPError as exc:\n"
+        "        body = exc.read().decode('utf-8', 'replace')\n"
+        "        raise _HTTPError(\n"
+        "            '409 Client Error: Conflict for url: %s %s' % (root, 'x' * 200),\n"
+        "            _Response(exc.code, body))\n"
         "    lines = [json.loads(l) for l in meta_body.splitlines() if l.strip()]\n"
         "    if [list(o.keys())[0] for o in lines] != ['protocol', 'metaData']:\n"
         "        raise AssertionError('unexpected metadata actions')\n"
@@ -328,6 +378,13 @@ STUB_MODULES = {
         "    files = [o['file'] for o in qlines if 'file' in o]\n"
         "    if not files or 'X-Amz-Signature=' not in files[0]['url']:\n"
         "        raise AssertionError('missing presigned file action')\n"
+        "    try:\n"
+        "        req = urllib.request.Request(files[0]['url'], headers={'Range': 'bytes=0-63'})\n"
+        "        with urllib.request.urlopen(req, timeout=10) as r:\n"
+        "            r.read()\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "    time.sleep(0.2)\n"
         "    return _FakeDF()\n"
     ),
 }
@@ -421,7 +478,12 @@ class SpikeDeltaSharingContract(unittest.TestCase):
         self.assertIn("stardelt.io/spike=delta-sharing", text)
         self.assertIn(r".metadata.labels.stardelt\.io/spike", text)
         self.assertIn('if [ "$owner" != "delta-sharing" ]; then', text)
-        self.assertIn("trap on_exit EXIT INT TERM", text)
+        self.assertIn("trap on_exit EXIT", text)
+        self.assertIn("trap 'exit 130' INT", text)
+        self.assertIn("trap 'exit 143' TERM", text)
+        self.assertNotIn("trap - EXIT INT TERM", text)
+        self.assertIn('"s3.force-virtual-addressing": "false"', text)
+        self.assertNotIn("s3.path-style-access", text)
 
     def test_existing_unlabelled_scratch_namespace_is_refused_without_delete(self):
         with tempfile.TemporaryDirectory() as td:
@@ -467,6 +529,85 @@ class SpikeDeltaSharingContract(unittest.TestCase):
             self.assertIn("create namespace spike-delta-sharing", called)
             self.assertIn("delete namespace spike-delta-sharing", called)
             self.assertIn("cleanup=yes", result.stdout)
+
+    def test_cleanup_retries_after_transient_label_query_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, called, _ = self.run_script(
+                {"FAKE_FAIL_APPLY": "1", "FAKE_GET_LABEL_FAIL_ONCE": "1"},
+                Path(td),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("delete namespace spike-delta-sharing", called)
+            self.assertIn("cleanup=yes", result.stdout)
+            self.assertIn("retrying cleanup after a partial failure", result.stderr)
+
+    def test_leftover_namespace_delete_error_is_redacted(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "state.json"
+            state.write_text(json.dumps({"exists": True, "labeled": True}))
+            result, called, _ = self.run_script(
+                {"FAKE_FAIL_LEFTOVER_DELETE": "1"}, root
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("delete namespace spike-delta-sharing", called)
+            self.assertNotIn("SENTINEL_LEFTOVER_ERR", result.stderr)
+            self.assertIn("[redacted]", result.stderr)
+
+    def test_unreachable_cluster_exits_nonzero_without_creating_anything(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, called, _ = self.run_script(
+                {"FAKE_FAIL_GET_NS": "1"}, Path(td)
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot reach cluster", result.stderr)
+            self.assertIn("SENTINEL_CLUSTER", result.stderr)
+            self.assertNotIn("create namespace", called)
+            self.assertNotIn("delete namespace", called)
+            self.assertNotIn("cleanup=yes", result.stdout)
+
+    def test_full_run_prints_r1_to_r6_with_cleanup_after_delete(self):
+        pod_log = (
+            "noise line\n"
+            "R1: client=delta-sharing version=1 licence=Apache-2.0 "
+            "profile_keys=4 calls=[GET /a]\n"
+            "R2: read_rows=2 rows=[(1,'alpha'),(2,'beta')] format=parquet "
+            "presigned=yes payload_keys=url\n"
+            "R3: presigned=GET,206 range_used=yes credential_leak=no\n"
+            "R4: delete_files=refused reason=HTTP 409 X\n"
+            "R5: expiry=1 expired_answer=403\n"
+            "R6PREP: iceberg=1 pyarrow=2 pandas=3 delta_sharing=4\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log = root / "pod.log"
+            log.write_text(pod_log)
+            result, called, _ = self.run_script(
+                {"FAKE_POD_LOGS": str(log)}, root
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            r_lines = [
+                line for line in result.stdout.splitlines()
+                if line.startswith("R")
+            ]
+            self.assertEqual(len(r_lines), 6, r_lines)
+            self.assertTrue(r_lines[-1].startswith("R6: "))
+            self.assertTrue(r_lines[-1].endswith("cleanup=yes"))
+            self.assertIn("create namespace spike-delta-sharing", called)
+            self.assertIn("delete namespace spike-delta-sharing", called)
+
+    def test_missing_r_line_fails(self):
+        pod_log = "R1: client=x\nR6PREP: iceberg=1 pyarrow=2 pandas=3 delta_sharing=4\n"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log = root / "pod.log"
+            log.write_text(pod_log)
+            result, called, _ = self.run_script(
+                {"FAKE_POD_LOGS": str(log)}, root
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing R2", result.stderr)
+            self.assertIn("delete namespace spike-delta-sharing", called)
 
     def test_r_lines_route_through_redactor_and_hide_secrets(self):
         redactor = embedded_python(REDACTOR_MARKER)
@@ -568,10 +709,16 @@ class SpikeDeltaSharingContract(unittest.TestCase):
             )
             self.assertIn("read_rows=2 rows=[(1,'alpha'),(2,'beta')]", lines["R2"])
             self.assertIn("format=parquet presigned=yes", lines["R2"])
+            self.assertIn("R3: presigned=GET,", lines["R3"])
+            self.assertIn("range_used=yes", lines["R3"])
+            self.assertIn("credential_leak=no", lines["R3"])
             self.assertIn("delete_files=refused reason=HTTP 409", lines["R4"])
             self.assertIn("DELETE_FILES_UNSUPPORTED", lines["R4"])
-            self.assertIn("credential_leak=no", lines["R3"])
-            self.assertIn("R6PREP: iceberg=", lines["R6PREP"])
+            self.assertIn("events_mor has Iceberg v2 delete files", lines["R4"])
+            self.assertNotIn("Conflict for url", lines["R4"])
+            self.assertIn("R5: expiry=1 expired_answer=", lines["R5"])
+            self.assertIn("iceberg=", lines["R6PREP"])
+            self.assertIn("delta_sharing=", lines["R6PREP"])
             for secret in (
                 env["S3_ACCESS_KEY"], env["S3_SECRET_KEY"], env["BEARER_TOKEN"]
             ):
