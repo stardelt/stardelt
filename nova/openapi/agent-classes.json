@@ -597,6 +597,10 @@
       "class": "data",
       "exposed": true
     },
+    "recipients_list": {
+      "class": "read",
+      "exposed": false
+    },
     "runs_list": {
       "class": "read",
       "exposed": true
@@ -639,6 +643,10 @@
     },
     "settings_remove": {
       "class": "admin",
+      "exposed": false
+    },
+    "shares_list": {
+      "class": "read",
       "exposed": false
     },
     "superset_dashboard_apply": {

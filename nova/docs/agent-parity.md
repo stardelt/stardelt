@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 23 |
 | excluded | 29 |
-| not exposed | 59 |
+| not exposed | 61 |
 | tool | 93 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -162,6 +162,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `query_log_repeated` | `GET /api/query-log/repeated` | read | yes | repeatedQueries | platform_read | yes | tool | — |
 | `query_log_usage` | `GET /api/query-log/usage` | read | yes | queryUsage | platform_read | yes | tool | — |
 | `query_run` | `POST /api/query` | data | yes | query | sql_explain, sql_read | yes | tool | — |
+| `recipients_list` | `GET /api/recipients` | read | no | recipients | — | no | not exposed | — |
 | `runs_list` | `GET /api/runs` | read | yes | runs | pipeline_runs | yes | tool | — |
 | `samples_load` | `POST /api/samples/{name}` | data | yes | loadSample | propose_actions | yes | tool | — |
 | `saved_queries_create` | `POST /api/saved-queries` | metadata | yes | saveQuery | propose_actions | yes | tool | — |
@@ -173,6 +174,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `settings_list` | `GET /api/settings` | admin | no | settings | — | no | not exposed | — |
 | `settings_put` | `PUT /api/settings/{key}` | admin | no | putSetting | — | no | not exposed | — |
 | `settings_remove` | `DELETE /api/settings/{key}` | admin | no | deleteSetting | — | no | not exposed | — |
+| `shares_list` | `GET /api/shares` | read | no | shares | — | no | not exposed | — |
 | `stages_compare` | `GET /api/stages/compare` | read | yes | stagesCompare | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `statements_cancel` | `DELETE /api/statements/{id}` | execute | yes | — | — | yes | cli | — |
 | `statements_chunk_get` | `GET /api/statements/{id}/chunks/{n}` | read | yes | — | — | yes | cli | — |

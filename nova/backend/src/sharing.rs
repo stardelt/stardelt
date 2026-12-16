@@ -47,10 +47,12 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use kube::Api;
 use kube::api::ListParams;
+use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use stardelt_crds::recipient::{Recipient, RecipientSpec};
 use stardelt_crds::share::Share;
+use utoipa::ToSchema;
 
 use crate::AppState;
 use crate::auth::{Identity, Principal};
@@ -58,8 +60,174 @@ use crate::error::Fail;
 
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/shares", get(shares_list))
+        .route("/recipients", get(recipients_list))
         .route("/shares/recipients/{name}/token", post(issue_token))
         .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
+}
+
+/// One `Share` as the signed-in caller sees it.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShareView {
+    /// `metadata.name`.
+    pub name: String,
+    /// `spec.ownerGroup`: the group that manages the share.
+    pub owner_group: String,
+    /// `spec.description`, omitted when the resource has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `spec.tables`: the shared tables as `catalog.schema.table`.
+    pub tables: Vec<String>,
+    /// `spec.recipients`: the Recipient names allowed to read the share.
+    pub recipients: Vec<String>,
+    /// `status.phase`, or `Unknown` when the resource has no status.
+    pub phase: String,
+}
+
+/// One `Recipient` as the signed-in caller sees it.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecipientView {
+    /// `metadata.name`.
+    pub name: String,
+    /// `spec.ownerGroup`: the group that manages the recipient.
+    pub owner_group: String,
+    /// `spec.displayName`, omitted when the resource has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// `spec.expiresAt`, an RFC 3339 timestamp.
+    pub expires_at: String,
+    /// `spec.allowedIps`: addresses or CIDR ranges the recipient may read from.
+    pub allowed_ips: Vec<String>,
+    /// `status.phase`, or `Unknown` when the resource has no status.
+    pub phase: String,
+}
+
+/// An administrator sees every resource; anyone else sees only the resources of their
+/// own groups.
+fn visible_to(owner_group: &str, who: &Identity) -> bool {
+    who.is_admin || who.in_group(owner_group)
+}
+
+/// `GET /api/shares`: the `Share` resources the signed-in person may see, sorted by name.
+#[utoipa::path(
+    get,
+    operation_id = "shares_list",
+    path = "/api/shares",
+    tag = "internal",
+    description = "The `Share` resources of the platform namespace that the signed-in person may see, sorted by name: every Share for an administrator, and for anyone else only those whose `spec.ownerGroup` is one of their groups. The answer never carries a token, a digest or a secret. Unset cluster connection is 503; a cluster that fails is 502.",
+    responses(
+        (status = 200, description = "The shares the caller may see", body = [ShareView]),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Nova has no cluster connection", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn shares_list(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    let who = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
+    let Some(client) = state.kube.as_ref() else {
+        return Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the cluster is not reachable from Nova",
+        )
+        .into_response();
+    };
+    let shares = match Api::<Share>::namespaced(client.clone(), &crate::cluster::namespace())
+        .list(&ListParams::default())
+        .await
+    {
+        Ok(list) => list.items,
+        Err(_) => {
+            return Fail::new(StatusCode::BAD_GATEWAY, "the cluster did not answer")
+                .into_response();
+        }
+    };
+    let mut rows: Vec<ShareView> = shares
+        .into_iter()
+        .filter(|share| visible_to(&share.spec.owner_group, &who))
+        .map(|share| ShareView {
+            name: share.metadata.name.unwrap_or_default(),
+            owner_group: share.spec.owner_group,
+            description: share.spec.description,
+            tables: share.spec.tables,
+            recipients: share.spec.recipients,
+            phase: share
+                .status
+                .map(|status| status.phase)
+                .unwrap_or_else(|| "Unknown".to_string()),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    (
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(rows),
+    )
+        .into_response()
+}
+
+/// `GET /api/recipients`: the `Recipient` resources the signed-in person may see, sorted by
+/// name.
+#[utoipa::path(
+    get,
+    operation_id = "recipients_list",
+    path = "/api/recipients",
+    tag = "internal",
+    description = "The `Recipient` resources of the platform namespace that the signed-in person may see, sorted by name: every Recipient for an administrator, and for anyone else only those whose `spec.ownerGroup` is one of their groups. The answer never carries a token, a digest or a secret. Unset cluster connection is 503; a cluster that fails is 502.",
+    responses(
+        (status = 200, description = "The recipients the caller may see", body = [RecipientView]),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Nova has no cluster connection", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn recipients_list(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    let who = crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0));
+    let Some(client) = state.kube.as_ref() else {
+        return Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the cluster is not reachable from Nova",
+        )
+        .into_response();
+    };
+    let recipients =
+        match Api::<Recipient>::namespaced(client.clone(), &crate::cluster::namespace())
+            .list(&ListParams::default())
+            .await
+        {
+            Ok(list) => list.items,
+            Err(_) => {
+                return Fail::new(StatusCode::BAD_GATEWAY, "the cluster did not answer")
+                    .into_response();
+            }
+        };
+    let mut rows: Vec<RecipientView> = recipients
+        .into_iter()
+        .filter(|recipient| visible_to(&recipient.spec.owner_group, &who))
+        .map(|recipient| RecipientView {
+            name: recipient.metadata.name.unwrap_or_default(),
+            owner_group: recipient.spec.owner_group,
+            display_name: recipient.spec.display_name,
+            expires_at: recipient.spec.expires_at,
+            allowed_ips: recipient.spec.allowed_ips,
+            phase: recipient
+                .status
+                .map(|status| status.phase)
+                .unwrap_or_else(|| "Unknown".to_string()),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    (
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(rows),
+    )
+        .into_response()
 }
 
 pub(crate) fn public_router() -> Router<Arc<AppState>> {
@@ -1399,6 +1567,17 @@ mod tests {
         }))
     }
 
+    async fn fake_recipients(State(state): State<Shared>) -> Json<Value> {
+        let state = state.lock().unwrap();
+        let items: Vec<Value> = state.recipients.values().cloned().collect();
+        Json(json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "RecipientList",
+            "metadata": { "resourceVersion": "1" },
+            "items": items
+        }))
+    }
+
     async fn fake_recipient(
         State(state): State<Shared>,
         Path((_namespace, name)): Path<(String, String)>,
@@ -1434,6 +1613,10 @@ mod tests {
             .route(
                 "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/shares",
                 get(fake_shares),
+            )
+            .route(
+                "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/recipients",
+                get(fake_recipients),
             )
             .route(
                 "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/recipients/{name}",
@@ -1959,6 +2142,162 @@ mod tests {
             access_token: None,
             client_id: None,
         }
+    }
+
+    #[test]
+    fn visible_to_an_administrator_is_every_owner() {
+        let admin = signed_in(&["analytics"], true);
+        assert!(visible_to("analytics", &admin.identity));
+        assert!(visible_to("finance", &admin.identity));
+    }
+
+    #[test]
+    fn visible_to_a_member_is_their_own_group_only() {
+        let member = signed_in(&["analytics"], false);
+        assert!(visible_to("analytics", &member.identity));
+        assert!(
+            !visible_to("Analytics", &member.identity),
+            "group names are case-sensitive"
+        );
+        assert!(
+            !visible_to("finance", &member.identity),
+            "unknown group does not match"
+        );
+    }
+
+    async fn get_signed_in(
+        state: Arc<AppState>,
+        uri: &str,
+        who: Option<&Principal>,
+    ) -> (StatusCode, Value, axum::http::HeaderMap) {
+        let app = Router::new().nest("/api", router()).with_state(state);
+        let mut request = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        if let Some(who) = who {
+            request.extensions_mut().insert(who.clone());
+        }
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value, headers)
+    }
+
+    #[tokio::test]
+    async fn share_and_recipient_lists_are_group_filtered_and_no_store() {
+        let mut accessible_share =
+            share_object("sales", vec!["finance.orders.raw"], vec!["partner"]);
+        accessible_share["spec"]["description"] = json!("the sales share");
+        accessible_share["status"] = json!({ "phase": "Ready" });
+        let foreign_share = {
+            let mut share = share_object("secret", vec!["finance.hidden.t"], vec!["other"]);
+            share["spec"]["ownerGroup"] = json!("finance");
+            share
+        };
+        let accessible_recipient = {
+            let mut recipient =
+                recipient_object("partner", "2999-01-01T00:00:00Z", vec!["10.0.0.0/8"]);
+            recipient["spec"]["displayName"] = json!("Partner BI");
+            recipient["status"] = json!({ "phase": "Ready" });
+            recipient
+        };
+        let foreign_recipient = {
+            let mut recipient = recipient_object("other", "2999-01-01T00:00:00Z", vec![]);
+            recipient["spec"]["ownerGroup"] = json!("finance");
+            recipient
+        };
+        let client = start_fake(
+            vec![accessible_share, foreign_share],
+            vec![accessible_recipient, foreign_recipient],
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+
+        let member = signed_in(&["analytics"], false);
+        let (status, body, headers) =
+            get_signed_in(Arc::clone(&state), "/api/shares", Some(&member)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            headers.get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            body,
+            json!([{
+                "name": "sales",
+                "ownerGroup": "analytics",
+                "description": "the sales share",
+                "tables": ["finance.orders.raw"],
+                "recipients": ["partner"],
+                "phase": "Ready"
+            }])
+        );
+        let (status, body, headers) =
+            get_signed_in(Arc::clone(&state), "/api/recipients", Some(&member)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            headers.get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            body,
+            json!([{
+                "name": "partner",
+                "ownerGroup": "analytics",
+                "displayName": "Partner BI",
+                "expiresAt": "2999-01-01T00:00:00Z",
+                "allowedIps": ["10.0.0.0/8"],
+                "phase": "Ready"
+            }])
+        );
+
+        let admin = signed_in(&[], true);
+        let (status, body, _) =
+            get_signed_in(Arc::clone(&state), "/api/shares", Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let names: Vec<&str> = body
+            .as_array()
+            .expect("an array")
+            .iter()
+            .filter_map(|row| row["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["sales", "secret"], "sorted by resource name");
+        assert_eq!(
+            body[1].get("description"),
+            None,
+            "absent description is omitted"
+        );
+        assert_eq!(body[1]["phase"], "Unknown", "missing status is Unknown");
+
+        let (status, body, _) =
+            get_signed_in(Arc::clone(&state), "/api/recipients", Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let names: Vec<&str> = body
+            .as_array()
+            .expect("an array")
+            .iter()
+            .filter_map(|row| row["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["other", "partner"], "sorted by resource name");
+        assert_eq!(
+            body[0].get("displayName"),
+            None,
+            "absent displayName is omitted"
+        );
+        assert_eq!(body[0]["phase"], "Unknown", "missing status is Unknown");
+
+        let no_cluster = crate::router_tests::test_state();
+        let (status, body, _) = get_signed_in(no_cluster, "/api/shares", Some(&member)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"], "the cluster is not reachable from Nova");
+        let no_cluster = crate::router_tests::test_state();
+        let (status, body, _) = get_signed_in(no_cluster, "/api/recipients", Some(&member)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"], "the cluster is not reachable from Nova");
     }
 
     async fn post_token(

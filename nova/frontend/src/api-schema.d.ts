@@ -2617,6 +2617,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/recipients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/recipients`: the `Recipient` resources the signed-in person may see, sorted by
+         *     name.
+         * @description The `Recipient` resources of the platform namespace that the signed-in person may see, sorted by name: every Recipient for an administrator, and for anyone else only those whose `spec.ownerGroup` is one of their groups. The answer never carries a token, a digest or a secret. Unset cluster connection is 503; a cluster that fails is 502.
+         */
+        get: operations["recipients_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs": {
         parameters: {
             query?: never;
@@ -2794,6 +2815,26 @@ export interface paths {
          * @description Remove one of the caller's settings.
          */
         delete: operations["settings_remove"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/shares`: the `Share` resources the signed-in person may see, sorted by name.
+         * @description The `Share` resources of the platform namespace that the signed-in person may see, sorted by name: every Share for an administrator, and for anyone else only those whose `spec.ownerGroup` is one of their groups. The answer never carries a token, a digest or a secret. Unset cluster connection is 503; a cluster that fails is 502.
+         */
+        get: operations["shares_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6396,6 +6437,21 @@ export interface components {
         ReadTables: {
             tables: components["schemas"]["ReadTable"][];
         };
+        /** @description One `Recipient` as the signed-in caller sees it. */
+        RecipientView: {
+            /** @description `spec.allowedIps`: addresses or CIDR ranges the recipient may read from. */
+            allowedIps: string[];
+            /** @description `spec.displayName`, omitted when the resource has none. */
+            displayName?: string | null;
+            /** @description `spec.expiresAt`, an RFC 3339 timestamp. */
+            expiresAt: string;
+            /** @description `metadata.name`. */
+            name: string;
+            /** @description `spec.ownerGroup`: the group that manages the recipient. */
+            ownerGroup: string;
+            /** @description `status.phase`, or `Unknown` when the resource has no status. */
+            phase: string;
+        };
         /**
          * @description The answer to an accepted `POST /api/catalog/metrics/refresh`: the round runs in the
          *     background, and the page reads the new numbers with its next request.
@@ -6610,6 +6666,21 @@ export interface components {
         /** @description `GET /api/service-principals`: the principals the caller may see. */
         ServicePrincipalsResponse: {
             principals: components["schemas"]["ServicePrincipalView"][];
+        };
+        /** @description One `Share` as the signed-in caller sees it. */
+        ShareView: {
+            /** @description `spec.description`, omitted when the resource has none. */
+            description?: string | null;
+            /** @description `metadata.name`. */
+            name: string;
+            /** @description `spec.ownerGroup`: the group that manages the share. */
+            ownerGroup: string;
+            /** @description `status.phase`, or `Unknown` when the resource has no status. */
+            phase: string;
+            /** @description `spec.recipients`: the Recipient names allowed to read the share. */
+            recipients: string[];
+            /** @description `spec.tables`: the shared tables as `catalog.schema.table`. */
+            tables: string[];
         };
         /**
          * @description What Nova knows about the namespace, and how it knows it.
@@ -17827,6 +17898,53 @@ export interface operations {
             };
         };
     };
+    recipients_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The recipients the caller may see */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecipientView"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     runs_list: {
         parameters: {
             query?: {
@@ -18411,6 +18529,53 @@ export interface operations {
                 };
             };
             /** @description The state store is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    shares_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The shares the caller may see */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareView"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no cluster connection */
             503: {
                 headers: {
                     [name: string]: unknown;

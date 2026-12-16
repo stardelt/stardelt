@@ -63,6 +63,7 @@ export const NAV_SECTIONS: NavSection[] = [
     tabs: [
       { to: '/catalog', label: 'Catalog', icon: 'database' },
       { to: '/volumes', label: 'Volumes', icon: 'volume' },
+      { to: '/shares', label: 'Shares', icon: 'users' },
       { to: '/lineage', label: 'Lineage', icon: 'lineage' },
       { to: '/products', label: 'Data products', icon: 'grid' },
       { to: '/data', label: 'Load & transfer', icon: 'upload' },

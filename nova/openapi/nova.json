@@ -13346,6 +13346,61 @@
         }
       }
     },
+    "/api/recipients": {
+      "get": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "`GET /api/recipients`: the `Recipient` resources the signed-in person may see, sorted by\nname.",
+        "description": "The `Recipient` resources of the platform namespace that the signed-in person may see, sorted by name: every Recipient for an administrator, and for anyone else only those whose `spec.ownerGroup` is one of their groups. The answer never carries a token, a digest or a secret. Unset cluster connection is 503; a cluster that fails is 502.",
+        "operationId": "recipients_list",
+        "responses": {
+          "200": {
+            "description": "The recipients the caller may see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RecipientView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runs": {
       "get": {
         "tags": [
@@ -14088,6 +14143,61 @@
           },
           "503": {
             "description": "The state store is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shares": {
+      "get": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "`GET /api/shares`: the `Share` resources the signed-in person may see, sorted by name.",
+        "description": "The `Share` resources of the platform namespace that the signed-in person may see, sorted by name: every Share for an administrator, and for anyone else only those whose `spec.ownerGroup` is one of their groups. The answer never carries a token, a digest or a secret. Unset cluster connection is 503; a cluster that fails is 502.",
+        "operationId": "shares_list",
+        "responses": {
+          "200": {
+            "description": "The shares the caller may see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ShareView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection",
             "content": {
               "application/json": {
                 "schema": {
@@ -24704,6 +24814,49 @@
           }
         }
       },
+      "RecipientView": {
+        "type": "object",
+        "description": "One `Recipient` as the signed-in caller sees it.",
+        "required": [
+          "name",
+          "ownerGroup",
+          "expiresAt",
+          "allowedIps",
+          "phase"
+        ],
+        "properties": {
+          "allowedIps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`spec.allowedIps`: addresses or CIDR ranges the recipient may read from."
+          },
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`spec.displayName`, omitted when the resource has none."
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "`spec.expiresAt`, an RFC 3339 timestamp."
+          },
+          "name": {
+            "type": "string",
+            "description": "`metadata.name`."
+          },
+          "ownerGroup": {
+            "type": "string",
+            "description": "`spec.ownerGroup`: the group that manages the recipient."
+          },
+          "phase": {
+            "type": "string",
+            "description": "`status.phase`, or `Unknown` when the resource has no status."
+          }
+        }
+      },
       "RefreshAccepted": {
         "type": "object",
         "description": "The answer to an accepted `POST /api/catalog/metrics/refresh`: the round runs in the\nbackground, and the page reads the new numbers with its next request.",
@@ -25339,6 +25492,52 @@
             "items": {
               "$ref": "#/components/schemas/ServicePrincipalView"
             }
+          }
+        }
+      },
+      "ShareView": {
+        "type": "object",
+        "description": "One `Share` as the signed-in caller sees it.",
+        "required": [
+          "name",
+          "ownerGroup",
+          "tables",
+          "recipients",
+          "phase"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`spec.description`, omitted when the resource has none."
+          },
+          "name": {
+            "type": "string",
+            "description": "`metadata.name`."
+          },
+          "ownerGroup": {
+            "type": "string",
+            "description": "`spec.ownerGroup`: the group that manages the share."
+          },
+          "phase": {
+            "type": "string",
+            "description": "`status.phase`, or `Unknown` when the resource has no status."
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`spec.recipients`: the Recipient names allowed to read the share."
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`spec.tables`: the shared tables as `catalog.schema.table`."
           }
         }
       },
