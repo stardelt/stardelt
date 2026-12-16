@@ -67,34 +67,19 @@ pub(super) fn sql_target_parts(sql: &str) -> Option<Vec<String>> {
 
 pub(super) fn sql_creates_table_in(sql: &str, catalog: &str, schema: &str, table: &str) -> bool {
     let (text, _) = crate::mcp::strip_comments(sql);
-    let mut words = text.split_whitespace();
-    if !words
+    if !text
+        .split_whitespace()
         .next()
         .is_some_and(|word| word.eq_ignore_ascii_case("create"))
     {
         return false;
     }
-    if !words
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("table"))
-    {
+    let Some(parts) = sql_target_parts(sql) else {
         return false;
-    }
-    let mut target = words.next().unwrap_or("");
-    if target.eq_ignore_ascii_case("if") {
-        let not = words.next().unwrap_or("");
-        let exists = words.next().unwrap_or("");
-        if !not.eq_ignore_ascii_case("not") || !exists.eq_ignore_ascii_case("exists") {
-            return false;
-        }
-        target = words.next().unwrap_or("");
-    }
-    let unquoted = target
-        .trim_end_matches(';')
-        .replace(['"', '`'], "")
-        .to_lowercase();
-    unquoted == format!("{catalog}.{schema}.{table}").to_lowercase()
-        || unquoted == format!("{schema}.{table}").to_lowercase()
+    };
+    let target = parts.join(".");
+    target.eq_ignore_ascii_case(&format!("{catalog}.{schema}.{table}"))
+        || (parts.len() == 2 && target.eq_ignore_ascii_case(&format!("{schema}.{table}")))
 }
 
 pub(super) fn step_ran(approval: Option<&Value>, index: usize) -> bool {

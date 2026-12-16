@@ -63,7 +63,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/admin/agent-evals/run`: start one suite run now; administrator-only.
-         * @description Start one Agent eval suite run now instead of waiting for the nightly 05:00 UTC tick: the six fixed tasks against every ready Agent-mode endpoint in a fresh `agent_eval_<YYYYMMDD>` sandbox namespace that is dropped after the run, scored on API facts and stored per endpoint, task and day. Administrator-only (the administrator gate is `main`'s, so a non-administrator answers 403). Answers `202 {"started":true}` with `Cache-Control: no-store`, `409` while a run is in progress, or `503` when the three `NOVA_AGENT_EVAL_*` credentials are not configured.
+         * @description Start one Agent eval suite run now instead of waiting for the nightly 05:00 UTC tick: the six fixed tasks against every ready Agent-mode endpoint in a fresh `agent_eval_<YYYYMMDD>` sandbox namespace that is dropped after the run, scored on API facts and stored per endpoint, task and day. Administrator-only (the administrator gate is `main`'s, so a non-administrator answers 403). Answers `202 {"started":true}` with `Cache-Control: no-store`, `409` while a run is in progress, or `503` when the three `NOVA_AGENT_EVAL_*` credentials are not configured or when Nova has no database, cluster connection or MCP endpoint.
          */
         post: operations["admin_agent_evals_run"];
         delete?: never;
@@ -7628,7 +7628,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Agent evals are not configured */
+            /** @description Agent evals are not configured, or Nova lacks a database, cluster connection or MCP endpoint */
             503: {
                 headers: {
                     [name: string]: unknown;

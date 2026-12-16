@@ -303,6 +303,22 @@ pub async fn list_dashboards(
     }
 }
 
+/// Delete one dashboard by id as the person, with the person client's CSRF. Superset's
+/// person API removes what the person owns; unlike `DELETE /api/dashboards/{id}` it does
+/// not require a bundle stamp.
+pub(crate) async fn delete_dashboard(client: &PersonClient, id: i64) -> Result<(), SupersetError> {
+    let csrf = client.csrf().await?;
+    client
+        .send(
+            reqwest::Method::DELETE,
+            &format!("/api/v1/dashboard/{id}"),
+            &serde_json::json!({}),
+            &csrf,
+        )
+        .await
+        .map(|_| ())
+}
+
 /// What one apply did, for the answer.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

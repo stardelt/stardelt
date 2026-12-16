@@ -224,7 +224,7 @@ fn allows_plain_http(u: &Url) -> bool {
         })
 }
 
-fn validate_discovery_endpoint(name: &str, ep: &str) -> Result<(), AuthError> {
+pub(crate) fn validate_discovery_endpoint(name: &str, ep: &str) -> Result<(), AuthError> {
     let u = Url::parse(ep)
         .map_err(|_| AuthError::Misconfigured(format!("discovery {name} is not a URL")))?;
     if u.scheme() != "https" && !(u.scheme() == "http" && allows_plain_http(&u)) {
@@ -672,9 +672,11 @@ fn select_key<'k>(keys: &'k [Jwk], kid: Option<&str>) -> Result<&'k Jwk, AuthErr
     }
 }
 
-/// Verify signature, `iss`, `aud`, `exp`/`nbf` (with leeway) and, for ID tokens,
-/// `nonce` and `azp`. Returns the claims.
-pub fn verify_jwt(token: &str, keys: &[Jwk], expect: &Expect<'_>) -> Result<Value, AuthError> {
+/// Decode the header and pick the signing key for one token.
+fn signing_key(
+    token: &str,
+    keys: &[Jwk],
+) -> Result<(jsonwebtoken::Header, DecodingKey), AuthError> {
     let header = decode_header(token).map_err(|_| AuthError::InvalidToken("malformed"))?;
     if !ALLOWED_ALGS.contains(&header.alg) {
         return Err(AuthError::InvalidToken("algorithm not allowed"));
@@ -686,7 +688,13 @@ pub fn verify_jwt(token: &str, keys: &[Jwk], expect: &Expect<'_>) -> Result<Valu
         return Err(AuthError::InvalidToken("algorithm does not match key"));
     }
     let key = DecodingKey::from_jwk(jwk).map_err(|_| AuthError::InvalidToken("unusable key"))?;
+    Ok((header, key))
+}
 
+/// Verify signature, `iss`, `aud`, `exp`/`nbf` (with leeway) and, for ID tokens,
+/// `nonce` and `azp`. Returns the claims.
+pub fn verify_jwt(token: &str, keys: &[Jwk], expect: &Expect<'_>) -> Result<Value, AuthError> {
+    let (header, key) = signing_key(token, keys)?;
     let mut v = Validation::new(header.alg);
     v.algorithms = vec![header.alg];
     v.set_issuer(&[expect.issuer]);
@@ -720,6 +728,38 @@ pub fn verify_jwt(token: &str, keys: &[Jwk], expect: &Expect<'_>) -> Result<Valu
     } else if claims.get("typ").and_then(Value::as_str) == Some("ID") {
         // Keycloak marks ID tokens `typ: ID`; they are not API credentials.
         return Err(AuthError::InvalidToken("ID token used as access token"));
+    }
+    Ok(claims)
+}
+
+/// Verify a client-credentials access token from our own issuer: signature, `iss`,
+/// `exp`/`nbf`, `sub` and `azp == client_id`. Any `aud` is accepted because a service
+/// principal's token carries the audiences of its downstream APIs, not Nova's.
+pub(crate) fn verify_client_jwt(
+    token: &str,
+    keys: &[Jwk],
+    issuer: &str,
+    client_id: &str,
+) -> Result<Value, AuthError> {
+    let (header, key) = signing_key(token, keys)?;
+    let mut v = Validation::new(header.alg);
+    v.algorithms = vec![header.alg];
+    v.set_issuer(&[issuer]);
+    v.validate_aud = false;
+    v.set_required_spec_claims(&["exp", "iss", "sub"]);
+    v.leeway = CLOCK_LEEWAY_SECS;
+    v.validate_nbf = true;
+
+    let claims = decode::<Value>(token, &key, &v)
+        .map_err(|e| AuthError::InvalidToken(jwt_reason(&e)))?
+        .claims;
+    if claims.get("typ").and_then(Value::as_str) == Some("ID") {
+        return Err(AuthError::InvalidToken("ID token used as access token"));
+    }
+    match claims.get("azp").and_then(Value::as_str) {
+        Some(azp) if azp == client_id => {}
+        Some(_) => return Err(AuthError::InvalidToken("wrong authorized party")),
+        None => return Err(AuthError::InvalidToken("missing authorized party")),
     }
     Ok(claims)
 }
@@ -906,6 +946,24 @@ impl Provider {
             nonce: None,
         };
         self.verify_with(&disc, token, &expect).await
+    }
+
+    /// Verify a client-credentials token from this issuer against the issuer's JWKS:
+    /// signature, `iss`, `exp`/`nbf` and `azp == client_id` (any `aud` is accepted).
+    pub(crate) async fn verify_client_token(
+        &self,
+        token: &str,
+        client_id: &str,
+    ) -> Result<Value, AuthError> {
+        let disc = self.discovery().await?;
+        let keys = self.keys(&disc, false).await?;
+        match verify_client_jwt(token, &keys, &disc.issuer, client_id) {
+            Err(AuthError::UnknownKey) => {
+                let keys = self.keys(&disc, true).await?;
+                verify_client_jwt(token, &keys, &disc.issuer, client_id)
+            }
+            other => other,
+        }
     }
 
     /// Verify an ID token issued to this client: signature, `iss`, `aud` = the client,
