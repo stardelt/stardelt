@@ -36,11 +36,27 @@ for script in "${scripts[@]}"; do
   bash -n "$script"
 done
 
+# The tree is clean under the ShellCheck version CI enforces. Older releases report
+# SC2317/SC2015 on code later ones accept (0.9.0 reports 434 blocks on a clean tree), and a
+# 434-block wall hides the real finding, so an older binary is refused, never run (#3595).
+shellcheck_version=0.11.0
 if command -v shellcheck >/dev/null 2>&1; then
-  echo "› shellcheck $(shellcheck --version | awk '/^version:/ {print $2}')"
+  installed="$(shellcheck --version | awk '/^version:/ {print $2}')"
+  echo "› shellcheck $installed"
+  if ! awk -v have="$installed" -v min="$shellcheck_version" 'BEGIN {
+        split(have, h, "."); split(min, m, ".")
+        for (i = 1; i <= 3; i++) {
+          if ((h[i] + 0) > (m[i] + 0)) exit 0
+          if ((h[i] + 0) < (m[i] + 0)) exit 1
+        }
+        exit 0
+      }'; then
+    echo "lint: shellcheck $installed is older than $shellcheck_version, the version this tree is clean under — install $shellcheck_version (pipx install shellcheck-py==0.11.0.1) or put it first in PATH" >&2
+    exit 1
+  fi
   shellcheck "${scripts[@]}"
 else
-  echo "› shellcheck not installed — skipping (install ShellCheck for the full check)"
+  echo "› shellcheck not installed — skipping (install ShellCheck $shellcheck_version for the full check)"
 fi
 
 # Cross-file pins that a single file cannot check: the notebook image the task pods run must be

@@ -27,8 +27,8 @@ jobs:
 
       # yamllint comes from PyPI, not the Ubuntu mirror: on 2026-11-11 every run in
       # flight failed here with `Temporary failure resolving 'azure.archive.ubuntu.com'`
-      # before a single check ran. shellcheck ships in the runner image; apt is only the
-      # fallback for the day it does not.
+      # before a single check ran. shellcheck comes from PyPI, not the runner image or apt,
+      # so CI and a developer run the same version.
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -38,7 +38,14 @@ jobs:
           # PyJWT is the Superset image's own version: test_superset_person_token signs and
           # verifies with it, as the request loader in helm-values/superset.yaml does (#3072).
           pip install yamllint 'PyJWT[crypto]==2.10.1'
-          command -v shellcheck >/dev/null || sudo apt-get install -y --no-install-recommends shellcheck
+          # The gate enforces 0.11.0 (platform/scripts/lint.sh). Pin it from PyPI, which bundles the
+          # upstream 0.11.0 binary, so the runner image cannot drift the enforced version (#3595).
+          pip install 'shellcheck-py==0.11.0.1'
+          hash -r
+          if [ "$(shellcheck --version | awk '/^version:/ {print $2}')" != 0.11.0 ]; then
+            echo "shellcheck 0.11.0 is not first on PATH: $(command -v shellcheck) answers $(shellcheck --version | awk '/^version:/ {print $2}')" >&2
+            exit 1
+          fi
 
       - name: Lint helm-values + umbrella chart values YAML
         run: |
