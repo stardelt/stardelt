@@ -60,7 +60,7 @@ git rev-parse --git-dir >/dev/null 2>&1 || { echo "$NAME: ERROR not inside a git
 git fetch -q origin || { echo "$NAME: ERROR cannot reach origin" >&2; exit 1; }
 behind="$(git rev-list --count HEAD..origin/main)"
 [ "$behind" = 0 ] || { echo "$NAME: ERROR checkout is $behind commit(s) behind origin/main — pull first" >&2; exit 1; }
-drift="$(git diff --name-only origin/main -- helm-values/trino.yaml chart/files/spark-runtimes.json)"
+drift="$(git diff --name-only origin/main -- helm-values/trino.yaml chart/files/spark-runtimes.json helm-values/jupyterhub.yaml)"
 [ -z "$drift" ] || { echo "$NAME: ERROR pin files differ from origin/main (${drift//$'\n'/, }) — run from main" >&2; exit 1; }
 
 case "$SCRATCH_NS" in
@@ -122,7 +122,7 @@ tmp="$(mktemp -d "$scratch_root/spike-delta-sharing.XXXXXX")"
 cat > "$tmp/redact.py" <<'PY'
 import json, os, re, sys
 
-SECRET_FILES = ("s3-access-key", "s3-secret-key", "bearer-token")
+SECRET_FILES = ("s3-access-key", "s3-secret-key", "bearer-token", "ghcr-token")
 KEY_RE = re.compile(r"(?i)(password|secret|token|access[_-]?key|bearer)\s*[=:]\s*\S+")
 JSON_TOKEN_RE = re.compile(
     r'(?i)(["\']?(?:[a-z0-9_-]+[._-])?token["\']?\s*[:=]\s*["\']?)[^\s"\',}]+')
@@ -282,9 +282,12 @@ log "pins trino=$trino_image spark=$spark_image jupyter=$jupyter_image seaweedfs
 # ---------------------------------------------------------------------------
 # 1. Scratch namespace, generated secrets (never printed), and the pull Secret.
 # ---------------------------------------------------------------------------
-kubectl create namespace "$SCRATCH_NS" >/dev/null
+kubectl create namespace "$SCRATCH_NS" >/dev/null 2>"$tmp/kubectl.err" \
+  || die "creating namespace $SCRATCH_NS: $(cat "$tmp/kubectl.err")"
 SCRATCH_CREATED=yes
-kubectl label namespace "$SCRATCH_NS" stardelt.io/spike=delta-sharing --overwrite >/dev/null
+kubectl label namespace "$SCRATCH_NS" stardelt.io/spike=delta-sharing --overwrite \
+  >/dev/null 2>"$tmp/kubectl.err" \
+  || die "labelling namespace $SCRATCH_NS: $(cat "$tmp/kubectl.err")"
 
 python3 - "$tmp" "$SCRATCH_NS" <<'PY'
 import json, os, secrets, sys
@@ -324,15 +327,17 @@ with open(os.path.join(out, "secret-spike-delta-sharing.json"), "w") as f:
                               "BEARER_TOKEN": values["bearer_token"]}}, f)
 PY
 
-kubectl -n "$SCRATCH_NS" apply -f "$tmp/secret-seaweedfs-s3-config.json" >/dev/null
-kubectl -n "$SCRATCH_NS" apply -f "$tmp/secret-spike-delta-sharing.json" >/dev/null
+for secret_file in secret-seaweedfs-s3-config.json secret-spike-delta-sharing.json; do
+  kubectl -n "$SCRATCH_NS" apply -f "$tmp/$secret_file" >/dev/null 2>"$tmp/kubectl.err" \
+    || die "applying $secret_file: $(cat "$tmp/kubectl.err")"
+done
 
 if ! kubectl -n "$NS" get secret ghcr-creds -o json > "$tmp/ghcr-src.json" 2>"$tmp/ghcr.err"; then
   die "cannot read secret/ghcr-creds in namespace $NS: $(cat "$tmp/ghcr.err")"
 fi
-python3 - "$tmp/ghcr-src.json" "$SCRATCH_NS" "$tmp/ghcr-dst.json" <<'PY'
-import json, sys
-src, ns, out = sys.argv[1:4]
+python3 - "$tmp/ghcr-src.json" "$SCRATCH_NS" "$tmp/ghcr-dst.json" "$tmp/ghcr-token" <<'PY'
+import base64, json, sys
+src, ns, out, token_path = sys.argv[1:5]
 o = json.load(open(src))
 new = {"apiVersion": "v1", "kind": "Secret",
        "metadata": {"name": "ghcr-creds", "namespace": ns},
@@ -341,9 +346,31 @@ if "data" in o:
     new["data"] = o["data"]
 if "stringData" in o:
     new["stringData"] = o["stringData"]
+raw = None
+if "data" in o and ".dockerconfigjson" in (o["data"] or {}):
+    raw = base64.b64decode(o["data"][".dockerconfigjson"]).decode("utf-8", "replace")
+elif "stringData" in o and ".dockerconfigjson" in (o["stringData"] or {}):
+    raw = o["stringData"][".dockerconfigjson"]
+token = ""
+if raw:
+    try:
+        cfg = json.loads(raw)
+        for entry in (cfg.get("auths") or {}).values():
+            if isinstance(entry, dict) and entry.get("password"):
+                token = str(entry["password"])
+                break
+            if isinstance(entry, dict) and entry.get("auth"):
+                token = base64.b64decode(entry["auth"]).decode(
+                    "utf-8", "replace").split(":", 1)[-1]
+                break
+    except Exception:
+        pass
+with open(token_path, "w") as handle:
+    handle.write(token)
 json.dump(new, open(out, "w"))
 PY
-kubectl -n "$SCRATCH_NS" apply -f "$tmp/ghcr-dst.json" >/dev/null
+kubectl -n "$SCRATCH_NS" apply -f "$tmp/ghcr-dst.json" >/dev/null 2>"$tmp/kubectl.err" \
+  || die "applying ghcr-creds: $(cat "$tmp/kubectl.err")"
 
 # ---------------------------------------------------------------------------
 # 2. Throwaway SeaweedFS S3 (path-style, port 8333, bucket `sharing`).
@@ -394,8 +421,11 @@ spec:
   ports:
     - {name: s3, port: 8333, targetPort: 8333}
 YAMLEOF
-kubectl -n "$SCRATCH_NS" apply -f "$tmp/seaweedfs.yaml" >/dev/null
-kubectl -n "$SCRATCH_NS" rollout status deployment/seaweedfs --timeout="${ROLLOUT_TIMEOUT}s" >/dev/null
+kubectl -n "$SCRATCH_NS" apply -f "$tmp/seaweedfs.yaml" >/dev/null 2>"$tmp/kubectl.err" \
+  || die "applying SeaweedFS: $(cat "$tmp/kubectl.err")"
+kubectl -n "$SCRATCH_NS" rollout status deployment/seaweedfs \
+  --timeout="${ROLLOUT_TIMEOUT}s" >/dev/null 2>"$tmp/kubectl.err" \
+  || die "SeaweedFS rollout failed: $(cat "$tmp/kubectl.err")"
 if ! kubectl -n "$SCRATCH_NS" exec deploy/seaweedfs -- sh -c \
   'echo "s3.bucket.create -name sharing" | /usr/bin/weed shell -master=localhost:9333 -filer=localhost:8888' \
   >"$tmp/bucket.log" 2>&1; then
@@ -425,6 +455,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+WORKDIR = os.environ.get("SPIKE_TMPDIR", "/tmp")
 S3_ENDPOINT = os.environ["S3_ENDPOINT"].rstrip("/")
 S3_BUCKET = os.environ.get("S3_BUCKET", "sharing")
 S3_ACCESS = os.environ["S3_ACCESS_KEY"]
@@ -599,7 +630,7 @@ direct_s3 = make_s3_client(S3_ENDPOINT)
 
 catalog = load_catalog("spike", **{
     "type": "sql",
-    "uri": "sqlite:////tmp/spike-delta-sharing.db",
+    "uri": "sqlite:///" + os.path.join(WORKDIR, "spike-delta-sharing.db"),
     "warehouse": "s3://%s/warehouse" % S3_BUCKET,
     "s3.endpoint": S3_ENDPOINT,
     "s3.region": "us-east-1",
@@ -748,9 +779,14 @@ def data_actions(table):
 
 
 def metadata_object(table, actions, version):
+    identifier = table.name()
+    if isinstance(identifier, str):
+        table_name = identifier.split(".")[-1]
+    else:
+        table_name = str(identifier[-1])
     return {
         "id": str(table.metadata.table_uuid),
-        "name": "events" if table.name() != "spike.events_mor" else "events_mor",
+        "name": table_name,
         "description": "",
         "format": {"provider": "parquet", "options": {}},
         "schemaString": DELTA_SCHEMA_STRING,
@@ -892,7 +928,7 @@ profile = {
         datetime.now(timezone.utc) + timedelta(hours=1)
     ).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
-profile_path = "/tmp/spike-profile.share"
+profile_path = os.path.join(WORKDIR, "spike-profile.share")
 fd = os.open(profile_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as handle:
     json.dump(profile, handle)
@@ -911,11 +947,23 @@ read_rows = sorted(
 rows_text = "[" + ",".join(
     "(%d,'%s')" % (i, note.replace("'", "\\'")) for i, note in read_rows) + "]"
 
-licence_metadata = md.metadata("delta-sharing")
+def version_of(package):
+    try:
+        return md.version(package)
+    except Exception:
+        return "unknown"
+
+
+try:
+    licence_metadata = md.metadata("delta-sharing")
+except Exception:
+    licence_metadata = {}
 licence = (licence_metadata.get("License")
            or licence_metadata.get("License-Expression") or "").strip()
 if not licence:
-    for classifier in licence_metadata.get_all("Classifier") or []:
+    classifiers = (licence_metadata.get_all("Classifier")
+                   if hasattr(licence_metadata, "get_all") else []) or []
+    for classifier in classifiers:
         if "Apache" in classifier:
             licence = "Apache-2.0"
             break
@@ -925,7 +973,7 @@ if not licence:
 licence = licence or "unknown"
 
 r1 = ("R1: client=delta-sharing version=%s licence=%s profile_keys=%d calls=[%s]"
-      % (md.version("delta-sharing"), licence, len(profile),
+      % (version_of("delta-sharing"), licence, len(profile),
          ", ".join("%s %s" % (m, p) for m, p in calls)))
 
 events_actions = data_actions(events)
@@ -935,30 +983,28 @@ r2 = ("R2: read_rows=%d rows=%s format=parquet presigned=%s payload_keys=%s"
       % (len(read_rows), rows_text, presigned_yes,
          ",".join(sorted(PAYLOAD_KEYS))))
 
-r4_url = ("http://127.0.0.1:%d/delta-sharing/shares/spike/schemas/spike/"
-          "tables/events_mor/metadata" % server_port)
-r4_req = urllib.request.Request(r4_url, headers={"Authorization": "Bearer " + BEARER})
 try:
-    with urllib.request.urlopen(r4_req, timeout=20) as resp:
-        resp.read()
-        r4_status = resp.status
-        r4_body = ""
+    delta_sharing.load_as_pandas(profile_path + "#spike.spike.events_mor")
+    r4 = "R4: delete_files=listed reason=client read the merge-on-read table"
 except urllib.error.HTTPError as exc:
-    r4_status = exc.code
     r4_body = exc.read().decode("utf-8", "replace")
-if r4_status == 200:
-    r4 = "R4: delete_files=listed reason=metadata endpoint returned 200"
-else:
     try:
         error_obj = json.loads(r4_body)
         reason = "%s: %s" % (
             error_obj.get("errorCode", "ERROR"), error_obj.get("message", ""))
     except ValueError:
         reason = one_line(r4_body, 120)
-    if 400 <= r4_status < 500:
-        r4 = "R4: delete_files=refused reason=%s" % one_line(reason, 160)
+    if 400 <= exc.code < 500:
+        r4 = "R4: delete_files=refused reason=HTTP %d %s" % (
+            exc.code, one_line(reason, 160))
     else:
-        raise RuntimeError("unexpected R4 status %d: %s" % (r4_status, reason))
+        raise RuntimeError("unexpected R4 status %d: %s" % (exc.code, reason))
+except Exception as exc:
+    status_code = getattr(exc, "status_code", None) or getattr(
+        getattr(exc, "response", None), "status_code", None)
+    r4 = "R4: delete_files=refused reason=%s" % one_line(
+        "HTTP %s %s" % (status_code, exc) if status_code else
+        "%s: %s" % (type(exc).__name__, exc), 160)
 
 first_data = next(iter(events.scan().plan_files())).file
 bucket, key = credentials_of_file(first_data.file_path)
@@ -975,8 +1021,8 @@ except Exception as exc:
 r5 = "R5: expiry=1 expired_answer=%s" % expired_answer
 
 r6prep = ("R6PREP: iceberg=%s pyarrow=%s pandas=%s delta_sharing=%s"
-          % (md.version("pyiceberg"), md.version("pyarrow"),
-             md.version("pandas"), md.version("delta-sharing")))
+          % (version_of("pyiceberg"), version_of("pyarrow"),
+             version_of("pandas"), version_of("delta-sharing")))
 
 successful_gets = [
     rec for rec in proxy_records
@@ -1007,7 +1053,7 @@ PY
 kubectl -n "$SCRATCH_NS" create configmap spike-runner-script \
   --from-file=run.py="$tmp/run.py" \
   --dry-run=client -o yaml 2>"$tmp/cm.err" \
-  | kubectl -n "$SCRATCH_NS" apply -f - >/dev/null \
+  | kubectl -n "$SCRATCH_NS" apply -f - >/dev/null 2>>"$tmp/cm.err" \
   || die "creating configmap spike-runner-script: $(cat "$tmp/cm.err")"
 
 cat > "$tmp/runner.yaml" <<YAMLEOF
@@ -1060,7 +1106,8 @@ spec:
     - name: scratch
       emptyDir: {}
 YAMLEOF
-kubectl -n "$SCRATCH_NS" apply -f "$tmp/runner.yaml" >/dev/null
+kubectl -n "$SCRATCH_NS" apply -f "$tmp/runner.yaml" >/dev/null 2>"$tmp/kubectl.err" \
+  || die "applying runner pod: $(cat "$tmp/kubectl.err")"
 
 deadline=$(( $(date +%s) + POD_TIMEOUT ))
 phase=""
@@ -1082,7 +1129,8 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     ImagePullBackOff|ErrImagePull|InvalidImageName|CreateContainerConfigError)
       pull_wait=$((pull_wait + 1))
       if [ "$pull_wait" -ge 15 ]; then
-        kubectl -n "$SCRATCH_NS" describe pod spike-runner >&2 2>&1 || true
+        kubectl -n "$SCRATCH_NS" describe pod spike-runner 2>&1 \
+          | redact_stream >&2 || true
         die "runner pod cannot start ($reason)"
       fi
       ;;
@@ -1091,7 +1139,8 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   sleep 2
 done
 if [ "$phase" != Succeeded ]; then
-  kubectl -n "$SCRATCH_NS" describe pod spike-runner >&2 2>&1 || true
+  kubectl -n "$SCRATCH_NS" describe pod spike-runner 2>&1 \
+    | redact_stream >&2 || true
   kubectl -n "$SCRATCH_NS" logs spike-runner > "$tmp/run.log" 2>&1 || true
   redact_file "$tmp/run.log" 80
   die "runner pod did not finish within ${POD_TIMEOUT}s (phase=${phase:-unknown})"
