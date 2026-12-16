@@ -152,7 +152,9 @@ jobs:
             | while read -r p; do
                 kubectl -n "$NAMESPACE" describe pod "$p" > "$RUNNER_TEMP/diag/pod-$p-describe.txt" 2>&1 || true
                 kubectl -n "$NAMESPACE" logs "$p" --all-containers --tail=2000 > "$RUNNER_TEMP/diag/pod-$p.log" 2>&1 || true
-                kubectl -n "$NAMESPACE" logs "$p" --all-containers --previous --tail=2000 > "$RUNNER_TEMP/diag/pod-$p-previous.log" 2>&1 || true
+                for c in $(kubectl -n "$NAMESPACE" get pod "$p" -o jsonpath='{.spec.containers[*].name}'); do
+                  kubectl -n "$NAMESPACE" logs "$p" -c "$c" --previous --tail=2000 > "$RUNNER_TEMP/diag/pod-$p-$c-previous.log" 2>&1 || true
+                done
               done
           free -m > "$RUNNER_TEMP/diag/free.txt"
           sudo journalctl -k --no-pager | grep 'apparmor="DENIED"' | tail -n 200 > "$RUNNER_TEMP/diag/apparmor-denials.txt" 2>&1 || true
