@@ -847,7 +847,7 @@ mod tests {
                         "finance.orders.clean",
                         "finance.customers.list",
                     ],
-                    vec!["partner"],
+                    vec!["partner", "restricted"],
                 ),
                 share_object("secret", vec!["finance.hidden.t"], vec!["someone-else"]),
             ],
