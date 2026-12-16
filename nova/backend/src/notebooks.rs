@@ -2776,6 +2776,7 @@ mod tests {
             volume_store: None,
             workspace: None,
             statements: Default::default(),
+            ask_runs: Arc::new(crate::ask_runs::AskRuns::new()),
         })
     }
 

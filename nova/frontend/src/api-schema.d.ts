@@ -583,6 +583,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ask/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/ask/runs` — the caller's running and recently finished Agent runs.
+         * @description The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed` or `interrupted`), start and end times in UTC and its `stepCount`. Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. Finished runs are kept for 10 minutes in this process's memory. Every answer carries `Cache-Control: no-store`.
+         */
+        get: operations["ask_runs_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ask/runs/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/ask/runs/{id}/events` — reattach to one run as SSE.
+         * @description Reattaches to one of the caller's own Agent runs as a `text/event-stream`: it first emits every event the run has recorded in order — `step` with one `AskStep`, then the terminal `answer` with the `AskAnswer` or `error` with `{"error": ..., "status": ...}` — then live events until the terminal one, and closes. A finished run replays its recorded events and closes; there is no `run` event on reattach. A missing id, an expired run (kept 10 minutes after it ended) and another person's run all answer `404` `{"error":"no such Agent run"}`. A keep-alive comment goes out every 15 seconds and every answer carries `Cache-Control: no-store`.
+         */
+        get: operations["ask_run_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ask/stream": {
         parameters: {
             query?: never;
@@ -595,7 +635,7 @@ export interface paths {
         /**
          * The same question as `/api/ask`, answered as it happens (D1 of stardelt/stardelt#2418):
          *     the body is `/api/ask`'s, and the answer is `text/event-stream`:
-         * @description The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{"error": "<sentence>", "status": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.
+         * @description The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{"error": "<sentence>", "status": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). The first event is `run`, `{"id": "...", "conversation": <request.conversation or null>, "startedAt": "<RFC3339 UTC seconds>"}`. A person may have at most three running Agent questions at once: a fourth answers `429` `{"error":"three Agent questions are already running; wait for one to finish"}` without opening a stream. A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.
          */
         post: operations["ask_stream"];
         delete?: never;
@@ -3667,6 +3707,31 @@ export interface components {
              *     reads it as earlier messages, and `previous` is then not used.
              */
             thread?: components["schemas"]["AskTurn"][];
+        };
+        /** @description One run in `GET /api/ask/runs`. */
+        AskRunSummary: {
+            /**
+             * Format: int64
+             * @description The Ask conversation the run belongs to; `null` until the answer stored one.
+             */
+            conversation?: number | null;
+            /** @description When it ended, in UTC; `null` while running. */
+            endedAt?: string | null;
+            /** @description The run's id: `GET /api/ask/runs/{id}/events` takes it. */
+            id: string;
+            /** @description The question, cut at 120 characters. */
+            question: string;
+            /** @description When the run started, in UTC. */
+            startedAt: string;
+            /** @description `running`, `answered`, `failed` or `interrupted`. */
+            state: string;
+            /** @description How many `step` events the run recorded. */
+            stepCount: number;
+        };
+        /** @description `GET /api/ask/runs` body. */
+        AskRunsResponse: {
+            /** @description The caller's running and recently finished runs, newest `startedAt` first. */
+            runs: components["schemas"]["AskRunSummary"][];
         };
         /** @description One tool call an agent answer made, for the panel (D5). */
         AskStep: {
@@ -9181,6 +9246,76 @@ export interface operations {
             };
         };
     };
+    ask_runs_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's running and recently finished runs, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskRunsResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_run_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The run id, from POST /api/ask/stream's first `run` event or GET /api/ask/runs */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The recorded events in order, then live events, ending after the terminal event */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such Agent run belongs to the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     ask_stream: {
         parameters: {
             query?: {
@@ -9197,7 +9332,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description `step` events as the tools return, then one `answer` event or one `error` event */
+            /** @description One `run` event, `step` events as the tools return, then one `answer` event or one `error` event */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9208,6 +9343,15 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller already has three running Agent questions */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

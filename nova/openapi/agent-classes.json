@@ -133,6 +133,14 @@
       "class": "metadata",
       "exposed": false
     },
+    "ask_run_events": {
+      "class": "read",
+      "exposed": false
+    },
+    "ask_runs_list": {
+      "class": "read",
+      "exposed": false
+    },
     "ask_stream": {
       "class": "execute",
       "exposed": false
