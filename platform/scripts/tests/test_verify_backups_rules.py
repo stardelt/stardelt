@@ -7,6 +7,7 @@ No cluster is touched: `kubectl` is a shell shim serving canned JSON.
 """
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -21,16 +22,43 @@ SCRIPT = REPO / "scripts" / "verify-backups-all.sh"
 SHIM = """#!/usr/bin/env bash
 set -u
 shift 2
-[ "${1-}" = get ] || exit 1
-case "${2-}" in
-  pvc) cat "$FAKE_DIR/pvc.json" ;;
-  clusters.postgresql.cnpg.io) cat "$FAKE_DIR/clusters.json" ;;
-  cronjob) cat "$FAKE_DIR/cronjob.json" ;;
-  scheduledbackup) cat "$FAKE_DIR/scheduledbackup.json" ;;
-  objectstore) cat "$FAKE_DIR/objectstore.json" ;;
-  backups.postgresql.cnpg.io) cat "$FAKE_DIR/backups.json" ;;
-  *) exit 1 ;;
+verb="${1-}"
+case "$verb" in
+  get)
+    case "${2-}" in
+      pvc) cat "$FAKE_DIR/pvc.json" ;;
+      clusters.postgresql.cnpg.io) cat "$FAKE_DIR/clusters.json" ;;
+      cronjob) cat "$FAKE_DIR/cronjob.json" ;;
+      scheduledbackup) cat "$FAKE_DIR/scheduledbackup.json" ;;
+      objectstore) cat "$FAKE_DIR/objectstore.json" ;;
+      backups.postgresql.cnpg.io) cat "$FAKE_DIR/backups.json" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  run)
+    echo "$2" >> "$FAKE_DIR/run-names"
+    ;;
+  wait)
+    exit "${FAKE_WAIT_EXIT:-0}"
+    ;;
+  logs)
+    if [ -n "${FAKE_LOGS:-}" ]; then
+      cat "$FAKE_LOGS"
+    else
+      now="$(date -u +%s)"
+      printf 'NOW %s\\n' "$now"
+      printf 'SOURCE pgdump/superset %s pgdump/superset/dump.sql.gz\\n' "$now"
+      printf 'SOURCE pgdump/airflow %s pgdump/airflow/dump.sql.gz\\n' "$now"
+    fi
+    ;;
+  describe)
+    echo "Events:"
+    ;;
+  delete)
+    echo "$3" >> "$FAKE_DIR/deleted"
+    ;;
 esac
+exit 0
 """
 
 
@@ -66,7 +94,10 @@ class SupersetAirflowRules(unittest.TestCase):
             }
             for app in apps
         ]})
-        self.write_json("cronjob.json", {"items": []})
+        self.write_json("cronjob.json", {"items": [
+            {"metadata": {"name": f"{app}-pg-dump"}, "status": {}}
+            for app in apps
+        ]})
         self.write_json("scheduledbackup.json", {"items": [
             {"metadata": {"name": f"{app}-pg-daily"}} for app in apps
         ]})
@@ -106,6 +137,23 @@ class SupersetAirflowRules(unittest.TestCase):
             row = rows[f"{app}-pg-1"]
             self.assertEqual(row[1], f"CNPG {app}-pg: WAL + {app}-pg-daily", app)
             self.assertEqual(row[3], "PASS", app)
+        for app in ("superset", "airflow"):
+            row = rows[f"pgdump/{app}"]
+            self.assertEqual(row[1], f"CronJob {app}-pg-dump → s3://backups/pgdump/{app}/", app)
+            self.assertEqual(row[3], "PASS", app)
+
+    def test_real_rules_have_no_pgdump_pvc_and_keep_the_two_accepted_rows(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        block = re.search(r"RULES=\(\n(.*?)\n\)", text, re.S)
+        self.assertIsNotNone(block, "RULES block not found")
+        rules = block.group(1)
+        self.assertNotIn("|pgdump|", rules)
+        self.assertIn("'data-airflow-postgresql-0|accepted|#3275|", rules)
+        self.assertIn("'data-superset-postgresql-0|accepted|#3275|", rules)
+        apps = re.search(r"^PGDUMP_APPS=\((.*)\)$", text, re.M)
+        self.assertIsNotNone(apps, "PGDUMP_APPS not defined")
+        self.assertIn('"superset"', apps.group(1))
+        self.assertIn('"airflow"', apps.group(1))
 
     def test_an_unmapped_pvc_fails_and_names_it(self):
         self.edit_json("pvc.json", lambda value: value["items"].append(
