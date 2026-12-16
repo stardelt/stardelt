@@ -60,11 +60,11 @@ test('a section with one page shows no strip', async ({ page }) => {
   }
 })
 
-test('the Data strip lists its five pages and marks the current one', async ({ page }) => {
+test('the Data strip lists its six pages and marks the current one', async ({ page }) => {
   await stub(page, MEMBER)
   await page.goto('/volumes')
   const tabs = page.getByRole('navigation', { name: 'Data pages' })
-  await expect(tabs.getByRole('link')).toHaveText(['Catalog', 'Volumes', 'Lineage', 'Data products', 'Load & transfer'])
+  await expect(tabs.getByRole('link')).toHaveText(['Catalog', 'Volumes', 'Shares', 'Lineage', 'Data products', 'Load & transfer'])
   await expect(tabs.getByRole('link', { name: 'Volumes' })).toHaveAttribute('aria-current', 'page')
   await expect(page.locator('#primary-nav').getByRole('link', { name: 'Data', exact: true })).toHaveAttribute('aria-current', 'page')
 })
