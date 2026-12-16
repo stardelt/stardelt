@@ -2716,7 +2716,8 @@ pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:48dd0a87df363626f
 pub const NOVA_SECRETS: [&str; 3] = ["nova-pg-app", S3_SECRET, nova::SESSION_SECRET];
 
 /// Nova: the ServiceAccount, the six Roles with their bindings, the token reviewer's
-/// ClusterRole with its binding, the Service and the Deployment. `None` without the `lakehouse`
+/// ClusterRole with its binding, the Service, the `nova-ingress` NetworkPolicy and the
+/// Deployment. `None` without the `lakehouse`
 /// pillar. Nothing is applied until every Secret in
 /// [`NOVA_SECRETS`] exists; the identity contract, the OIDC client and the Trino CA are optional
 /// for Nova, so the workload does not wait for them.
@@ -2798,6 +2799,20 @@ pub async fn ensure_nova(
     }
     if let Err(e) =
         apply_owned::<Service>(client, namespace, owner, &nova::service(namespace), dry_run).await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    // Nova's ingress policy (stardelt/stardelt#3720): applied before the Deployment so the
+    // owner reference is attached; it selects pods by label, so it is inert until the
+    // Deployment exists.
+    if let Err(e) = apply_owned::<NetworkPolicy>(
+        client,
+        namespace,
+        owner,
+        &network_policy::nova_ingress(namespace, spec.ingress.effective_controller_namespace()),
+        dry_run,
+    )
+    .await
     {
         return Some(status(NAME, false, e.to_string()));
     }
@@ -5515,9 +5530,52 @@ mod tests {
                 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/nova-pod-label-replicasets-stardelt"
                     .to_string(),
                 "/api/v1/namespaces/stardelt/services/nova".to_string(),
+                "/apis/networking.k8s.io/v1/namespaces/stardelt/networkpolicies/nova-ingress"
+                    .to_string(),
                 "/apis/apps/v1/namespaces/stardelt/deployments/nova".to_string(),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn nova_ingress_names_the_platform_ingress_controller_namespace() {
+        for (class_name, controller_namespace, expected) in [
+            (None, None, "ingress-nginx"),
+            (Some("traefik"), None, "traefik"),
+            (Some("nginx"), Some("proxy-system"), "proxy-system"),
+        ] {
+            let (client, requests) = keycloak_client(&[], None);
+            let mut spec = platform_with_lakehouse(true, true);
+            spec.ingress.class_name = class_name.map(str::to_string);
+            spec.ingress.controller_namespace = controller_namespace.map(str::to_string);
+            ensure_nova(&context(client), &spec, &owner())
+                .await
+                .expect("a status");
+            let requests = requests.lock().expect("requests poisoned");
+            let body = requests
+                .iter()
+                .find(|(method, path, _)| {
+                    method == "PATCH" && path.ends_with("/networkpolicies/nova-ingress")
+                })
+                .map(|(_, _, body)| body)
+                .expect("the NetworkPolicy is applied");
+            let body: serde_json::Value = serde_json::from_str(body).expect("JSON body");
+            assert_eq!(body["kind"], json!("NetworkPolicy"));
+            assert_eq!(
+                body["metadata"]["ownerReferences"][0]["kind"],
+                json!("PlatformInstance"),
+                "the NetworkPolicy carries the owner reference"
+            );
+            let peers = body["spec"]["ingress"][0]["from"]
+                .as_array()
+                .expect("ingress peers");
+            assert_eq!(
+                peers[0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
+                json!(expected),
+                "effective_controller_namespace() must reach the policy"
+            );
+            assert_eq!(body["spec"]["ingress"][0]["ports"][0]["port"], json!(8080));
+        }
     }
 
     #[tokio::test]
@@ -6611,7 +6669,7 @@ mod tests {
             .await
             .expect("a status");
         assert!(status.ready, "{status:?}");
-        assert_eq!(applied_paths(&requests).len(), 21);
+        assert_eq!(applied_paths(&requests).len(), 22);
     }
 
     #[tokio::test]

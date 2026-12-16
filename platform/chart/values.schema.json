@@ -10,6 +10,10 @@
           "enum": ["ingress", "gateway"],
           "description": "ingress renders Ingress objects; gateway renders Gateway API HTTPRoutes (see ingress.gateway)."
         },
+        "controllerNamespace": {
+          "type": "string",
+          "description": "Namespace of the ingress controller admitted by the nova-ingress NetworkPolicy; empty derives it from className (traefik, else ingress-nginx)."
+        },
         "gateway": {
           "type": "object",
           "properties": {

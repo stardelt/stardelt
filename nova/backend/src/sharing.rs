@@ -11,6 +11,24 @@
 //! Issuing again replaces the recipient's token: the previous token stops working at once.
 //! Deleting the `Recipient` or removing its name from a `Share`'s `spec.recipients` revokes
 //! it without touching the token row.
+//!
+//! ## `allowedIps` and the network boundary
+//!
+//! `allowedIps` is enforced only when the request reaches Nova through the ingress that
+//! overwrites the last `X-Forwarded-For` entry with the client address it saw. An in-cluster
+//! caller admitted on 8080 (single-user notebook pods, agent pods), a pod holding a leaked
+//! recipient token, or a `kubectl port-forward` / `make pf` bypasses that proxy and can
+//! spoof `X-Forwarded-For` to any allowed address. The `nova-ingress` NetworkPolicy narrows
+//! 8080 to the ingress controller namespace, same-namespace single-user notebook pods and
+//! same-namespace agent pods, and admits 8081 only from the same-namespace Trino coordinator
+//! and a scrape-labelled Prometheus; the chart, `manifests/nova-deployment.yaml` and the
+//! operator all apply it. To debug from a client outside those peers, delete the policy for
+//! the session and re-apply it afterwards (the chart/operator recreate it on the next
+//! upgrade or reconcile):
+//!
+//! ```text
+//! kubectl delete networkpolicy nova-ingress -n stardelt
+//! ```
 
 use std::net::IpAddr;
 use std::sync::Arc;

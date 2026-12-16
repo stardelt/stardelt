@@ -657,3 +657,48 @@ spec:
     - name: internal
       port: 8081
       targetPort: internal
+---
+# Nova's ingress gate (stardelt/stardelt#3720): 8080 only from the ingress controller
+# namespace and the same-namespace notebooks and agent pods; 8081 only from the Trino
+# coordinator and a scraper-labelled Prometheus pod in any namespace. The Delta Sharing
+# `allowedIps` check trusts the proxy's `X-Forwarded-For` header, so no other in-cluster
+# caller or port-forward may reach 8080. Kubelet probes come from the node and stay
+# unaffected. The controller namespace below is `ingress-nginx`; the operator's
+# `spec.ingress.controllerNamespace` (default `traefik` for className `traefik`, else
+# `ingress-nginx`) and the chart's `ingress.controllerNamespace` are the knobs on the other
+# install paths. To debug from another client, delete the policy for the session:
+#   kubectl delete networkpolicy nova-ingress -n stardelt
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nova-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: nova }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - podSelector:
+            matchLabels: { component: singleuser-server }
+        - podSelector:
+            matchExpressions:
+              - { key: stardelt.io/agent-pod, operator: Exists }
+      ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: trino
+              app.kubernetes.io/component: coordinator
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: prometheus }
+      ports:
+        - protocol: TCP
+          port: 8081
