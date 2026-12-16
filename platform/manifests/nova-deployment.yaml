@@ -427,6 +427,11 @@ spec:
             - name: NOVA_AGENT_WRITE_GROUPS
               valueFrom:
                 configMapKeyRef: { name: stardelt-identity, key: agentWriteGroups, optional: true }
+            # The catalog layer order (stardelt/stardelt#3721): comma-separated names, unset
+            # = bronze,silver,gold, empty = layers off. Same ConfigMap rule as the allowlists.
+            - name: NOVA_CATALOG_LAYERS
+              valueFrom:
+                configMapKeyRef: { name: stardelt-identity, key: catalogLayers, optional: true }
             # The per-person write budget (stardelt-nova#984): 20 by default, 1-600. The
             # same ConfigMap rule as the switch, so a re-apply cannot reset an
             # administrator's value.

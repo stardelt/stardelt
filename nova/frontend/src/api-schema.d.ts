@@ -79,7 +79,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Every `Catalog` of the platform namespace, ordered bronze, silver, gold, then the rest alphabetically (`layer`: the `stardelt.io/layer` label, else the catalog's own name; `environment`: `production` when the resource carries `stardelt.io/environment: production`, absent otherwise): identity, owner, managed access, the storage key prefix, phase and the grants and conditions the access-sync job last wrote. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. The write is `PUT /api/admin/catalogs/{name}/access`; this route never changes anything. A catalog the job has not observed yet answers `phase: "Unknown"` with no conditions. Without a cluster connection (a local run) the answer is an empty list. Answers `Cache-Control: no-store`. */
+        /** @description Every `Catalog` of the platform namespace, ordered by the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold), then the rest alphabetically (`layer`: the `stardelt.io/layer` label, else the catalog's own name; `environment`: `production` when the resource carries `stardelt.io/environment: production`, absent otherwise): identity, owner, managed access, the storage key prefix, phase and the grants and conditions the access-sync job last wrote. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. The write is `PUT /api/admin/catalogs/{name}/access`; this route never changes anything. A catalog the job has not observed yet answers `phase: "Unknown"` with no conditions. Without a cluster connection (a local run) the answer is an empty list. Answers `Cache-Control: no-store`. */
         get: operations["admin_catalogs_list"];
         put?: never;
         post?: never;
@@ -712,7 +712,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it. The order is bronze, silver, gold first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is `bronze`, `silver` or `gold`, and absent otherwise; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller. */
+        /** @description The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it. The order is the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller. */
         get: operations["catalogs_list"];
         put?: never;
         post?: never;
@@ -770,7 +770,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description What is in each catalog the caller may browse: schemas, tables, rows, bytes on the object store and the newest commit, plus the sums. Rows are ordered bronze, silver, gold first, then by name, and carry `layer` when the catalog is one of the three (the `stardelt.io/layer` label, else the catalog's own name). The catalog list is the caller's own `SHOW CATALOGS` (`GET /api/catalog/catalogs`); a catalog the caller may not browse is never read and never appears. The numbers come from the catalog's Iceberg metadata (the current snapshot's `total-records` and `total-files-size`), so the endpoint runs no query, and they are read in the background every five minutes (`NOVA_METRICS_REFRESH_SECS`): a request answers from the last numbers at once, whatever their age, and `updatedAt` says when they were read. A catalog with no numbers yet is answered with zeros and `pending: true` while one background scan reads it; `totals` leave pending rows out. At most 200 tables per catalog are loaded: `truncated` says the rows and bytes are a sample while `tables` stays exact. A catalog whose scan failed keeps its last numbers and carries an `error` sentence (zeros for one that never answered); only an unreachable engine or catalog fails the request with 502. 403 when no catalog is open to the caller. Never cached by the client. */
+        /** @description What is in each catalog the caller may browse: schemas, tables, rows, bytes on the object store and the newest commit, plus the sums. Rows are ordered by the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) first, then by name, and carry `layer` when the catalog is a configured layer (the `stardelt.io/layer` label, else the catalog's own name). The catalog list is the caller's own `SHOW CATALOGS` (`GET /api/catalog/catalogs`); a catalog the caller may not browse is never read and never appears. The numbers come from the catalog's Iceberg metadata (the current snapshot's `total-records` and `total-files-size`), so the endpoint runs no query, and they are read in the background every five minutes (`NOVA_METRICS_REFRESH_SECS`): a request answers from the last numbers at once, whatever their age, and `updatedAt` says when they were read. A catalog with no numbers yet is answered with zeros and `pending: true` while one background scan reads it; `totals` leave pending rows out. At most 200 tables per catalog are loaded: `truncated` says the rows and bytes are a sample while `tables` stays exact. A catalog whose scan failed keeps its last numbers and carries an `error` sentence (zeros for one that never answered); only an unreachable engine or catalog fails the request with 502. 403 when no catalog is open to the caller. Never cached by the client. */
         get: operations["catalog_metrics_get"];
         put?: never;
         post?: never;
@@ -3440,8 +3440,9 @@ export interface components {
             /** @description `spec.storage.keyPrefix`, or `null` when the catalog uses the lakehouse's defaults. */
             keyPrefix?: string | null;
             /**
-             * @description The medallion layer (`bronze`, `silver`, `gold`) from the `stardelt.io/layer` label
-             *     or the catalog's own name; absent for every other catalog (stardelt-nova#109).
+             * @description A medallion layer (configured layer order, `NOVA_CATALOG_LAYERS`, default bronze,
+             *     silver, gold) from the `stardelt.io/layer` label or the catalog's own name; absent
+             *     for every other catalog (stardelt-nova#109).
              */
             layer?: string | null;
             maintenance?: components["schemas"]["CatalogMaintenance"] | null;
@@ -4133,7 +4134,8 @@ export interface components {
             /** @description The Lakekeeper warehouse id behind that name. */
             id: string;
             /**
-             * @description `bronze`, `silver` or `gold` when the catalog is a medallion layer — from the
+             * @description A configured layer (the configured layer order, `NOVA_CATALOG_LAYERS`, default
+             *     bronze, silver, gold) when the catalog is a medallion layer — from the
              *     `stardelt.io/layer` label on its `Catalog` resource, else from its name. Absent for
              *     every other catalog.
              */
@@ -4190,7 +4192,8 @@ export interface components {
              */
             lastCommitMs?: number | null;
             /**
-             * @description `bronze`, `silver` or `gold` when the catalog is a medallion layer (see
+             * @description A configured layer (configured layer order, `NOVA_CATALOG_LAYERS`, default bronze,
+             *     silver, gold) when the catalog is a medallion layer (see
              *     `crate::catalog::catalog_layers`); absent for every other catalog.
              */
             layer?: string | null;
@@ -4229,11 +4232,14 @@ export interface components {
         CatalogsResponse: {
             /**
              * @description Every catalog the caller may browse (`?catalog=` accepts any of these names),
-             *     ordered bronze, silver, gold, then the rest alphabetically.
+             *     ordered by the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze,
+             *     silver, gold), then the rest alphabetically.
              */
             catalogs: components["schemas"]["CatalogInfo"][];
             /** @description The catalog a request without `?catalog=` works in. */
             default: string;
+            /** @description The platform's layer order (`NOVA_CATALOG_LAYERS`); empty when layers are off. */
+            layers: string[];
         };
         /** @description One chart on one dataset of the file. */
         ChartSpec: {
@@ -5278,8 +5284,8 @@ export interface components {
         /** @description `GET /api/catalog/metrics`: what is in each catalog the caller may browse. */
         MetricsResponse: {
             /**
-             * @description One entry per catalog the caller may browse: bronze, silver, gold first, then the
-             *     rest by name.
+             * @description One entry per catalog the caller may browse: the configured layer order
+             *     (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) first, then the rest by name.
              */
             catalogs: components["schemas"]["CatalogMetricsView"][];
             /**

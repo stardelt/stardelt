@@ -715,6 +715,12 @@ nova:
   # `agentWriteGroups`.
   agentWriteGroups: []
 
+  # The catalog layer order (stardelt/stardelt#3721): comma-separated layer names, in the
+  # order Nova sorts and answers them. Empty = Nova's default (bronze, silver, gold). The
+  # plain-manifest install keeps the list in the `stardelt-identity` ConfigMap, key
+  # `catalogLayers`; setting it to an empty string there turns layers off.
+  catalogLayers: []
+
   # Per-component override of the global `images.pullSecrets` (platform
   # settings at the top of this file). Unset = use the global default.
   # imagePullSecrets:

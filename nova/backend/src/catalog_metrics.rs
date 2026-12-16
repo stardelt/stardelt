@@ -172,7 +172,8 @@ pub fn table_stats(metadata: &Value) -> TableStats {
 pub struct CatalogStats {
     /// Catalog name, as the engine and the catalog spell it.
     pub name: String,
-    /// `bronze`, `silver` or `gold` when the catalog is a medallion layer (see
+    /// A configured layer (configured layer order, `NOVA_CATALOG_LAYERS`, default bronze,
+    /// silver, gold) when the catalog is a medallion layer (see
     /// `crate::catalog::catalog_layers`); absent for every other catalog.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
@@ -683,8 +684,8 @@ pub struct MetricsTotals {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MetricsResponse {
-    /// One entry per catalog the caller may browse: bronze, silver, gold first, then the
-    /// rest by name.
+    /// One entry per catalog the caller may browse: the configured layer order
+    /// (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) first, then the rest by name.
     pub catalogs: Vec<CatalogMetricsView>,
     /// The sums over `catalogs`, leaving out the `pending` ones.
     pub totals: MetricsTotals,
@@ -707,7 +708,7 @@ pub struct RefreshAccepted {
     operation_id = "catalog_metrics_get",
     path = "/api/catalog/metrics",
     tag = "public",
-    description = "What is in each catalog the caller may browse: schemas, tables, rows, bytes on the object store and the newest commit, plus the sums. Rows are ordered bronze, silver, gold first, then by name, and carry `layer` when the catalog is one of the three (the `stardelt.io/layer` label, else the catalog's own name). The catalog list is the caller's own `SHOW CATALOGS` (`GET /api/catalog/catalogs`); a catalog the caller may not browse is never read and never appears. The numbers come from the catalog's Iceberg metadata (the current snapshot's `total-records` and `total-files-size`), so the endpoint runs no query, and they are read in the background every five minutes (`NOVA_METRICS_REFRESH_SECS`): a request answers from the last numbers at once, whatever their age, and `updatedAt` says when they were read. A catalog with no numbers yet is answered with zeros and `pending: true` while one background scan reads it; `totals` leave pending rows out. At most 200 tables per catalog are loaded: `truncated` says the rows and bytes are a sample while `tables` stays exact. A catalog whose scan failed keeps its last numbers and carries an `error` sentence (zeros for one that never answered); only an unreachable engine or catalog fails the request with 502. 403 when no catalog is open to the caller. Never cached by the client.",
+    description = "What is in each catalog the caller may browse: schemas, tables, rows, bytes on the object store and the newest commit, plus the sums. Rows are ordered by the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) first, then by name, and carry `layer` when the catalog is a configured layer (the `stardelt.io/layer` label, else the catalog's own name). The catalog list is the caller's own `SHOW CATALOGS` (`GET /api/catalog/catalogs`); a catalog the caller may not browse is never read and never appears. The numbers come from the catalog's Iceberg metadata (the current snapshot's `total-records` and `total-files-size`), so the endpoint runs no query, and they are read in the background every five minutes (`NOVA_METRICS_REFRESH_SECS`): a request answers from the last numbers at once, whatever their age, and `updatedAt` says when they were read. A catalog with no numbers yet is answered with zeros and `pending: true` while one background scan reads it; `totals` leave pending rows out. At most 200 tables per catalog are loaded: `truncated` says the rows and bytes are a sample while `tables` stays exact. A catalog whose scan failed keeps its last numbers and carries an `error` sentence (zeros for one that never answered); only an unreachable engine or catalog fails the request with 502. 403 when no catalog is open to the caller. Never cached by the client.",
     responses(
         (status = 200, description = "One entry per browsable catalog, medallion layers first, then by name, with the totals", body = MetricsResponse),
         (status = 403, description = "No catalog is open to the caller", body = crate::openapi::ErrorResponse),

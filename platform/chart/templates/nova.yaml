@@ -514,6 +514,10 @@ spec:
             - name: NOVA_AUTH_MODE
               value: "dev"
             {{- end }}
+            {{- with .Values.nova.catalogLayers }}
+            - name: NOVA_CATALOG_LAYERS
+              value: {{ join "," . | quote }}
+            {{- end }}
             # Catalog sign-in (platform#284, step 4 of the catalog turn-on): Lakekeeper
             # calls carry a client-credentials token (stardelt-nova#222) for the
             # service client svc-catalog-nova (KIND=service, platform#282). All three
