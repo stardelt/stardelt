@@ -64,11 +64,15 @@ class ListingPod(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         shim = self.dir / "kubectl"
-        shim.write_text(SHIM)
+        shim.write_text(SHIM, encoding="utf-8")
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
-        (self.dir / "pvc.json").write_text(json.dumps({"items": [{"metadata": {"name": "test-pgdump-pvc"}}]}))
+        (self.dir / "pvc.json").write_text(
+            json.dumps({"items": [{"metadata": {"name": "test-pgdump-pvc"}}]}),
+            encoding="utf-8",
+        )
         (self.dir / "cronjob.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": "airflow-pg-dump"}, "status": {}}]})
+            json.dumps({"items": [{"metadata": {"name": "airflow-pg-dump"}, "status": {}}]}),
+            encoding="utf-8",
         )
         self.script = self.dir / "verify-backups-all.sh"
         # #3644 moved Superset/Airflow to CNPG, so RULES now has no pgdump PVC. The listing
@@ -76,7 +80,8 @@ class ListingPod(unittest.TestCase):
         self.script.write_text(
             SCRIPT.read_text(encoding="utf-8").replace(
                 "RULES=(\n", "RULES=(\n  'test-pgdump-pvc|pgdump|airflow|-'\n", 1
-            )
+            ),
+            encoding="utf-8",
         )
 
     def run_script(self, fails, **extra):
@@ -87,7 +92,7 @@ class ListingPod(unittest.TestCase):
 
     def names(self):
         path = self.dir / "run-names"
-        return path.read_text().split() if path.exists() else []
+        return path.read_text(encoding="utf-8").split() if path.exists() else []
 
     def test_a_pod_that_works_is_run_once_and_nothing_is_said_about_attempts(self):
         done = self.run_script(0)
@@ -105,7 +110,7 @@ class ListingPod(unittest.TestCase):
         self.assertIn("the listing pod failed (attempt 1 of 3); its whole output:", done.stderr)
         self.assertIn("    Warning Failed  container s3ls exited with code 1\n", done.stderr,
                       "the pod's events, which --rm used to delete with the pod")
-        self.assertIn(first, (self.dir / "deleted").read_text().split(), "the failed attempt's pod is deleted")
+        self.assertIn(first, (self.dir / "deleted").read_text(encoding="utf-8").split(), "the failed attempt's pod is deleted")
 
     def test_three_failures_end_with_a_sentence_that_says_what_was_not_checked(self):
         done = self.run_script(99)

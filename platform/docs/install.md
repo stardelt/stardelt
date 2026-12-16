@@ -324,7 +324,7 @@ Set `s3Credentials.accessKey` / `secretKey` to choose your own, or `s3Credential
 and create both Secrets yourself (`manifests/s3-credentials.example.yaml` shows the first).
 
 A chart install also gets continuous backups (`postgres.backup`, on by default): the
-chart installs `cnpg/plugin-barman-cloud` 0.9.0 and the four `ObjectStore`s
+chart installs `cnpg/plugin-barman-cloud` 0.9.0 and the six `ObjectStore`s
 (`nova-pg-backups` and the others, as post-install hooks kept on uninstall), so
 **cert-manager is a prerequisite** of the chart path — the plugin release renders an
 `Issuer` and two `Certificate`s, the same prerequisite `ingress.tls` already has.

@@ -8,8 +8,8 @@
 #
 # Why this exists: the platform keeps state in four different mechanisms —
 # CloudNative-PG WAL + base backups (lakekeeper-pg, nova-pg, keycloak-pg,
-# openfga-pg), pg_dump CronJobs (superset, airflow), the object-store sync
-# (lakehouse-backup) and the volumes behind them. Before this target, answering
+# openfga-pg, superset-pg, airflow-pg), pg_dump CronJobs (superset, airflow), the
+# object-store sync (lakehouse-backup) and the volumes behind them. Before this target, answering
 # "is every stateful component covered, and was it backed up recently?" meant
 # knowing which of five guards to run, and a new PVC silently had no backup at
 # all. This script:
@@ -22,7 +22,9 @@
 #                        newest object ages while the source is idle, so the
 #                        completed run — not an object — is the signal)
 #        pg_dump         the newest object under s3://<bucket>/pgdump/<app>/,
-#                        listed by ONE scratch aws-cli pod for all prefixes
+#                        listed by ONE scratch aws-cli pod for all prefixes; the
+#                        pgdump/<app> sources come from the static app list even
+#                        when no PVC maps to pgdump
 #   3. prints `PVC | mechanism | last backup age | verdict` and exits:
 #      0 every source was read and is fresh (or accepted),
 #      1 a source was read and is stale/missing (the "real gap" case),
@@ -55,7 +57,7 @@
 # Environment:
 #   NAMESPACE          default stardelt
 #   MAX_AGE_HOURS      default 36
-#   BACKUP_BUCKET      default backups — the bucket the pg_dump CronJobs write to
+#   BACKUP_BUCKET      default backups — the bucket CNPG and the pg_dump CronJobs write to
 #   S3_CHECK_IMAGE     image for the listing pod (default amazon/aws-cli:2.17.0,
 #                      the same image the platform's own S3 jobs run)
 #   LIST_ATTEMPTS      default 3 (1 to 5) — how often the listing pod is tried before
@@ -67,7 +69,7 @@
 #                      pairs replacing an object source. The #367 failure proof
 #                      points one source at a prefix with no recent object:
 #                        S3_SOURCE_OVERRIDE='pgdump/superset=s3://backups/pgdump/zz-test/'
-#                      The label is the `pgdump/<app>` prefix shown in the table.
+#                      The label is the `pgdump/<app>` source row.
 #
 # The listing pod reads the endpoint and keys the platform's own S3 jobs use
 # (`stardelt-s3-creds`) through secretKeyRef; no credential is ever printed, and

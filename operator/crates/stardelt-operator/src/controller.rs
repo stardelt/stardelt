@@ -1743,7 +1743,7 @@ const PLATFORM_FINALIZER: &str = "stardelt.io/platform-instance-deletion";
 /// Controllers every instance shares, and whose objects must outlive it. A delete never
 /// uninstalls them: the CNPG operator manages the databases whose data is retained, External
 /// Secrets owns the ClusterSecretStores and synced Secrets that outlive the instance, and the
-/// barman-cloud plugin owns the `ObjectStore` CRD and the four stores a retained `Cluster` names
+/// barman-cloud plugin owns the `ObjectStore` CRD and the six stores a retained `Cluster` names
 /// (D18; uninstalling it would silently stop the backups of data that is kept).
 const PLATFORM_SHARED_RELEASES: [&str; 3] = ["cnpg", "external-secrets", "barman-cloud"];
 
@@ -4357,11 +4357,21 @@ mod tests {
     fn status_mock_client(
         lakehouses: serde_json::Value,
     ) -> (Client, Arc<Mutex<Vec<RecordedRequest>>>) {
+        status_mock_client_with_cronjob_errors(lakehouses, std::collections::BTreeMap::new())
+    }
+
+    /// Like [`status_mock_client`], but the named CronJobs answer with the given HTTP status
+    /// and a Kubernetes `Status` failure document instead of 200.
+    fn status_mock_client_with_cronjob_errors(
+        lakehouses: serde_json::Value,
+        cronjob_errors: std::collections::BTreeMap<String, u16>,
+    ) -> (Client, Arc<Mutex<Vec<RecordedRequest>>>) {
         let requests: Arc<Mutex<Vec<RecordedRequest>>> = Arc::default();
         let recorder = requests.clone();
         let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
             let recorder = recorder.clone();
             let lakehouses = lakehouses.clone();
+            let cronjob_errors = cronjob_errors.clone();
             let method = request.method().to_string();
             let path = request.uri().path().to_string();
             let query = request.uri().query().unwrap_or_default().to_string();
@@ -4380,6 +4390,7 @@ mod tests {
                         query,
                         body: String::from_utf8_lossy(&body).to_string(),
                     });
+                let mut status_code = http::StatusCode::OK;
                 let document = if method == "GET" && path.contains("lakehouses") {
                     json!({
                         "apiVersion": "stardelt.io/v1alpha1",
@@ -4423,27 +4434,39 @@ mod tests {
                     })
                 } else if path.contains("/cronjobs/") {
                     let name = path.rsplit('/').next().unwrap_or_default();
-                    json!({
-                        "apiVersion": "batch/v1",
-                        "kind": "CronJob",
-                        "metadata": { "name": name, "namespace": "stardelt" },
-                        "spec": {
-                            "schedule": "0 0 * * *",
-                            "suspend": false,
-                            "jobTemplate": {
-                                "metadata": {},
-                                "spec": {
-                                    "template": {
-                                        "metadata": {},
-                                        "spec": {
-                                            "restartPolicy": "Never",
-                                            "containers": [{ "name": "main", "image": "busybox" }]
+                    if let Some(&code) = cronjob_errors.get(name) {
+                        status_code = http::StatusCode::from_u16(code).expect("valid status code");
+                        json!({
+                            "apiVersion": "v1",
+                            "kind": "Status",
+                            "status": "Failure",
+                            "reason": if code == 404 { "NotFound" } else { "InternalError" },
+                            "message": format!("CronJob {name} failed"),
+                            "code": code
+                        })
+                    } else {
+                        json!({
+                            "apiVersion": "batch/v1",
+                            "kind": "CronJob",
+                            "metadata": { "name": name, "namespace": "stardelt" },
+                            "spec": {
+                                "schedule": "0 0 * * *",
+                                "suspend": false,
+                                "jobTemplate": {
+                                    "metadata": {},
+                                    "spec": {
+                                        "template": {
+                                            "metadata": {},
+                                            "spec": {
+                                                "restartPolicy": "Never",
+                                                "containers": [{ "name": "main", "image": "busybox" }]
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    })
+                        })
+                    }
                 } else if method == "DELETE" {
                     json!({
                         "apiVersion": "v1",
@@ -4467,7 +4490,7 @@ mod tests {
                 };
                 Ok::<_, std::convert::Infallible>(
                     http::Response::builder()
-                        .status(200)
+                        .status(status_code)
                         .header("content-type", "application/json")
                         .body(kube::client::Body::from(
                             serde_json::to_vec(&document).expect("mock document"),
@@ -6183,6 +6206,121 @@ metadata:
             helm.calls.lock().expect("calls poisoned").is_empty(),
             "a stopped PlatformInstance that already recorded its workloads reads no manifests"
         );
+    }
+
+    #[tokio::test]
+    async fn a_missing_cronjob_is_skipped_when_suspending_the_platform_databases() {
+        let (client, requests) = status_mock_client_with_cronjob_errors(
+            json!([]),
+            std::collections::BTreeMap::from([
+                ("superset-pg-dump".to_string(), 404),
+                ("airflow-group-roles".to_string(), 404),
+            ]),
+        );
+        let ctx = Arc::new(Context::new(client, helm_stub()));
+        let instance = stopped_platform_instance(
+            Some(json!({
+                "stardelt.io/previous-replicas": r#"{"Deployment/keycloak":1}"#
+            })),
+            json!({ "dryRun": false, "clusterOperation": { "stopped": true } }),
+        );
+
+        reconcile_platform(Arc::new(instance), ctx)
+            .await
+            .expect("a 404 CronJob is skipped, not an error");
+
+        assert_eq!(
+            patched_status(&requests, "platforminstances")["phase"],
+            json!("Stopped")
+        );
+        for cronjob in ["airflow-pg-dump", "superset-group-roles"] {
+            let patches = patches_to(&requests, &format!("/cronjobs/{cronjob}"));
+            assert_eq!(patches.len(), 1, "{cronjob} is suspended once");
+            assert_eq!(patches[0]["spec"]["suspend"], json!(true), "{cronjob}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cronjob_error_aborts_the_stop_before_writing_stopped_status() {
+        let (client, requests) = status_mock_client_with_cronjob_errors(
+            json!([]),
+            std::collections::BTreeMap::from([("superset-group-roles".to_string(), 500)]),
+        );
+        let ctx = Arc::new(Context::new(client, helm_stub()));
+        let instance = stopped_platform_instance(
+            Some(json!({
+                "stardelt.io/previous-replicas": r#"{"Deployment/keycloak":1}"#
+            })),
+            json!({ "dryRun": false, "clusterOperation": { "stopped": true } }),
+        );
+
+        let error = reconcile_platform(Arc::new(instance), ctx)
+            .await
+            .expect_err("a 500 CronJob error stops the reconcile");
+        match error {
+            kube::Error::Api(e) => assert_eq!(e.code, 500),
+            other => panic!("expected an Api error with code 500, got {other:?}"),
+        }
+        let stopped = patches_to(&requests, "platforminstances")
+            .into_iter()
+            .filter(|body| body["status"]["phase"] == json!("Stopped"))
+            .count();
+        assert_eq!(
+            stopped, 0,
+            "the suspension failure aborts before writing Stopped"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_reconcile_reports_the_database_clusters_after_the_object_stores() {
+        let (client, requests) = status_mock_client(json!([]));
+        let ctx = Arc::new(Context::new(client, helm_stub()));
+        let instance: PlatformInstance = serde_json::from_value(json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "PlatformInstance",
+            "metadata": { "name": "cluster", "generation": 1 },
+            "spec": {
+                "dryRun": true,
+                "pillars": { "dashboards": true, "pipelines": true }
+            }
+        }))
+        .expect("deserialize PlatformInstance");
+
+        reconcile_platform(Arc::new(instance), ctx)
+            .await
+            .expect("reconcile a dry-run PlatformInstance");
+
+        let status = patched_status(&requests, "platforminstances");
+        let components = status["components"].as_array().expect("components");
+        let names: Vec<&str> = components
+            .iter()
+            .filter_map(|component| component["name"].as_str())
+            .collect();
+        let position = |name: &str| {
+            names
+                .iter()
+                .position(|candidate| *candidate == name)
+                .unwrap_or_else(|| panic!("no {name} component: {names:?}"))
+        };
+        let store = position("barman-cloud-backups");
+        let superset = position("superset-pg");
+        let airflow = position("airflow-pg");
+        assert!(
+            store < superset && superset < airflow,
+            "barman-cloud-backups before superset-pg before airflow-pg: {names:?}"
+        );
+        for cluster in ["superset-pg", "airflow-pg"] {
+            let row = components
+                .iter()
+                .find(|component| component["name"] == json!(cluster))
+                .expect("database component row");
+            assert_eq!(row["ready"], json!(false), "{cluster}");
+            let message = row["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains(&format!("planned (dry-run): Cluster {cluster}")),
+                "{cluster}: {message}"
+            );
+        }
     }
 
     #[tokio::test]
