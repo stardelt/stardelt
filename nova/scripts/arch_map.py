@@ -50,7 +50,7 @@ AREAS: dict[str, list[str]] = {
     "Catalog": [
         "catalog", "catalog_docs", "catalog_doc_store", "catalog_metrics", "catalog_search",
         "catalog_products",
-        "samples", "volumes", "volume_files",
+        "samples", "volumes", "volume_files", "sharing",
         "access_requests", "verified_queries", "admin_catalogs",
         "metric_definitions", "evals",
     ],
@@ -102,6 +102,8 @@ ROUTE_FUNCS = {
     "notebooks": [("fn router()", "/api", "signed-in")],
     "volume_files": [("fn router()", "/api", "signed-in"),
                      ("fn public_router()", "/api", "public")],
+    "sharing": [("fn router()", "/api", "signed-in"),
+                ("fn public_router()", "/api", "public")],
     "statements": [("fn router()", "/api", "signed-in")],
     "stages": [("fn router()", "/api", "signed-in")],
     "deployments": [("fn router()", "/api", "signed-in")],

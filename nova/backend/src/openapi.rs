@@ -733,6 +733,13 @@ mod tests {
         "/mcp",
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-protected-resource/mcp",
+        // Delta Sharing (#49 slice 2): protocol routes use the recipient bearer token and
+        // the issuance profile is documented with the clients slice. Temporary: document
+        // them and delete these lines in stardelt/stardelt#3731.
+        "/api/shares/recipients/{name}/token",
+        "/api/delta-sharing/shares",
+        "/api/delta-sharing/shares/{share}/schemas",
+        "/api/delta-sharing/shares/{share}/schemas/{schema}/tables",
     ];
 
     /// The `.route("<path>"` literals inside the router function that starts
@@ -804,6 +811,15 @@ mod tests {
             include_str!("auth.rs"),
             "pub fn dev_router",
             "/api/auth",
+        ));
+        // Delta Sharing: the bearer-token protocol routes and the token issuance route land
+        // in the OpenAPI document with their client slice (#49); the scan still accounts
+        // for them here (stardelt/stardelt#3713).
+        served.extend(routes_in(include_str!("sharing.rs"), "fn router()", "/api"));
+        served.extend(routes_in(
+            include_str!("sharing.rs"),
+            "fn public_router()",
+            "/api",
         ));
         // The MCP server is merged at the root by `main`'s `app`, not under /api.
         served.extend(routes_in(include_str!("mcp.rs"), "pub fn router()", ""));
