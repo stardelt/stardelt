@@ -167,6 +167,7 @@ mod seal;
 mod secret_store;
 mod session_store;
 mod shared_accounts;
+mod sharing;
 mod stages;
 mod statements;
 mod streams;
@@ -841,6 +842,9 @@ fn public_router() -> Router<Arc<AppState>> {
         .route("/health", get(health))
         .route("/openapi.json", get(openapi::serve))
         .merge(volume_files::public_router())
+        // A Delta Sharing client authenticates with the recipient's bearer token, not a
+        // Nova sign-in session.
+        .merge(sharing::public_router())
 }
 
 /// The API route table.
@@ -1117,6 +1121,8 @@ fn api_router() -> Router<Arc<AppState>> {
         // Published notebooks: immutable versions, owner-group scoped (stardelt-nova#225).
         .merge(notebooks::router())
         .merge(volume_files::router())
+        // Delta Sharing recipient tokens and discovery routes (stardelt/stardelt#49 slice 2).
+        .merge(sharing::router())
         // One dashboard archive for a bundle's target (#115 a/3b2): the caller must be in
         // the bundle's owner group; the deploy-principal rule is the deployments' rule.
         .route("/dashboards/import", post(superset::import_dashboard))
