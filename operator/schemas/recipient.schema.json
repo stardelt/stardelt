@@ -1,0 +1,105 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "One external recipient of shared tables: display name, managing group, expiry and an optional IP allow-list; Nova issues its Delta Sharing profile once and stores the token hashed (#49). The resource is validated, nothing serves it yet.",
+  "properties": {
+    "spec": {
+      "description": "One external recipient of shared tables: Nova issues its Delta Sharing profile once and\nstores the token hashed (#49).",
+      "properties": {
+        "allowedIps": {
+          "description": "IP addresses or CIDR ranges the recipient may read from; empty means no restriction.",
+          "items": {
+            "maxLength": 45,
+            "minLength": 2,
+            "pattern": "^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "displayName": {
+          "description": "A person-readable name for the recipient, for example `Partner BI`.",
+          "maxLength": 100,
+          "minLength": 1,
+          "nullable": true,
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "When the recipient stops having access, an RFC 3339 timestamp such as\n`2027-01-15T00:00:00Z`.",
+          "maxLength": 35,
+          "minLength": 20,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "ownerGroup": {
+          "description": "The Keycloak group that manages this recipient.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expiresAt",
+        "ownerGroup"
+      ],
+      "type": "object"
+    },
+    "status": {
+      "description": "What the operator last did with the recipient.",
+      "nullable": true,
+      "properties": {
+        "conditions": {
+          "items": {
+            "properties": {
+              "lastTransitionTime": {
+                "nullable": true,
+                "type": "string"
+              },
+              "message": {
+                "nullable": true,
+                "type": "string"
+              },
+              "observedGeneration": {
+                "format": "int64",
+                "nullable": true,
+                "type": "integer"
+              },
+              "reason": {
+                "nullable": true,
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "observedGeneration": {
+          "format": "int64",
+          "nullable": true,
+          "type": "integer"
+        },
+        "phase": {
+          "default": "",
+          "description": "The recipient's phase; nothing reconciles it yet.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "spec"
+  ],
+  "title": "Recipient",
+  "type": "object"
+}

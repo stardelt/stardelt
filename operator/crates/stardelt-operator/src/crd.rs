@@ -2408,10 +2408,12 @@ pub use stardelt_crds::pipeline::{
     PipelineSchedule, PipelineSpec, PipelineStatus, PipelineTask, PipelineTrigger,
     PipelineTriggerMode, QualityCheck, QualitySeverity, TaskKind,
 };
+pub use stardelt_crds::recipient::{Recipient, RecipientSpec, RecipientStatus};
 pub use stardelt_crds::service_principal::{
     ExistingSecretRef, PrincipalAudience, PrincipalPurpose, ServicePrincipal, ServicePrincipalSpec,
     ServicePrincipalStatus, principal_client_id,
 };
+pub use stardelt_crds::share::{Share, ShareSpec, ShareStatus};
 pub use stardelt_crds::sql_warehouse::{
     LakehouseRef, SqlWarehouse, SqlWarehouseSpec, SqlWarehouseStatus, WarehouseConcurrency,
     WarehouseGrant, WarehouseScale, WarehouseScheduling, WarehouseSize, idle_minutes,
@@ -2452,6 +2454,8 @@ pub fn crd_documents() -> Vec<CustomResourceDefinition> {
         ModelEndpoint::crd(),
         DeployStage::crd(),
         AgentPod::crd(),
+        Recipient::crd(),
+        Share::crd(),
     ]
 }
 
@@ -2765,6 +2769,127 @@ mod tests {
     }
 
     #[test]
+    fn share_crd_carries_its_rules() {
+        let crd = serde_json::to_value(Share::crd()).expect("the Share CRD serialises");
+        assert_eq!(crd["spec"]["names"]["kind"], "Share");
+        assert_eq!(crd["spec"]["names"]["plural"], "shares");
+        assert_eq!(
+            crd["spec"]["names"]["shortNames"],
+            serde_json::json!(["shr"])
+        );
+        assert!(
+            crd["spec"]["versions"][0]["subresources"]["status"].is_object(),
+            "Share serves a status subresource"
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(Share))
+            .expect("the Share schema serialises");
+        assert_structural("#", &schema);
+        let text = schema.to_string();
+        assert!(text.contains("spec.tables lists each table once"));
+        assert!(text.contains("spec.recipients lists each recipient once"));
+    }
+
+    #[test]
+    fn recipient_crd_carries_its_rules() {
+        let crd = serde_json::to_value(Recipient::crd()).expect("the Recipient CRD serialises");
+        assert_eq!(crd["spec"]["names"]["kind"], "Recipient");
+        assert_eq!(crd["spec"]["names"]["plural"], "recipients");
+        assert_eq!(
+            crd["spec"]["names"]["shortNames"],
+            serde_json::json!(["rcpt"])
+        );
+        assert!(
+            crd["spec"]["versions"][0]["subresources"]["status"].is_object(),
+            "Recipient serves a status subresource"
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(Recipient))
+            .expect("the Recipient schema serialises");
+        assert_structural("#", &schema);
+        let text = schema.to_string();
+        assert!(text.contains("expiresAt"));
+        assert!(text.contains("allowedIps"));
+    }
+
+    #[test]
+    fn share_validation_accepts_the_example_and_refuses_bad_input() {
+        let example = serde_json::json!({
+            "ownerGroup": "analytics",
+            "description": "Gold tables for the partner's BI tool",
+            "tables": ["gold.shop.daily_revenue", "gold.shop.orders"],
+            "recipients": ["partner-bi"]
+        });
+        let spec: ShareSpec =
+            serde_json::from_value(example).expect("deserialize the example ShareSpec");
+        assert_eq!(spec.validate(), Ok(()));
+
+        let mut bad = spec.clone();
+        bad.tables = vec!["silver.trips".into()];
+        assert_eq!(
+            bad.validate(),
+            Err("shared table `silver.trips` is not catalog.schema.table".into())
+        );
+
+        let mut bad = spec.clone();
+        bad.tables = vec!["gold.shop.orders".into(), "gold.shop.orders".into()];
+        assert_eq!(
+            bad.validate(),
+            Err("shared table `gold.shop.orders` is listed twice".into())
+        );
+
+        let mut bad = spec.clone();
+        bad.recipients = vec!["partner-bi".into(), "partner-bi".into()];
+        assert_eq!(
+            bad.validate(),
+            Err("recipient `partner-bi` is listed twice".into())
+        );
+
+        let mut bad = spec;
+        bad.owner_group = "bad group!".into();
+        assert_eq!(
+            bad.validate(),
+            Err("ownerGroup must be a valid group name".into())
+        );
+    }
+
+    #[test]
+    fn recipient_validation_checks_expiry_and_ip_allow_list() {
+        let example = serde_json::json!({
+            "displayName": "Partner BI",
+            "ownerGroup": "analytics",
+            "expiresAt": "2027-01-15T00:00:00Z",
+            "allowedIps": ["203.0.113.0/24"]
+        });
+        let spec: RecipientSpec =
+            serde_json::from_value(example).expect("deserialize the example RecipientSpec");
+        assert_eq!(spec.validate(), Ok(()));
+
+        let mut bad = spec.clone();
+        bad.expires_at = "2027-01-15".into();
+        assert_eq!(
+            bad.validate(),
+            Err("expiresAt must be an RFC 3339 timestamp such as 2027-01-15T00:00:00Z".into())
+        );
+
+        let mut bad = spec.clone();
+        bad.allowed_ips = vec!["203.0.113.0/33".into()];
+        assert_eq!(
+            bad.validate(),
+            Err("allowedIps entry `203.0.113.0/33` is not an IP address or CIDR range".into())
+        );
+
+        let mut good = spec.clone();
+        good.allowed_ips = vec!["2001:db8::1".into(), "2001:db8::1/64".into()];
+        assert_eq!(good.validate(), Ok(()));
+
+        let mut bad = spec;
+        bad.owner_group = "bad group!".into();
+        assert_eq!(
+            bad.validate(),
+            Err("ownerGroup must be a valid group name".into())
+        );
+    }
+
+    #[test]
     fn crd_documents_lists_every_served_kind() {
         let docs = crd_documents();
         let mut names: Vec<String> = docs
@@ -2784,7 +2909,9 @@ mod tests {
                 "modelendpoints.stardelt.io",
                 "pipelines.stardelt.io",
                 "platforminstances.stardelt.io",
+                "recipients.stardelt.io",
                 "serviceprincipals.stardelt.io",
+                "shares.stardelt.io",
                 "sparkclusters.stardelt.io",
                 "sqlwarehouses.stardelt.io",
                 "streamapps.stardelt.io",

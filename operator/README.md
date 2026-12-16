@@ -32,6 +32,8 @@ the transitional dev install until the operator path is proven on a fresh node
 | `ModelEndpoint` | namespaced | the customer's own OpenAI-compatible model endpoint: URL, model, key reference, where it runs, purposes and token quota; the resource is validated, nothing reconciles it yet |
 | `DeployStage` | namespaced | one deploy stage: the bundle target is the object's name, and `spec.subject` is the exact CI subject (a GitHub Actions `sub`) allowed to deploy to it; the resource is validated, nothing renders it yet |
 | `AgentPod` | namespaced | one agent pod per person: the person's identity-provider subject, their last-known groups, the agent harness image, a `ModelEndpoint` and an idle stop; the resource is validated, nothing renders it yet |
+| `Recipient` | namespaced | an external recipient of shared tables: display name, managing group, expiry and an optional IP allow-list; Nova issues its profile once and stores the token hashed; the resource is validated, nothing serves it yet |
+| `Share` | namespaced | shared tables (`catalog.schema.table`), the managing group and the `Recipient` names allowed to read them, for the Delta Sharing protocol and Iceberg REST recipients; the resource is validated, nothing serves it yet |
 
 The ML plugs (`ModelRegistry`, `ModelService`) are planned (see the master spec §5).
 
