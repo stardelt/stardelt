@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 
 // The public lab's acceptance run — `npm run e2e:public-demo` with `frontend/playwright.live.config.ts`.
 // It signs in exactly as a visitor does, as the shared account, and asserts the five checks the
@@ -12,8 +12,8 @@ test.skip(process.env.PUBLIC_DEMO !== '1', 'live public-demo acceptance; set PUB
 const SHARED_USER = 'demo'
 const SHARED_PASSWORD = 'demo'
 
-test('a visitor sees the demo catalogs, can query and write, and may use notebooks and dashboards', async ({ page }) => {
-  // Sign in as a visitor: the app redirects to the IdP's login form, the same one everyone sees.
+// Sign in as a visitor: the app redirects to the IdP's login form, the same one everyone sees.
+async function signIn(page: Page) {
   await page.goto('/')
   // When the IdP form does not come, say where the browser is: the report of a failed night
   // must name the page, not only the selector (#3059: three nights of "waiting for #username").
@@ -26,6 +26,10 @@ test('a visitor sees the demo catalogs, can query and write, and may use noteboo
   await page.fill('#password', SHARED_PASSWORD)
   await page.click('#kc-login')
   await expect(page.getByText('Overview').first()).toBeVisible({ timeout: 60_000 })
+}
+
+test('a visitor sees the demo catalogs, can query and write, and may use notebooks and dashboards', async ({ page }) => {
+  await signIn(page)
 
   // banner: the shell says the account is shared and its data is deleted nightly. `role="note"`
   // is the banner itself: "Public demo" also appears in the query scope chip (`SQL: Public demo`).
@@ -77,4 +81,74 @@ test('a visitor sees the demo catalogs, can query and write, and may use noteboo
   // The cross-origin dashboard list behind the IdP is not asserted here (see stardelt-nova#787).
   await page.goto('/dashboards')
   await expect(page.locator('iframe[title="Superset"]')).toBeVisible({ timeout: 30_000 })
+})
+
+// The Agent path of #3590: a visitor asks for a dashboard, the Agent proposes one, the visitor
+// approves it, and Superset renders it. The API answers are the primary assertions; the rendered
+// page is checked by its title only, because Superset's chart markup is not ours.
+test('the Agent builds the dashboard a visitor asks for', async ({ page, baseURL }) => {
+  test.setTimeout(600_000)
+  await signIn(page)
+
+  const endpoints = await (await page.request.get('/api/model-endpoints')).json()
+  const ready = endpoints.filter(
+    (e: { agentWrites?: boolean; reachable?: boolean | null; toolCalling?: boolean | null; jsonOutput?: boolean | null }) =>
+      e.agentWrites === true && e.reachable === true && e.toolCalling === true && e.jsonOutput === true,
+  )
+  if (ready.length === 0) {
+    const names = endpoints
+      .map((e: { name: string; message?: string | null }) => `${e.name} (${e.message ?? 'no probe message'})`)
+      .join('; ')
+    throw new Error(`no ready Agent-mode endpoint: ${names}`)
+  }
+
+  const title = `Agent e2e ${new Date().toISOString().slice(0, 16)}`
+  const question = `Create a dashboard titled "${title}" with one line chart of daily revenue over time from gold.shop.daily_revenue.`
+  let answer: any = null
+  let usedEndpoint = ''
+  const failures: string[] = []
+  for (const endpoint of ready.slice(0, 2)) {
+    const response = await page.request.post('/api/ask', {
+      data: { question, mode: 'agent', endpoint: endpoint.name },
+      timeout: 300_000,
+    })
+    expect(response.status(), `POST /api/ask as ${endpoint.name}`).toBe(200)
+    const body = await response.json()
+    const steps = Array.isArray(body?.pendingAction?.steps) ? body.pendingAction.steps : []
+    const step = steps.find((s: { tool?: string }) => s?.tool === 'dashboard_apply')
+    if (step) {
+      answer = body
+      usedEndpoint = endpoint.name
+      break
+    }
+    failures.push(`${endpoint.name}: ${body?.pendingAction ? 'no dashboard_apply step' : 'no pendingAction'}`)
+    console.log(`endpoint ${endpoint.name} answered without a dashboard_apply proposal; trying the next`)
+  }
+  expect(answer, `no endpoint proposed a dashboard: ${failures.join('; ')}`).not.toBeNull()
+
+  const step = answer.pendingAction.steps.find((s: { tool?: string }) => s?.tool === 'dashboard_apply')
+  expect(step.arguments.dashboard.title).toBe(title)
+  const decision = await (
+    await page.request.post(`/api/ask/actions/${answer.pendingAction.id}/approve`, { data: {} })
+  ).json()
+  expect(decision.status).toBe('approved')
+  expect(decision.result.steps[0].status).toBe('ran')
+  const detailUrl = decision.result.steps[0].detail.url
+  expect(typeof detailUrl).toBe('string')
+
+  const supersetOrigin = 'https://superset.' + new URL(baseURL!).host
+  await page.goto(supersetOrigin + '/login/')
+  await page.getByText('Sign in with Keycloak').click()
+  if (await page.locator('#username').isVisible({ timeout: 10_000 }).catch(() => false)) {
+    await page.fill('#username', SHARED_USER)
+    await page.fill('#password', SHARED_PASSWORD)
+    await page.click('#kc-login')
+  }
+  await page.waitForURL(
+    (u) => u.origin === supersetOrigin && !u.pathname.startsWith('/login'),
+    { timeout: 60_000 },
+  )
+  await page.goto(supersetOrigin + detailUrl)
+  await expect(page).toHaveTitle(title, { timeout: 60_000 })
+  console.log(`Agent dashboard built by endpoint ${usedEndpoint}: ${detailUrl}`)
 })
