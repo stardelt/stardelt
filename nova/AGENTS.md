@@ -61,7 +61,8 @@ make image       # docker build -t ghcr.io/stardelt/nova:dev
   only `/api/health` and `/api/auth/*` stay public,
   `/api/volumes/{name}/presigned/{token}`, whose HMAC token is the authorization (#92 slice d), and
   `/api/delta-sharing/*`, whose recipient bearer token is the authorization (#49 slice 2). Sessions are in-memory (single
-  replica). Never log, return or put in a URL any token; `Secret` redacts `Debug`.
+  replica). Never log or put in a URL any token; the sole exception for returning one is
+  the one-time Delta Sharing profile answer (#49 slice 2). `Secret` redacts `Debug`.
   `backend/src/testdata/` holds a test-only RSA key — never use it elsewhere.
 
 - The frontend is type-checked with `tsc --noEmit`; `frontend/tsconfig.json` sets

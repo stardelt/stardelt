@@ -46,6 +46,8 @@ pub const POD_LABEL: &str = "stardelt.io/nova-pod";
 pub const WORKLOAD_READER_ROLE: &str = "nova-workload-reader";
 /// Role for the `Connection` resources (the Connections page and the break-glass notice).
 pub const CONNECTIONS_ROLE: &str = "nova-connections";
+/// Role for Delta Sharing: reading `Share` and `Recipient` resources (stardelt/stardelt#49).
+pub const SHARING_ROLE: &str = "nova-sharing";
 /// Role for the platform resources Nova lists and changes (pipelines, catalogs, warehouses).
 pub const PIPELINES_ROLE: &str = "nova-pipelines";
 /// Role for the agent feature: reading the `AgentPod` that says whose a pod is. Nothing else:
@@ -178,7 +180,7 @@ fn role(name: &str, namespace: &str, rules: Vec<PolicyRule>) -> Role {
     }
 }
 
-/// The five Roles of Nova. It writes nothing outside these: no Secret, no wildcard.
+/// The six Roles of Nova. It writes nothing outside these: no Secret, no wildcard.
 pub fn roles(namespace: &str) -> Vec<Role> {
     vec![
         // The pins and the digests shown on the Health page; it writes nothing. The ConfigMap
@@ -201,6 +203,17 @@ pub fn roles(namespace: &str) -> Vec<Role> {
             vec![rule(
                 &["connections"],
                 &["get", "list", "create", "delete", "patch"],
+                "stardelt.io",
+            )],
+        ),
+        // Delta Sharing (stardelt/stardelt#49 slice 2): Nova reads `Share` and `Recipient`
+        // resources to issue recipient tokens and answer the protocol discovery calls.
+        role(
+            SHARING_ROLE,
+            namespace,
+            vec![rule(
+                &["shares", "recipients"],
+                &["get", "list"],
                 "stardelt.io",
             )],
         ),
@@ -863,10 +876,10 @@ mod tests {
     use serde::Deserialize;
     use std::collections::BTreeSet;
 
-    /// Every (apiGroup, resource, verb) that Nova may use. 52 entries: the list that
+    /// Every (apiGroup, resource, verb) that Nova may use. 56 entries: the list that
     /// `platform/scripts/check-nova-rbac-parity.sh` compares with the manifest, the chart and
     /// this array (stardelt/stardelt#2509).
-    const GRANTED: [(&str, &str, &str); 52] = [
+    const GRANTED: [(&str, &str, &str); 56] = [
         ("apps", "deployments", "get"),
         ("apps", "deployments", "list"),
         ("apps", "statefulsets", "get"),
@@ -876,6 +889,10 @@ mod tests {
         ("stardelt.io", "connections", "get"),
         ("stardelt.io", "connections", "list"),
         ("stardelt.io", "connections", "patch"),
+        ("stardelt.io", "shares", "get"),
+        ("stardelt.io", "shares", "list"),
+        ("stardelt.io", "recipients", "get"),
+        ("stardelt.io", "recipients", "list"),
         ("stardelt.io", "pipelines", "create"),
         ("stardelt.io", "pipelines", "delete"),
         ("stardelt.io", "pipelines", "get"),
@@ -973,6 +990,7 @@ mod tests {
             [
                 "nova-workload-reader",
                 "nova-connections",
+                "nova-sharing",
                 "nova-pipelines",
                 "nova-agent",
                 "nova-agentpods"
@@ -983,7 +1001,7 @@ mod tests {
     #[test]
     fn every_role_is_bound_to_the_nova_service_account_in_its_namespace() {
         let bindings = role_bindings("lab");
-        assert_eq!(bindings.len(), 5);
+        assert_eq!(bindings.len(), 6);
         for binding in bindings {
             assert_eq!(binding.metadata.namespace.as_deref(), Some("lab"));
             assert_eq!(binding.role_ref.kind, "Role");

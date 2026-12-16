@@ -63,6 +63,9 @@ GET	/api/connections	connection_routes	main	signed-in
 GET	/api/connections/break-glass-log	connection_routes	main	signed-in
 GET	/api/dashboards	superset	main	signed-in
 GET	/api/dashboards/{id}/export	superset	main	signed-in
+GET	/api/delta-sharing/shares	sharing	sharing	public
+GET	/api/delta-sharing/shares/{share}/schemas	sharing	sharing	public
+GET	/api/delta-sharing/shares/{share}/schemas/{schema}/tables	sharing	sharing	public
 GET	/api/deployments	deployments	deployments	signed-in
 GET	/api/deployments/{id}	deployments	deployments	signed-in
 GET	/api/destinations	destinations	main	signed-in
@@ -177,6 +180,7 @@ POST	/api/query	trino	main	signed-in
 POST	/api/samples/{name}	samples	main	signed-in
 POST	/api/saved-queries	saved_queries	main	signed-in
 POST	/api/saved-queries/{id}/share	saved_queries	main	signed-in
+POST	/api/shares/recipients/{name}/token	sharing	sharing	signed-in
 POST	/api/statements	statements	statements	signed-in
 POST	/api/streams/validate	streams	streams	signed-in
 POST	/api/superset/dashboards/apply	superset_person	main	signed-in

@@ -102,6 +102,8 @@ ROUTE_FUNCS = {
     "notebooks": [("fn router()", "/api", "signed-in")],
     "volume_files": [("fn router()", "/api", "signed-in"),
                      ("fn public_router()", "/api", "public")],
+    "sharing": [("fn router()", "/api", "signed-in"),
+                ("fn public_router()", "/api", "public")],
     "statements": [("fn router()", "/api", "signed-in")],
     "stages": [("fn router()", "/api", "signed-in")],
     "deployments": [("fn router()", "/api", "signed-in")],

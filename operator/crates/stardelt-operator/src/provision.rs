@@ -2715,7 +2715,7 @@ pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:ccb383f7b09bb2406
 /// session key ([`ensure_nova_session`]). The workload waits for them instead of applying.
 pub const NOVA_SECRETS: [&str; 3] = ["nova-pg-app", S3_SECRET, nova::SESSION_SECRET];
 
-/// Nova: the ServiceAccount, the four Roles with their bindings, the token reviewer's
+/// Nova: the ServiceAccount, the six Roles with their bindings, the token reviewer's
 /// ClusterRole with its binding, the Service and the Deployment. `None` without the `lakehouse`
 /// pillar. Nothing is applied until every Secret in
 /// [`NOVA_SECRETS`] exists; the identity contract, the OIDC client and the Trino CA are optional
@@ -5492,11 +5492,13 @@ mod tests {
                 "/api/v1/namespaces/stardelt/serviceaccounts/nova".to_string(),
                 format!("{rbac}/roles/nova-workload-reader"),
                 format!("{rbac}/roles/nova-connections"),
+                format!("{rbac}/roles/nova-sharing"),
                 format!("{rbac}/roles/nova-pipelines"),
                 format!("{rbac}/roles/nova-agent"),
                 format!("{rbac}/roles/nova-agentpods"),
                 format!("{rbac}/rolebindings/nova-workload-reader"),
                 format!("{rbac}/rolebindings/nova-connections"),
+                format!("{rbac}/rolebindings/nova-sharing"),
                 format!("{rbac}/rolebindings/nova-pipelines"),
                 format!("{rbac}/rolebindings/nova-agent"),
                 format!("{rbac}/rolebindings/nova-agentpods"),
@@ -6609,7 +6611,7 @@ mod tests {
             .await
             .expect("a status");
         assert!(status.ready, "{status:?}");
-        assert_eq!(applied_paths(&requests).len(), 19);
+        assert_eq!(applied_paths(&requests).len(), 21);
     }
 
     #[tokio::test]

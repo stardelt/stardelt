@@ -72,8 +72,9 @@
 //!   GET  /.well-known/oauth-protected-resource/mcp  — the same, for the `/mcp` path
 //!   POST /mcp                                       — JSON-RPC: initialize, tools/list, tools/call
 //!
-//! `NOVA_AUTH_MODE=oidc` puts every `/api/*` route except `/api/health` and
-//! `/api/auth/*` behind OIDC sign-in (see `auth.rs`); `dev` (default) has no login.
+//! `NOVA_AUTH_MODE=oidc` puts every `/api/*` route except `/api/health`,
+//! `/api/auth/*`, the presigned volume route and `/api/delta-sharing/*` (recipient
+//! bearer token) behind OIDC sign-in (see `auth.rs`); `dev` (default) has no login.
 //! `NOVA_DATABASE_URL` (a PostgreSQL URL) switches on the state store (`db.rs`); unset,
 //! Nova behaves as before and `/api/health` says `"db":"disabled"`.
 //! `NOVA_QUERY_TIMEOUT_SECS` bounds how long `POST /api/query` waits for Trino
@@ -857,9 +858,10 @@ fn public_router() -> Router<Arc<AppState>> {
 /// green — `api_router_builds` below now fails in CI instead.
 ///
 /// These are the routes that sit behind sign-in in oidc mode; `/health`,
-/// `/openapi.json` and `/api/volumes/{name}/presigned/{token}` are added
-/// (unprotected) via `public_router()` in `main` — the presigned route's HMAC
-/// token is its authorization — and `/auth/*` is nested after them. The
+/// `/openapi.json`, `/api/volumes/{name}/presigned/{token}` and `/api/delta-sharing/*`
+/// are added (unprotected) via `public_router()` in `main` — the presigned route's
+/// HMAC token and the sharing recipient's bearer token are their authorization —
+/// and `/auth/*` is nested after them. The
 /// operator surfaces live in `admin_router()` so they can carry an
 /// administrator check of their own.
 fn api_router() -> Router<Arc<AppState>> {

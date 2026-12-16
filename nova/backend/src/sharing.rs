@@ -24,7 +24,6 @@ use axum::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 use kube::Api;
 use kube::api::ListParams;
 use serde_json::json;
@@ -160,14 +159,7 @@ fn new_token() -> Result<String, String> {
 }
 
 fn digest_hex(text: &str) -> String {
-    use std::fmt::Write as _;
-
-    let digest = Sha256::digest(text.as_bytes());
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    crate::migrations::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 
 fn recipient_name_ok(name: &str) -> bool {
@@ -182,23 +174,26 @@ fn recipient_name_ok(name: &str) -> bool {
 }
 
 fn delta_sharing_endpoint(state: &AppState) -> Option<String> {
-    let base = state
-        .auth
-        .as_ref()
-        .map(|auth| {
-            auth.config
-                .public_url
-                .trim()
-                .trim_end_matches('/')
-                .to_string()
-        })
-        .filter(|url| !url.is_empty())
-        .or_else(|| {
-            std::env::var("NOVA_PUBLIC_URL")
-                .ok()
-                .map(|url| url.trim().trim_end_matches('/').to_string())
-                .filter(|url| !url.is_empty())
-        })?;
+    let env = std::env::var("NOVA_PUBLIC_URL").ok();
+    endpoint_from(
+        state
+            .auth
+            .as_ref()
+            .map(|auth| auth.config.public_url.as_str()),
+        env.as_deref(),
+    )
+}
+
+/// In OIDC mode the configured public URL is authoritative; only dev mode falls back to
+/// `NOVA_PUBLIC_URL`.
+fn endpoint_from(public_url: Option<&str>, env: Option<&str>) -> Option<String> {
+    let base = match public_url {
+        Some(url) => url.trim().trim_end_matches('/'),
+        None => env?.trim().trim_end_matches('/'),
+    };
+    if base.is_empty() {
+        return None;
+    }
     Some(format!("{base}/api/delta-sharing"))
 }
 
@@ -263,6 +258,13 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn protocol_error(status: StatusCode, code: &str, message: &str) -> Response {
+    tracing::info!(
+        target: "audit",
+        action = "share_read_refused",
+        status = status.as_u16(),
+        code = %code,
+        "share read refused"
+    );
     let mut response = (
         status,
         Json(json!({ "errorCode": code, "message": message })),
@@ -277,11 +279,11 @@ fn protocol_error(status: StatusCode, code: &str, message: &str) -> Response {
 }
 
 fn recipient_expired(spec: &RecipientSpec) -> bool {
-    let Ok(expires_at) = DateTime::parse_from_rfc3339(&spec.expires_at) else {
-        return true;
-    };
-    let now = DateTime::<Utc>::from(std::time::SystemTime::now());
-    expires_at.with_timezone(&Utc) < now
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(f64::MAX);
+    crate::rfc3339::is_past(&spec.expires_at, now)
 }
 
 #[allow(clippy::result_large_err)]
@@ -406,7 +408,6 @@ async fn list_shares(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         Err(response) => return response,
     };
     let recipient_name = recipient.metadata.name.unwrap_or_default();
-    audit_share_read("*", &recipient_name);
     let Some(client) = state.kube.as_ref() else {
         return protocol_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -418,6 +419,7 @@ async fn list_shares(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         Ok(shares) => shares,
         Err(response) => return response,
     };
+    audit_share_read("*", &recipient_name);
     let names: std::collections::BTreeSet<String> = shares
         .into_iter()
         .filter(|share| share.spec.recipients.contains(&recipient_name))
@@ -498,7 +500,6 @@ async fn list_tables(
     }) else {
         return protocol_error(StatusCode::NOT_FOUND, "SHARE_NOT_FOUND", "no such share");
     };
-    audit_share_read(&share_name, &recipient_name);
     let known_schema = share
         .spec
         .tables
@@ -507,6 +508,7 @@ async fn list_tables(
     if !known_schema {
         return protocol_error(StatusCode::NOT_FOUND, "SCHEMA_NOT_FOUND", "no such schema");
     }
+    audit_share_read(&share_name, &recipient_name);
     let names: std::collections::BTreeSet<String> = share
         .spec
         .tables
@@ -571,6 +573,23 @@ mod tests {
             digest_hex("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn endpoint_prefers_the_config_and_falls_back_to_the_environment() {
+        assert_eq!(
+            endpoint_from(
+                Some("https://nova.example.com/"),
+                Some("https://other.example")
+            ),
+            Some("https://nova.example.com/api/delta-sharing".into())
+        );
+        assert_eq!(
+            endpoint_from(None, Some(" https://nova.example.com/ ")),
+            Some("https://nova.example.com/api/delta-sharing".into())
+        );
+        assert_eq!(endpoint_from(None, None), None);
+        assert_eq!(endpoint_from(Some("  "), None), None);
     }
 
     #[test]
@@ -833,10 +852,12 @@ mod tests {
         let lonely_token = new_token().expect("a token");
         let expired_token = new_token().expect("a token");
         let restricted_token = new_token().expect("a token");
+        let deleted_token = new_token().expect("a token");
         insert_token_row(&pool, "partner", &partner_token).await;
         insert_token_row(&pool, "lonely", &lonely_token).await;
         insert_token_row(&pool, "expired", &expired_token).await;
         insert_token_row(&pool, "restricted", &restricted_token).await;
+        insert_token_row(&pool, "deleted", &deleted_token).await;
 
         let client = start_fake(
             vec![
@@ -859,8 +880,9 @@ mod tests {
             ],
         )
         .await;
-        let mut state = crate::router_tests::test_state_with_kube(client);
+        let mut state = crate::router_tests::test_state_with_kube(client.clone());
         Arc::get_mut(&mut state).expect("a fresh state").db = Some(pool);
+        let state_without_db = crate::router_tests::test_state_with_kube(client);
 
         let (status, body, headers) =
             get_json(Arc::clone(&state), "/delta-sharing/shares", None, None).await;
@@ -972,6 +994,30 @@ mod tests {
         let (status, body, _) = get_json(
             Arc::clone(&state),
             "/delta-sharing/shares",
+            Some(&deleted_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+
+        let (status, body, headers) = get_json(
+            state_without_db,
+            "/delta-sharing/shares",
+            Some(&partner_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["errorCode"], "SERVICE_UNAVAILABLE", "{body}");
+        assert_eq!(
+            headers.get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        let (status, body, _) = get_json(
+            Arc::clone(&state),
+            "/delta-sharing/shares",
             Some(&restricted_token),
             Some("192.0.2.10"),
         )
@@ -1010,6 +1056,25 @@ mod tests {
         assert_eq!(body["errorCode"], "IP_NOT_ALLOWED", "{body}");
     }
 
+    fn auth_with_public_url(public_url: &str) -> Arc<crate::auth::AuthState> {
+        crate::auth::AuthState::new(
+            crate::auth::OidcConfig {
+                issuer: "https://id.example.com/realms/stardelt".into(),
+                client_id: "nova".into(),
+                client_secret: crate::auth::Secret::new("test-client-secret"),
+                scopes: "openid".into(),
+                audiences: vec!["nova".into()],
+                deploy_audiences: vec!["stardelt-deploy".into()],
+                public_url: public_url.into(),
+                claims: crate::auth::ClaimConfig::default(),
+                session_secret: crate::auth::Secret::new("x".repeat(32)),
+                device_client_id: None,
+            },
+            reqwest::Client::new(),
+            None,
+        )
+    }
+
     fn signed_in(groups: &[&str], is_admin: bool) -> Principal {
         Principal {
             identity: crate::auth::Identity {
@@ -1031,7 +1096,7 @@ mod tests {
     async fn post_token(
         state: Arc<AppState>,
         name: &str,
-        who: &Principal,
+        who: Option<&Principal>,
     ) -> (StatusCode, Value, axum::http::HeaderMap) {
         let app = router().with_state(state);
         let mut request = Request::builder()
@@ -1039,7 +1104,9 @@ mod tests {
             .uri(format!("/shares/recipients/{name}/token"))
             .body(Body::empty())
             .unwrap();
-        request.extensions_mut().insert(who.clone());
+        if let Some(who) = who {
+            request.extensions_mut().insert(who.clone());
+        }
         let response = app.oneshot(request).await.unwrap();
         let status = response.status();
         let headers = response.headers().clone();
@@ -1061,17 +1128,30 @@ mod tests {
             vec![recipient_object("partner", "2999-01-01T00:00:00Z", vec![])],
         )
         .await;
-        let mut state = crate::router_tests::test_state_with_kube(client);
-        Arc::get_mut(&mut state).expect("a fresh state").db = Some(pool.clone());
+        let mut state = crate::router_tests::test_state_with_kube(client.clone());
+        {
+            let s = Arc::get_mut(&mut state).expect("a fresh state");
+            s.db = Some(pool.clone());
+            s.auth = Some(auth_with_public_url("https://nova.example.com/"));
+        }
+        let mut no_url_state = crate::router_tests::test_state_with_kube(client);
+        {
+            let s = Arc::get_mut(&mut no_url_state).expect("a fresh state");
+            s.db = Some(pool.clone());
+            s.auth = Some(auth_with_public_url(""));
+        }
 
         let outsider = signed_in(&["other-group"], false);
-        let (status, body, _) = post_token(Arc::clone(&state), "partner", &outsider).await;
+        let (status, body, _) = post_token(Arc::clone(&state), "partner", Some(&outsider)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         assert_eq!(body["error"], "this recipient belongs to another group");
 
         let member = signed_in(&["analytics"], false);
-        unsafe { std::env::remove_var("NOVA_PUBLIC_URL") };
-        let (status, body, _) = post_token(Arc::clone(&state), "partner", &member).await;
+        let (status, body, _) = post_token(Arc::clone(&state), "ghost", Some(&member)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        let (status, body, _) =
+            post_token(Arc::clone(&no_url_state), "partner", Some(&member)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM share_recipient_token")
             .fetch_one(&pool)
@@ -1079,8 +1159,8 @@ mod tests {
             .expect("count the token rows");
         assert_eq!(rows, 0, "no token is written without a public URL");
 
-        unsafe { std::env::set_var("NOVA_PUBLIC_URL", "https://nova.example.com/") };
-        let (status, body, headers) = post_token(Arc::clone(&state), "partner", &member).await;
+        let (status, body, headers) =
+            post_token(Arc::clone(&state), "partner", Some(&member)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["recipient"], "partner");
         assert_eq!(
@@ -1107,7 +1187,7 @@ mod tests {
         assert_ne!(stored, first_token);
 
         let admin = signed_in(&[], true);
-        let (status, body, _) = post_token(Arc::clone(&state), "partner", &admin).await;
+        let (status, body, _) = post_token(Arc::clone(&state), "partner", Some(&admin)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let second_token = body["bearerToken"]
             .as_str()
@@ -1115,27 +1195,86 @@ mod tests {
             .to_string();
         assert_ne!(first_token, second_token);
 
-        let (status, body, _) = get_json(
-            Arc::clone(&state),
-            "/delta-sharing/shares",
-            Some(&first_token),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-        assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+        // No principal (dev mode) acts as the development administrator.
+        let (status, body, _) = post_token(Arc::clone(&state), "partner", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let third_token = body["bearerToken"]
+            .as_str()
+            .expect("a bearer token")
+            .to_string();
+        assert_ne!(second_token, third_token);
+
+        for old_token in [&first_token, &second_token] {
+            let (status, body, _) = get_json(
+                Arc::clone(&state),
+                "/delta-sharing/shares",
+                Some(old_token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+        }
 
         let (status, body, _) = get_json(
             Arc::clone(&state),
             "/delta-sharing/shares",
-            Some(&second_token),
+            Some(&third_token),
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body, json!({ "items": [{ "name": "sales" }] }));
+    }
 
-        unsafe { std::env::remove_var("NOVA_PUBLIC_URL") };
+    #[tokio::test]
+    async fn oidc_boundary_exempts_delta_sharing_and_protects_token_issuance() {
+        let mut state = crate::router_tests::test_state();
+        let auth = auth_with_public_url("https://nova.example.com");
+        Arc::get_mut(&mut state).expect("a fresh state").auth = Some(auth.clone());
+        let ctx = crate::auth::AuthContext {
+            auth,
+            app: state.clone(),
+        };
+        let protected = crate::api_router().route_layer(axum::middleware::from_fn_with_state(
+            ctx,
+            crate::auth::require_auth,
+        ));
+        let api = Router::new().merge(crate::public_router()).merge(protected);
+        let app: Router = Router::new().nest("/api", api).with_state(state);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/delta-sharing/shares")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/shares/recipients/partner/token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            body.get("errorCode").is_none(),
+            "the issuance route sits behind require_auth, not the protocol bearer check: {body}"
+        );
     }
 
     #[tokio::test]
