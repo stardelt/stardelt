@@ -7,7 +7,7 @@
 | `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2875 | 2608 | 4 | Airflow REST, Superset, Trino |
 | `catalog_docs.rs` ⚠ | Catalog | 2781 | 2270 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2697 | 2766 | 8 | S3 (SeaweedFS) |
-| `agent_evals.rs` ⚠ | AI (Ask, MCP, models) | 1961 | 1483 | 2 | Kubernetes API (CRDs), PostgreSQL state store, Trino |
+| `agent_evals.rs` ⚠ | AI (Ask, MCP, models) | 1982 | 1513 | 2 | Kubernetes API (CRDs), PostgreSQL state store, Trino |
 | `connection_routes.rs` ⚠ | Connections | 1954 | 2401 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
 | `superset.rs` ⚠ | Pipelines & delivery | 1787 | 1612 | 5 | Superset |
 | `main.rs` ⚠ | Core & identity | 1719 | 1713 | 3 | - |
@@ -89,4 +89,4 @@
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (88 files)** | | **70861** | **66120** | **219** | |
+| **total (88 files)** | | **70882** | **66150** | **219** | |

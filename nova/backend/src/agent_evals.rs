@@ -175,6 +175,12 @@ impl EvalConfig {
                     warn!("agent evals are off: {e}");
                     return None;
                 }
+                if issuer_from_token_url(&token_url).is_none() {
+                    warn!(
+                        "agent evals are off: NOVA_AGENT_EVAL_TOKEN_URL must be the realm's /protocol/openid-connect/token endpoint"
+                    );
+                    return None;
+                }
                 let catalog = clean_env(get("NOVA_AGENT_EVAL_CATALOG"))
                     .unwrap_or_else(|| "playground".to_string());
                 if !valid_catalog(&catalog) {
@@ -491,6 +497,7 @@ impl RunContext {
 struct CleanupState {
     dashboards: Vec<i64>,
     titles: Vec<String>,
+    principal: Option<Principal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -903,6 +910,10 @@ async fn run_suite_once_with(
         .acquire()
         .await
         .map_err(|e| format!("the advisory lock connection failed: {e}"))?;
+    // A pooled connection returned after a panic or abort could still hold the day's key.
+    let _ = sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *conn)
+        .await;
     let locked = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
         .bind(lock_key)
         .fetch_one(&mut *conn)
@@ -967,6 +978,7 @@ async fn run_suite_inner(
         ));
     }
     let principal = tokens.principal().await?;
+    cleanup.principal = Some(principal.clone());
     let drop_sql = format!("DROP SCHEMA IF EXISTS {}.{} CASCADE", ctx.catalog, ctx.ns);
     if let Err(e) = crate::trino::execute(state, drop_sql, Some(&principal)).await {
         warn!(error = %e, "agent eval: pre-run sandbox drop failed");
@@ -1079,13 +1091,17 @@ async fn cleanup_run(
         Err(kube::Error::Api(error)) if error.code == 404 => {}
         Err(e) => warn!(error = %e, "agent eval cleanup: the fixture pipeline was not deleted"),
     }
-    match tokens.principal().await {
+    let principal = match cleanup.principal.clone() {
+        Some(principal) => Ok(principal),
+        None => tokens.principal().await,
+    };
+    match principal {
         Ok(principal) => {
             let drop_sql = format!("DROP SCHEMA IF EXISTS {}.{} CASCADE", ctx.catalog, ctx.ns);
             if let Err(e) = crate::trino::execute(state, drop_sql, Some(&principal)).await {
                 warn!(error = %e, "agent eval cleanup: the sandbox schema was not dropped");
             }
-            if !cleanup.dashboards.is_empty() {
+            if !cleanup.dashboards.is_empty() || !cleanup.titles.is_empty() {
                 match crate::superset_person::person_client(state, Some(&principal)).await {
                     Ok(client) => {
                         let mut ids = cleanup.dashboards.clone();
@@ -1211,11 +1227,13 @@ impl AskAttempt {
 
 /// Every step of the proposed plan must stay inside the eval sandbox; anything else is
 /// refused before Nova approves it, so the harness never writes outside the test namespace.
-fn plan_in_sandbox(ask: &Value, ctx: &RunContext) -> Result<(), String> {
+fn plan_in_sandbox(ask: &Value, ctx: &RunContext, endpoint: &str) -> Result<(), String> {
     let Some(steps) = pending_steps(ask) else {
         return Ok(());
     };
     let pipeline = format!("{}/{}", ctx.cluster_ns, ctx.pipeline_name);
+    let dashboard_title = format!("Agent eval {} {}", ctx.day_text, endpoint);
+    let ctas_title = format!("Agent eval CTAS {} {}", ctx.day_text, endpoint);
     for step in steps {
         let allowed = match step.get("kind").and_then(Value::as_str).unwrap_or("") {
             "sql" => step
@@ -1231,7 +1249,10 @@ fn plan_in_sandbox(ask: &Value, ctx: &RunContext) -> Result<(), String> {
                     _ => false,
                 }),
             "tool" => match step.get("tool").and_then(Value::as_str).unwrap_or("") {
-                "dashboard_apply" => true,
+                "dashboard_apply" => step
+                    .pointer("/arguments/dashboard/title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|title| title == dashboard_title || title == ctas_title),
                 "pipeline_start" => {
                     step.pointer("/arguments/pipeline").and_then(Value::as_str)
                         == Some(pipeline.as_str())
@@ -1305,7 +1326,7 @@ async fn ask_and_approve(
             .and_then(|pending| pending.get("id"))
             .and_then(Value::as_str)
         {
-            plan_in_sandbox(&answer, ctx)?;
+            plan_in_sandbox(&answer, ctx, endpoint)?;
             let principal = tokens.principal().await?;
             let uri = format!("/api/ask/actions/{id}/approve");
             let (approval_status, approval_body) =

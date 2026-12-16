@@ -148,7 +148,7 @@ fn sandbox_check_refuses_a_gold_target_and_allows_sandbox_steps() {
         step.target = Some("gold".into());
         step
     }]);
-    assert!(plan_in_sandbox(&gold, &ctx).is_err());
+    assert!(plan_in_sandbox(&gold, &ctx, "m1").is_err());
     let sandbox = pending_answer(vec![
         sql_step("CREATE TABLE playground.agent_eval_20261216.ctas_revenue AS SELECT 1"),
         dashboard_tool("Agent eval CTAS 2026-12-16 m1"),
@@ -163,13 +163,15 @@ fn sandbox_check_refuses_a_gold_target_and_allows_sandbox_steps() {
             json!({"catalog": "playground", "namespace": ctx.ns, "table": "docs_target"}),
         ),
     ]);
-    assert!(plan_in_sandbox(&sandbox, &ctx).is_ok());
+    assert!(plan_in_sandbox(&sandbox, &ctx, "m1").is_ok());
     let wrong_pipeline = pending_answer(vec![tool_step(
         "pipeline_start",
         "data",
         json!({"pipeline": "stardelt/other"}),
     )]);
-    assert!(plan_in_sandbox(&wrong_pipeline, &ctx).is_err());
+    assert!(plan_in_sandbox(&wrong_pipeline, &ctx, "m1").is_err());
+    let wrong_title = pending_answer(vec![dashboard_tool("Some other dashboard")]);
+    assert!(plan_in_sandbox(&wrong_title, &ctx, "m1").is_err());
 }
 
 #[test]
@@ -496,7 +498,9 @@ fn env_parsing_requires_all_or_none_and_defaults_catalog() {
     let mut cfg = EvalConfig::from_lookup(|k| match k {
         "NOVA_AGENT_EVAL_CLIENT_ID" => Some("id".into()),
         "NOVA_AGENT_EVAL_CLIENT_SECRET" => Some("s3cr3t-value".into()),
-        "NOVA_AGENT_EVAL_TOKEN_URL" => Some("https://id.example/token".into()),
+        "NOVA_AGENT_EVAL_TOKEN_URL" => {
+            Some("https://id.example/realms/stardelt/protocol/openid-connect/token".into())
+        }
         _ => None,
     })
     .expect("all three configured");
@@ -509,7 +513,9 @@ fn env_parsing_requires_all_or_none_and_defaults_catalog() {
     cfg = EvalConfig::from_lookup(|k| match k {
         "NOVA_AGENT_EVAL_CLIENT_ID" => Some("id".into()),
         "NOVA_AGENT_EVAL_CLIENT_SECRET" => Some("s3cr3t-value".into()),
-        "NOVA_AGENT_EVAL_TOKEN_URL" => Some("https://id.example/token".into()),
+        "NOVA_AGENT_EVAL_TOKEN_URL" => {
+            Some("https://id.example/realms/stardelt/protocol/openid-connect/token".into())
+        }
         "NOVA_AGENT_EVAL_CATALOG" => Some("gold".into()),
         _ => None,
     })
@@ -519,12 +525,23 @@ fn env_parsing_requires_all_or_none_and_defaults_catalog() {
         EvalConfig::from_lookup(|k| match k {
             "NOVA_AGENT_EVAL_CLIENT_ID" => Some("id".into()),
             "NOVA_AGENT_EVAL_CLIENT_SECRET" => Some("s3cr3t-value".into()),
-            "NOVA_AGENT_EVAL_TOKEN_URL" => Some("https://id.example/token".into()),
+            "NOVA_AGENT_EVAL_TOKEN_URL" =>
+                Some("https://id.example/realms/stardelt/protocol/openid-connect/token".into()),
             "NOVA_AGENT_EVAL_CATALOG" => Some("playground; DROP SCHEMA gold CASCADE".into()),
             _ => None,
         })
         .is_none(),
         "a catalog name carrying SQL is refused"
+    );
+    assert!(
+        EvalConfig::from_lookup(|k| match k {
+            "NOVA_AGENT_EVAL_CLIENT_ID" => Some("id".into()),
+            "NOVA_AGENT_EVAL_CLIENT_SECRET" => Some("s3cr3t-value".into()),
+            "NOVA_AGENT_EVAL_TOKEN_URL" => Some("https://id.example/not-a-keycloak-token".into()),
+            _ => None,
+        })
+        .is_none(),
+        "a non-Keycloak token URL is refused before a secret is sent"
     );
 }
 
@@ -1463,6 +1480,19 @@ async fn cleanup_deletes_recorded_dashboards_as_the_person() {
             .iter()
             .any(|(m, p, _)| m == "DELETE" && p == "/api/v1/dashboard/99"),
         "a dashboard with another title is left alone: {calls:?}"
+    );
+    seen.lock().unwrap().clear();
+    let mut orphan_cleanup = CleanupState::default();
+    orphan_cleanup
+        .titles
+        .push("Agent eval 2026-12-16 m1".into());
+    cleanup_run(&state, &tokens, &kube, &ctx, &orphan_cleanup).await;
+    let calls = seen.lock().unwrap().clone();
+    assert!(
+        calls
+            .iter()
+            .any(|(m, p, _)| m == "DELETE" && p == "/api/v1/dashboard/88"),
+        "title sweep runs even with no recorded ids: {calls:?}"
     );
     assert!(
         trino_seen
