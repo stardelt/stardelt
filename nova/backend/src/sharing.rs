@@ -22,12 +22,15 @@
 //! 8080 to the ingress controller namespace, same-namespace single-user notebook pods and
 //! same-namespace agent pods, and admits 8081 only from the same-namespace Trino coordinator
 //! and a scrape-labelled Prometheus; the chart, `manifests/nova-deployment.yaml` and the
-//! operator all apply it. To debug from a client outside those peers, delete the policy for
-//! the session and re-apply it afterwards (the chart/operator recreate it on the next
-//! upgrade or reconcile):
+//! operator all apply it. A `kubectl port-forward` / `make pf` reaches the pod from the node,
+//! like a kubelet probe, and is not governed by the pod policy. To debug from a client
+//! outside those peers, delete the policy for the session and re-apply it afterwards (the
+//! chart/operator recreate it on the next upgrade or reconcile; on the plain-manifest path
+//! re-apply the manifest):
 //!
 //! ```text
 //! kubectl delete networkpolicy nova-ingress -n stardelt
+//! kubectl apply -f platform/manifests/nova-deployment.yaml
 //! ```
 
 use std::net::IpAddr;

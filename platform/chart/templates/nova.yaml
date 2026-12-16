@@ -692,10 +692,11 @@ spec:
 # Nova's ingress gate (stardelt/stardelt#3720): 8080 only from the ingress controller
 # namespace and the same-namespace notebooks and agent pods; 8081 only from the Trino
 # coordinator and a scraper-labelled Prometheus pod in any namespace. The Delta Sharing
-# `allowedIps` check trusts the proxy's `X-Forwarded-For` header, so no other in-cluster
-# caller or port-forward may reach 8080. Kubelet probes come from the node and stay
-# unaffected. To debug from another client, delete the policy for the session:
-#   kubectl delete networkpolicy nova-ingress -n {{ .Release.Namespace }}
+# `allowedIps` check trusts the proxy's `X-Forwarded-For` header, so no other pod-sourced
+# in-cluster caller reaches 8080. Kubelet probes and node-sourced `kubectl port-forward`
+# come from the node and stay unaffected (a port-forward remains a bypass; see
+# nova/backend/src/sharing.rs). To debug from another client, delete the policy for the
+# session: kubectl delete networkpolicy nova-ingress -n {{ .Release.Namespace }}
 {{- $controllerNamespace := .Values.ingress.controllerNamespace | default "" }}
 {{- if not $controllerNamespace }}
 {{- if eq (.Values.ingress.className | default "") "traefik" }}

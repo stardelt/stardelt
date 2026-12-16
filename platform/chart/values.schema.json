@@ -12,7 +12,7 @@
         },
         "controllerNamespace": {
           "type": "string",
-          "description": "Namespace of the ingress controller admitted by the nova-ingress NetworkPolicy; empty derives it from className (traefik, else ingress-nginx)."
+          "description": "Namespace of the ingress controller admitted by the nova-ingress NetworkPolicy; empty derives it from className (traefik, else ingress-nginx). In gateway mode set the Gateway proxy's namespace."
         },
         "gateway": {
           "type": "object",

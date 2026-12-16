@@ -48,9 +48,10 @@ ingress:
   # Ignored when `mode` is gateway.
   className: ""
   # Namespace of the ingress controller whose pods may reach Nova's port 8080 through
-  # NetworkPolicy `nova-ingress` (and the Spark Connect fronts). Empty = derived from
-  # `className`: `traefik` when className is `traefik`, else `ingress-nginx`. Mirrors the
-  # operator's `spec.ingress.controllerNamespace`.
+  # NetworkPolicy `nova-ingress`. Empty = derived from `className`: `traefik` when className
+  # is `traefik`, else `ingress-nginx`. Mirrors the operator's
+  # `spec.ingress.controllerNamespace` (which also gates the Spark Connect fronts). In
+  # `mode: gateway`, set this to the Gateway proxy's namespace so the policy admits it.
   controllerNamespace: ""
   # How the public surfaces are published (#24):
   #   ingress — Ingress objects (the default; needs an Ingress controller).
