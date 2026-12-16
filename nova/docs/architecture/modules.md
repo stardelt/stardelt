@@ -39,7 +39,7 @@
 | `openapi.rs` | Core & identity | 567 | 777 | 1 | - |
 | `trino.rs` | SQL & query log | 562 | 434 | 1 | Trino |
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
-| `sharing.rs` | Catalog | 548 | 777 | 4 | Kubernetes API (CRDs), PostgreSQL state store |
+| `sharing.rs` | Catalog | 549 | 803 | 4 | Kubernetes API (CRDs), PostgreSQL state store |
 | `superset_spec.rs` | Pipelines & delivery | 538 | 227 | 1 | - |
 | `superset_archive.rs` | Pipelines & delivery | 519 | 611 | 0 | - |
 | `warehouses.rs` | SQL & query log | 474 | 562 | 2 | Kubernetes API (CRDs) |
@@ -84,5 +84,5 @@
 | `catalog_products.rs` | Catalog | 75 | 92 | 1 | - |
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
-| `rfc3339.rs` | Core & identity | 32 | 27 | 0 | - |
-| **total (84 files)** | | **67410** | **63080** | **214** | |
+| `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
+| **total (84 files)** | | **67411** | **63114** | **214** | |

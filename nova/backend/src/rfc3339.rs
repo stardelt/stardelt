@@ -56,4 +56,12 @@ mod tests {
             "2026-10-20T07:23:50Z"
         );
     }
+
+    #[test]
+    fn is_past_fails_closed_on_an_unparseable_timestamp() {
+        let now = 1_792_481_030.0;
+        assert!(!is_past("2999-01-01T00:00:00Z", now));
+        assert!(is_past("2020-01-01T00:00:00Z", now));
+        assert!(is_past("not-a-date", now));
+    }
 }

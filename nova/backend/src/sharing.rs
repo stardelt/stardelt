@@ -249,12 +249,13 @@ fn ip_matches(entry: &str, addr: IpAddr) -> bool {
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
-        .filter(|token| !token.is_empty())
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    (!token.is_empty()).then_some(token)
 }
 
 fn protocol_error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -576,6 +577,19 @@ mod tests {
     }
 
     #[test]
+    fn bearer_token_accepts_any_scheme_case_and_rejects_empty_tokens() {
+        let mut headers = HeaderMap::new();
+        for value in ["Bearer stsh_x", "bearer stsh_x", "BEARER  stsh_x "] {
+            headers.insert(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap());
+            assert_eq!(bearer_token(&headers), Some("stsh_x"), "{value}");
+        }
+        for value in ["Basic abc", "Bearer ", "Bearer", "bearer"] {
+            headers.insert(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap());
+            assert_eq!(bearer_token(&headers), None, "{value}");
+        }
+    }
+
+    #[test]
     fn endpoint_prefers_the_config_and_falls_back_to_the_environment() {
         assert_eq!(
             endpoint_from(
@@ -853,11 +867,13 @@ mod tests {
         let expired_token = new_token().expect("a token");
         let restricted_token = new_token().expect("a token");
         let deleted_token = new_token().expect("a token");
+        let bad_date_token = new_token().expect("a token");
         insert_token_row(&pool, "partner", &partner_token).await;
         insert_token_row(&pool, "lonely", &lonely_token).await;
         insert_token_row(&pool, "expired", &expired_token).await;
         insert_token_row(&pool, "restricted", &restricted_token).await;
         insert_token_row(&pool, "deleted", &deleted_token).await;
+        insert_token_row(&pool, "bad-date", &bad_date_token).await;
 
         let client = start_fake(
             vec![
@@ -877,6 +893,7 @@ mod tests {
                 recipient_object("lonely", "2999-01-01T00:00:00Z", vec![]),
                 recipient_object("expired", "2020-01-01T00:00:00Z", vec![]),
                 recipient_object("restricted", "2999-01-01T00:00:00Z", vec!["192.0.2.10"]),
+                recipient_object("bad-date", "not-a-date", vec![]),
             ],
         )
         .await;
@@ -975,6 +992,16 @@ mod tests {
             Arc::clone(&state),
             "/delta-sharing/shares",
             Some(&expired_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["errorCode"], "RECIPIENT_EXPIRED", "{body}");
+
+        let (status, body, _) = get_json(
+            Arc::clone(&state),
+            "/delta-sharing/shares",
+            Some(&bad_date_token),
             None,
         )
         .await;
