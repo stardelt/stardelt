@@ -148,6 +148,17 @@ export default function Catalog() {
   )
 }
 
+/** What a table page tab reads, in words; the `?tab=` value stays the lower-case key (#3109). */
+const TAB_LABELS = {
+  preview: 'Preview',
+  profile: 'Profile',
+  columns: 'Columns',
+  details: 'Details',
+  history: 'History',
+  lineage: 'Lineage',
+  health: 'Health',
+} as const
+
 function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?: 'table' | 'view' }) {
   const [params, setParams] = useSearchParams()
   const isView = kind === 'view'
@@ -316,9 +327,9 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
             <TabsTrigger
               key={t}
               value={t}
-              className="px-3 py-1.5 rounded-[8px] text-sm border capitalize data-active:bg-accent/15 data-active:border-accent/30 text-text border-border text-text-dim hover:text-text"
+              className="px-3 py-1.5 rounded-[8px] text-sm border data-active:bg-accent/15 data-active:border-accent/30 text-text border-border text-text-dim hover:text-text"
             >
-              {t}
+              {TAB_LABELS[t]}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -648,7 +659,7 @@ function ColumnsTab({ ns, tbl, catalog, fields, docs, onSaved }: {
 
 
 function Preview({ q }: { q: { data?: QueryResult; isLoading: boolean; error: unknown; refetch: () => void } }) {
-  if (q.isLoading) return <div className="card p-6 text-text-mute text-sm">loading preview…</div>
+  if (q.isLoading) return <div className="card p-6 text-text-mute text-sm">Loading preview…</div>
   if (q.error) return <div className="card p-6"><ErrorBox error={q.error} onRetry={() => q.refetch()} /></div>
   if (!q.data) return null
   return (
@@ -697,8 +708,8 @@ function Profile({ ns, tbl, catalog, fields }: {
     retry: false,
     staleTime: 60_000,
   })
-  if (!fields) return <div className="card p-6 text-text-mute text-sm">loading columns…</div>
-  if (stats.isLoading) return <div className="card p-6 text-text-mute text-sm">profiling the first 10,000 rows…</div>
+  if (!fields) return <div className="card p-6 text-text-mute text-sm">Loading columns…</div>
+  if (stats.isLoading) return <div className="card p-6 text-text-mute text-sm">Profiling the first 10,000 rows…</div>
   if (stats.isError) return <div className="card p-6"><ErrorBox error={stats.error} onRetry={() => stats.refetch()} /></div>
   const row = stats.data?.rows[0]
   const n = row ? Number(row[0]) : 0
@@ -810,7 +821,7 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
   const iOp = idx('operation')
   const iSummary = idx('summary')
 
-  if (history.isLoading || docs.isLoading) return <div className="card p-6 text-text-mute text-sm">loading history…</div>
+  if (history.isLoading || docs.isLoading) return <div className="card p-6 text-text-mute text-sm">Loading history…</div>
   if (history.isError) return <div className="card p-6"><ErrorBox error={history.error} onRetry={() => history.refetch()} /></div>
   const rows = history.data?.rows ?? []
   if (rows.length === 0) {
@@ -980,7 +991,7 @@ function LineageTab({ ns, tbl, catalog }: { ns: string; tbl: string; catalog: st
     staleTime: 60_000,
   })
   if (!catalog) return <div className="card p-6 text-text-mute text-sm">No catalog is open, so there is no lineage to read.</div>
-  if (graph.isLoading) return <div className="card p-6 text-text-mute text-sm">loading lineage…</div>
+  if (graph.isLoading) return <div className="card p-6 text-text-mute text-sm">Loading lineage…</div>
   if (graph.isError) return <div className="card p-6"><ErrorBox error={graph.error} onRetry={() => graph.refetch()} /></div>
 
   const nodes = graph.data?.nodes ?? []

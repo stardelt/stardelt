@@ -142,3 +142,15 @@ test('with no freshness promise the Remove button is absent', async ({ page }) =
   await expect(page.getByRole('button', { name: 'Set' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Remove' })).toHaveCount(0)
 })
+
+test('each table view is named in Title Case in the DOM, not by CSS (#3109)', async ({ page }) => {
+  await stub(page)
+  await page.goto('/catalog?catalog=warehouse&ns=sales&tbl=orders')
+  // `toHaveText` reads the DOM text: before #3109 it was `preview`, `profile`, … capitalised by CSS.
+  await expect(page.getByRole('tablist', { name: 'Table views' }).getByRole('tab')).toHaveText([
+    'Preview', 'Profile', 'Columns', 'Details', 'History', 'Lineage', 'Health',
+  ])
+  // The URL keeps the lower-case key.
+  await page.getByRole('tab', { name: 'Columns' }).click()
+  await expect(page).toHaveURL(/[?&]tab=columns\b/)
+})
