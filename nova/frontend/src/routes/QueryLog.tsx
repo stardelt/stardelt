@@ -180,9 +180,10 @@ export default function QueryLog() {
               </button>
             ))}
           </div>
-          <div className="text-xs text-text-mute flex items-center gap-2" aria-live="polite">
-            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-            {view === 'queries' && log.isFetching && !log.isLoading ? 'updating…' : 'live'}
+          {/* A status, so the change to "Updating…" is announced; the words say what "live" meant (#3109). */}
+          <div role="status" className="text-xs text-text-mute flex items-center gap-2">
+            <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
+            {view === 'queries' && log.isFetching && !log.isLoading ? 'Updating…' : 'Refreshes on its own'}
           </div>
         </div>
       </header>

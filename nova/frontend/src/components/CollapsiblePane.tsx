@@ -88,7 +88,7 @@ export default function CollapsiblePane({
     return (
       // A 40 px rail inside the grid at `lg`; on a phone it is a compact bar above (or below)
       // the editor, where a 40 px-wide column would only eat the editor's width.
-      <aside className="card flex min-h-0 flex-col items-center self-start overflow-hidden py-2 lg:self-stretch">
+      <aside aria-label={title} className="card flex min-h-0 flex-col items-center self-start overflow-hidden py-2 lg:self-stretch">
         <Button variant="raised"
           type="button"
           onClick={() => setPaneOpen(id, true)}
@@ -104,7 +104,8 @@ export default function CollapsiblePane({
   }
 
   return (
-    <aside className="card flex min-h-0 flex-col overflow-hidden p-3">
+    // Named, so a screen reader tells the two side panes of the SQL editor apart (#3109).
+    <aside aria-label={title} className="card flex min-h-0 flex-col overflow-hidden p-3">
       <div className="flex items-center justify-between gap-2 pb-2">
         <h2 className="label">{title}</h2>
         <Button variant="raised"
