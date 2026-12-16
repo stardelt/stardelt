@@ -12,7 +12,7 @@
 | `superset.rs` ⚠ | Pipelines & delivery | 1787 | 1612 | 5 | Superset |
 | `main.rs` ⚠ | Core & identity | 1719 | 1713 | 3 | - |
 | `query_log_api.rs` ⚠ | SQL & query log | 1716 | 416 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
-| `catalog.rs` ⚠ | Catalog | 1520 | 1144 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
+| `catalog.rs` ⚠ | Catalog | 1530 | 1179 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
 | `compute.rs` | Notebooks & compute | 1326 | 1126 | 6 | Kubernetes API (CRDs) |
 | `volume_files.rs` | Catalog | 1321 | 1337 | 7 | Kubernetes API (CRDs), S3 (SeaweedFS) |
 | `agent_actions.rs` | AI (Ask, MCP, models) | 1249 | 1215 | 3 | Airflow REST, PostgreSQL state store, Trino |
@@ -89,4 +89,4 @@
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (88 files)** | | **71553** | **66721** | **223** | |
+| **total (88 files)** | | **71563** | **66756** | **223** | |
