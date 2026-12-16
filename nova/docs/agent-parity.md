@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 23 |
 | excluded | 29 |
-| not exposed | 57 |
+| not exposed | 59 |
 | tool | 93 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -17,6 +17,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `access_requests_list` | `GET /api/access-requests` | read | yes | — | access_requests_list | yes | tool | — |
 | `access_requests_read` | `GET /api/access-requests/{id}` | read | yes | — | — | yes | cli | — |
 | `access_requests_withdraw` | `DELETE /api/access-requests/{id}` | metadata | yes | — | — | yes | cli | — |
+| `admin_agent_evals_run` | `POST /api/admin/agent-evals/run` | admin | no | — | — | no | not exposed | — |
 | `admin_catalogs_access_update` | `PUT /api/admin/catalogs/{name}/access` | admin | no | putCatalogAccess | — | no | not exposed | — |
 | `admin_catalogs_list` | `GET /api/admin/catalogs` | admin | no | adminCatalogs | — | no | not exposed | — |
 | `admin_compute_delete` | `DELETE /api/admin/compute/{name}` | admin | no | deleteCompute | — | no | not exposed | — |
@@ -25,6 +26,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `admin_model_usage` | `GET /api/admin/model-usage` | admin | no | modelUsage | — | no | not exposed | — |
 | `admin_teams_create` | `POST /api/admin/teams` | admin | no | createTeam | — | no | not exposed | — |
 | `agent_calls` | `GET /api/agent-calls` | read | yes | — | — | yes | cli | — |
+| `agent_evals_list` | `GET /api/agent-evals` | read | no | — | — | no | not exposed | — |
 | `agent_pods_ask` | `POST /api/agent-pods/{name}/ask` | execute | no | — | — | no | not exposed | — |
 | `agent_pods_create` | `POST /api/agent-pods` | execute | no | startAgentPod | — | no | not exposed | — |
 | `agent_pods_heartbeat` | `POST /api/agent-pods/{name}/heartbeat` | metadata | no | — | — | no | not exposed | — |

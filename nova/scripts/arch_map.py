@@ -70,7 +70,7 @@ AREAS: dict[str, list[str]] = {
     "Connections": ["connections", "connection_routes", "secret_store"],
     "Lineage": ["lineage_api", "lineage_event", "lineage_store"],
     "AI (Ask, MCP, models)": [
-        "ask", "ask_agent", "ask_runs", "agent_actions", "agent_pods", "agent_prompt", "agent_routes", "sql_class", "mcp", "mcp_audit",
+        "ask", "ask_agent", "ask_runs", "agent_actions", "agent_evals", "agent_pods", "agent_prompt", "agent_routes", "sql_class", "mcp", "mcp_audit",
         "model_chat", "model_calls",
         "model_endpoints", "model_probe", "model_proxy", "model_usage",
     ],
@@ -206,6 +206,23 @@ def scan_backend(src_dir: Path):
             "ext": ext,
             "code": code,
         }
+    # Production files of a module's submodules (`<module>/<file>.rs`) belong to the parent
+    # module: fold their production lines and external-system signals into it.
+    for path in sorted(src_dir.glob("*/*.rs")):
+        if path.name == "tests.rs" or path.parent.name not in modules:
+            continue
+        parent = modules[path.parent.name]
+        text = path.read_text(encoding="utf-8")
+        prod, tests = split_tests(text)
+        code = strip_comments(prod)
+        parent["prod"] += prod.count("\n")
+        parent["tests"] += tests.count("\n")
+        parent["code"] += "\n" + code
+        if path.parent.name not in ("openapi", "main"):
+            for k, (_, rx) in EXTERNAL.items():
+                if k not in parent["ext"] and re.search(rx, code):
+                    parent["ext"].append(k)
+            parent["ext"].sort()
     # A test module moved to `<module>/tests.rs` still counts as that module's tests (B1).
     for path in sorted(src_dir.glob("*/tests.rs")):
         if path.parent.name in modules:

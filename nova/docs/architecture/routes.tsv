@@ -32,6 +32,7 @@ GET	/api/admin/mcp-audit	mcp_audit	main	admin
 GET	/api/admin/model-usage	model_usage	main	admin
 GET	/api/admin/query-log/export	query_log_api	main	admin
 GET	/api/agent-calls	mcp_audit	main	signed-in
+GET	/api/agent-evals	agent_evals	main	signed-in
 GET	/api/agent-pods	agent_pods	main	signed-in
 GET	/api/apps	apps	main	admin
 GET	/api/apps/links	apps	main	signed-in
@@ -129,6 +130,7 @@ GET	/mcp	mcp	mcp	mcp (bearer)
 GET	/metrics	metrics	query_log_collector	internal listener
 PATCH	/api/streams/{namespace}/{name}	streams	streams	signed-in
 POST	/api/access-requests	access_requests	main	signed-in
+POST	/api/admin/agent-evals/run	agent_evals	main	admin
 POST	/api/admin/teams	admin_catalogs	main	admin
 POST	/api/agent-pods	agent_pods	main	signed-in
 POST	/api/agent-pods/{name}/ask	agent_pods	main	signed-in

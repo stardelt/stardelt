@@ -267,6 +267,66 @@
         }
       }
     },
+    "/api/admin/agent-evals/run": {
+      "post": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "`POST /api/admin/agent-evals/run`: start one suite run now; administrator-only.",
+        "description": "Start one Agent eval suite run now instead of waiting for the nightly 05:00 UTC tick: the six fixed tasks against every ready Agent-mode endpoint in a fresh `agent_eval_<YYYYMMDD>` sandbox namespace that is dropped after the run, scored on API facts and stored per endpoint, task and day. Administrator-only (the administrator gate is `main`'s, so a non-administrator answers 403). Answers `202 {\"started\":true}` with `Cache-Control: no-store`, `409` while a run is in progress, or `503` when the three `NOVA_AGENT_EVAL_*` credentials are not configured or when Nova has no database, cluster connection or MCP endpoint.",
+        "operationId": "admin_agent_evals_run",
+        "responses": {
+          "202": {
+            "description": "One run was started in the background",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An agent eval run is already in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Agent evals are not configured, or Nova lacks a database, cluster connection or MCP endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/catalogs": {
       "get": {
         "tags": [
@@ -1053,6 +1113,69 @@
           },
           "401": {
             "description": "No session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent-evals": {
+      "get": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "`GET /api/agent-evals`: the latest (or requested) day's scores and regressions.",
+        "description": "Scores of the nightly Agent eval suite (05:00 UTC): the six fixed tasks against every ready Agent-mode model endpoint in a fresh sandbox namespace that is dropped after the run, scored on API facts and stored one row per endpoint, task and UTC day. Absent `day` picks the newest stored day; an explicit day must be `YYYY-MM-DD`. Each endpoint carries its tasks in the fixed order, its `passed` and `total` counts, and the one-line API-fact `detail`. `regressions` names every task that passed on the newest day before the requested one and failed on the requested day, sorted by endpoint then task. Before the first run the answer is `{\"day\":null,\"results\":[],\"regressions\":[]}`. Answers `Cache-Control: no-store`. Without a state store the answer is 503.",
+        "operationId": "agent_evals_list",
+        "parameters": [
+          {
+            "name": "day",
+            "in": "query",
+            "description": "The UTC day as YYYY-MM-DD; absent picks the newest stored day",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The day's scores and regressions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvalsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "day is not YYYY-MM-DD",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
             "content": {
               "application/json": {
                 "schema": {
@@ -16754,6 +16877,117 @@
           }
         },
         "additionalProperties": false
+      },
+      "AgentEvalEndpointResult": {
+        "type": "object",
+        "required": [
+          "endpoint",
+          "model",
+          "passed",
+          "total",
+          "tasks"
+        ],
+        "properties": {
+          "endpoint": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentEvalTaskResult"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AgentEvalRegression": {
+        "type": "object",
+        "required": [
+          "endpoint",
+          "task",
+          "passedOn",
+          "failedOn"
+        ],
+        "properties": {
+          "endpoint": {
+            "type": "string"
+          },
+          "failedOn": {
+            "type": "string",
+            "description": "The requested day on which it failed."
+          },
+          "passedOn": {
+            "type": "string",
+            "description": "The earlier day on which the task passed."
+          },
+          "task": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentEvalTaskResult": {
+        "type": "object",
+        "required": [
+          "task",
+          "passed",
+          "detail",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "description": "When the row was last written, RFC 3339 UTC."
+          },
+          "detail": {
+            "type": "string",
+            "description": "One line saying what the API facts showed."
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "string",
+            "description": "One of the six fixed task names."
+          }
+        }
+      },
+      "AgentEvalsResponse": {
+        "type": "object",
+        "required": [
+          "results",
+          "regressions"
+        ],
+        "properties": {
+          "day": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The UTC day these rows describe; `null` when the table is empty."
+          },
+          "regressions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentEvalRegression"
+            }
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentEvalEndpointResult"
+            }
+          }
+        }
       },
       "AgentPlan": {
         "type": "object",

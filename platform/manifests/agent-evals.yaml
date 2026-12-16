@@ -1,0 +1,18 @@
+# The non-human identity Nova's nightly Agent eval suite runs as (stardelt/stardelt#3736).
+#
+# Apply with `kubectl apply -f platform/manifests/agent-evals.yaml`. The operator creates
+# the Keycloak client `sp-agent-evals` and the Secret `sp-agent-evals` (client-id,
+# client-secret, token-url), which `platform/chart/templates/nova.yaml` reads as optional
+# env refs. Membership of `visitors` lets it write the `playground` and read demo catalogs.
+# Provisioning lives in `operator/crates/stardelt-operator/src/principal_keycloak.rs`.
+apiVersion: stardelt.io/v1alpha1
+kind: ServicePrincipal
+metadata:
+  name: agent-evals
+  namespace: stardelt
+  labels:
+    stardelt.io/agent-evals: "true"
+spec:
+  ownerGroup: visitors
+  purpose: collector
+  audiences: [trino, lakekeeper]

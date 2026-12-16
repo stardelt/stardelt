@@ -17,6 +17,10 @@
       "class": "metadata",
       "exposed": true
     },
+    "admin_agent_evals_run": {
+      "class": "admin",
+      "exposed": false
+    },
     "admin_catalogs_access_update": {
       "class": "admin",
       "exposed": false
@@ -48,6 +52,10 @@
     "agent_calls": {
       "class": "read",
       "exposed": true
+    },
+    "agent_evals_list": {
+      "class": "read",
+      "exposed": false
     },
     "agent_pods_create": {
       "class": "execute",
