@@ -210,6 +210,30 @@
         "exposed": false
       }
     },
+    "ask_run_events": {
+      "method": "GET",
+      "path": "/api/ask/runs/{id}/events",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
+    "ask_runs_list": {
+      "method": "GET",
+      "path": "/api/ask/runs",
+      "path_params": [],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
     "ask_stream": {
       "method": "POST",
       "path": "/api/ask/stream",
