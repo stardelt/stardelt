@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 23 |
 | excluded | 29 |
-| not exposed | 54 |
+| not exposed | 56 |
 | tool | 93 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -46,6 +46,8 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `ask_history` | `GET /api/ask/history` | read | yes | askHistory | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `ask_history_delete` | `DELETE /api/ask/history/{id}` | metadata | no | askHistoryDelete | — | yes | not exposed | — |
 | `ask_history_pin` | `PUT /api/ask/history/{id}/pin` | metadata | no | askHistoryPin | — | yes | not exposed | — |
+| `ask_run_events` | `GET /api/ask/runs/{id}/events` | read | no | — | — | no | not exposed | — |
+| `ask_runs_list` | `GET /api/ask/runs` | read | no | — | — | no | not exposed | — |
 | `ask_stream` | `POST /api/ask/stream` | execute | no | — | — | yes | not exposed | — |
 | `auth_config` | `GET /api/auth/config` | read | no | — | — | yes | not exposed | — |
 | `catalog_eval_create` | `POST /api/catalog/evals` | metadata | yes | createEval | eval_create | yes | tool | — |

@@ -108,6 +108,7 @@ mod api_json;
 mod apps;
 mod ask;
 mod ask_agent;
+mod ask_runs;
 mod audit;
 mod auth;
 mod bundle_owner;
@@ -367,6 +368,9 @@ pub struct AppState {
     /// The statements people submitted through `/api/statements` (`statements.rs`), in this
     /// process's memory: a restart forgets them, and one replica sees only its own.
     pub statements: statements::StatementStore,
+    /// The in-memory Agent run registry (`ask_runs.rs`): running and recently finished
+    /// `POST /api/ask/stream` questions, listed and reattached through `/api/ask/runs`.
+    pub(crate) ask_runs: Arc<ask_runs::AskRuns>,
     /// One edit lock per table (`"{ns}.{tbl}"`) for the documentation writes. In-process,
     /// so it serialises one Nova replica; more than one replica needs a database lock (a
     /// later ticket). Lakekeeper 0.12.2 deadlocks on concurrent commits to one table
@@ -896,6 +900,10 @@ fn api_router() -> Router<Arc<AppState>> {
         // The same question as it happens (stardelt/stardelt#2418): each tool call of an
         // agent answer arrives as a `step` event, then the answer, as `text/event-stream`.
         .route("/ask/stream", post(ask::ask_stream))
+        // The caller's running and recently finished Agent runs, and reattaching to one
+        // (stardelt/stardelt#3723 slice 1); another person's run is a 404.
+        .route("/ask/runs", get(ask_runs::list))
+        .route("/ask/runs/{id}/events", get(ask_runs::events))
         // One 👍 or 👎 on the row an answer wrote (stardelt-nova#1011, Ask slice b): the model
         // check's input; somebody else's call id is a 404.
         .route("/ask/feedback", post(ask::feedback))
@@ -1603,6 +1611,7 @@ async fn main() -> anyhow::Result<()> {
         volume_store,
         workspace,
         statements: Default::default(),
+        ask_runs: Arc::new(ask_runs::AskRuns::new()),
     });
 
     // The Overview's numbers are read in the background, never on a request: every five
@@ -1973,6 +1982,7 @@ mod router_tests {
             volume_store: None,
             workspace: None,
             statements: Default::default(),
+            ask_runs: Arc::new(ask_runs::AskRuns::new()),
         })
     }
 

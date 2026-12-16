@@ -2445,13 +2445,98 @@
         }
       }
     },
+    "/api/ask/runs": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/ask/runs` — the caller's running and recently finished Agent runs.",
+        "description": "The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed` or `interrupted`), start and end times in UTC and its `stepCount`. Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. Finished runs are kept for 10 minutes in this process's memory. Every answer carries `Cache-Control: no-store`.",
+        "operationId": "ask_runs_list",
+        "responses": {
+          "200": {
+            "description": "The caller's running and recently finished runs, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskRunsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ask/runs/{id}/events": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/ask/runs/{id}/events` — reattach to one run as SSE.",
+        "description": "Reattaches to one of the caller's own Agent runs as a `text/event-stream`: it first emits every event the run has recorded in order — `step` with one `AskStep`, then the terminal `answer` with the `AskAnswer` or `error` with `{\"error\": ..., \"status\": ...}` — then live events until the terminal one, and closes. A finished run replays its recorded events and closes; there is no `run` event on reattach. A missing id, an expired run (kept 10 minutes after it ended) and another person's run all answer `404` `{\"error\":\"no such Agent run\"}`. A keep-alive comment goes out every 15 seconds and every answer carries `Cache-Control: no-store`.",
+        "operationId": "ask_run_events",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The run id, from POST /api/ask/stream's first `run` event or GET /api/ask/runs",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The recorded events in order, then live events, ending after the terminal event",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Agent run belongs to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ask/stream": {
       "post": {
         "tags": [
           "public"
         ],
         "summary": "The same question as `/api/ask`, answered as it happens (D1 of stardelt/stardelt#2418):\nthe body is `/api/ask`'s, and the answer is `text/event-stream`:",
-        "description": "The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{\"error\": \"<sentence>\", \"status\": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.",
+        "description": "The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{\"error\": \"<sentence>\", \"status\": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). The first event is `run`, `{\"id\": \"...\", \"conversation\": <request.conversation or null>, \"startedAt\": \"<RFC3339 UTC seconds>\"}`. A person may have at most three running Agent questions at once: a fourth answers `429` `{\"error\":\"three Agent questions are already running; wait for one to finish\"}` without opening a stream. A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.",
         "operationId": "ask_stream",
         "parameters": [
           {
@@ -2476,7 +2561,7 @@
         },
         "responses": {
           "200": {
-            "description": "`step` events as the tools return, then one `answer` event or one `error` event",
+            "description": "One `run` event, `step` events as the tools return, then one `answer` event or one `error` event",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -2487,6 +2572,16 @@
           },
           "401": {
             "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The caller already has three running Agent questions",
             "content": {
               "application/json": {
                 "schema": {
@@ -17374,6 +17469,71 @@
               "$ref": "#/components/schemas/AskTurn"
             },
             "description": "The conversation so far since **New question**, oldest first, without the question\nbeing asked now, at most 10 turns. In the tool modes (`ask` and `agent`) the model\nreads it as earlier messages, and `previous` is then not used."
+          }
+        }
+      },
+      "AskRunSummary": {
+        "type": "object",
+        "description": "One run in `GET /api/ask/runs`.",
+        "required": [
+          "id",
+          "question",
+          "state",
+          "startedAt",
+          "stepCount"
+        ],
+        "properties": {
+          "conversation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The Ask conversation the run belongs to; `null` until the answer stored one."
+          },
+          "endedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it ended, in UTC; `null` while running."
+          },
+          "id": {
+            "type": "string",
+            "description": "The run's id: `GET /api/ask/runs/{id}/events` takes it."
+          },
+          "question": {
+            "type": "string",
+            "description": "The question, cut at 120 characters."
+          },
+          "startedAt": {
+            "type": "string",
+            "description": "When the run started, in UTC."
+          },
+          "state": {
+            "type": "string",
+            "description": "`running`, `answered`, `failed` or `interrupted`."
+          },
+          "stepCount": {
+            "type": "integer",
+            "description": "How many `step` events the run recorded.",
+            "minimum": 0
+          }
+        }
+      },
+      "AskRunsResponse": {
+        "type": "object",
+        "description": "`GET /api/ask/runs` body.",
+        "required": [
+          "runs"
+        ],
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AskRunSummary"
+            },
+            "description": "The caller's running and recently finished runs, newest `startedAt` first."
           }
         }
       },

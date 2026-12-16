@@ -2275,6 +2275,8 @@ async fn answer_question(
 /// The same question as `/api/ask`, answered as it happens (D1 of stardelt/stardelt#2418):
 /// the body is `/api/ask`'s, and the answer is `text/event-stream`:
 ///
+/// - `run`, the first event: `{"id": "...", "conversation": <request.conversation or null>,
+///   "startedAt": "<RFC3339 UTC seconds>"}`;
 /// - `step`, one `AskStep` as JSON, sent the moment the tool returned;
 /// - `answer`, the final `AskAnswer`, exactly what `/api/ask` would answer;
 /// - `error`, `{"error": "<sentence>", "status": <code>}`, in place of an `answer`.
@@ -2286,12 +2288,13 @@ async fn answer_question(
     operation_id = "ask_stream",
     path = "/api/ask/stream",
     tag = "public",
-    description = "The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{\"error\": \"<sentence>\", \"status\": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.",
+    description = "The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{\"error\": \"<sentence>\", \"status\": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). The first event is `run`, `{\"id\": \"...\", \"conversation\": <request.conversation or null>, \"startedAt\": \"<RFC3339 UTC seconds>\"}`. A person may have at most three running Agent questions at once: a fourth answers `429` `{\"error\":\"three Agent questions are already running; wait for one to finish\"}` without opening a stream. A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.",
     params(("catalog" = Option<String>, Query, description = "The catalog to search for tables; omitted, every catalog the caller may browse")),
     request_body = AskRequest,
     responses(
-        (status = 200, description = "`step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
+        (status = 200, description = "One `run` event, `step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 429, description = "The caller already has three running Agent questions", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn ask_stream(
@@ -2300,19 +2303,71 @@ pub(crate) async fn ask_stream(
     Query(params): Query<AskQuery>,
     Json(request): Json<AskRequest>,
 ) -> Response {
+    let sub = caller_sub(&state, caller.as_ref());
+    let entry = match state.ask_runs.try_register(
+        &sub,
+        request.question.trim(),
+        request.mode.clone(),
+        request.endpoint.clone(),
+        request.conversation,
+    ) {
+        Ok(entry) => entry,
+        Err(crate::ask_runs::RegisterError::LimitReached) => {
+            return fail(
+                StatusCode::TOO_MANY_REQUESTS,
+                crate::ask_runs::LIMIT_REFUSAL,
+            );
+        }
+        Err(crate::ask_runs::RegisterError::NoRandomness) => {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the Agent run was not started",
+            );
+        }
+    };
+    stream_run(entry, move |report| -> AnswerFuture {
+        Box::pin(async move { answer_question(state, caller, params, request, report).await })
+    })
+}
+
+/// The reporter `stream_run` hands to the answering path.
+pub(crate) type StepReporter = Box<dyn FnMut(&crate::ask_agent::AskStep) + Send + 'static>;
+/// The answering future `stream_run` drives.
+pub(crate) type AnswerFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<AskAnswer, Response>> + Send>>;
+
+/// Streams one registered run: the `run` event first, then every `step`/terminal event recorded
+/// and broadcast into the registry's entry. An RAII guard marks the entry `interrupted` if the
+/// task drops while it is still running.
+pub(crate) fn stream_run<F>(entry: Arc<crate::ask_runs::RunEntry>, answer: F) -> Response
+where
+    F: FnOnce(StepReporter) -> AnswerFuture + Send + 'static,
+{
     // The channel is what makes the steps live: the answering task sends, the response body
     // reads. A question reports at most six tool calls, so 32 slots are never full before
     // the answer unless the reader has gone.
     let (tx, rx) = tokio::sync::mpsc::channel::<Event>(32);
+    let _ = tx.try_send(entry.run_event());
     let steps = tx.clone();
+    let guard = crate::ask_runs::RunGuard::new(Arc::clone(&entry));
     tokio::spawn(async move {
+        let _guard = guard;
+        let report_entry = Arc::clone(&entry);
         let report = move |step: &crate::ask_agent::AskStep| {
-            if let Ok(event) = Event::default().event("step").json_data(step) {
+            let data = serde_json::to_value(step).unwrap_or(Value::Null);
+            let stored = report_entry.record_step(data);
+            if let Ok(event) = stored.to_sse() {
                 let _ = steps.try_send(event);
             }
         };
-        let event = match answer_question(state, caller, params, request, report).await {
-            Ok(body) => Event::default().event("answer").json_data(body),
+        let event = match answer(Box::new(report)).await {
+            Ok(body) => {
+                let payload = serde_json::to_value(&body).unwrap_or(Value::Null);
+                match entry.complete_answered(body.conversation_id, payload.clone()) {
+                    Some(stored) => stored.to_sse().ok(),
+                    None => Event::default().event("answer").json_data(&payload).ok(),
+                }
+            }
             // A refusal before any answer is the stream's own error event: the person sees
             // the sentence the JSON route would have answered with.
             Err(response) => {
@@ -2320,14 +2375,19 @@ pub(crate) async fn ask_stream(
                 let sentence = body
                     .get("error")
                     .and_then(Value::as_str)
-                    .unwrap_or("the question was not answered");
-                Event::default().event("error").json_data(json!({
+                    .unwrap_or("the question was not answered")
+                    .to_string();
+                let payload = json!({
                     "error": sentence,
                     "status": status.as_u16(),
-                }))
+                });
+                match entry.complete_failed(payload.clone()) {
+                    Some(stored) => stored.to_sse().ok(),
+                    None => Event::default().event("error").json_data(&payload).ok(),
+                }
             }
         };
-        if let Ok(event) = event {
+        if let Some(event) = event {
             let _ = tx.send(event).await;
         }
     });
@@ -2628,7 +2688,7 @@ pub(crate) async fn history_delete(
 // --- the conversation routes (D3, stardelt/stardelt#2466) ---------------------------
 
 /// The caller's `sub`, or the development user's when there is no sign-in.
-fn caller_sub(
+pub(crate) fn caller_sub(
     state: &AppState,
     caller: Option<&axum::Extension<crate::auth::Principal>>,
 ) -> String {

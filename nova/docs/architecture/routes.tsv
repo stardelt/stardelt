@@ -40,6 +40,8 @@ GET	/api/ask/actions	agent_actions	main	signed-in
 GET	/api/ask/conversations	ask	main	signed-in
 GET	/api/ask/conversations/{id}	ask	main	signed-in
 GET	/api/ask/history	ask	main	signed-in
+GET	/api/ask/runs	ask_runs	main	signed-in
+GET	/api/ask/runs/{id}/events	ask_runs	main	signed-in
 GET	/api/auth/callback	auth	auth	sign-in
 GET	/api/auth/config	auth	auth	sign-in
 GET	/api/auth/login	auth	auth	sign-in
