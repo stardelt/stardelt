@@ -674,9 +674,19 @@ async fn loaded_table(
             ));
         }
     };
+    let (Some(namespace), Some(table_segment)) = (
+        crate::catalog::path_segment(namespace),
+        crate::catalog::path_segment(table),
+    ) else {
+        return Err(protocol_error(
+            StatusCode::NOT_FOUND,
+            "TABLE_NOT_FOUND",
+            "no such table",
+        ));
+    };
     match crate::catalog::catalog_json(
         state,
-        format!("/catalog/v1/{warehouse_id}/namespaces/{namespace}/tables/{table}"),
+        format!("/catalog/v1/{warehouse_id}/namespaces/{namespace}/tables/{table_segment}"),
     )
     .await
     {
