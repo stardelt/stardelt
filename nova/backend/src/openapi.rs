@@ -606,7 +606,7 @@ mod tests {
 
     /// Every operation says what it is to an agent, in one file
     /// (`nova/openapi/agent-classes.json`, stardelt/stardelt#2470, epic #2344):
-    /// `read`, `metadata`, `data`, `destructive`, `execute` or `admin`, and
+    /// `read`, `metadata`, `change`, `data`, `destructive`, `execute` or `admin`, and
     /// whether agents may reach it. A class drives the tools, the approvals and
     /// the audit everywhere, so an operation without one is a hole.
     #[test]
@@ -614,6 +614,7 @@ mod tests {
         const CLASSES: &[&str] = &[
             "read",
             "metadata",
+            "change",
             "data",
             "destructive",
             "execute",

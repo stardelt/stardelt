@@ -2107,7 +2107,7 @@ pub(crate) async fn run_statement(
 const READ_KEYWORDS: [&str; 6] = ["select", "with", "values", "show", "describe", "table"];
 
 /// `sql` without comments (quoted text kept), and whether a second statement follows the first.
-/// Shared with the Agent's data-change proposals (`agent_actions::data_change_kind`), so both
+/// Shared with the Agent's plan-step classifier (`sql_class::statement_class`), so both
 /// see the same statements and the same `;` rule.
 pub(crate) fn strip_comments(sql: &str) -> (String, bool) {
     let chars: Vec<char> = sql.chars().collect();
