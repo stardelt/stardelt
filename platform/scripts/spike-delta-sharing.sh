@@ -25,7 +25,8 @@
 #   R1: client/version/licence/profile key count and exact endpoint call order
 #   R2: rows read through the protocol, file format, payload JSON keys
 #   R3: what the client did with the presigned SeaweedFS URL and leak check
-#   R4: Iceberg v2 delete-file table: refused with a reason or listed
+#   R4: Iceberg v2 delete-file table: the server refuses the share with a reason
+#       (the stock client then sees that refusal) or lists it
 #   R5: expired presigned URL answer
 #   R6: versions and cleanup=yes
 #
@@ -123,6 +124,7 @@ cat > "$tmp/redact.py" <<'PY'
 import json, os, re, sys
 
 SECRET_FILES = ("s3-access-key", "s3-secret-key", "bearer-token", "ghcr-token")
+# secret files hold one value per line; ghcr-token can collect every registry credential.
 KEY_RE = re.compile(r"(?i)(password|secret|token|access[_-]?key|bearer)\s*[=:]\s*\S+")
 JSON_TOKEN_RE = re.compile(
     r'(?i)(["\']?(?:[a-z0-9_-]+[._-])?token["\']?\s*[:=]\s*["\']?)[^\s"\',}]+')
@@ -134,9 +136,10 @@ def secret_words(tmp):
     for name in SECRET_FILES:
         p = os.path.join(tmp, name)
         try:
-            v = open(p).read().strip()
-            if len(v) >= 4:
-                words.append(v)
+            for line in open(p).read().splitlines():
+                value = line.strip()
+                if len(value) >= 4:
+                    words.append(value)
         except OSError:
             pass
     return sorted(set(words), key=len, reverse=True)
@@ -187,6 +190,7 @@ log() { printf '%s: %s\n' "$NAME" "$*" | redact_stream >&2; }
 die() { printf '%s: ERROR %s\n' "$NAME" "$*" | redact_stream >&2; exit 1; }
 
 SCRATCH_CREATED=no
+SCRATCH_OWNED=no
 CLEANUP_DONE=no
 CLEANUP_REPORTED=no
 
@@ -204,7 +208,8 @@ run_cleanup() {
       -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>"$tmp/kubectl.err")"; then
       log "cleanup cannot read labelled namespaces: $(cat "$tmp/kubectl.err")"
       rc=1
-    elif ! printf '%s\n' "$labels" | grep -Fxq "$SCRATCH_NS"; then
+    elif ! printf '%s\n' "$labels" | grep -Fxq "$SCRATCH_NS" \
+         && [ "$SCRATCH_OWNED" != yes ]; then
       log "cleanup refusing to delete namespace $SCRATCH_NS: missing label stardelt.io/spike=delta-sharing"
       rc=1
     else
@@ -297,6 +302,8 @@ log "pins trino=$trino_image spark=$spark_image jupyter=$jupyter_image seaweedfs
 # ---------------------------------------------------------------------------
 # 1. Scratch namespace, generated secrets (never printed), and the pull Secret.
 # ---------------------------------------------------------------------------
+# Preflight proved the namespace absent; this run owns whatever it creates here.
+SCRATCH_OWNED=yes
 kubectl create namespace "$SCRATCH_NS" >/dev/null 2>"$tmp/kubectl.err" \
   || die "creating namespace $SCRATCH_NS: $(cat "$tmp/kubectl.err")"
 SCRATCH_CREATED=yes
@@ -366,22 +373,20 @@ if "data" in o and ".dockerconfigjson" in (o["data"] or {}):
     raw = base64.b64decode(o["data"][".dockerconfigjson"]).decode("utf-8", "replace")
 elif "stringData" in o and ".dockerconfigjson" in (o["stringData"] or {}):
     raw = o["stringData"][".dockerconfigjson"]
-token = ""
+tokens = []
 if raw:
     try:
         cfg = json.loads(raw)
         for entry in (cfg.get("auths") or {}).values():
             if isinstance(entry, dict) and entry.get("password"):
-                token = str(entry["password"])
-                break
-            if isinstance(entry, dict) and entry.get("auth"):
-                token = base64.b64decode(entry["auth"]).decode(
-                    "utf-8", "replace").split(":", 1)[-1]
-                break
+                tokens.append(str(entry["password"]))
+            elif isinstance(entry, dict) and entry.get("auth"):
+                tokens.append(base64.b64decode(entry["auth"]).decode(
+                    "utf-8", "replace").split(":", 1)[-1])
     except Exception:
         pass
 with open(token_path, "w") as handle:
-    handle.write(token)
+    handle.write("\n".join(t for t in tokens if t) + "\n")
 json.dump(new, open(out, "w"))
 PY
 kubectl -n "$SCRATCH_NS" apply -f "$tmp/ghcr-dst.json" >/dev/null 2>"$tmp/kubectl.err" \
@@ -581,7 +586,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                  "content-length"):
                     continue
                 self.send_header(k, v)
-            self.send_header("Content-Length", str(len(data)))
+            upstream_length = resp.getheader("Content-Length")
+            if self.command == "HEAD" and upstream_length is not None:
+                self.send_header("Content-Length", upstream_length)
+            else:
+                self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
@@ -902,6 +911,9 @@ class DeltaHandler(BaseHTTPRequestHandler):
             self._json_error(404, "TABLE_NOT_FOUND", "cannot load table")
             return
         deletes = delete_file_count(table)
+        # Policy decision measured by R4: a table carrying Iceberg v2 delete files
+        # is not shared; the recipient client sees this refusal, not a silent
+        # misread of the live rows.
         if op in ("metadata", "query") and deletes > 0:
             self._json_error(
                 409, "DELETE_FILES_UNSUPPORTED",
@@ -1098,11 +1110,21 @@ metadata:
   namespace: $SCRATCH_NS
 spec:
   restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
   imagePullSecrets:
     - {name: ghcr-creds}
   containers:
     - name: runner
       image: $jupyter_image
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
       command: ["bash", "-c"]
       args:
         - |

@@ -15,7 +15,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PLATFORM = Path(__file__).resolve().parents[2]
@@ -378,12 +380,16 @@ STUB_MODULES = {
         "    files = [o['file'] for o in qlines if 'file' in o]\n"
         "    if not files or 'X-Amz-Signature=' not in files[0]['url']:\n"
         "        raise AssertionError('missing presigned file action')\n"
-        "    try:\n"
-        "        req = urllib.request.Request(files[0]['url'], headers={'Range': 'bytes=0-63'})\n"
-        "        with urllib.request.urlopen(req, timeout=10) as r:\n"
-        "            r.read()\n"
-        "    except Exception:\n"
-        "        pass\n"
+        "    req = urllib.request.Request(files[0]['url'], headers={'Range': 'bytes=0-63'})\n"
+        "    with urllib.request.urlopen(req, timeout=10) as r:\n"
+        "        if r.status != 206:\n"
+        "            raise AssertionError('presigned GET status %r' % r.status)\n"
+        "        r.read()\n"
+        "    head = urllib.request.Request(files[0]['url'], method='HEAD')\n"
+        "    with urllib.request.urlopen(head, timeout=10) as r:\n"
+        "        if r.headers.get('Content-Length') != '64':\n"
+        "            raise AssertionError(\n"
+        "                'HEAD Content-Length %r' % r.headers.get('Content-Length'))\n"
         "    time.sleep(0.2)\n"
         "    return _FakeDF()\n"
     ),
@@ -484,6 +490,16 @@ class SpikeDeltaSharingContract(unittest.TestCase):
         self.assertNotIn("trap - EXIT INT TERM", text)
         self.assertIn('"s3.force-virtual-addressing": "false"', text)
         self.assertNotIn("s3.path-style-access", text)
+        self.assertIn('signature_version="s3v4"', text)
+        self.assertIn('s3={"addressing_style": "path"}', text)
+        for marker in (
+            "automountServiceAccountToken: false",
+            "runAsNonRoot: true",
+            "seccompProfile: {type: RuntimeDefault}",
+            "allowPrivilegeEscalation: false",
+            'capabilities: {drop: ["ALL"]}',
+        ):
+            self.assertIn(marker, text)
 
     def test_existing_unlabelled_scratch_namespace_is_refused_without_delete(self):
         with tempfile.TemporaryDirectory() as td:
@@ -508,7 +524,7 @@ class SpikeDeltaSharingContract(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(called, "", called)
 
-    def test_cleanup_label_guard_refuses_to_delete_unlabelled_namespace(self):
+    def test_failed_label_still_deletes_namespace_created_by_this_run(self):
         with tempfile.TemporaryDirectory() as td:
             result, called, _ = self.run_script(
                 {"FAKE_FAIL_LABEL": "1"}, Path(td)
@@ -516,9 +532,8 @@ class SpikeDeltaSharingContract(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("create namespace spike-delta-sharing", called)
             self.assertIn("label namespace spike-delta-sharing", called)
-            self.assertNotIn("delete namespace", called)
-            self.assertNotIn("cleanup=yes", result.stdout)
-            self.assertIn("refusing to delete namespace", result.stderr)
+            self.assertIn("delete namespace spike-delta-sharing", called)
+            self.assertIn("cleanup=yes", result.stdout)
 
     def test_trap_cleans_up_after_mid_setup_failure(self):
         with tempfile.TemporaryDirectory() as td:
@@ -674,56 +689,87 @@ class SpikeDeltaSharingContract(unittest.TestCase):
             self.assertIn("[redacted]", streamed.stdout)
 
     def test_embedded_server_routes_auth_ndjson_and_refuses_delete_files(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            stubs = root / "stubs"
-            stubs.mkdir()
-            write_stubs(stubs)
-            workdir = root / "work"
-            workdir.mkdir()
-            script = root / "run.py"
-            script.write_text(embedded_python(RUNNER_MARKER))
-            env = dict(os.environ)
-            env["PYTHONPATH"] = str(stubs)
-            env["SPIKE_TMPDIR"] = str(workdir)
-            env["S3_ENDPOINT"] = "http://seaweedfs.spike-delta-sharing.svc:8333"
-            env["S3_BUCKET"] = "sharing"
-            env["S3_ACCESS_KEY"] = "TEST_ACCESS_KEY_123"
-            env["S3_SECRET_KEY"] = "TEST_SECRET_KEY_123"
-            env["BEARER_TOKEN"] = "TEST_BEARER_TOKEN_123"
-            result = subprocess.run(
-                [sys.executable, str(script)], env=env,
-                capture_output=True, text=True, timeout=60,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            lines = {
-                line.split(": ", 1)[0]: line
-                for line in result.stdout.splitlines()
-                if line.startswith(("R1:", "R2:", "R3:", "R4:", "R5:", "R6PREP:"))
-            }
-            self.assertIn(
-                "calls=[GET /delta-sharing/shares/spike/schemas/spike/tables/"
-                "events/metadata, POST /delta-sharing/shares/spike/schemas/spike/"
-                "tables/events/query]",
-                lines["R1"],
-            )
-            self.assertIn("read_rows=2 rows=[(1,'alpha'),(2,'beta')]", lines["R2"])
-            self.assertIn("format=parquet presigned=yes", lines["R2"])
-            self.assertIn("R3: presigned=GET,", lines["R3"])
-            self.assertIn("range_used=yes", lines["R3"])
-            self.assertIn("credential_leak=no", lines["R3"])
-            self.assertIn("delete_files=refused reason=HTTP 409", lines["R4"])
-            self.assertIn("DELETE_FILES_UNSUPPORTED", lines["R4"])
-            self.assertIn("events_mor has Iceberg v2 delete files", lines["R4"])
-            self.assertNotIn("Conflict for url", lines["R4"])
-            self.assertIn("R5: expiry=1 expired_answer=", lines["R5"])
-            self.assertIn("iceberg=", lines["R6PREP"])
-            self.assertIn("delta_sharing=", lines["R6PREP"])
-            for secret in (
-                env["S3_ACCESS_KEY"], env["S3_SECRET_KEY"], env["BEARER_TOKEN"]
-            ):
-                self.assertNotIn(secret, result.stdout)
-                self.assertNotIn(secret, result.stderr)
+        body = b"PAR1" * 16
+
+        class _Upstream(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, status, payload):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(payload)
+
+            def do_GET(self):
+                if self.headers.get("Range"):
+                    self._send(206, body)
+                else:
+                    self._send(200, body)
+
+            def do_HEAD(self):
+                self._send(200, b"")
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                stubs = root / "stubs"
+                stubs.mkdir()
+                write_stubs(stubs)
+                workdir = root / "work"
+                workdir.mkdir()
+                script = root / "run.py"
+                script.write_text(embedded_python(RUNNER_MARKER))
+                env = dict(os.environ)
+                env["PYTHONPATH"] = str(stubs)
+                env["SPIKE_TMPDIR"] = str(workdir)
+                env["S3_ENDPOINT"] = "http://127.0.0.1:%d" % upstream.server_address[1]
+                env["S3_BUCKET"] = "sharing"
+                env["S3_ACCESS_KEY"] = "TEST_ACCESS_KEY_123"
+                env["S3_SECRET_KEY"] = "TEST_SECRET_KEY_123"
+                env["BEARER_TOKEN"] = "TEST_BEARER_TOKEN_123"
+                result = subprocess.run(
+                    [sys.executable, str(script)], env=env,
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = {
+                    line.split(": ", 1)[0]: line
+                    for line in result.stdout.splitlines()
+                    if line.startswith(("R1:", "R2:", "R3:", "R4:", "R5:", "R6PREP:"))
+                }
+                self.assertIn(
+                    "calls=[GET /delta-sharing/shares/spike/schemas/spike/tables/"
+                    "events/metadata, POST /delta-sharing/shares/spike/schemas/spike/"
+                    "tables/events/query]",
+                    lines["R1"],
+                )
+                self.assertIn("read_rows=2 rows=[(1,'alpha'),(2,'beta')]", lines["R2"])
+                self.assertIn("format=parquet presigned=yes", lines["R2"])
+                self.assertIn(
+                    "R3: presigned=GET,206 range_used=yes credential_leak=no",
+                    lines["R3"],
+                )
+                self.assertIn("delete_files=refused reason=HTTP 409", lines["R4"])
+                self.assertIn("DELETE_FILES_UNSUPPORTED", lines["R4"])
+                self.assertIn("events_mor has Iceberg v2 delete files", lines["R4"])
+                self.assertNotIn("Conflict for url", lines["R4"])
+                self.assertIn("R5: expiry=1 expired_answer=", lines["R5"])
+                self.assertIn("iceberg=", lines["R6PREP"])
+                self.assertIn("delta_sharing=", lines["R6PREP"])
+                for secret in (
+                    env["S3_ACCESS_KEY"], env["S3_SECRET_KEY"], env["BEARER_TOKEN"]
+                ):
+                    self.assertNotIn(secret, result.stdout)
+                    self.assertNotIn(secret, result.stderr)
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
 
 
 if __name__ == "__main__":
