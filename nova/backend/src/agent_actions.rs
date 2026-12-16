@@ -38,11 +38,6 @@ use crate::auth::Principal;
 pub(crate) const PROPOSE_TOOL: &str = "propose_actions";
 /// At most this many steps in one plan (#2555 Q2).
 pub(crate) const MAX_STEPS: usize = 5;
-/// What the model hears when its statement is not one of the five kinds (D2).
-pub(crate) const ONLY_FIVE: &str =
-    "only INSERT, UPDATE, DELETE, MERGE and CREATE TABLE AS can be proposed";
-/// What the model hears when it sends two statements (D2).
-pub(crate) const ONE_STATEMENT: &str = "one statement only";
 /// What the model hears when a tool cannot be part of a plan yet (#2877).
 pub(crate) const NOT_PLANNABLE: &str = "this tool cannot be part of a plan yet";
 /// The MCP tools a plan step may name (#2555 D6): the pipeline start (class `data`) and the
@@ -130,7 +125,8 @@ pub(crate) struct PlanStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub arguments: Option<Value>,
-    /// The tool class (`data` for every plannable step).
+    /// The step class: `change` or `destructive` for SQL, `metadata` for metadata tools
+    /// and operations, `data` or `execute` for other tool and operation steps.
     pub class: String,
     /// What the step touches: the catalog for SQL, `pipeline <ns>/<name>` for a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,100 +152,22 @@ pub(crate) struct PendingAction {
     pub steps: Vec<PlanStep>,
 }
 
-/// The first keyword family of one statement, or the sentence that says why it may not be
-/// proposed (D2).
-///
-/// Comments and leading whitespace are skipped; quoted text stays text. `CREATE TABLE` counts
-/// only with ` AS `, so a bare `CREATE TABLE` (a table with no rows) is refused too.
-pub(crate) fn data_change_kind(sql: &str) -> Result<&'static str, &'static str> {
-    if sql.trim().is_empty() {
-        return Err("the statement is empty");
+/// The stored step for one checked SQL statement.
+fn plan_sql_step(
+    sql: String,
+    class: crate::sql_class::Class,
+    target: Option<crate::sql_class::Target>,
+) -> PlanStep {
+    let arguments_sha256 = sha256_hex(sql.as_bytes());
+    PlanStep {
+        kind: "sql".to_string(),
+        sql: Some(sql),
+        tool: None,
+        arguments: None,
+        class: class.as_str().to_string(),
+        target: target.and_then(|target| target.catalog),
+        arguments_sha256,
     }
-    let (text, another) = crate::mcp::strip_comments(sql);
-    if another {
-        return Err(ONE_STATEMENT);
-    }
-    let statement = text.trim().trim_end_matches(';').trim();
-    let words: Vec<String> = statement
-        .split_whitespace()
-        .map(|word| word.to_lowercase())
-        .collect();
-    let Some(first) = words.first() else {
-        return Err("the statement is empty");
-    };
-    let first = first.trim_start_matches('(');
-    match first {
-        "insert" => Ok("INSERT"),
-        "update" => Ok("UPDATE"),
-        "delete" => Ok("DELETE"),
-        "merge" => Ok("MERGE"),
-        "create" => {
-            // `CREATE [OR REPLACE] TABLE <name> AS <query>` and nothing else: a view, a schema
-            // and a bare `CREATE TABLE` (a table with no rows) are DDL, which is never proposed.
-            let table_at = match (words.get(1), words.get(2), words.get(3)) {
-                (Some(word), _, _) if word == "table" => Some(1),
-                (Some(or), Some(replace), Some(table))
-                    if or == "or" && replace == "replace" && table == "table" =>
-                {
-                    Some(3)
-                }
-                _ => None,
-            };
-            // `AS <query>` or, as Trino also writes it, `AS(<query>)`.
-            let as_at = words
-                .iter()
-                .position(|word| word == "as" || word.starts_with("as("));
-            match (table_at, as_at) {
-                (Some(table), Some(as_at)) if table < as_at => Ok("CREATE TABLE AS"),
-                _ => Err(ONLY_FIVE),
-            }
-        }
-        _ => Err(ONLY_FIVE),
-    }
-}
-
-/// The catalog a data change writes, when its target names one (#2553, D3): the first
-/// identifier after `INSERT INTO`, `UPDATE`, `DELETE FROM`, `MERGE INTO` or
-/// `CREATE [OR REPLACE] TABLE [IF NOT EXISTS]`, when that identifier has three dot-separated
-/// parts. Its first part, unquoted and lower-cased, is the catalog; anything else is `None`
-/// and the engine decides at approval.
-pub(crate) fn target_catalog(sql: &str) -> Option<String> {
-    let (text, _) = crate::mcp::strip_comments(sql);
-    let words: Vec<String> = text
-        .split_whitespace()
-        .map(|word| word.to_lowercase())
-        .collect();
-    let keyword = |at: usize, word: &str| words.get(at).map(String::as_str) == Some(word);
-    let at = match words.first()?.trim_start_matches('(') {
-        "insert" if keyword(1, "into") => 2,
-        "update" => 1,
-        "delete" if keyword(1, "from") => 2,
-        "merge" if keyword(1, "into") => 2,
-        "create" => {
-            let mut at = 1;
-            if keyword(at, "or") && keyword(at + 1, "replace") {
-                at += 2;
-            }
-            if !keyword(at, "table") {
-                return None;
-            }
-            at += 1;
-            if keyword(at, "if") && keyword(at + 1, "not") && keyword(at + 2, "exists") {
-                at += 3;
-            }
-            at
-        }
-        _ => return None,
-    };
-    let target = words.get(at)?.trim_end_matches(';').trim_end_matches(',');
-    let parts: Vec<String> = target
-        .split('.')
-        .map(|part| part.trim_matches('"').to_string())
-        .collect();
-    if parts.len() != 3 || parts.iter().any(String::is_empty) {
-        return None;
-    }
-    Some(parts[0].clone())
 }
 
 /// The sentence a caller without the grant hears, naming the refused catalog — or the
@@ -258,50 +176,6 @@ fn no_write_sentence(name: &str) -> String {
     format!(
         "you may not write {name}: none of your groups holds write or create on it; call my_access to see which groups may"
     )
-}
-
-/// The target a data change names as written (any number of parts), lower-cased and
-/// unquoted, or `None` when it names none. `target_catalog` stays the
-/// three-part-or-`None` reader; this names the two-part and unqualified targets the
-/// no-write sentence refuses instead.
-fn written_target(sql: &str) -> Option<String> {
-    let (text, _) = crate::mcp::strip_comments(sql);
-    let words: Vec<String> = text
-        .split_whitespace()
-        .map(|word| word.to_lowercase())
-        .collect();
-    let keyword = |at: usize, word: &str| words.get(at).map(String::as_str) == Some(word);
-    let at = match words.first()?.trim_start_matches('(') {
-        "insert" if keyword(1, "into") => 2,
-        "update" => 1,
-        "delete" if keyword(1, "from") => 2,
-        "merge" if keyword(1, "into") => 2,
-        "create" => {
-            let mut at = 1;
-            if keyword(at, "or") && keyword(at + 1, "replace") {
-                at += 2;
-            }
-            if !keyword(at, "table") {
-                return None;
-            }
-            at += 1;
-            if keyword(at, "if") && keyword(at + 1, "not") && keyword(at + 2, "exists") {
-                at += 3;
-            }
-            at
-        }
-        _ => return None,
-    };
-    let target = words
-        .get(at)?
-        .trim_end_matches(';')
-        .trim_end_matches(',')
-        .trim_matches('"')
-        .to_string();
-    if target.is_empty() {
-        return None;
-    }
-    Some(target)
 }
 
 /// Hex SHA-256 of a canonical JSON value (never the values themselves in a log line).
@@ -410,30 +284,40 @@ async fn check_step(
                 "the statement is longer than {MAX_STATEMENT_CHARS} characters"
             ));
         }
-        let kind = data_change_kind(&sql).map_err(str::to_string)?;
-        let _ = kind;
-        let Some(catalog) = target_catalog(&sql) else {
+        let (class, _kind, target) =
+            crate::sql_class::statement_class(&sql).map_err(|r| r.sentence)?;
+        if class == crate::sql_class::Class::Read {
+            return Err("read statements run directly with sql_read, not in a plan".to_string());
+        }
+        if class == crate::sql_class::Class::Destructive {
+            let catalog_environment = match target.as_ref().and_then(|t| t.catalog.as_deref()) {
+                Some(catalog) => crate::catalog::catalog_environment(state, catalog).await,
+                None => None,
+            };
+            if let Some(sentence) = crate::sql_class::destructive_refusal(
+                class,
+                target.as_ref(),
+                principal.identity.is_admin,
+                catalog_environment.as_deref(),
+            ) {
+                return Err(sentence);
+            }
+        }
+        let Some(catalog) = target.as_ref().and_then(|t| t.catalog.clone()) else {
             // No catalog names no writer: refuse with the same no-write sentence, naming
-            // the target the model wrote (#3227). `target_catalog` itself is untouched.
+            // the target the model wrote (#3227).
             return Err(no_write_sentence(
-                &written_target(&sql).unwrap_or_else(|| "an unqualified table".to_string()),
+                &target
+                    .as_ref()
+                    .and_then(crate::sql_class::Target::written)
+                    .unwrap_or_else(|| "an unqualified table".to_string()),
             ));
         };
         if !crate::catalog::catalog_can_write(state, Some(principal), &catalog).await {
             return Err(no_write_sentence(&catalog));
         }
         explain_as_caller(state, principal, &sql).await?;
-        let target = target_catalog(&sql);
-        let arguments_sha256 = sha256_hex(sql.as_bytes());
-        return Ok(PlanStep {
-            kind: "sql".to_string(),
-            sql: Some(sql),
-            tool: None,
-            arguments: None,
-            class: "data".to_string(),
-            target,
-            arguments_sha256,
-        });
+        return Ok(plan_sql_step(sql, class, target));
     }
     if let Some(operation) = raw.get("operation").and_then(Value::as_str) {
         return api_step(state, operation, raw);
@@ -738,16 +622,12 @@ fn plan_steps_of(statement: Option<&str>, steps: Option<Value>) -> Vec<PlanStep>
         && let Some(sql) = statement
     {
         // A row from before the plan migration, or `create`'s single change: the one step.
-        let target = target_catalog(sql);
-        out.push(PlanStep {
-            kind: "sql".to_string(),
-            sql: Some(sql.to_string()),
-            tool: None,
-            arguments: None,
-            class: "data".to_string(),
-            target,
-            arguments_sha256: sha256_hex(sql.as_bytes()),
-        });
+        let (class, _kind, target) = crate::sql_class::statement_class(sql).unwrap_or((
+            crate::sql_class::Class::Change,
+            "UNPARSED",
+            None,
+        ));
+        out.push(plan_sql_step(sql.to_string(), class, target));
     }
     out
 }
@@ -952,13 +832,19 @@ async fn approve_refusal(
     }
     if step.kind == "sql" {
         let sql = step.sql.as_deref().unwrap_or_default();
-        match target_catalog(sql) {
-            Some(catalog) if crate::catalog::catalog_can_write(state, caller, &catalog).await => {
+        let target = crate::sql_class::statement_class(sql)
+            .ok()
+            .and_then(|(_, _, target)| target);
+        match target.as_ref().and_then(|t| t.catalog.as_deref()) {
+            Some(catalog) if crate::catalog::catalog_can_write(state, caller, catalog).await => {
                 None
             }
-            Some(catalog) => Some(no_write_sentence(&catalog)),
+            Some(catalog) => Some(no_write_sentence(catalog)),
             None => Some(no_write_sentence(
-                &written_target(sql).unwrap_or_else(|| "an unqualified table".to_string()),
+                &target
+                    .as_ref()
+                    .and_then(crate::sql_class::Target::written)
+                    .unwrap_or_else(|| "an unqualified table".to_string()),
             )),
         }
     } else {
@@ -1367,126 +1253,202 @@ mod tests {
 
     #[test]
     fn insert_update_delete_merge_and_ctas_may_be_proposed() {
-        assert_eq!(
-            data_change_kind("INSERT INTO bronze.shop.customers VALUES (1)"),
-            Ok("INSERT")
-        );
-        assert_eq!(
-            data_change_kind("insert into bronze.shop.customers (id) select 1"),
-            Ok("INSERT")
-        );
-        assert_eq!(
-            data_change_kind("UPDATE gold.orders SET total = 0"),
-            Ok("UPDATE")
-        );
-        assert_eq!(
-            data_change_kind("DELETE FROM gold.orders WHERE id = 1"),
-            Ok("DELETE")
-        );
-        assert_eq!(
-            data_change_kind(
-                "MERGE INTO gold.orders t USING src s ON t.id = s.id WHEN MATCHED THEN DELETE"
+        let class_of = |sql: &str| {
+            let (class, kind, _) = crate::sql_class::statement_class(sql).expect(sql);
+            (class, kind)
+        };
+        for (sql, kind) in [
+            ("INSERT INTO bronze.shop.customers VALUES (1)", "INSERT"),
+            ("insert into bronze.shop.customers (id) select 1", "INSERT"),
+            ("UPDATE gold.orders SET total = 0", "UPDATE"),
+            ("DELETE FROM gold.orders WHERE id = 1", "DELETE"),
+            (
+                "MERGE INTO gold.orders t USING src s ON t.id = s.id WHEN MATCHED THEN DELETE",
+                "MERGE",
             ),
-            Ok("MERGE")
-        );
-        assert_eq!(
-            data_change_kind("CREATE TABLE gold.copy AS SELECT * FROM gold.orders"),
-            Ok("CREATE TABLE AS")
-        );
-        assert_eq!(
-            data_change_kind("create table if not exists gold.copy as select 1"),
-            Ok("CREATE TABLE AS")
-        );
-        assert_eq!(
-            data_change_kind("CREATE OR REPLACE TABLE gold.copy AS SELECT 1"),
-            Ok("CREATE TABLE AS")
-        );
-        // Trino writes the query in parentheses too.
-        assert_eq!(
-            data_change_kind("CREATE TABLE gold.copy AS(SELECT * FROM gold.orders)"),
-            Ok("CREATE TABLE AS")
-        );
-        assert_eq!(
-            data_change_kind("  INSERT INTO t VALUES (1);  "),
-            Ok("INSERT")
-        );
+            (
+                "CREATE TABLE gold.copy AS SELECT * FROM gold.orders",
+                "CREATE TABLE AS",
+            ),
+            (
+                "create table if not exists gold.copy as select 1",
+                "CREATE TABLE AS",
+            ),
+            (
+                "CREATE OR REPLACE TABLE gold.copy AS SELECT 1",
+                "CREATE TABLE AS",
+            ),
+            // Trino writes the query in parentheses too.
+            (
+                "CREATE TABLE gold.copy AS(SELECT * FROM gold.orders)",
+                "CREATE TABLE AS",
+            ),
+            ("  INSERT INTO t VALUES (1);  ", "INSERT"),
+        ] {
+            let (class, got) = class_of(sql);
+            let expected = if sql.contains("OR REPLACE") {
+                crate::sql_class::Class::Destructive
+            } else {
+                crate::sql_class::Class::Change
+            };
+            assert_eq!((class, got), (expected, kind), "{sql}");
+        }
     }
 
     #[test]
     fn target_catalog_reads_the_five_kinds() {
+        let catalog_of = |sql: &str| {
+            crate::sql_class::statement_class(sql)
+                .expect(sql)
+                .2
+                .and_then(|target| target.catalog)
+        };
         assert_eq!(
-            target_catalog("INSERT INTO bronze.shop.customers VALUES (1)").as_deref(),
+            catalog_of("INSERT INTO bronze.shop.customers VALUES (1)").as_deref(),
             Some("bronze")
         );
         assert_eq!(
-            target_catalog("DELETE FROM \"Gold\".s.t WHERE 1=1").as_deref(),
+            catalog_of("DELETE FROM \"Gold\".s.t WHERE 1=1").as_deref(),
             Some("gold")
         );
         assert_eq!(
-            target_catalog("MERGE INTO silver.a.b USING src s ON 1=1").as_deref(),
+            catalog_of("MERGE INTO silver.a.b USING src s ON 1=1").as_deref(),
             Some("silver")
         );
         assert_eq!(
-            target_catalog("CREATE OR REPLACE TABLE playground.x.y AS SELECT 1").as_deref(),
+            catalog_of("CREATE OR REPLACE TABLE playground.x.y AS SELECT 1").as_deref(),
             Some("playground")
         );
         assert_eq!(
-            target_catalog("CREATE TABLE IF NOT EXISTS playground.x.y AS SELECT 1").as_deref(),
+            catalog_of("CREATE TABLE IF NOT EXISTS playground.x.y AS SELECT 1").as_deref(),
             Some("playground")
         );
         // Two parts name no catalog: the engine decides at approval.
-        assert_eq!(target_catalog("UPDATE orders SET total = 0"), None);
+        assert_eq!(catalog_of("UPDATE orders SET total = 0"), None);
         assert_eq!(
-            target_catalog("-- note\nINSERT INTO bronze.a.b SELECT 1").as_deref(),
+            catalog_of("-- note\nINSERT INTO bronze.a.b SELECT 1").as_deref(),
             Some("bronze")
         );
     }
 
     #[test]
-    fn drop_alter_grant_truncate_are_refused() {
+    fn drop_alter_grant_truncate_are_classified() {
+        let classify = |sql: &str| crate::sql_class::statement_class(sql);
         for sql in [
             "DROP TABLE gold.orders",
-            "ALTER TABLE gold.orders ADD COLUMN x int",
-            "GRANT SELECT ON gold.orders TO bob",
-            "REVOKE SELECT ON gold.orders FROM bob",
             "TRUNCATE TABLE gold.orders",
-            "CALL system.sync_partition_metadata('gold')",
-            "SELECT * FROM gold.orders",
-            // A bare `CREATE TABLE` writes no rows: it is not a data change.
+            "ALTER TABLE gold.orders DROP COLUMN x",
+        ] {
+            let (class, _, _) = classify(sql).expect(sql);
+            assert_eq!(class, crate::sql_class::Class::Destructive, "{sql}");
+        }
+        for sql in [
+            "ALTER TABLE gold.orders ADD COLUMN x int",
+            // A bare `CREATE TABLE` and a view/schema are changes now.
             "CREATE TABLE gold.empty (id bigint)",
-            // Other DDL is never proposed, even with the word `table` before `AS`.
             "CREATE VIEW gold.v AS SELECT 1",
             "CREATE SCHEMA gold",
             "CREATE VIEW gold.v COMMENT 'the table view' AS SELECT 1",
         ] {
-            assert_eq!(data_change_kind(sql), Err(ONLY_FIVE), "{sql}");
+            let (class, _, _) = classify(sql).expect(sql);
+            assert_eq!(class, crate::sql_class::Class::Change, "{sql}");
         }
-        assert_eq!(data_change_kind("   "), Err("the statement is empty"));
+        for sql in [
+            "GRANT SELECT ON gold.orders TO bob",
+            "REVOKE SELECT ON gold.orders FROM bob",
+        ] {
+            let refusal = classify(sql).expect_err(sql);
+            assert_eq!(refusal.class, crate::sql_class::Class::Never);
+            assert_eq!(
+                refusal.sentence, "access is managed on the Catalog resource, not with SQL",
+                "{sql}"
+            );
+        }
+        let refusal = classify("SELECT * FROM gold.orders").expect("read");
+        assert_eq!(refusal.0, crate::sql_class::Class::Read);
+        let refusal =
+            classify("CALL system.sync_partition_metadata('gold')").expect_err("other CALL");
+        assert_eq!(refusal.sentence, "this statement cannot be proposed");
+        let refusal = classify("   ").expect_err("empty");
+        assert_eq!(refusal.sentence, "the statement is empty");
     }
 
     #[test]
     fn two_statements_are_refused() {
-        assert_eq!(
-            data_change_kind("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)"),
-            Err(ONE_STATEMENT)
-        );
+        let refusal =
+            crate::sql_class::statement_class("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)")
+                .expect_err("two statements");
+        assert_eq!(refusal.sentence, "one statement only");
         // A `;` inside a literal is text, not a second statement.
-        assert_eq!(
-            data_change_kind("INSERT INTO t VALUES ('a;b');"),
-            Ok("INSERT")
-        );
+        let (class, kind, _) =
+            crate::sql_class::statement_class("INSERT INTO t VALUES ('a;b');").expect("one");
+        assert_eq!(class, crate::sql_class::Class::Change);
+        assert_eq!(kind, "INSERT");
     }
 
     #[test]
     fn a_leading_comment_is_skipped() {
+        let (_, kind, _) = crate::sql_class::statement_class(
+            "-- 50 new customers\nINSERT INTO bronze.shop.customers VALUES (1)",
+        )
+        .expect("comment before insert");
+        assert_eq!(kind, "INSERT");
+        let (class, kind, _) = crate::sql_class::statement_class(
+            "/* a block comment */\n  DELETE FROM bronze.shop.customers",
+        )
+        .expect("comment before delete");
         assert_eq!(
-            data_change_kind("-- 50 new customers\nINSERT INTO bronze.shop.customers VALUES (1)"),
-            Ok("INSERT")
+            (class, kind),
+            (crate::sql_class::Class::Destructive, "DELETE")
         );
+    }
+
+    #[test]
+    fn a_sql_step_stores_its_class_and_target_catalog() {
+        let sql = "INSERT INTO bronze.shop.customers VALUES (1)";
+        let (class, _, target) = crate::sql_class::statement_class(sql).expect(sql);
+        let step = plan_sql_step(sql.to_string(), class, target);
+        assert_eq!(step.class, "change");
+        assert_eq!(step.target.as_deref(), Some("bronze"));
+        let sql = "DROP TABLE bronze.shop.customers";
+        let (class, _, target) = crate::sql_class::statement_class(sql).expect(sql);
+        let step = plan_sql_step(sql.to_string(), class, target);
+        assert_eq!(step.class, "destructive");
+        assert_eq!(step.target.as_deref(), Some("bronze"));
+    }
+
+    #[tokio::test]
+    async fn a_read_statement_is_refused_as_a_plan_step() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({"sql": "SELECT * FROM gold.orders"});
+        let err = check_step(&state, &who, &raw, "look")
+            .await
+            .expect_err("a read statement must be refused");
         assert_eq!(
-            data_change_kind("/* a block comment */\n  DELETE FROM bronze.shop.customers"),
-            Ok("DELETE")
+            err,
+            "read statements run directly with sql_read, not in a plan"
         );
+    }
+
+    #[tokio::test]
+    async fn a_destructive_statement_naming_no_catalog_is_refused_for_a_non_administrator() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({"sql": "DROP TABLE orders"});
+        let err = check_step(&state, &who, &raw, "drop")
+            .await
+            .expect_err("non-administrator destructive step without a catalog");
+        assert_eq!(
+            err,
+            "a destructive statement must name its catalog; the production check cannot be made"
+        );
+        let mut root = principal("root");
+        root.identity.is_admin = true;
+        let err = check_step(&state, &root, &raw, "drop")
+            .await
+            .expect_err("no catalog: the writer check still refuses");
+        assert_eq!(err, no_write_sentence("orders"));
     }
 
     #[test]
@@ -1637,11 +1599,16 @@ mod tests {
     }
 
     fn sql_step(sql: &str) -> Value {
+        let (class, _kind, target) = crate::sql_class::statement_class(sql).unwrap_or((
+            crate::sql_class::Class::Change,
+            "UNPARSED",
+            None,
+        ));
         json!({
             "kind": "sql",
             "sql": sql,
-            "class": "data",
-            "target": target_catalog(sql),
+            "class": class.as_str(),
+            "target": target.and_then(|target| target.catalog),
             "argumentsSha256": sha256_hex(sql.as_bytes()),
         })
     }
@@ -1853,15 +1820,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_plan_of_sql_and_pipeline_start_is_checked_before_it_is_stored() {
-        // A SQL step that is not one of the five kinds never reaches the store.
+        // A SQL step that is `never` never reaches the store.
         let state = crate::router_tests::test_state_with_db(None);
         let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
         let who = principal("alice");
-        let bad = vec![json!({"sql": "DROP TABLE gold.orders"})];
-        let err = create_plan(&state, &pool, "alice", &who, bad, "cleanup")
+        let bad = vec![json!({"sql": "GRANT SELECT ON gold.orders TO bob"})];
+        let err = create_plan(&state, &pool, "alice", &who, bad, "access")
             .await
-            .expect_err("DROP is not plannable");
-        assert!(err.contains("only INSERT"), "{err}");
+            .expect_err("GRANT is never plannable");
+        assert_eq!(
+            err,
+            "access is managed on the Catalog resource, not with SQL"
+        );
     }
 
     #[tokio::test]

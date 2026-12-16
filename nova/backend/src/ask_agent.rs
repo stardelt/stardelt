@@ -1990,8 +1990,11 @@ mod tests {
                 sql: Some(statement.to_string()),
                 tool: None,
                 arguments: None,
-                class: "data".to_string(),
-                target: crate::agent_actions::target_catalog(statement),
+                class: "change".to_string(),
+                target: crate::sql_class::statement_class(statement)
+                    .ok()
+                    .and_then(|(_, _, target)| target)
+                    .and_then(|target| target.catalog),
                 arguments_sha256: "abc".to_string(),
             }],
         }

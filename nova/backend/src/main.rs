@@ -171,6 +171,7 @@ mod secret_store;
 mod session_store;
 mod shared_accounts;
 mod sharing;
+mod sql_class;
 mod stages;
 mod statements;
 mod streams;

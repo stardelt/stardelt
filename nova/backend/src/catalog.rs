@@ -346,6 +346,31 @@ pub fn layer_in(layers: &HashMap<String, String>, name: &str) -> Option<String> 
     layers.get(name).cloned().or_else(|| layer_from_name(name))
 }
 
+/// One catalog's declared environment (`production` or `None`), read from the `Catalog`
+/// resources of Nova's namespace. `None` without a cluster client, when the list fails or
+/// when the catalog does not declare `stardelt.io/environment: production`. Not cached: the
+/// production guard runs only on a destructive proposal.
+pub(crate) async fn catalog_environment(state: &AppState, name: &str) -> Option<String> {
+    let client = state.kube.clone()?;
+    let list = crate::admin_catalogs::catalogs_api(client)
+        .list(&kube::api::ListParams::default())
+        .await
+        .ok()?;
+    for object in list.items {
+        let Ok(value) = serde_json::to_value(&object) else {
+            continue;
+        };
+        if value
+            .pointer("/metadata/name")
+            .and_then(serde_json::Value::as_str)
+            == Some(name)
+        {
+            return environment_of_object(&value);
+        }
+    }
+    None
+}
+
 /// Where a catalog sorts: bronze, silver, gold, then everything without a layer.
 pub fn layer_rank(layer: Option<&str>) -> usize {
     layer

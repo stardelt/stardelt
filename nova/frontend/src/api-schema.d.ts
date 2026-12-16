@@ -139,7 +139,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The last calls of the hosted MCP endpoint (`/mcp`), newest first: when, the signed-in subject, the client id (`azp`), the tool, its class, what it touched, the status, the duration and a SHA-256 of the arguments — never the arguments themselves, and never a result. The in-Nova Agent's calls also name the conversation, the model endpoint and the mode (`ask` or `agent`). `limit` is 1 to 500 (50 by default); `sub` and `tool` narrow by exact match. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
+        /** @description The last calls of the hosted MCP endpoint (`/mcp`), newest first: when, the signed-in subject, the client id (`azp`), the tool, its class (`read`, `metadata`, `change`, `data`, `destructive` or `execute`), what it touched, the status, the duration and a SHA-256 of the arguments — never the arguments themselves, and never a result. The in-Nova Agent's calls also name the conversation, the model endpoint and the mode (`ask` or `agent`). `limit` is 1 to 500 (50 by default); `sub` and `tool` narrow by exact match. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
         get: operations["admin_mcp_audit"];
         put?: never;
         post?: never;
@@ -210,7 +210,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation, the model endpoint and the mode (`ask` or `agent`). Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
+        /** @description The caller's own agent trail (nova#2471, D6): every tool call through the hosted MCP endpoint made as this person, newest first — when, the client id (`azp`), the tool, its class (`read`, `metadata`, `change`, `data`, `destructive` or `execute`), what it touched (`target`), the status, the duration, a SHA-256 of the arguments (never the arguments themselves or a result), and — for the in-Nova Agent — the conversation, the model endpoint and the mode (`ask` or `agent`). Only the caller's own rows, whatever `sub` they ask for. `limit` is 1 to 500 (50 by default). Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
         get: operations["agent_calls"];
         put?: never;
         post?: never;
@@ -5080,7 +5080,7 @@ export interface components {
             argumentsSha256: string;
             /** Format: int64 */
             atMs: number;
-            /** @description The tool's kind: `read`, `metadata`, `data`, `destructive` or `execute`. */
+            /** @description The tool's kind: `read`, `metadata`, `change`, `data`, `destructive` or `execute`. */
             class?: string | null;
             client?: string | null;
             /**
@@ -5892,7 +5892,10 @@ export interface components {
             arguments?: Record<string, never> | null;
             /** @description Hex SHA-256 of the step's exact SQL or canonical arguments (never the values). */
             argumentsSha256: string;
-            /** @description The tool class (`data` for every plannable step). */
+            /**
+             * @description The step class: `change` or `destructive` for SQL, `metadata` for metadata tools
+             *     and operations, `data` or `execute` for other tool and operation steps.
+             */
             class: string;
             /** @description `sql` or `tool`. */
             kind: string;
