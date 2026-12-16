@@ -1719,6 +1719,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/model-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The caller's own model usage this month (UTC): `month` as `YYYY-MM`, the month's tokens in and out, the number of calls, how many of them had estimated token counts (`ceil(bytes / 4)`, so the page can say "about"), and `recent` — the caller's last calls, newest first, `limit` 1 to 100 (20 by default). Only the caller's own rows: never a `sub` or `group` query parameter. No prompt and no answer text: the table stores sizes and SHA-256 hashes. Without a state store the answer is 503. Answers `Cache-Control: no-store`. */
+        get: operations["my_model_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/metrics/{id}": {
         parameters: {
             query?: never;
@@ -5250,6 +5267,23 @@ export interface components {
             groups: components["schemas"]["UsageRow"][];
             /** @description `YYYY-MM`, the calendar month the totals cover (UTC). */
             month: string;
+        };
+        /** @description The caller's own usage this month, and their last calls. */
+        MyModelUsage: {
+            /** Format: int64 */
+            calls: number;
+            /**
+             * Format: int64
+             * @description Calls whose token counts were estimated (`ceil(bytes / 4)`), so the page can say "about".
+             */
+            estimatedCalls: number;
+            /** @description `YYYY-MM`, the calendar month the totals cover (UTC). */
+            month: string;
+            recent: components["schemas"]["UsageCall"][];
+            /** Format: int64 */
+            tokensIn: number;
+            /** Format: int64 */
+            tokensOut: number;
         };
         /** @description Iceberg `ListNamespaces` result: each namespace is a list of levels. */
         NamespacesResponse: {
@@ -14005,6 +14039,47 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    my_model_usage: {
+        parameters: {
+            query?: {
+                /** @description How many recent calls, 1 to 100 (default 20) */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's month totals and last calls */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyModelUsage"];
+                };
+            };
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no state store */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

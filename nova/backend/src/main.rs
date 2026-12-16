@@ -873,6 +873,7 @@ fn public_router() -> Router<Arc<AppState>> {
 fn api_router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/me", get(me))
+        .route("/me/model-usage", get(model_usage::mine))
         // What this process is (#55 slice 1): the footer and the update card compare it.
         .route("/version", get(version::version))
         .route("/catalog/warehouse", get(catalog::warehouse_info))

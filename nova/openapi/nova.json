@@ -8525,6 +8525,59 @@
         }
       }
     },
+    "/api/me/model-usage": {
+      "get": {
+        "tags": [
+          "internal"
+        ],
+        "description": "The caller's own model usage this month (UTC): `month` as `YYYY-MM`, the month's tokens in and out, the number of calls, how many of them had estimated token counts (`ceil(bytes / 4)`, so the page can say \"about\"), and `recent` — the caller's last calls, newest first, `limit` 1 to 100 (20 by default). Only the caller's own rows: never a `sub` or `group` query parameter. No prompt and no answer text: the table stores sizes and SHA-256 hashes. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+        "operationId": "my_model_usage",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many recent calls, 1 to 100 (default 20)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's month totals and last calls",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyModelUsage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/metrics/{id}": {
       "delete": {
         "tags": [
@@ -21586,6 +21639,47 @@
           "month": {
             "type": "string",
             "description": "`YYYY-MM`, the calendar month the totals cover (UTC)."
+          }
+        }
+      },
+      "MyModelUsage": {
+        "type": "object",
+        "description": "The caller's own usage this month, and their last calls.",
+        "required": [
+          "month",
+          "tokensIn",
+          "tokensOut",
+          "calls",
+          "estimatedCalls",
+          "recent"
+        ],
+        "properties": {
+          "calls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "estimatedCalls": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Calls whose token counts were estimated (`ceil(bytes / 4)`), so the page can say \"about\"."
+          },
+          "month": {
+            "type": "string",
+            "description": "`YYYY-MM`, the calendar month the totals cover (UTC)."
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageCall"
+            }
+          },
+          "tokensIn": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tokensOut": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
