@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "One share of tables: catalog.schema.table names and the Recipient resources allowed to read them, for the Delta Sharing protocol and Iceberg REST recipients (#49). The resource is validated, nothing serves it yet.",
+  "properties": {
+    "spec": {
+      "description": "One share of tables: `catalog.schema.table` names and the `Recipient` resources allowed to\nread them.",
+      "properties": {
+        "description": {
+          "description": "What the share holds, for people reading it.",
+          "maxLength": 500,
+          "nullable": true,
+          "type": "string"
+        },
+        "ownerGroup": {
+          "description": "The Keycloak group that manages this share.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "recipients": {
+          "description": "Names of `Recipient` resources in the same namespace allowed to read the share.",
+          "items": {
+            "maxLength": 63,
+            "minLength": 1,
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "tables": {
+          "description": "The shared tables as `catalog.schema.table`, 1 to 50, each listed once.",
+          "items": {
+            "maxLength": 512,
+            "minLength": 5,
+            "type": "string"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "ownerGroup",
+        "tables"
+      ],
+      "type": "object",
+      "x-kubernetes-validations": [
+        {
+          "message": "spec.tables lists each table once",
+          "rule": "self.tables.all(t, self.tables.exists_one(u, u == t))"
+        },
+        {
+          "message": "spec.recipients lists each recipient once",
+          "rule": "!has(self.recipients) || self.recipients.all(r, self.recipients.exists_one(s, s == r))"
+        }
+      ]
+    },
+    "status": {
+      "description": "What the operator last did with the share.",
+      "nullable": true,
+      "properties": {
+        "conditions": {
+          "items": {
+            "properties": {
+              "lastTransitionTime": {
+                "nullable": true,
+                "type": "string"
+              },
+              "message": {
+                "nullable": true,
+                "type": "string"
+              },
+              "observedGeneration": {
+                "format": "int64",
+                "nullable": true,
+                "type": "integer"
+              },
+              "reason": {
+                "nullable": true,
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "observedGeneration": {
+          "format": "int64",
+          "nullable": true,
+          "type": "integer"
+        },
+        "phase": {
+          "default": "",
+          "description": "The share's phase; nothing reconciles it yet.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "spec"
+  ],
+  "title": "Share",
+  "type": "object"
+}
