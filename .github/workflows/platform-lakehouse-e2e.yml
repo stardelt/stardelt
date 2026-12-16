@@ -122,7 +122,7 @@ jobs:
           {
             echo "## Lakehouse e2e: journey-fresh-node.sh exit ${code}"
             echo '```'
-            grep -E '^(✓|journey-fresh-node: PASS)' "$RUNNER_TEMP/journey.txt" || true
+            grep -E '^([✓✗?]|journey-fresh-node: )' "$RUNNER_TEMP/journey.txt" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           # J1 identity, J3 write and X1 exit read pass, or the run is red: the journey is the
@@ -159,6 +159,7 @@ jobs:
           free -m > "$RUNNER_TEMP/diag/free.txt"
           sudo journalctl -k --no-pager | grep 'apparmor="DENIED"' | tail -n 200 > "$RUNNER_TEMP/diag/apparmor-denials.txt" 2>&1 || true
           cp "$RUNNER_TEMP/verify.txt" "$RUNNER_TEMP/diag/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/journey.txt" "$RUNNER_TEMP/diag/" 2>/dev/null || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
