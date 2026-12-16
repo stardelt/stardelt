@@ -48,6 +48,82 @@ pub(crate) const MAX_TOOL_RESULT_CHARS: usize = 8_000;
 const STEP_ROWS: usize = 50;
 /// The last message the model gets when the tool cap is reached (D3).
 pub(crate) const ANSWER_NOW: &str = "You have used every tool call this question allows. Answer now in words with what you have. Name only checks you made with the tool calls above, and say plainly what you could not check.";
+/// How many times one question may reach `propose`: one proposal and two re-proposals.
+pub(crate) const MAX_PROPOSALS: usize = 3;
+/// The message the model gets after the third refused proposal.
+pub(crate) const PROPOSALS_SPENT: &str =
+    "You have proposed three plans and each was refused. Answer now in words with what you have.";
+/// The error the model hears when it calls `propose_actions` past the proposal limit.
+const USED_ALL_PROPOSALS: &str =
+    "you have used all 3 plan attempts this question; answer in words with what you have";
+/// What the model hears beside a permission refusal.
+const PERMISSION_HINT: &str = "Permission denied: call my_access to see which catalogs and namespaces the person may write, then propose the step in one of them; when none is writable, say which groups may write it.";
+/// What the model hears beside a missing table, column or name.
+const NOT_FOUND_HINT: &str = "Not found: call catalog_search with part of the name to see the closest tables, use one of the names it returns, and catalog_describe a table before naming its columns.";
+/// What the model hears beside a step that cannot be proposed.
+const NOT_PLANNABLE_HINT: &str = "This step cannot be proposed: propose the plannable tool or operation that does it (propose_actions lists them), or give the person the SQL to run in the SQL editor.";
+/// What the model hears when its tool or proposal budget is spent.
+const BUDGET_HINT: &str = "Answer now in words with what you have; name only checks you made with the tool calls above, and say plainly what you could not check.";
+
+/// The next step for an error the model just got, from its wording alone (#3728 decision 2).
+/// Permission comes first: `no such pipeline, or it is not visible to you` is a refusal, not a
+/// missing name. `None` when the sentence names no class.
+pub(crate) fn recovery_hint(error: &str) -> Option<&'static str> {
+    let lower = error.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+    if has(&[
+        "you may not write",
+        "you cannot write",
+        "you cannot browse",
+        "you may not run",
+        "proposed only by an administrator",
+        "access denied",
+        "not visible to you",
+    ]) {
+        return Some(PERMISSION_HINT);
+    }
+    if has(&[
+        "not found",
+        "does not exist",
+        "no such",
+        "cannot be resolved",
+        "unknown table",
+        "unknown column",
+    ]) {
+        return Some(NOT_FOUND_HINT);
+    }
+    if has(&[
+        "cannot be part of a plan",
+        "cannot be planned in production",
+        "cannot be proposed",
+        "access is managed on the catalog resource",
+        "read statements run directly with sql_read",
+        "one statement only",
+    ]) {
+        return Some(NOT_PLANNABLE_HINT);
+    }
+    if has(&["budget", "spent", "every tool call this question allows"]) {
+        return Some(BUDGET_HINT);
+    }
+    None
+}
+
+/// The result the model hears with a `hint` beside its `error` when [`recovery_hint`] knows
+/// the class; unchanged otherwise.
+fn with_hint(result: Value) -> Value {
+    let Some(hint) = result
+        .get("error")
+        .and_then(Value::as_str)
+        .and_then(recovery_hint)
+    else {
+        return result;
+    };
+    let mut result = result;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("hint".to_string(), json!(hint));
+    }
+    result
+}
 /// The line the server adds to an answer the tool cap cut short (#3113): the person must
 /// know the answer may be incomplete, whatever the model wrote.
 pub(crate) fn stopped_at_cap(max_tool_calls: usize) -> String {
@@ -91,7 +167,7 @@ fn propose_description() -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {{\"sql\": \"…\"}}, tool steps as {{\"tool\": \"<tool>\", \"arguments\": {{…}}}} with a tool from [{tools}] and that tool's arguments, and the person's own buttons as {{\"operation\": \"<operationId>\", \"path\": {{…}}}} from [{operations}]. A button that takes a JSON body carries it as `body`: one of [{body_operations}]; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person."
+        "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {{\"sql\": \"…\"}}, tool steps as {{\"tool\": \"<tool>\", \"arguments\": {{…}}}} with a tool from [{tools}] and that tool's arguments, and the person's own buttons as {{\"operation\": \"<operationId>\", \"path\": {{…}}}} from [{operations}]. A button that takes a JSON body carries it as `body`: one of [{body_operations}]; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person. You may call this at most 3 times per question; a refusal explains why and what to do next."
     )
 }
 /// The parameters of `propose_actions`.
@@ -479,6 +555,7 @@ where
     let mut last_sql: Option<String> = None;
     let mut pending: Option<PendingAction> = None;
     let mut tool_calls = 0usize;
+    let mut proposals = 0usize;
     let mut model_calls = 0usize;
     let mut asked_final = false;
     let mut text: Option<String> = None;
@@ -519,6 +596,16 @@ where
             // A proposal never goes through a tool: Ask checks and stores the plan and
             // ends the turn, and nothing runs (#2877).
             if name == PROPOSE_TOOL && allowed(&name, offered) {
+                if proposals >= MAX_PROPOSALS {
+                    let heard = json!({ "error": USED_ALL_PROPOSALS, "hint": BUDGET_HINT });
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": id,
+                        "content": cut(with_hint(heard), MAX_TOOL_RESULT_CHARS).to_string(),
+                    }));
+                    continue;
+                }
+                proposals += 1;
                 let reason = arguments
                     .get("reason")
                     .and_then(Value::as_str)
@@ -534,17 +621,20 @@ where
                         break 'turn;
                     }
                     Err(sentence) => {
-                        let heard = json!({ "error": sentence });
+                        let heard = with_hint(json!({ "error": sentence }));
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": id,
                             "content": cut(heard, MAX_TOOL_RESULT_CHARS).to_string(),
                         }));
+                        if proposals >= MAX_PROPOSALS {
+                            messages.push(json!({ "role": "user", "content": PROPOSALS_SPENT }));
+                        }
                         continue;
                     }
                 }
             }
-            let result = if name.is_empty() || !allowed(&name, offered) {
+            let result = with_hint(if name.is_empty() || !allowed(&name, offered) {
                 json!({ "error": not_available(&name) })
             } else {
                 tool_calls += 1;
@@ -575,7 +665,7 @@ where
                     "verified_queries" if !send_rows => without_expected(&raw),
                     _ => raw,
                 }
-            };
+            });
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": id,
@@ -2144,5 +2234,273 @@ mod tests {
                 .contains("only INSERT, UPDATE, DELETE, MERGE and CREATE TABLE AS"),
             "{last}"
         );
+    }
+
+    #[test]
+    fn recovery_hint_has_four_classes() {
+        let cases = [
+            (
+                "you may not write gold: none of your groups holds write or create on it; call my_access to see which groups may",
+                Some(PERMISSION_HINT),
+            ),
+            (
+                "a destructive statement on the production catalog gold is proposed only by an administrator",
+                Some(PERMISSION_HINT),
+            ),
+            (
+                "you may not run team/prod: no such pipeline, or it is not visible to you",
+                Some(PERMISSION_HINT),
+            ),
+            (
+                "Table 'gold.shop.orders' does not exist",
+                Some(NOT_FOUND_HINT),
+            ),
+            ("Column 'age' cannot be resolved", Some(NOT_FOUND_HINT)),
+            ("unknown table shop", Some(NOT_FOUND_HINT)),
+            (
+                "this tool cannot be part of a plan yet",
+                Some(NOT_PLANNABLE_HINT),
+            ),
+            (
+                "this statement cannot be proposed",
+                Some(NOT_PLANNABLE_HINT),
+            ),
+            (
+                "access is managed on the Catalog resource, not with SQL",
+                Some(NOT_PLANNABLE_HINT),
+            ),
+            (
+                "read statements run directly with sql_read, not in a plan",
+                Some(NOT_PLANNABLE_HINT),
+            ),
+            ("the model budget is spent", Some(BUDGET_HINT)),
+            (ANSWER_NOW, Some(BUDGET_HINT)),
+            ("the engine is not reachable", None),
+        ];
+        for (sentence, expected) in cases {
+            assert_eq!(recovery_hint(sentence), expected, "{sentence}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_proposal_carries_its_hint() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let mut answers = vec![
+            tool_call(
+                "propose_actions",
+                json!({"steps": [{"sql": "DELETE FROM gold.shop.orders"}], "reason": "cleanup"}),
+            ),
+            words("I cannot write gold."),
+        ]
+        .into_iter();
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = answers.next().expect("two prepared answers");
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
+        let sentence = "you may not write gold: none of your groups holds write or create on it; call my_access to see which groups may";
+        let propose = |_steps: Value, _reason: String| async move { Err(sentence.to_string()) };
+        outcome_of(
+            run(
+                model,
+                tool,
+                propose,
+                json!([{"role": "user", "content": "delete the orders"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+        let second = seen.lock().expect("the log")[1].clone();
+        let last = second
+            .as_array()
+            .expect("a list")
+            .last()
+            .expect("a message");
+        assert_eq!(last["role"], json!("tool"));
+        let heard: Value =
+            serde_json::from_str(last["content"].as_str().expect("a string")).expect("JSON");
+        assert_eq!(heard["error"], json!(sentence));
+        assert!(
+            heard["hint"]
+                .as_str()
+                .expect("a hint")
+                .contains("my_access"),
+            "{heard}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_error_carries_its_hint() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let mut answers = vec![
+            tool_call("sql_read", json!({"sql": "SELECT * FROM gold.shop.orders"})),
+            words("The table does not exist."),
+        ]
+        .into_iter();
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = answers.next().expect("two prepared answers");
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async {
+            json!({"error": "Table 'gold.shop.orders' does not exist"})
+        };
+        outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "how many orders?"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+        let second = seen.lock().expect("the log")[1].clone();
+        let last = second
+            .as_array()
+            .expect("a list")
+            .last()
+            .expect("a message");
+        let heard: Value =
+            serde_json::from_str(last["content"].as_str().expect("a string")).expect("JSON");
+        assert!(
+            heard["hint"]
+                .as_str()
+                .expect("a hint")
+                .contains("catalog_search"),
+            "{heard}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_allows_three_proposals() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let mut answers: Vec<Answer> = (0..4)
+            .map(|_| {
+                tool_call(
+                    "propose_actions",
+                    json!({"steps": [{"sql": "INSERT INTO bronze.shop.customers VALUES (1)"}], "reason": "add one"}),
+                )
+            })
+            .collect();
+        answers.push(words("I could not propose a plan."));
+        let mut answers = answers.into_iter();
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = answers.next().expect("five prepared answers");
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
+        let called: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+        let propose = {
+            let called = Arc::clone(&called);
+            move |_steps: Value, _reason: String| {
+                *called.lock().expect("the log") += 1;
+                async { Err("this statement cannot be proposed".to_string()) }
+            }
+        };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                propose,
+                json!([{"role": "user", "content": "add a customer"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+        assert_eq!(*called.lock().expect("the log"), 3);
+        let seen = seen.lock().expect("the log");
+        let fourth = seen[3].as_array().expect("a list");
+        assert_eq!(
+            fourth.last().expect("a message"),
+            &json!({"role": "user", "content": PROPOSALS_SPENT})
+        );
+        assert_eq!(outcome.text.as_deref(), Some("I could not propose a plan."));
+    }
+
+    #[tokio::test]
+    async fn the_fourth_proposal_never_reaches_propose() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let mut answers: Vec<Answer> = (0..4)
+            .map(|_| {
+                tool_call(
+                    "propose_actions",
+                    json!({"steps": [{"sql": "INSERT INTO bronze.shop.customers VALUES (1)"}], "reason": "add one"}),
+                )
+            })
+            .collect();
+        answers.push(words("I could not propose a plan."));
+        let mut answers = answers.into_iter();
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = answers.next().expect("five prepared answers");
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
+        let called: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+        let propose = {
+            let called = Arc::clone(&called);
+            move |_steps: Value, _reason: String| {
+                *called.lock().expect("the log") += 1;
+                async { Err("this statement cannot be proposed".to_string()) }
+            }
+        };
+        outcome_of(
+            run(
+                model,
+                tool,
+                propose,
+                json!([{"role": "user", "content": "add a customer"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+        assert_eq!(*called.lock().expect("the log"), 3);
+        let seen = seen.lock().expect("the log");
+        let fifth = seen[4].as_array().expect("a list");
+        let last = fifth.last().expect("a message");
+        assert_eq!(last["role"], json!("tool"));
+        let heard: Value =
+            serde_json::from_str(last["content"].as_str().expect("a string")).expect("JSON");
+        assert_eq!(heard["error"], json!(USED_ALL_PROPOSALS));
+        assert_eq!(heard["hint"], json!(BUDGET_HINT));
     }
 }

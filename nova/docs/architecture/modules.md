@@ -31,11 +31,11 @@
 | `statements.rs` | SQL & query log | 744 | 816 | 5 | Trino |
 | `connections.rs` | Connections | 707 | 819 | 0 | Secret store (OpenBao) |
 | `secret_store.rs` | Connections | 699 | 363 | 0 | Secret store (OpenBao) |
+| `ask_agent.rs` | AI (Ask, MCP, models) | 691 | 1815 | 0 | Model endpoints (external) |
 | `query_log_collector.rs` | SQL & query log | 656 | 633 | 3 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `destinations.rs` | Pipelines & delivery | 647 | 354 | 4 | PostgreSQL state store |
 | `ask_runs.rs` | AI (Ask, MCP, models) | 633 | 578 | 2 | - |
 | `superset_person.rs` | Pipelines & delivery | 602 | 442 | 2 | Superset |
-| `ask_agent.rs` | AI (Ask, MCP, models) | 601 | 1547 | 0 | Model endpoints (external) |
 | `model_probe.rs` | AI (Ask, MCP, models) | 599 | 495 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `sharing.rs` | Catalog | 590 | 841 | 4 | Kubernetes API (CRDs), PostgreSQL state store |
 | `openapi.rs` | Core & identity | 571 | 779 | 1 | - |
@@ -88,4 +88,4 @@
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (87 files)** | | **68605** | **64254** | **216** | |
+| **total (87 files)** | | **68695** | **64522** | **216** | |
