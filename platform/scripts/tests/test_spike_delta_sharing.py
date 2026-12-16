@@ -8,6 +8,7 @@ unlabelled scratch namespace without a delete call, the drift/behind and cleanup
 guards, and redaction of the bearer token, SeaweedFS keys and the pull-secret token.
 Standard library only, like the other tests here.
 """
+import base64
 import json
 import os
 import shlex
@@ -113,7 +114,9 @@ if verb == "get":
             if name == scratch:
                 if state["exists"]:
                     if out_mode and "jsonpath" in out_mode:
-                        if state["labeled"]:
+                        if "metadata.uid" in out_mode:
+                            print(os.environ.get("FAKE_NS_UID", "spike-uid"))
+                        elif state["labeled"]:
                             print(os.environ.get("FAKE_NAMESPACE_OWNER", "delta-sharing"))
                         else:
                             print("")
@@ -176,6 +179,9 @@ if verb == "delete":
             sys.stderr.write(
                 "injected delete failure: secret=SENTINEL_LEFTOVER_ERR\\n")
             sys.exit(1)
+        if os.environ.get("FAKE_FAIL_DELETE") == "1":
+            sys.stderr.write("injected persistent delete failure\\n")
+            sys.exit(1)
         state = load()
         state["exists"] = False
         state["labeled"] = False
@@ -203,7 +209,7 @@ STUB_MODULES = {
         "    def __init__(self, endpoint):\n"
         "        self.endpoint = endpoint\n"
         "    def generate_presigned_url(self, op, Params=None, ExpiresIn=0):\n"
-        "        if self.endpoint.endswith(':1'):\n"
+        "        if ExpiresIn == 1:\n"
         "            return 'http://127.0.0.1:1/bucket/key?X-Amz-Signature=deadbeef'\n"
         "        return '%s/%s/%s?X-Amz-Algorithm=AWS4&X-Amz-Signature=deadbeef' % (\n"
         "            self.endpoint, Params['Bucket'], Params['Key'])\n"
@@ -380,6 +386,8 @@ STUB_MODULES = {
         "    files = [o['file'] for o in qlines if 'file' in o]\n"
         "    if not files or 'X-Amz-Signature=' not in files[0]['url']:\n"
         "        raise AssertionError('missing presigned file action')\n"
+        "    if '127.0.0.1:1/' in files[0]['url']:\n"
+        "        raise AssertionError('file action URL was not the proxy URL')\n"
         "    req = urllib.request.Request(files[0]['url'], headers={'Range': 'bytes=0-63'})\n"
         "    with urllib.request.urlopen(req, timeout=10) as r:\n"
         "        if r.status != 206:\n"
@@ -524,6 +532,17 @@ class SpikeDeltaSharingContract(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(called, "", called)
 
+    def test_scratch_namespace_forbidden_names_are_refused_before_kubectl(self):
+        for value in ("default", "kube-system", "kube-public",
+                      "kube-node-lease", "stardelt"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as td:
+                result, called, _ = self.run_script(
+                    {"SCRATCH_NS": value}, Path(td)
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refusing SCRATCH_NS=", result.stderr)
+                self.assertEqual(called, "", called)
+
     def test_failed_label_still_deletes_namespace_created_by_this_run(self):
         with tempfile.TemporaryDirectory() as td:
             result, called, _ = self.run_script(
@@ -534,6 +553,29 @@ class SpikeDeltaSharingContract(unittest.TestCase):
             self.assertIn("label namespace spike-delta-sharing", called)
             self.assertIn("delete namespace spike-delta-sharing", called)
             self.assertIn("cleanup=yes", result.stdout)
+
+    def test_uid_mismatch_refuses_to_delete_unlabelled_namespace(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, called, _ = self.run_script(
+                {"FAKE_FAIL_LABEL": "1", "FAKE_NS_UID": ""}, Path(td)
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("create namespace spike-delta-sharing", called)
+            self.assertNotIn("delete namespace", called)
+            self.assertNotIn("cleanup=yes", result.stdout)
+            self.assertIn("refusing to delete namespace", result.stderr)
+
+    def test_persistent_cleanup_failure_never_prints_cleanup_yes(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, called, _ = self.run_script(
+                {"FAKE_FAIL_APPLY": "1", "FAKE_FAIL_DELETE": "1",
+                 "CLEANUP_TIMEOUT": "1"},
+                Path(td),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("delete namespace spike-delta-sharing", called)
+            self.assertNotIn("cleanup=yes", result.stdout)
+            self.assertIn("still exists after 1s", result.stderr)
 
     def test_trap_cleans_up_after_mid_setup_failure(self):
         with tempfile.TemporaryDirectory() as td:
@@ -654,15 +696,18 @@ class SpikeDeltaSharingContract(unittest.TestCase):
             redact_py.write_text(redactor)
             for name, value in sentinels.items():
                 (tmp / name).write_text(value)
+            encoded = base64.b64encode(
+                sentinels["ghcr-token"].encode()).decode()
             log = root / "pod.log"
             log.write_text(
                 "Authorization: Bearer %s\n"
                 "s3_secret=%s access=%s ghcr=%s\n"
                 "http://127.0.0.1:9000/bucket/key?"
                 "X-Amz-Credential=%s&X-Amz-Signature=SENTINEL_SIG_XYZ\n"
+                ".dockerconfigjson data: %s\n"
                 % (sentinels["bearer-token"], sentinels["s3-secret-key"],
                    sentinels["s3-access-key"], sentinels["ghcr-token"],
-                   sentinels["s3-access-key"])
+                   sentinels["s3-access-key"], encoded)
             )
             result = subprocess.run(
                 [sys.executable, str(redact_py), "file", str(log), "20", str(tmp)],
@@ -672,6 +717,7 @@ class SpikeDeltaSharingContract(unittest.TestCase):
             self.assertIn("[redacted]", result.stdout)
             for value in sentinels.values():
                 self.assertNotIn(value, result.stdout)
+            self.assertNotIn(encoded, result.stdout)
             self.assertNotIn("SENTINEL_SIG_XYZ", result.stdout)
 
             harness = root / "harness.sh"

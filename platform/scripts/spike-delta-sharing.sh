@@ -121,7 +121,7 @@ mkdir -p "$scratch_root"
 tmp="$(mktemp -d "$scratch_root/spike-delta-sharing.XXXXXX")"
 
 cat > "$tmp/redact.py" <<'PY'
-import json, os, re, sys
+import base64, json, os, re, sys
 
 SECRET_FILES = ("s3-access-key", "s3-secret-key", "bearer-token", "ghcr-token")
 # secret files hold one value per line; ghcr-token can collect every registry credential.
@@ -140,6 +140,9 @@ def secret_words(tmp):
                 value = line.strip()
                 if len(value) >= 4:
                     words.append(value)
+                    encoded = base64.b64encode(value.encode()).decode()
+                    if len(encoded) >= 4:
+                        words.append(encoded)
         except OSError:
             pass
     return sorted(set(words), key=len, reverse=True)
@@ -190,13 +193,13 @@ log() { printf '%s: %s\n' "$NAME" "$*" | redact_stream >&2; }
 die() { printf '%s: ERROR %s\n' "$NAME" "$*" | redact_stream >&2; exit 1; }
 
 SCRATCH_CREATED=no
-SCRATCH_OWNED=no
+SCRATCH_UID=""
 CLEANUP_DONE=no
 CLEANUP_REPORTED=no
 
 # shellcheck disable=SC2329  # called by the trap below
 run_cleanup() {
-  local rc=0 labels=""
+  local rc=0 labels="" can_delete=no current_uid=""
   if [ "$SCRATCH_CREATED" != yes ]; then
     return 0
   fi
@@ -208,25 +211,35 @@ run_cleanup() {
       -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>"$tmp/kubectl.err")"; then
       log "cleanup cannot read labelled namespaces: $(cat "$tmp/kubectl.err")"
       rc=1
-    elif ! printf '%s\n' "$labels" | grep -Fxq "$SCRATCH_NS" \
-         && [ "$SCRATCH_OWNED" != yes ]; then
-      log "cleanup refusing to delete namespace $SCRATCH_NS: missing label stardelt.io/spike=delta-sharing"
-      rc=1
     else
-      kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null 2>&1
-      local waited=0
-      while [ "$waited" -lt "$CLEANUP_TIMEOUT" ]; do
-        if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
-          break
-        fi
-        sleep 1
-        waited=$((waited + 1))
-      done
-      if kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
-        log "cleanup namespace $SCRATCH_NS still exists after ${CLEANUP_TIMEOUT}s"
-        rc=1
+      if printf '%s\n' "$labels" | grep -Fxq "$SCRATCH_NS"; then
+        can_delete=yes
       else
-        log "cleanup namespace=$SCRATCH_NS ok"
+        current_uid="$(kubectl get namespace "$SCRATCH_NS" \
+          -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
+        if [ -n "$SCRATCH_UID" ] && [ "$current_uid" = "$SCRATCH_UID" ]; then
+          can_delete=yes
+        else
+          log "cleanup refusing to delete namespace $SCRATCH_NS: missing label stardelt.io/spike=delta-sharing and UID mismatch"
+          rc=1
+        fi
+      fi
+      if [ "$can_delete" = yes ]; then
+        kubectl delete namespace "$SCRATCH_NS" --wait=false >/dev/null 2>&1
+        local waited=0
+        while [ "$waited" -lt "$CLEANUP_TIMEOUT" ]; do
+          if ! kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+            break
+          fi
+          sleep 1
+          waited=$((waited + 1))
+        done
+        if kubectl get namespace "$SCRATCH_NS" >/dev/null 2>&1; then
+          log "cleanup namespace $SCRATCH_NS still exists after ${CLEANUP_TIMEOUT}s"
+          rc=1
+        else
+          log "cleanup namespace=$SCRATCH_NS ok"
+        fi
       fi
     fi
   fi
@@ -302,11 +315,11 @@ log "pins trino=$trino_image spark=$spark_image jupyter=$jupyter_image seaweedfs
 # ---------------------------------------------------------------------------
 # 1. Scratch namespace, generated secrets (never printed), and the pull Secret.
 # ---------------------------------------------------------------------------
-# Preflight proved the namespace absent; this run owns whatever it creates here.
-SCRATCH_OWNED=yes
 kubectl create namespace "$SCRATCH_NS" >/dev/null 2>"$tmp/kubectl.err" \
   || die "creating namespace $SCRATCH_NS: $(cat "$tmp/kubectl.err")"
 SCRATCH_CREATED=yes
+SCRATCH_UID="$(kubectl get namespace "$SCRATCH_NS" \
+  -o jsonpath='{.metadata.uid}' 2>"$tmp/kubectl.err" || true)"
 kubectl label namespace "$SCRATCH_NS" stardelt.io/spike=delta-sharing --overwrite \
   >/dev/null 2>"$tmp/kubectl.err" \
   || die "labelling namespace $SCRATCH_NS: $(cat "$tmp/kubectl.err")"
