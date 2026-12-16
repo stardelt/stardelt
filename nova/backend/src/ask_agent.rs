@@ -53,6 +53,9 @@ pub(crate) const MAX_PROPOSALS: usize = 3;
 /// The message the model gets after the third refused proposal.
 pub(crate) const PROPOSALS_SPENT: &str =
     "You have proposed three plans and each was refused. Answer now in words with what you have.";
+/// The message the model gets when its final answer hands over a write instead of proposing it.
+pub(crate) const WRITE_INTENT_NUDGE: &str =
+    "You can propose this yourself with propose_actions; do it now.";
 /// The error the model hears when it calls `propose_actions` past the proposal limit.
 const USED_ALL_PROPOSALS: &str =
     "you have used all 3 plan attempts this question; answer in words with what you have";
@@ -64,6 +67,46 @@ const NOT_FOUND_HINT: &str = "Not found: call catalog_search with part of the na
 const NOT_PLANNABLE_HINT: &str = "This step cannot be proposed: propose the plannable tool or operation that does it (propose_actions lists them), or give the person the SQL to run in the SQL editor.";
 /// What the model hears when its tool or proposal budget is spent.
 const BUDGET_HINT: &str = "Answer now in words with what you have; name only checks you made with the tool calls above, and say plainly what you could not check.";
+
+/// Whether a final answer hands over a write: a fenced code block that is a change or
+/// destructive statement, or a phrase telling the person to run it themselves.
+pub(crate) fn write_intent(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if [
+        "run this yourself",
+        "run it yourself",
+        "run the sql yourself",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+    {
+        return true;
+    }
+    let mut body: Vec<&str> = Vec::new();
+    let mut in_block = false;
+    for line in text.lines() {
+        if line.trim().starts_with("```") {
+            if in_block {
+                let statement = body.join("\n");
+                if let Ok((class, _, _)) = crate::sql_class::statement_class(&statement)
+                    && matches!(
+                        class,
+                        crate::sql_class::Class::Change | crate::sql_class::Class::Destructive
+                    )
+                {
+                    return true;
+                }
+                body.clear();
+                in_block = false;
+            } else {
+                in_block = true;
+            }
+        } else if in_block {
+            body.push(line);
+        }
+    }
+    false
+}
 
 /// The next step for an error the model just got, from its wording alone (#3728 decision 2).
 /// Permission comes first: `no such pipeline, or it is not visible to you` is a refusal, not a
@@ -558,6 +601,7 @@ where
     let mut proposals = 0usize;
     let mut model_calls = 0usize;
     let mut asked_final = false;
+    let mut nudged = false;
     let mut text: Option<String> = None;
 
     'turn: while model_calls < MAX_MODEL_CALLS {
@@ -575,6 +619,18 @@ where
         // tools withdrawn there is nothing left to run at all.
         if calls.is_empty() || !with_tools {
             let words = answer.content.trim();
+            if calls.is_empty()
+                && with_tools
+                && !nudged
+                && proposals == 0
+                && allowed(PROPOSE_TOOL, offered)
+                && write_intent(words)
+                && model_calls < MAX_MODEL_CALLS
+            {
+                nudged = true;
+                messages.push(json!({"role": "user", "content": WRITE_INTENT_NUDGE}));
+                continue 'turn;
+            }
             text = (!words.is_empty()).then(|| words.to_string());
             break;
         }
@@ -2502,5 +2558,194 @@ mod tests {
             serde_json::from_str(last["content"].as_str().expect("a string")).expect("JSON");
         assert_eq!(heard["error"], json!(USED_ALL_PROPOSALS));
         assert_eq!(heard["hint"], json!(BUDGET_HINT));
+    }
+
+    #[test]
+    fn write_intent_reads_blocks_and_phrases() {
+        assert!(write_intent(
+            "```sql\nINSERT INTO bronze.shop.t VALUES (1)\n```"
+        ));
+        assert!(write_intent("```\nDROP TABLE bronze.shop.t\n```"));
+        assert!(write_intent(
+            "```sql\nCREATE TABLE bronze.x AS SELECT 1\n```"
+        ));
+        assert!(write_intent("Run this yourself in the SQL editor."));
+        assert!(!write_intent("```sql\nSELECT * FROM bronze.shop.t\n```"));
+        assert!(!write_intent(
+            "```sql\nGRANT SELECT ON bronze.shop.t TO bob\n```"
+        ));
+        assert!(!write_intent("```sql\n```"));
+        assert!(!write_intent(
+            "I cannot change data; my tools are read-only."
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_write_handover_is_nudged_once() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let handover = "Here is the statement:\n```sql\nCREATE TABLE bronze.x AS SELECT 1\n```\nRun it yourself.";
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = words(handover);
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "create a table"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+
+        let seen = seen.lock().expect("the log");
+        assert_eq!(seen.len(), 2, "the model is asked exactly twice");
+        let second = seen[1].as_array().expect("a list");
+        assert_eq!(
+            second.last().expect("a message"),
+            &json!({"role": "user", "content": WRITE_INTENT_NUDGE})
+        );
+        assert_eq!(outcome.text.as_deref(), Some(handover));
+    }
+
+    #[tokio::test]
+    async fn a_read_only_answer_is_not_nudged() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = words("```sql\nSELECT 1\n```");
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "show one"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+
+        let seen = seen.lock().expect("the log");
+        assert_eq!(seen.len(), 1, "no nudge for a read-only answer");
+        assert!(
+            !seen[0]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .any(|message| message["content"] == json!(WRITE_INTENT_NUDGE)),
+            "a nudge message was sent"
+        );
+        assert_eq!(outcome.text.as_deref(), Some("```sql\nSELECT 1\n```"));
+    }
+
+    #[tokio::test]
+    async fn ask_mode_without_propose_is_not_nudged() {
+        let offered = openai_tools(&mcp_tools(), false, false);
+        let handover = "Here is the statement:\n```sql\nCREATE TABLE bronze.x AS SELECT 1\n```\nRun it yourself.";
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = words(handover);
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "create a table"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+
+        let seen = seen.lock().expect("the log");
+        assert_eq!(seen.len(), 1, "Ask mode has no proposal to nudge toward");
+        assert_eq!(outcome.text.as_deref(), Some(handover));
+    }
+
+    #[tokio::test]
+    async fn a_nudge_can_lead_to_a_proposal() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let handover = "Here is the statement:\n```sql\nCREATE TABLE bronze.x AS SELECT 1\n```\nRun it yourself.";
+        let mut answers = vec![
+            words(handover),
+            tool_call(
+                PROPOSE_TOOL,
+                json!({"steps": [{"sql": "CREATE TABLE bronze.x AS SELECT 1"}], "reason": "asked"}),
+            ),
+        ]
+        .into_iter();
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let model = {
+            let seen = Arc::clone(&seen);
+            move |messages: Value, _with_tools: bool| {
+                seen.lock().expect("the log").push(messages);
+                let answer = answers.next().expect("two prepared answers");
+                async move { Ok(answer) }
+            }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
+        let called: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+        let propose = {
+            let called = Arc::clone(&called);
+            move |_steps: Value, _reason: String| {
+                *called.lock().expect("the log") += 1;
+                let action = stored_action("CREATE TABLE bronze.x AS SELECT 1");
+                async move { Ok(action) }
+            }
+        };
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                propose,
+                json!([{"role": "user", "content": "create a table"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+
+        assert_eq!(seen.lock().expect("the log").len(), 2);
+        assert_eq!(*called.lock().expect("the log"), 1);
+        assert!(outcome.pending.is_some());
     }
 }
