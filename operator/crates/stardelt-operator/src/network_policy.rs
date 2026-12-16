@@ -32,6 +32,15 @@ pub const SEAWEEDFS_POLICY: &str = "seaweedfs-internal";
 /// The IdP's ingress policy: sign-in stays open in-cluster, metrics is gated
 /// (stardelt-platform#1161).
 pub const KEYCLOAK_POLICY: &str = "keycloak-ingress";
+
+/// Nova's ingress policy (stardelt/stardelt#3720): the public port admits only the ingress
+/// controller and the same-namespace in-cluster callers; the internal port admits only the
+/// Trino coordinator and the metrics scraper.
+pub const NOVA_POLICY: &str = "nova-ingress";
+/// Nova's public HTTP port (Service `http`, the UI and API).
+pub const NOVA_HTTP_PORT: i32 = 8080;
+/// Nova's internal port (Service `internal`, the query-log collector).
+pub const NOVA_INTERNAL_PORT: i32 = 8081;
 /// The sign-in, discovery and token port. Deliberately open to every source:
 /// every platform component and the ingress controller authenticate here.
 pub const KEYCLOAK_HTTP_PORT: i32 = 8080;
@@ -424,6 +433,60 @@ pub fn keycloak_ingress(namespace: &str) -> NetworkPolicy {
                         "prometheus",
                     )])]),
                     ports: Some(vec![port(KEYCLOAK_MANAGEMENT_PORT)]),
+                },
+            ]),
+            egress: None,
+        }),
+    }
+}
+
+/// Nova's ingress policy (stardelt/stardelt#3720): the Delta Sharing `allowedIps` check
+/// trusts the last `X-Forwarded-For` entry, which the ingress controller overwrites, so the
+/// public port admits only the ingress controller namespace (`spec.ingress.controllerNamespace`
+/// / `effective_controller_namespace()`) and the same-namespace in-cluster callers that speak
+/// to Nova directly (single-user notebook pods and agent pods). The internal query-log port
+/// admits only the Trino coordinator and a scraper-labelled Prometheus pod in any namespace.
+/// Kubelet probes come from the node and are unaffected, as with `lakekeeper_ingress`.
+pub fn nova_ingress(namespace: &str, controller_namespace: &str) -> NetworkPolicy {
+    let controller = NetworkPolicyPeer {
+        namespace_selector: Some(LabelSelector {
+            match_labels: Some(BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                controller_namespace.to_string(),
+            )])),
+            match_expressions: None,
+        }),
+        ..NetworkPolicyPeer::default()
+    };
+    NetworkPolicy {
+        metadata: meta(NOVA_POLICY, namespace),
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([(
+                    "app.kubernetes.io/name".to_string(),
+                    "nova".to_string(),
+                )])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![
+                NetworkPolicyIngressRule {
+                    from: Some(vec![
+                        controller,
+                        peer(&[("component", "singleuser-server")]),
+                        peer_key_exists("stardelt.io/agent-pod"),
+                    ]),
+                    ports: Some(vec![port(NOVA_HTTP_PORT)]),
+                },
+                NetworkPolicyIngressRule {
+                    from: Some(vec![
+                        peer(&[
+                            ("app.kubernetes.io/name", "trino"),
+                            ("app.kubernetes.io/component", "coordinator"),
+                        ]),
+                        peer_any_namespace(&[("app.kubernetes.io/name", "prometheus")]),
+                    ]),
+                    ports: Some(vec![port(NOVA_INTERNAL_PORT)]),
                 },
             ]),
             egress: None,
@@ -973,6 +1036,129 @@ mod tests {
             Some(IntOrString::Int(9000))
         );
         assert_eq!(ingress[1].ports.as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn nova_ingress_admits_only_the_ingress_controller_notebooks_and_agent_pods_on_8080() {
+        let policy = nova_ingress("data", "traefik");
+        assert_eq!(policy.metadata.name.as_deref(), Some(NOVA_POLICY));
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([("app.kubernetes.io/name".to_string(), "nova".to_string())])
+        );
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 2, "{ingress:?}");
+
+        let public = &ingress[0];
+        assert_eq!(public.ports.as_ref().unwrap(), &vec![port(NOVA_HTTP_PORT)]);
+        let peers = public.from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 3, "{peers:?}");
+        let controller = &peers[0];
+        assert!(controller.pod_selector.is_none());
+        assert!(controller.ip_block.is_none());
+        assert_eq!(
+            controller
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                "traefik".to_string()
+            )])
+        );
+        let notebook = &peers[1];
+        assert!(notebook.namespace_selector.is_none());
+        assert!(notebook.ip_block.is_none());
+        assert_eq!(
+            owner_labels(notebook),
+            BTreeMap::from([("component".to_string(), "singleuser-server".to_string())])
+        );
+        let agent = &peers[2];
+        assert!(agent.namespace_selector.is_none());
+        assert!(agent.ip_block.is_none());
+        let expressions = agent
+            .pod_selector
+            .as_ref()
+            .unwrap()
+            .match_expressions
+            .as_ref()
+            .expect("agent pod label exists");
+        assert_eq!(expressions.len(), 1);
+        assert_eq!(expressions[0].key, "stardelt.io/agent-pod");
+        assert_eq!(expressions[0].operator, "Exists");
+    }
+
+    #[test]
+    fn nova_ingress_admits_only_trino_and_the_scraper_on_8081() {
+        let policy = nova_ingress("data", "ingress-nginx");
+        let ingress = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap();
+        let internal = &ingress[1];
+        assert_eq!(
+            internal.ports.as_ref().unwrap(),
+            &vec![port(NOVA_INTERNAL_PORT)]
+        );
+        let peers = internal.from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 2, "{peers:?}");
+        let trino = &peers[0];
+        assert!(trino.namespace_selector.is_none());
+        assert!(trino.ip_block.is_none());
+        assert_eq!(
+            owner_labels(trino),
+            BTreeMap::from([
+                ("app.kubernetes.io/name".to_string(), "trino".to_string()),
+                (
+                    "app.kubernetes.io/component".to_string(),
+                    "coordinator".to_string()
+                ),
+            ])
+        );
+        let scraper = &peers[1];
+        let namespace = scraper.namespace_selector.as_ref().expect("any namespace");
+        assert!(namespace.match_labels.is_none());
+        assert!(namespace.match_expressions.is_none());
+        assert_eq!(
+            owner_labels(scraper),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "prometheus".to_string()
+            )])
+        );
+    }
+
+    #[test]
+    fn nova_ingress_carries_the_controller_namespace_argument() {
+        let policy = nova_ingress("data", "proxy-system");
+        let peers = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap()[0]
+            .from
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            peers[0]
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap()
+                .get("kubernetes.io/metadata.name")
+                .map(String::as_str),
+            Some("proxy-system")
+        );
     }
 
     #[test]

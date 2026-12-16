@@ -350,6 +350,8 @@ jobs:
         run: bash scripts/retry.sh helm dependency update chart
       - name: Nova's permissions agree (manifest and umbrella chart, platform#473)
         run: bash scripts/check-nova-rbac-parity.sh
+      - name: Nova's ingress policy is the same in the chart and the manifest (#3720)
+        run: python3 -m unittest scripts.tests.test_nova_network_policy -v
       - name: helm lint + template — umbrella chart
         run: |
           helm lint chart
