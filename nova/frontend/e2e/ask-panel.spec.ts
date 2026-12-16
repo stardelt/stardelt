@@ -265,8 +265,10 @@ test('the Agent panel close control shows its tooltip on keyboard focus', async 
   await expect(tooltip).toHaveCount(0)
   // Keyboard navigation, not `locator.focus()`: Base UI opens on focus only while the trigger
   // matches `:focus-visible` (useFocus), and a programmatic focus does not. History sits
-  // directly before Close Agent in the panel header, so one Tab lands on the trigger.
+  // two controls before Close Agent in the panel header (the usage menu is between them), so
+  // two Tabs land on the trigger.
   await page.getByRole('button', { name: 'History' }).focus()
+  await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await expect(page.getByRole('button', { name: 'Close Agent' })).toBeFocused()
   await expect(tooltip).toHaveText('Close Agent')

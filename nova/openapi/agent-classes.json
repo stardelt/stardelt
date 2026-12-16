@@ -393,6 +393,10 @@
       "class": "read",
       "exposed": false
     },
+    "my_model_usage": {
+      "class": "read",
+      "exposed": false
+    },
     "namespaces_create": {
       "class": "data",
       "exposed": true

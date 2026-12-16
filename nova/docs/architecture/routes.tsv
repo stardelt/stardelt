@@ -80,6 +80,7 @@ GET	/api/lineage/columns	lineage_api	main	signed-in
 GET	/api/lineage/read-tables	lineage_api	main	signed-in
 GET	/api/lineage/runs/{run_id}	lineage_api	main	signed-in
 GET	/api/me	main	main	signed-in
+GET	/api/me/model-usage	model_usage	main	signed-in
 GET	/api/model-endpoints	model_endpoints	main	signed-in
 GET	/api/models/{endpoint}/v1/models	model_proxy	main	signed-in
 GET	/api/notebooks	notebooks	notebooks	signed-in

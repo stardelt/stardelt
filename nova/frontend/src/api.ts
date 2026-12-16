@@ -586,6 +586,9 @@ export type ModelUsageCall = Schema<'UsageCall'>
 /** The answer of `GET /api/admin/model-usage`: the month's totals and the last calls. */
 export type ModelUsage = Schema<'ModelUsage'>
 
+/** The caller's own usage this month (`GET /api/me/model-usage`). */
+export type MyModelUsage = Schema<'MyModelUsage'>
+
 /**
  * The body of `PUT /api/admin/catalogs/{name}/access` (stardelt-nova#253): the whole
  * `spec.owner`, `spec.managedAccess` and `spec.grants` of one `Catalog`, plus the
@@ -2107,6 +2110,8 @@ export const api = {
     if (p.group) qs.set('group', p.group)
     return jget<ModelUsage>(`/api/admin/model-usage${qs.size ? `?${qs}` : ''}`)
   },
+  /** The caller's own model usage this month and last calls. */
+  myModelUsage: () => jget<MyModelUsage>('/api/me/model-usage'),
   /** Probe one endpoint now; 503 carries `Nova has no cluster connection`. */
   probeModelEndpoint: (name: string) => jpost<ModelEndpoint>(`/api/model-endpoints/${seg(name)}/probe`, {}),
   /** Change one catalog's owner, managed access and grants (#253); the resource stays the source. */

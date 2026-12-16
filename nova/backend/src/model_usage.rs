@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Query, State},
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
@@ -18,10 +18,13 @@ use sqlx::{FromRow, PgPool};
 use utoipa::ToSchema;
 
 use crate::AppState;
+use crate::auth::{Principal, caller_identity};
 use crate::saved_queries::{store_failed, unavailable};
 
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 500;
+const DEFAULT_MY_LIMIT: i64 = 20;
+const MAX_MY_LIMIT: i64 = 100;
 
 /// The month's tokens, per group and endpoint.
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -94,9 +97,33 @@ pub(crate) struct UsageParams {
     group: Option<String>,
 }
 
+/// The caller's own usage this month, and their last calls.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MyModelUsage {
+    /// `YYYY-MM`, the calendar month the totals cover (UTC).
+    pub month: String,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub calls: i64,
+    /// Calls whose token counts were estimated (`ceil(bytes / 4)`), so the page can say "about".
+    pub estimated_calls: i64,
+    pub recent: Vec<UsageCall>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct MyUsageParams {
+    limit: Option<i64>,
+}
+
 /// `limit` 1–500, 50 by default.
 fn limit_from(limit: Option<i64>) -> i64 {
     limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
+}
+
+/// `limit` 1–100, 20 by default.
+fn my_limit_from(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(DEFAULT_MY_LIMIT).clamp(1, MAX_MY_LIMIT)
 }
 
 /// `YYYY-MM` of the month the totals cover, against the database's clock so a stale process
@@ -117,6 +144,32 @@ async fn totals(pool: &PgPool) -> Result<Vec<UsageRow>, sqlx::Error> {
          FROM model_call WHERE at >= date_trunc('month', now()) \
          GROUP BY 1, 2 ORDER BY sum(tokens_in) + sum(tokens_out) DESC, 1, 2",
     )
+    .fetch_all(pool)
+    .await
+}
+
+/// One caller's tokens and call counts this month: `(in, out, calls, estimated)`.
+async fn my_totals(pool: &PgPool, sub: &str) -> Result<(i64, i64, i64, i64), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT coalesce(sum(tokens_in), 0)::bigint, coalesce(sum(tokens_out), 0)::bigint, \
+            count(*)::bigint, count(*) FILTER (WHERE tokens_estimated)::bigint \
+         FROM model_call WHERE sub = $1 AND at >= date_trunc('month', now())",
+    )
+    .bind(sub)
+    .fetch_one(pool)
+    .await
+}
+
+/// One caller's last calls, newest first.
+async fn my_calls(pool: &PgPool, sub: &str, limit: i64) -> Result<Vec<UsageCall>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT (extract(epoch FROM at) * 1000)::bigint AS at_ms, sub, \
+            group_name AS \"group\", feature, endpoint, model, tokens_in, tokens_out, \
+            tokens_estimated, latency_ms, outcome \
+         FROM model_call WHERE sub = $1 ORDER BY at DESC LIMIT $2",
+    )
+    .bind(sub)
+    .bind(limit)
     .fetch_all(pool)
     .await
 }
@@ -212,6 +265,53 @@ pub(crate) async fn list(
     }
 }
 
+#[utoipa::path(
+    get,
+    operation_id = "my_model_usage",
+    path = "/api/me/model-usage",
+    tag = "internal",
+    description = "The caller's own model usage this month (UTC): `month` as `YYYY-MM`, the month's tokens in and out, the number of calls, how many of them had estimated token counts (`ceil(bytes / 4)`, so the page can say \"about\"), and `recent` — the caller's last calls, newest first, `limit` 1 to 100 (20 by default). Only the caller's own rows: never a `sub` or `group` query parameter. No prompt and no answer text: the table stores sizes and SHA-256 hashes. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+    params(
+        ("limit" = Option<i64>, Query, description = "How many recent calls, 1 to 100 (default 20)"),
+    ),
+    responses(
+        (status = 200, description = "The caller's month totals and last calls", body = MyModelUsage),
+        (status = 401, description = "No session", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Nova has no state store", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn mine(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<MyUsageParams>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    let Some(pool) = state.db.as_ref() else {
+        return unavailable();
+    };
+    let sub = caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0)).sub;
+    let limit = my_limit_from(params.limit);
+    let usage = async {
+        let (tokens_in, tokens_out, calls, estimated_calls) = my_totals(pool, &sub).await?;
+        Ok::<MyModelUsage, sqlx::Error>(MyModelUsage {
+            month: month(pool).await?,
+            tokens_in,
+            tokens_out,
+            calls,
+            estimated_calls,
+            recent: my_calls(pool, &sub, limit).await?,
+        })
+    }
+    .await;
+    match usage {
+        Ok(usage) => (
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            Json(usage),
+        )
+            .into_response(),
+        Err(e) => store_failed(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +342,61 @@ mod tests {
         assert_eq!(limit_from(Some(1)), 1);
         assert_eq!(limit_from(Some(900)), 500);
         assert_eq!(limit_from(None), 50);
+    }
+
+    #[test]
+    fn the_my_limit_is_clamped() {
+        assert_eq!(my_limit_from(Some(1)), 1);
+        assert_eq!(my_limit_from(Some(900)), 100);
+        assert_eq!(my_limit_from(None), 20);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn my_usage_is_only_the_callers() {
+        let pool = migrated_pool().await;
+        let call = |sub: &'static str, endpoint: &'static str, input: i64| Call {
+            sub,
+            group: Some("analytics"),
+            feature: "ask",
+            endpoint,
+            model: "qwen3-4b",
+            tokens: Tokens {
+                input,
+                output: 10,
+                estimated: false,
+            },
+            latency_ms: 30,
+            outcome: "ok",
+            prompt: "why",
+            answer: Some("because"),
+        };
+        model_calls::record(&pool, &call("alice", "first", 1_000))
+            .await
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        model_calls::record(&pool, &call("bob", "other", 7_000))
+            .await
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        model_calls::record(&pool, &call("alice", "second", 300))
+            .await
+            .unwrap();
+
+        let (tokens_in, tokens_out, calls, estimated) = my_totals(&pool, "alice").await.unwrap();
+        assert_eq!(tokens_in, 1_300);
+        assert_eq!(tokens_out, 20);
+        assert_eq!(calls, 2);
+        assert_eq!(estimated, 0);
+
+        let recent = my_calls(&pool, "alice", 50).await.unwrap();
+        assert_eq!(recent.len(), 2);
+        assert!(recent.iter().all(|row| row.sub == "alice"));
+        assert_eq!(recent[0].endpoint, "second");
+        assert_eq!(recent[1].endpoint, "first");
+
+        assert_eq!(my_totals(&pool, "carol").await.unwrap(), (0, 0, 0, 0));
+        assert!(my_calls(&pool, "carol", 50).await.unwrap().is_empty());
     }
 
     #[tokio::test]

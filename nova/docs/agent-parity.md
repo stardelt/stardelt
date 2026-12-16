@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 23 |
 | excluded | 29 |
-| not exposed | 56 |
+| not exposed | 57 |
 | tool | 93 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -111,6 +111,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `model_endpoints_list` | `GET /api/model-endpoints` | read | yes | modelEndpoints | platform_read | yes | tool | — |
 | `model_proxy_chat` | `POST /api/models/{endpoint}/v1/chat/completions` | execute | no | — | — | yes | not exposed | — |
 | `model_proxy_models` | `GET /api/models/{endpoint}/v1/models` | read | no | — | — | yes | not exposed | — |
+| `my_model_usage` | `GET /api/me/model-usage` | read | no | myModelUsage | — | no | not exposed | — |
 | `namespaces_create` | `POST /api/catalog/namespaces` | data | yes | createNamespace | — | no | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `namespaces_list` | `GET /api/catalog/namespaces` | read | yes | namespaces | platform_read | yes | tool | — |
 | `notebooks_content` | `GET /api/notebooks/{group}/{name}/content` | read | yes | notebookContent | notebook_read | yes | tool | — |

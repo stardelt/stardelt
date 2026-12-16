@@ -31,6 +31,7 @@ import { Icon, type IconName } from './Icon'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { useMe } from '../hooks'
+import AskUsageMenu from './AskUsageMenu'
 
 /** How many of the person's read tables become example questions. */
 const EXAMPLES = 3
@@ -401,6 +402,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         )}
         <HeaderButton label="Open full screen" icon="maximize" onClick={openFullScreen} />
         <HeaderButton label="History" icon="clock" onClick={() => setShowHistory(v => !v)} expanded={showHistory} controls="ask-history" />
+        <AskUsageMenu />
         <HeaderButton label="Close Agent" icon="x" onClick={onClose} />
       </div>
 
