@@ -2,7 +2,7 @@
 | module | area | production lines | test lines | routes | talks to |
 |---|---|---:|---:|---:|---|
 | `pipelines.rs` ⚠ | Pipelines & delivery | 10219 | 14491 | 29 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, S3 (SeaweedFS), Trino |
-| `ask.rs` ⚠ | AI (Ask, MCP, models) | 3055 | 2183 | 10 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
+| `ask.rs` ⚠ | AI (Ask, MCP, models) | 3056 | 2189 | 10 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2875 | 2608 | 4 | Airflow REST, Superset, Trino |
 | `auth.rs` ⚠ | Core & identity | 2846 | 2814 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog_docs.rs` ⚠ | Catalog | 2781 | 2270 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
@@ -10,7 +10,7 @@
 | `connection_routes.rs` ⚠ | Connections | 1954 | 2401 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
 | `superset.rs` ⚠ | Pipelines & delivery | 1787 | 1612 | 5 | Superset |
 | `query_log_api.rs` ⚠ | SQL & query log | 1716 | 416 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
-| `main.rs` ⚠ | Core & identity | 1710 | 1713 | 3 | - |
+| `main.rs` ⚠ | Core & identity | 1711 | 1713 | 3 | - |
 | `catalog.rs` | Catalog | 1425 | 1081 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
 | `agent_actions.rs` | AI (Ask, MCP, models) | 1363 | 1131 | 3 | Airflow REST, PostgreSQL state store, Trino |
 | `compute.rs` | Notebooks & compute | 1326 | 1126 | 6 | Kubernetes API (CRDs) |
@@ -35,9 +35,9 @@
 | `destinations.rs` | Pipelines & delivery | 647 | 354 | 4 | PostgreSQL state store |
 | `ask_runs.rs` | AI (Ask, MCP, models) | 633 | 578 | 2 | - |
 | `superset_person.rs` | Pipelines & delivery | 602 | 442 | 2 | Superset |
+| `ask_agent.rs` | AI (Ask, MCP, models) | 601 | 1544 | 0 | Model endpoints (external) |
 | `model_probe.rs` | AI (Ask, MCP, models) | 599 | 495 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `sharing.rs` | Catalog | 590 | 841 | 4 | Kubernetes API (CRDs), PostgreSQL state store |
-| `ask_agent.rs` | AI (Ask, MCP, models) | 573 | 1498 | 0 | Model endpoints (external) |
 | `openapi.rs` | Core & identity | 571 | 778 | 1 | - |
 | `trino.rs` | SQL & query log | 562 | 435 | 1 | Trino |
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
@@ -81,9 +81,10 @@
 | `seal.rs` | Core & identity | 93 | 69 | 0 | - |
 | `metrics.rs` | Core & identity | 90 | 32 | 1 | - |
 | `bundle_owner.rs` | Pipelines & delivery | 86 | 144 | 0 | PostgreSQL state store |
+| `agent_prompt.rs` | AI (Ask, MCP, models) | 81 | 61 | 0 | - |
 | `api_json.rs` | Core & identity | 75 | 123 | 0 | - |
 | `catalog_products.rs` | Catalog | 75 | 92 | 1 | - |
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (85 files)** | | **68158** | **63737** | **216** | |
+| **total (86 files)** | | **68269** | **63850** | **216** | |

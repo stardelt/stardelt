@@ -77,8 +77,23 @@ pub(crate) fn not_available(name: &str) -> String {
         ),
     }
 }
-/// How the model is told what `propose_actions` does (#2877, #3263).
-const PROPOSE_DESCRIPTION: &str = "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {\"sql\": \"…\"}, pipeline starts as {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} and metadata writes as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}} with that tool's arguments, and the person's own buttons as {\"operation\": \"<operationId>\", \"path\": {…}} (pause, resume, retry or stop a pipeline run, start or stop compute, a warehouse or the workspace, load a sample, test a destination, refresh the catalog metrics). A button that takes a JSON body carries it as `body`: create a metric, a verified query or a saved query, share a saved query, update a column's description or a table's freshness; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person.";
+/// How the model is told what `propose_actions` does (#2877, #3263), built from the plan lists.
+fn propose_description() -> String {
+    let tools = crate::agent_actions::PLAN_TOOLS.join(", ");
+    let operations = crate::agent_actions::PLAN_OPERATIONS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body_operations = crate::agent_actions::PLAN_BODY_OPERATIONS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {{\"sql\": \"…\"}}, tool steps as {{\"tool\": \"<tool>\", \"arguments\": {{…}}}} with a tool from [{tools}] and that tool's arguments, and the person's own buttons as {{\"operation\": \"<operationId>\", \"path\": {{…}}}} from [{operations}]. A button that takes a JSON body carries it as `body`: one of [{body_operations}]; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person."
+    )
+}
 /// The parameters of `propose_actions`.
 fn propose_parameters() -> Value {
     let dashboard = crate::mcp::dashboard_apply_schema()["properties"]["dashboard"].clone();
@@ -89,7 +104,10 @@ fn propose_parameters() -> Value {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 5,
-                "description": "The ordered steps. Each is {\"sql\": \"…\"}, {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}} or a metadata write as {\"tool\": \"table_documentation_update\" | \"eval_create\" | \"notebook_save\" | \"dashboard_apply\", \"arguments\": {…}}, or one of the person's buttons as {\"operation\": \"<operationId>\", \"path\": {…}}; a body-carrying operation carries `body`, whose shape operation_schema answers.",
+                "description": format!(
+                    "The ordered steps. Each is {{\"sql\": \"…\"}}, a tool step as {{\"tool\": \"<tool>\", \"arguments\": {{…}}}} with a tool from [{}], or one of the person's buttons as {{\"operation\": \"<operationId>\", \"path\": {{…}}}}; a body-carrying operation carries `body`, whose shape operation_schema answers.",
+                    crate::agent_actions::PLAN_TOOLS.join(", ")
+                ),
                 "items": {
                     "type": "object",
                     "properties": {
@@ -99,8 +117,11 @@ fn propose_parameters() -> Value {
                         },
                         "tool": {
                             "type": "string",
-                            "description": "The MCP tool for a tool step: pipeline_start, table_documentation_update, eval_create, notebook_save or dashboard_apply.",
-                            "enum": ["pipeline_start", "table_documentation_update", "eval_create", "notebook_save", "dashboard_apply"],
+                            "description": format!(
+                                "The MCP tool for a tool step: {}.",
+                                crate::agent_actions::PLAN_TOOLS.join(", ")
+                            ),
+                            "enum": crate::agent_actions::PLAN_TOOLS,
                         },
                         "operation": {
                             "type": "string",
@@ -117,7 +138,14 @@ fn propose_parameters() -> Value {
                         },
                         "body": {
                             "type": "object",
-                            "description": "An API step's JSON request body, required for the six operations that take one; call operation_schema with the operation for its shape",
+                            "description": format!(
+                                "An API step's JSON request body, required for these operations that take one: {}; call operation_schema with the operation for its shape",
+                                crate::agent_actions::PLAN_BODY_OPERATIONS
+                                    .iter()
+                                    .map(|(name, _)| *name)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
                         },
                         "arguments": {
                             "type": "object",
@@ -226,7 +254,7 @@ pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Va
             "type": "function",
             "function": {
                 "name": PROPOSE_TOOL,
-                "description": PROPOSE_DESCRIPTION,
+                "description": propose_description(),
                 "parameters": propose_parameters(),
             },
         }));
@@ -798,6 +826,52 @@ mod tests {
     }
 
     #[test]
+    fn propose_lists_have_one_source_of_truth() {
+        let parameters = propose_parameters();
+        let item = &parameters["properties"]["steps"]["items"]["properties"];
+        assert_eq!(
+            item["tool"]["enum"],
+            json!(crate::agent_actions::PLAN_TOOLS),
+            "the tool enum must equal PLAN_TOOLS"
+        );
+        let expected_operations: Vec<&str> = crate::agent_actions::PLAN_OPERATIONS
+            .iter()
+            .chain(crate::agent_actions::PLAN_BODY_OPERATIONS)
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(
+            item["operation"]["enum"],
+            json!(expected_operations),
+            "the operation enum must equal the chained operation names"
+        );
+        let description = propose_description();
+        for tool in crate::agent_actions::PLAN_TOOLS {
+            assert!(
+                description.contains(tool),
+                "description lost tool {tool}: {description}"
+            );
+        }
+        for (name, _) in crate::agent_actions::PLAN_OPERATIONS {
+            assert!(
+                description.contains(name),
+                "description lost operation {name}: {description}"
+            );
+        }
+        for (name, _) in crate::agent_actions::PLAN_BODY_OPERATIONS {
+            assert!(
+                description.contains(name),
+                "description lost body operation {name}: {description}"
+            );
+        }
+        assert!(
+            item["tool"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("dashboard_apply")
+        );
+    }
+
+    #[test]
     fn propose_parameters_carry_a_body_operations_body() {
         let parameters = propose_parameters();
         let item = &parameters["properties"]["steps"]["items"]["properties"];
@@ -814,7 +888,7 @@ mod tests {
             .expect("the body description");
         assert!(description.contains("operation_schema"), "{description}");
         assert!(
-            PROPOSE_DESCRIPTION.contains("operation_schema"),
+            propose_description().contains("operation_schema"),
             "the proposal must point at operation_schema"
         );
     }
