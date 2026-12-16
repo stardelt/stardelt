@@ -185,18 +185,26 @@ fn delta_sharing_endpoint(state: &AppState) -> Option<String> {
 }
 
 /// In OIDC mode the configured public URL is authoritative; only dev mode falls back to
-/// `NOVA_PUBLIC_URL`. A malformed URL is no URL: issuance refuses rather than handing out an
-/// unusable endpoint.
+/// `NOVA_PUBLIC_URL`. Mirror `auth.rs`'s origin rule: an http(s) origin only, with no path,
+/// query, fragment or credentials; a malformed URL is no URL and issuance refuses.
 fn endpoint_from(public_url: Option<&str>, env: Option<&str>) -> Option<String> {
-    let base = match public_url {
-        Some(url) => url.trim().trim_end_matches('/'),
-        None => env?.trim().trim_end_matches('/'),
+    let raw = match public_url {
+        Some(url) => url,
+        None => env?,
     };
-    let parsed = url::Url::parse(base).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
         return None;
     }
-    Some(format!("{base}/api/delta-sharing"))
+    let origin = parsed.origin().ascii_serialization();
+    Some(format!("{origin}/api/delta-sharing"))
 }
 
 fn ip_allowed(spec: &RecipientSpec, forwarded_for: Option<&str>) -> bool {
@@ -271,14 +279,7 @@ fn token_shape_ok(token: &str) -> bool {
     })
 }
 
-fn protocol_error(status: StatusCode, code: &str, message: &str) -> Response {
-    tracing::debug!(
-        target: "audit",
-        action = "share_read_refused",
-        status = status.as_u16(),
-        code = %code,
-        "share read refused"
-    );
+fn protocol_error_response(status: StatusCode, code: &str, message: &str) -> Response {
     let mut response = (
         status,
         Json(json!({ "errorCode": code, "message": message })),
@@ -290,6 +291,17 @@ fn protocol_error(status: StatusCode, code: &str, message: &str) -> Response {
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     }
     response
+}
+
+fn protocol_error(status: StatusCode, code: &str, message: &str) -> Response {
+    tracing::info!(
+        target: "audit",
+        action = "share_read_refused",
+        status = status.as_u16(),
+        code = %code,
+        "share read refused"
+    );
+    protocol_error_response(status, code, message)
 }
 
 fn recipient_expired(spec: &RecipientSpec) -> bool {
@@ -313,7 +325,16 @@ async fn recipient_from_request(
         ));
     };
     if !token_shape_ok(token) {
-        return Err(protocol_error(
+        // Malformed tokens never reach the state store and stay out of the INFO audit log,
+        // so an unauthenticated caller cannot flood it without a well-shaped guess.
+        tracing::debug!(
+            target: "audit",
+            action = "share_read_refused",
+            status = StatusCode::UNAUTHORIZED.as_u16(),
+            code = "UNAUTHORIZED",
+            "malformed bearer token refused"
+        );
+        return Err(protocol_error_response(
             StatusCode::UNAUTHORIZED,
             "UNAUTHORIZED",
             "unknown bearer token",
@@ -635,6 +656,22 @@ mod tests {
         assert_eq!(endpoint_from(Some("  "), None), None);
         assert_eq!(endpoint_from(None, Some("not-a-url")), None);
         assert_eq!(endpoint_from(Some("ftp://nova.example.com"), None), None);
+        assert_eq!(
+            endpoint_from(None, Some("https://nova.example.com/base?x=1")),
+            None
+        );
+        assert_eq!(
+            endpoint_from(None, Some("https://user:pw@nova.example.com")),
+            None
+        );
+        assert_eq!(
+            endpoint_from(None, Some("https://nova.example.com/#frag")),
+            None
+        );
+        assert_eq!(
+            endpoint_from(None, Some("https://NOVA.example.com:443")),
+            Some("https://nova.example.com/api/delta-sharing".into())
+        );
     }
 
     #[test]
