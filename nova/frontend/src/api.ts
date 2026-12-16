@@ -731,6 +731,26 @@ export type PublishedNotebook = {
 /** One `Volume` as the caller sees it: its catalog, purpose and the caller's own verbs (#2768, #2862). */
 export type VolumeView = Schema<'VolumeView'>
 
+/** One `Share` the caller may see (#49 slice 4); never carries a token, digest or secret. */
+export type ShareView = {
+  name: string
+  ownerGroup: string
+  description?: string
+  tables: string[]
+  recipients: string[]
+  phase: string
+}
+
+/** One `Recipient` the caller may see (#49 slice 4); never carries a token, digest or secret. */
+export type RecipientView = {
+  name: string
+  ownerGroup: string
+  displayName?: string
+  expiresAt: string
+  allowedIps: string[]
+  phase: string
+}
+
 /** `GET /api/proposals/count`: the proposals waiting for the caller's decision (#3093). */
 export type ProposalCount = Schema<'ProposalCount'>
 
@@ -1943,6 +1963,10 @@ export const api = {
   notebooks:    ()                            => jget<PublishedNotebook[]>('/api/notebooks'),
   /** The volumes the caller may use, sorted by name (#2768); no storage path. */
   volumes:      ()                            => jget<VolumeView[]>('/api/volumes'),
+  /** The shares the caller may see (#49 slice 4). */
+  shares:       ()                            => jget<ShareView[]>('/api/shares'),
+  /** The recipients the caller may see (#49 slice 4). */
+  recipients:   ()                            => jget<RecipientView[]>('/api/recipients'),
   /** One page of one folder of a volume (#92); `prefix` is `''` for the root. */
   volumeList: (name: string, prefix: string, cursor?: string) => {
     const qs = new URLSearchParams({ prefix })

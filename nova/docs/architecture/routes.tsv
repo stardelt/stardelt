@@ -109,10 +109,12 @@ GET	/api/query-log/usage	query_log_api	main	signed-in
 GET	/api/query-log/{id}	query_log_api	main	signed-in
 GET	/api/query-log/{id}/history	query_log_api	main	signed-in
 GET	/api/query-log/{id}/profile	query_log_api	main	signed-in
+GET	/api/recipients	sharing	sharing	signed-in
 GET	/api/runs	pipelines	pipelines	signed-in
 GET	/api/saved-queries	saved_queries	main	signed-in
 GET	/api/service-principals	pipelines	pipelines	signed-in
 GET	/api/settings	user_settings	main	signed-in
+GET	/api/shares	sharing	sharing	signed-in
 GET	/api/stages/compare	stages	stages	signed-in
 GET	/api/statements	statements	statements	signed-in
 GET	/api/statements/{id}	statements	statements	signed-in
