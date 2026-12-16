@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 use crate::AppState;
 use crate::auth::Principal;
 use crate::catalog;
+use crate::people;
 
 #[derive(Debug, Deserialize)]
 pub struct GraphQuery {
@@ -598,6 +599,32 @@ pub(crate) fn build_graph(
     }
 }
 
+/// Replace a person's subject UUID with their display name on hand-made writers and jobs.
+/// Pipeline jobs and unknown subjects keep the raw value; `LineageJob.id` stays the
+/// `kind|raw-name` key the frontend matches edges against.
+fn apply_person_names(graph: &mut LineageGraph, names: &HashMap<String, String>) {
+    for node in &mut graph.nodes {
+        if let Some(writers) = &mut node.writers {
+            for writer in writers {
+                if writer.kind != "pipeline"
+                    && people::is_uuid(&writer.name)
+                    && let Some(display) = names.get(&writer.name)
+                {
+                    writer.name = display.clone();
+                }
+            }
+        }
+    }
+    for job in &mut graph.jobs {
+        if job.kind != "pipeline"
+            && people::is_uuid(&job.name)
+            && let Some(display) = names.get(&job.name)
+        {
+            job.name = display.clone();
+        }
+    }
+}
+
 #[utoipa::path(
     get,
     operation_id = "lineage_graph",
@@ -748,6 +775,30 @@ pub async fn graph(
                 });
             }
         }
+    }
+
+    // A hand-made write is recorded under the engine's user name, the person's subject
+    // UUID; the directory turns it into the display name.
+    let mut subs: Vec<String> = Vec::new();
+    for node in &graph.nodes {
+        if let Some(writers) = &node.writers {
+            for writer in writers {
+                if writer.kind != "pipeline" && people::is_uuid(&writer.name) {
+                    subs.push(writer.name.clone());
+                }
+            }
+        }
+    }
+    for job in &graph.jobs {
+        if job.kind != "pipeline" && people::is_uuid(&job.name) {
+            subs.push(job.name.clone());
+        }
+    }
+    subs.sort();
+    subs.dedup();
+    if !subs.is_empty() {
+        let names = people::names(pool, &subs).await;
+        apply_person_names(&mut graph, &names);
     }
 
     (StatusCode::OK, Json(graph)).into_response()
@@ -1628,6 +1679,199 @@ mod tests {
             hidden.impact.downstream, 0,
             "a dataset the caller cannot see is not counted"
         );
+    }
+
+    #[test]
+    fn person_writers_and_jobs_show_display_names() {
+        let alice = "0b6b1f0e-4f0e-4d4e-8e3a-1f2a3b4c5d6e";
+        let unknown = "9a9a9a9a-9a9a-4a9a-8a9a-9a9a9a9a9a9a";
+        let mut rows = fixture();
+        rows.push(edge(
+            "alice-run",
+            "sql-editor",
+            alice,
+            "l.landing",
+            "raw",
+            false,
+            "2026-11-03T00:00:00Z",
+        ));
+        rows.push(edge(
+            "alice-run",
+            "sql-editor",
+            alice,
+            "l.staging",
+            "clean",
+            true,
+            "2026-11-03T00:00:00Z",
+        ));
+        rows.push(edge(
+            "unknown-run",
+            "sql-editor",
+            unknown,
+            "l.staging",
+            "clean",
+            false,
+            "2026-11-03T00:00:00Z",
+        ));
+        rows.push(edge(
+            "unknown-run",
+            "sql-editor",
+            unknown,
+            "l.scratch",
+            "kept",
+            true,
+            "2026-11-03T00:00:00Z",
+        ));
+        rows.push(edge(
+            "unknown-run",
+            "sql-editor",
+            unknown,
+            "l.staging",
+            "clean",
+            true,
+            "2026-11-03T00:00:00Z",
+        ));
+        let mut graph = graph_of(&rows, ("l.staging", "clean"), 2);
+        let names = HashMap::from([(alice.to_string(), "Alice Example".to_string())]);
+        apply_person_names(&mut graph, &names);
+
+        let focus = graph
+            .nodes
+            .iter()
+            .find(|n| n.level == Some(0))
+            .expect("focus node");
+        let writers = focus.writers.as_ref().expect("the focus has writers");
+        assert!(
+            writers
+                .iter()
+                .any(|w| w.kind == "sql-editor" && w.name == "Alice Example"),
+            "the subject UUID becomes the display name"
+        );
+        assert!(
+            writers
+                .iter()
+                .any(|w| w.kind == "sql-editor" && w.name == unknown),
+            "an unknown subject stays raw"
+        );
+        assert!(
+            writers
+                .iter()
+                .any(|w| w.kind == "pipeline" && w.name == "taxi/load-trips"),
+            "a pipeline writer is unchanged"
+        );
+
+        let job = graph
+            .jobs
+            .iter()
+            .find(|j| j.id.ends_with(alice))
+            .expect("the job keeps the raw UUID in its id");
+        assert_eq!(job.name, "Alice Example");
+        assert_eq!(job.kind, "sql-editor");
+        assert!(
+            graph
+                .jobs
+                .iter()
+                .any(|j| j.id == format!("sql-editor|{unknown}") && j.name == unknown),
+            "an unknown job stays raw"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn lineage_resolves_a_person_subject_from_the_directory() {
+        use crate::auth::Identity;
+        use crate::db::test_support::migrated_pool;
+        let pool = migrated_pool().await;
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let sub = "5a5a5a5a-6b6b-4c7c-8d8d-9e9e9e9e9e9e";
+        let run_id = "00000000-0000-0000-0000-00000000c001";
+        let alice = Identity {
+            sub: sub.into(),
+            display_name: "alice".into(),
+            email: Some("alice@example.com".into()),
+            name: Some("Alice Example".into()),
+            groups: vec![],
+            roles: vec![],
+            groups_overage: false,
+            is_admin: false,
+        };
+
+        sqlx::query("DELETE FROM lineage_edges WHERE run_id = $1::uuid")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM person WHERE sub = $1")
+            .bind(sub)
+            .execute(&pool)
+            .await
+            .unwrap();
+        people::touch(&state, &alice).await;
+        sqlx::query(
+            "INSERT INTO lineage_edges (run_id, job_namespace, job_name, dataset_namespace, dataset_name, direction, event_time) \
+             VALUES ($1::uuid, 'sql-editor', $2, 'mobility.silver', 'trips', 'input', now()), \
+                    ($1::uuid, 'sql-editor', $2, 'mobility.gold', 'kpis', 'output', now())",
+        )
+        .bind(run_id)
+        .bind(sub)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(String, String, String, String, String, String, String)> =
+            sqlx::query_as(EDGES_SQL)
+                .bind(30i32)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let edge_rows: Vec<EdgeRow> = rows
+            .into_iter()
+            .filter(|r| r.0 == run_id)
+            .map(|(run, job_ns, job, ns, name, direction, time)| EdgeRow {
+                run,
+                job_ns,
+                job,
+                ns,
+                name,
+                output: direction == "output",
+                time,
+            })
+            .collect();
+        let mut graph = build_graph(&edge_rows, ("mobility.gold", "kpis"), 2, &|_| true);
+        let names = people::names(&pool, &[sub.to_string()]).await;
+        apply_person_names(&mut graph, &names);
+
+        let focus = graph
+            .nodes
+            .iter()
+            .find(|n| n.level == Some(0))
+            .expect("focus node");
+        let writers = focus.writers.as_ref().expect("the focus has writers");
+        assert!(
+            writers
+                .iter()
+                .any(|w| w.kind == "sql-editor" && w.name == "Alice Example"),
+            "the writer shows the display name"
+        );
+        assert!(
+            graph
+                .jobs
+                .iter()
+                .any(|j| j.id == format!("sql-editor|{sub}") && j.name == "Alice Example"),
+            "the job shows the display name and keeps its raw id"
+        );
+
+        sqlx::query("DELETE FROM lineage_edges WHERE run_id = $1::uuid")
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM person WHERE sub = $1")
+            .bind(sub)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
