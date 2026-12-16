@@ -46,7 +46,9 @@ case "$verb" in
     ;;
   logs)
     now="$(date -u +%s)"
-    printf 'NOW %s\\nSOURCE pgdump/airflow %s dump.sql.gz\\n' "$now" "$now"
+    printf 'NOW %s\\n' "$now"
+    printf 'SOURCE pgdump/superset %s dump.sql.gz\\n' "$now"
+    printf 'SOURCE pgdump/airflow %s dump.sql.gz\\n' "$now"
     ;;
   describe)
     echo "Events:"
@@ -67,20 +69,14 @@ class ListingPod(unittest.TestCase):
         shim.write_text(SHIM, encoding="utf-8")
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         (self.dir / "pvc.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": "test-pgdump-pvc"}}]}),
+            json.dumps({"items": [{"metadata": {"name": "hub-db-dir"}}]}),
             encoding="utf-8",
         )
         (self.dir / "cronjob.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": "airflow-pg-dump"}, "status": {}}]}),
-            encoding="utf-8",
-        )
-        self.script = self.dir / "verify-backups-all.sh"
-        # #3644 moved Superset/Airflow to CNPG, so RULES now has no pgdump PVC. The listing
-        # pod's contract still needs coverage; add one synthetic pgdump rule to a copy.
-        self.script.write_text(
-            SCRIPT.read_text(encoding="utf-8").replace(
-                "RULES=(\n", "RULES=(\n  'test-pgdump-pvc|pgdump|airflow|-'\n", 1
-            ),
+            json.dumps({"items": [
+                {"metadata": {"name": "superset-pg-dump"}, "status": {}},
+                {"metadata": {"name": "airflow-pg-dump"}, "status": {}},
+            ]}),
             encoding="utf-8",
         )
 
@@ -88,7 +84,7 @@ class ListingPod(unittest.TestCase):
         env = dict(os.environ, PATH=f"{self.dir}:{os.environ['PATH']}", NAMESPACE="stardelt",
                    FAKE_DIR=str(self.dir), FAKE_FAILS=str(fails))
         env.update(extra)
-        return subprocess.run(["bash", str(self.script)], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
 
     def names(self):
         path = self.dir / "run-names"

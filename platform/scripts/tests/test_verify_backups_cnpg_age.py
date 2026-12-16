@@ -20,16 +20,43 @@ SCRIPT = REPO / "scripts" / "verify-backups-all.sh"
 SHIM = """#!/usr/bin/env bash
 set -u
 shift 2
-[ "${1-}" = get ] || exit 1
-case "${2-}" in
-  pvc) cat "$FAKE_DIR/pvc.json" ;;
-  clusters.postgresql.cnpg.io) cat "$FAKE_DIR/clusters.json" ;;
-  cronjob) cat "$FAKE_DIR/cronjob.json" ;;
-  scheduledbackup) cat "$FAKE_DIR/scheduledbackup.json" ;;
-  objectstore) cat "$FAKE_DIR/objectstore.json" ;;
-  backups.postgresql.cnpg.io) cat "$FAKE_DIR/backups.json" ;;
-  *) exit 1 ;;
+verb="${1-}"
+case "$verb" in
+  get)
+    case "${2-}" in
+      pvc) cat "$FAKE_DIR/pvc.json" ;;
+      clusters.postgresql.cnpg.io) cat "$FAKE_DIR/clusters.json" ;;
+      cronjob) cat "$FAKE_DIR/cronjob.json" ;;
+      scheduledbackup) cat "$FAKE_DIR/scheduledbackup.json" ;;
+      objectstore) cat "$FAKE_DIR/objectstore.json" ;;
+      backups.postgresql.cnpg.io) cat "$FAKE_DIR/backups.json" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  run)
+    echo "$2" >> "$FAKE_DIR/run-names"
+    ;;
+  wait)
+    exit "${FAKE_WAIT_EXIT:-0}"
+    ;;
+  logs)
+    if [ -n "${FAKE_LOGS:-}" ]; then
+      cat "$FAKE_LOGS"
+    else
+      now="$(date -u +%s)"
+      printf 'NOW %s\\n' "$now"
+      printf 'SOURCE pgdump/superset %s pgdump/superset/dump.sql.gz\\n' "$now"
+      printf 'SOURCE pgdump/airflow %s pgdump/airflow/dump.sql.gz\\n' "$now"
+    fi
+    ;;
+  describe)
+    echo "Events:"
+    ;;
+  delete)
+    echo "$3" >> "$FAKE_DIR/deleted"
+    ;;
 esac
+exit 0
 """
 
 
@@ -45,7 +72,10 @@ class CnpgAge(unittest.TestCase):
         shim.write_text(SHIM)
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         (self.dir / "pvc.json").write_text(json.dumps({"items": [{"metadata": {"name": "keycloak-pg-1"}}]}))
-        (self.dir / "cronjob.json").write_text(json.dumps({"items": []}))
+        (self.dir / "cronjob.json").write_text(json.dumps({"items": [
+            {"metadata": {"name": "superset-pg-dump"}, "status": {}},
+            {"metadata": {"name": "airflow-pg-dump"}, "status": {}},
+        ]}))
         (self.dir / "scheduledbackup.json").write_text(
             json.dumps({"items": [{"metadata": {"name": "keycloak-pg-daily"}}]})
         )

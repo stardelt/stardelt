@@ -54,6 +54,10 @@
 #     window (02:30 base backups, 02:30/02:45 pg_dump, 03:15 object sync) or a
 #     fresh install fails until each mechanism has completed one run.
 #
+# After the PVC rows the script also checks the source-only `pgdump` rows from
+# `PGDUMP_APPS`: the Superset/Airflow logical dumps are checked even though no
+# PVC maps to `pgdump` (#3275, after #3644 moved those databases to CNPG).
+#
 # Environment:
 #   NAMESPACE          default stardelt
 #   MAX_AGE_HOURS      default 36
@@ -86,6 +90,7 @@ BACKUP_BUCKET="${BACKUP_BUCKET:-backups}"
 S3_CHECK_IMAGE="${S3_CHECK_IMAGE:-amazon/aws-cli:2.17.0@sha256:643507c10ada7964ca6157b3d799f030b90577643da9955d319a77399ed80d73}"
 S3_SOURCE_OVERRIDE="${S3_SOURCE_OVERRIDE:-}"
 LIST_ATTEMPTS="${LIST_ATTEMPTS:-3}"
+PGDUMP_APPS=("superset" "airflow")
 
 case "$LIST_ATTEMPTS" in
   [1-5]) ;;
@@ -197,7 +202,7 @@ objectstores_json="$(kubectl -n "$NAMESPACE" get objectstore -o json 2>/dev/null
 backups_json="$(kubectl -n "$NAMESPACE" get backups.postgresql.cnpg.io -o json 2>/dev/null || echo '{"items":[]}')"
 now="$(date -u +%s)"
 
-declare -A pvc_mech=() pvc_target=() pvc_reason=() s3_uri=()
+declare -A pvc_mech=() pvc_target=() pvc_reason=() s3_uri=() s3_seen=()
 s3_requests=()
 for pvc in "${pvcs[@]}"; do
   pvc_mech[$pvc]="none"
@@ -216,9 +221,26 @@ for pvc in "${pvcs[@]}"; do
   done
   if [ "${pvc_mech[$pvc]}" = pgdump ]; then
     label="pgdump/${pvc_target[$pvc]}"
-    s3_requests+=("$label|$BACKUP_BUCKET|pgdump/${pvc_target[$pvc]}/")
-    s3_uri[$label]="s3://$BACKUP_BUCKET/pgdump/${pvc_target[$pvc]}/"
+    if [ -z "${s3_seen[$label]:-}" ]; then
+      s3_seen[$label]=1
+      s3_requests+=("$label|$BACKUP_BUCKET|pgdump/${pvc_target[$pvc]}/")
+      s3_uri[$label]="s3://$BACKUP_BUCKET/pgdump/${pvc_target[$pvc]}/"
+    fi
   fi
+done
+
+# The Superset/Airflow logical dumps have no PVC mapped to them (their bundled
+# PostgreSQL is gone since #3644), so request them from the static app list.
+source_only_apps=()
+for app in "${PGDUMP_APPS[@]}"; do
+  label="pgdump/$app"
+  if [ -n "${s3_seen[$label]:-}" ]; then
+    continue
+  fi
+  s3_seen[$label]=1
+  s3_requests+=("$label|$BACKUP_BUCKET|pgdump/$app/")
+  s3_uri[$label]="s3://$BACKUP_BUCKET/pgdump/$app/"
+  source_only_apps+=("$app")
 done
 
 # `label=s3://bucket/prefix/` — replace the location of one object source.
@@ -426,9 +448,10 @@ POD
   done <<<"$pod_out"
 fi
 
-declare -A pvc_age=() pvc_verdict=() pvc_disp=()
+declare -A row_age=() row_verdict=() row_disp=()
 failures=()
 unknowns=()
+check_order=("${pvcs[@]}")
 for pvc in "${pvcs[@]}"; do
   mech="${pvc_mech[$pvc]}"
   target="${pvc_target[$pvc]}"
@@ -596,9 +619,62 @@ for pvc in "${pvcs[@]}"; do
       ;;
   esac
 
-  pvc_age[$pvc]="$age_disp"
-  pvc_verdict[$pvc]="$verdict"
-  pvc_disp[$pvc]="$mech_disp"
+  row_age[$pvc]="$age_disp"
+  row_verdict[$pvc]="$verdict"
+  row_disp[$pvc]="$mech_disp"
+done
+
+# Source-only pgdump rows: checked even when no PVC maps to pgdump.
+for app in "${source_only_apps[@]}"; do
+  row="pgdump/$app"
+  check_order+=("$row")
+  label="pgdump/$app"
+  cronjob="${app}-pg-dump"
+  source="${s3_uri[$label]:-s3://$BACKUP_BUCKET/pgdump/$app/}"
+  row_disp[$row]="CronJob $cronjob → $source"
+  age_disp="-"
+  verdict=""
+  has_cronjob="$(jq -r --arg n "$cronjob" 'any(.items[]?; .metadata.name == $n)' <<<"$cronjobs_json")"
+  if [ "$has_cronjob" != true ]; then
+    verdict="FAIL"
+    failures+=("$row: no CronJob $NAMESPACE/$cronjob — apply manifests/pg-dump-backup.yaml (make backups)")
+  elif [ -z "$pod_now" ]; then
+    verdict="UNKNOWN"
+    if [ "$failed_attempts" -eq 0 ]; then
+      unknowns+=("$row: cannot list $source — the listing pod answered nothing in $empty_attempts attempt(s); this backup was NOT checked")
+    else
+      unknowns+=("$row: cannot list $source — the listing pod failed $failed_attempts time(s), its output is printed above; this backup was NOT checked")
+    fi
+  else
+    case "${s3_state[$label]:-missing}" in
+      ok)
+        age=$(( pod_now - s3_epoch[$label] ))
+        [ "$age" -ge 0 ] || age=0
+        if [ "$age" -gt "$MAX_AGE_SECONDS" ]; then
+          verdict="FAIL"
+          age_disp="$(fmt_age "$age")"
+          failures+=("$row: the newest dump ${s3_key[$label]} is $(fmt_age "$age") old — older than MAX_AGE_HOURS=$MAX_AGE_HOURS (did $cronjob run?)")
+        else
+          verdict="PASS"
+          age_disp="$(fmt_age "$age")"
+        fi
+        ;;
+      none)
+        verdict="FAIL"
+        failures+=("$row: no object under $source — nothing has ever been dumped there")
+        ;;
+      error)
+        verdict="UNKNOWN"
+        unknowns+=("$row: the listing pod could not read $source — check the stardelt-s3-creds Secret and the S3 endpoint")
+        ;;
+      *)
+        verdict="UNKNOWN"
+        unknowns+=("$row: the listing pod returned no answer for $label")
+        ;;
+    esac
+  fi
+  row_age[$row]="$age_disp"
+  row_verdict[$row]="$verdict"
 done
 
 # ---------------------------------------------------------------------------
@@ -639,8 +715,8 @@ failed=0
 accepted=0
 unknown=0
 rows=()
-for pvc in "${pvcs[@]}"; do
-  case "${pvc_verdict[$pvc]}" in
+for name in "${check_order[@]}"; do
+  case "${row_verdict[$name]}" in
     PASS) ;;
     ACCEPTED) accepted=$(( accepted + 1 )) ;;
     UNKNOWN) unknown=$(( unknown + 1 )) ;;
@@ -648,7 +724,7 @@ for pvc in "${pvcs[@]}"; do
       failed=$(( failed + 1 ))
       ;;
   esac
-  rows+=("$pvc"$'	'"${pvc_disp[$pvc]}"$'	'"${pvc_age[$pvc]}"$'	'"${pvc_verdict[$pvc]}")
+  rows+=("$name"$'	'"${row_disp[$name]}"$'	'"${row_age[$name]}"$'	'"${row_verdict[$name]}")
 done
 
 info "${#pvcs[@]} PVC(s) in namespace $NAMESPACE; a backup counts if it is younger than ${MAX_AGE_HOURS}h"
@@ -669,7 +745,7 @@ printf 'offsite copy | %s\n' "$offsite_verdict"
 if [ "$accepted" -gt 0 ]; then
   printf '\naccepted gaps (no mechanism by design, each with a ticket):\n'
   for pvc in "${pvcs[@]}"; do
-    [ "${pvc_verdict[$pvc]}" = ACCEPTED ] || continue
+    [ "${row_verdict[$pvc]}" = ACCEPTED ] || continue
     printf '  - %s (%s): %s\n' "$pvc" "${pvc_target[$pvc]}" "${pvc_reason[$pvc]}"
   done
 fi
@@ -683,7 +759,7 @@ if [ "$failed" -gt 0 ] || [ "$offsite_failed" -gt 0 ]; then
     err "offsite copy: $offsite_reason"
   fi
   if [ "$failed" -gt 0 ]; then
-    echo "verify-backups-all: FAIL ($failed of ${#pvcs[@]} PVC(s), $unknown unchecked)" >&2
+    echo "verify-backups-all: FAIL ($failed of ${#check_order[@]} check(s), $unknown unchecked)" >&2
   else
     echo "verify-backups-all: FAIL (offsite copy)" >&2
   fi
@@ -694,8 +770,8 @@ if [ "$unknown" -gt 0 ]; then
   for message in "${unknowns[@]}"; do
     unverified "$message"
   done
-  echo "verify-backups-all: UNVERIFIED ($unknown of ${#pvcs[@]} PVC(s) could not be read — the listing pod failed; the data was not checked)" >&2
+  echo "verify-backups-all: UNVERIFIED ($unknown of ${#check_order[@]} check(s) could not be read — the listing pod failed; the data was not checked)" >&2
   exit 3
 fi
 
-ok "verify-backups-all: PASS ($(( ${#pvcs[@]} - accepted )) backed up, $accepted accepted, 0 failed)"
+ok "verify-backups-all: PASS ($(( ${#check_order[@]} - accepted )) backed up, $accepted accepted, 0 failed)"

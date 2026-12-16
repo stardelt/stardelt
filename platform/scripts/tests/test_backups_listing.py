@@ -69,20 +69,14 @@ class ListingPodContract(unittest.TestCase):
         shim.write_text(SHIM, encoding="utf-8")
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         (self.dir / "pvc.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": "test-pgdump-pvc"}}]}),
+            json.dumps({"items": [{"metadata": {"name": "hub-db-dir"}}]}),
             encoding="utf-8",
         )
         (self.dir / "cronjob.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": "airflow-pg-dump"}, "status": {}}]}),
-            encoding="utf-8",
-        )
-        self.script = self.dir / "verify-backups-all.sh"
-        # #3644 moved Superset/Airflow to CNPG, so RULES now has no pgdump PVC. The listing
-        # pod's contract still needs coverage; add one synthetic pgdump rule to a copy.
-        self.script.write_text(
-            SCRIPT.read_text(encoding="utf-8").replace(
-                "RULES=(\n", "RULES=(\n  'test-pgdump-pvc|pgdump|airflow|-'\n", 1
-            ),
+            json.dumps({"items": [
+                {"metadata": {"name": "superset-pg-dump"}, "status": {}},
+                {"metadata": {"name": "airflow-pg-dump"}, "status": {}},
+            ]}),
             encoding="utf-8",
         )
         self.logs = self.dir / "logs.txt"
@@ -99,7 +93,7 @@ class ListingPodContract(unittest.TestCase):
             FAKE_WAIT_EXIT=str(wait_exit),
             LIST_ATTEMPTS=str(attempts),
         )
-        return subprocess.run(["bash", str(self.script)], env=env, capture_output=True, text=True, timeout=120)
+        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
 
     def names(self):
         path = self.dir / "run-names"
@@ -115,7 +109,7 @@ class ListingPodContract(unittest.TestCase):
         self.assertEqual(len(self.names()), 2, "LIST_ATTEMPTS=2 means two attempts")
         self.assertIn("the listing pod answered nothing (attempt 1 of 2); its whole output:", done.stderr)
         self.assertIn("the listing pod answered nothing (attempt 2 of 2); its whole output:", done.stderr)
-        self.assertIn("(missing: no NOW line; no SOURCE line for pgdump/airflow)", done.stderr)
+        self.assertIn("(missing: no NOW line; no SOURCE line for pgdump/superset; no SOURCE line for pgdump/airflow)", done.stderr)
         self.assertIn("the listing pod answered nothing in 2 attempt(s); this backup was NOT checked", done.stderr)
         self.assertNotIn("the listing pod failed (attempt", done.stderr)
         self.assertIn("verify-backups-all: UNVERIFIED", done.stderr)
@@ -124,14 +118,20 @@ class ListingPodContract(unittest.TestCase):
         done = self.run_script(f"NOW {self.now}\n")
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         self.assertEqual(len(self.names()), 2)
-        self.assertIn("(missing: no SOURCE line for pgdump/airflow)", done.stderr)
+        self.assertIn("(missing: no SOURCE line for pgdump/superset; no SOURCE line for pgdump/airflow)", done.stderr)
         self.assertIn("answered nothing in 2 attempt(s)", done.stderr)
         self.assertNotIn("the listing pod failed (attempt", done.stderr)
 
     def test_a_complete_answer_passes_on_the_first_attempt_and_the_pod_is_deleted(self):
-        done = self.run_script(f"NOW {self.now}\nSOURCE pgdump/airflow {self.now - 3600} pgdump/airflow/x.sql.gz\n")
+        done = self.run_script(
+            f"NOW {self.now}\n"
+            f"SOURCE pgdump/superset {self.now - 3600} pgdump/superset/x.sql.gz\n"
+            f"SOURCE pgdump/airflow {self.now - 3600} pgdump/airflow/x.sql.gz\n"
+        )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("test-pgdump-pvc", done.stdout)
+        self.assertIn("hub-db-dir", done.stdout)
+        self.assertIn("pgdump/superset", done.stdout)
+        self.assertIn("pgdump/airflow", done.stdout)
         self.assertIn("PASS", done.stdout)
         self.assertIn("verify-backups-all: PASS", done.stdout)
         self.assertEqual(len(self.names()), 1)
