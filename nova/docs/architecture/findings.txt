@@ -19,11 +19,13 @@ F-size frontend files over 800 lines: 7
   routes/Catalog.tsx 1131
   routes/Query.tsx 1079
 Undeclared .rs files (dead): none
-OpenAPI: served /api operations not in nova.json: 7
+OpenAPI: served /api operations not in nova.json: 9
   DELETE /api/volumes/{name}/files/{*path}
   GET /api/delta-sharing/shares
   GET /api/delta-sharing/shares/{share}/schemas
   GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables
+  GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata
+  GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version
   GET /api/volumes/{name}/files/{*path}
   POST /api/shares/recipients/{name}/token
   PUT /api/volumes/{name}/files/{*path}

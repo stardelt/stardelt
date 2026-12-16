@@ -39,7 +39,7 @@ use std::sync::Arc;
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -69,6 +69,14 @@ pub(crate) fn public_router() -> Router<Arc<AppState>> {
         .route(
             "/delta-sharing/shares/{share}/schemas/{schema}/tables",
             get(list_tables),
+        )
+        .route(
+            "/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version",
+            get(table_version),
+        )
+        .route(
+            "/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata",
+            get(table_metadata),
         )
         .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
 }
@@ -588,6 +596,394 @@ async fn list_tables(
     Json(json!({ "items": items })).into_response()
 }
 
+fn version_header(version: i64) -> (HeaderName, HeaderValue) {
+    (
+        HeaderName::from_static("delta-table-version"),
+        HeaderValue::from_str(&version.to_string()).expect("a version is a valid header value"),
+    )
+}
+
+#[allow(clippy::result_large_err)]
+async fn loaded_table(
+    state: &AppState,
+    recipient: &Recipient,
+    share: &str,
+    schema: &str,
+    table: &str,
+) -> Result<serde_json::Value, Response> {
+    let recipient_name = recipient.metadata.name.clone().unwrap_or_default();
+    let Some(client) = state.kube.as_ref() else {
+        return Err(protocol_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "the cluster is not available",
+        ));
+    };
+    let shares = share_list(client).await?;
+    let Some(share_object) = shares
+        .into_iter()
+        .find(|candidate| candidate.metadata.name.as_deref() == Some(share))
+    else {
+        return Err(protocol_error(
+            StatusCode::NOT_FOUND,
+            "SHARE_NOT_FOUND",
+            "no such share",
+        ));
+    };
+    if !share_object.spec.recipients.contains(&recipient_name) {
+        return Err(protocol_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "this share is not granted to the recipient",
+        ));
+    }
+    let known_table = share_object.spec.tables.iter().any(|entry| {
+        parse_table(entry).is_some_and(|(entry_schema, entry_table)| {
+            entry_schema == schema && entry_table == table
+        })
+    });
+    if !known_table {
+        return Err(protocol_error(
+            StatusCode::NOT_FOUND,
+            "TABLE_NOT_FOUND",
+            "no such table",
+        ));
+    }
+    audit_share_read(share, &recipient_name);
+    let Some((catalog, namespace)) = schema.split_once('.') else {
+        return Err(protocol_error(
+            StatusCode::NOT_FOUND,
+            "TABLE_NOT_FOUND",
+            "no such table",
+        ));
+    };
+    let warehouse_id = match crate::catalog::warehouse_id_for(state, catalog).await {
+        Ok(id) => id,
+        Err(crate::catalog::WarehouseError::NotFound(_)) => {
+            return Err(protocol_error(
+                StatusCode::NOT_FOUND,
+                "TABLE_NOT_FOUND",
+                "no such table",
+            ));
+        }
+        Err(_) => {
+            return Err(protocol_error(
+                StatusCode::BAD_GATEWAY,
+                "CATALOG_UNAVAILABLE",
+                "the catalog is not available",
+            ));
+        }
+    };
+    match crate::catalog::catalog_json(
+        state,
+        format!("/catalog/v1/{warehouse_id}/namespaces/{namespace}/tables/{table}"),
+    )
+    .await
+    {
+        Ok(body) => match body.get("metadata") {
+            Some(metadata) if metadata.is_object() => Ok(metadata.clone()),
+            _ => Err(protocol_error(
+                StatusCode::BAD_GATEWAY,
+                "CATALOG_UNAVAILABLE",
+                "the catalog returned unexpected metadata",
+            )),
+        },
+        Err(response) if response.status() == StatusCode::NOT_FOUND => Err(protocol_error(
+            StatusCode::NOT_FOUND,
+            "TABLE_NOT_FOUND",
+            "no such table",
+        )),
+        Err(_) => Err(protocol_error(
+            StatusCode::BAD_GATEWAY,
+            "CATALOG_UNAVAILABLE",
+            "the catalog is not available",
+        )),
+    }
+}
+
+async fn table_version(
+    State(state): State<Arc<AppState>>,
+    Path((share, schema, table)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let recipient = match recipient_from_request(&state, &headers).await {
+        Ok(recipient) => recipient,
+        Err(response) => return response,
+    };
+    let metadata = match loaded_table(&state, &recipient, &share, &schema, &table).await {
+        Ok(metadata) => metadata,
+        Err(response) => return response,
+    };
+    let (name, value) = version_header(table_version_of(&metadata));
+    let mut response = StatusCode::OK.into_response();
+    response.headers_mut().insert(name, value);
+    response
+}
+
+async fn table_metadata(
+    State(state): State<Arc<AppState>>,
+    Path((share, schema, table)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let recipient = match recipient_from_request(&state, &headers).await {
+        Ok(recipient) => recipient,
+        Err(response) => return response,
+    };
+    let metadata = match loaded_table(&state, &recipient, &share, &schema, &table).await {
+        Ok(metadata) => metadata,
+        Err(response) => return response,
+    };
+    let version = table_version_of(&metadata);
+    let meta = match metadata_object(&metadata, &table) {
+        Ok(meta) => meta,
+        Err(_) => {
+            return protocol_error(
+                StatusCode::BAD_GATEWAY,
+                "CATALOG_UNAVAILABLE",
+                "the catalog returned unexpected metadata",
+            );
+        }
+    };
+    let body = metadata_ndjson(&meta, version);
+    let mut response = (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/x-ndjson"),
+        )],
+        body,
+    )
+        .into_response();
+    let (name, value) = version_header(version);
+    response.headers_mut().insert(name, value);
+    response
+}
+
+fn delta_type_str(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    let mapped = match s {
+        "boolean" => "boolean",
+        "int" => "integer",
+        "long" => "long",
+        "float" => "float",
+        "double" => "double",
+        "date" => "date",
+        "time" | "timestamp" | "timestamptz" | "timestamp_ns" | "timestamptz_ns" => "timestamp",
+        "string" | "uuid" => "string",
+        "binary" => "binary",
+        _ => {
+            if let Some(rest) = s
+                .strip_prefix("decimal(")
+                .and_then(|rest| rest.strip_suffix(')'))
+            {
+                let (precision, scale) = rest
+                    .split_once(',')
+                    .ok_or_else(|| format!("malformed decimal type: {s}"))?;
+                let precision: u32 = precision
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("malformed decimal precision: {s}"))?;
+                let scale: u32 = scale
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("malformed decimal scale: {s}"))?;
+                return Ok(format!("decimal({precision},{scale})"));
+            }
+            if let Some(rest) = s
+                .strip_prefix("fixed[")
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                rest.trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("malformed fixed type: {s}"))?;
+                return Ok("binary".to_string());
+            }
+            return Err(format!("unsupported iceberg type: {s}"));
+        }
+    };
+    Ok(mapped.to_string())
+}
+
+fn delta_type(iceberg_type: &serde_json::Value) -> Result<String, String> {
+    match iceberg_type {
+        serde_json::Value::String(s) => delta_type_str(s),
+        serde_json::Value::Object(map) => {
+            let kind = map
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("unsupported iceberg type: {iceberg_type}"))?;
+            match kind {
+                "list" => {
+                    let element = map
+                        .get("element")
+                        .ok_or_else(|| "list type has no element".to_string())?;
+                    Ok(format!("array<{}>", delta_type(element)?))
+                }
+                "map" => {
+                    let key = map
+                        .get("key")
+                        .ok_or_else(|| "map type has no key".to_string())?;
+                    let value = map
+                        .get("value")
+                        .ok_or_else(|| "map type has no value".to_string())?;
+                    Ok(format!("map<{},{}>", delta_type(key)?, delta_type(value)?))
+                }
+                "struct" => {
+                    let fields = map
+                        .get("fields")
+                        .and_then(serde_json::Value::as_array)
+                        .ok_or_else(|| "struct type has no fields".to_string())?;
+                    let mut rendered = Vec::with_capacity(fields.len());
+                    for field in fields {
+                        let name = field
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| "struct field has no name".to_string())?;
+                        let field_type = field
+                            .get("type")
+                            .ok_or_else(|| "struct field has no type".to_string())?;
+                        rendered.push(format!("{name}: {}", delta_type(field_type)?));
+                    }
+                    Ok(format!("struct<{}>", rendered.join(", ")))
+                }
+                "decimal" => {
+                    let precision = map
+                        .get("precision")
+                        .and_then(serde_json::Value::as_u64)
+                        .ok_or_else(|| "decimal type has no precision".to_string())?;
+                    let scale = map
+                        .get("scale")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0);
+                    Ok(format!("decimal({precision},{scale})"))
+                }
+                "fixed" => {
+                    map.get("length")
+                        .and_then(serde_json::Value::as_u64)
+                        .ok_or_else(|| "fixed type has no length".to_string())?;
+                    Ok("binary".to_string())
+                }
+                other => delta_type_str(other),
+            }
+        }
+        _ => Err(format!("unsupported iceberg type: {iceberg_type}")),
+    }
+}
+
+fn delta_schema_string(metadata: &serde_json::Value) -> Result<String, String> {
+    let schemas = metadata
+        .get("schemas")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "metadata has no schemas".to_string())?;
+    let current_id = metadata
+        .get("current-schema-id")
+        .and_then(serde_json::Value::as_i64);
+    let schema = match current_id {
+        Some(id) => schemas
+            .iter()
+            .find(|schema| schema.get("schema-id").and_then(serde_json::Value::as_i64) == Some(id)),
+        None => schemas.first(),
+    }
+    .ok_or_else(|| "metadata has no current schema".to_string())?;
+    let fields = schema
+        .get("fields")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "schema has no fields".to_string())?;
+    let mut rendered = Vec::with_capacity(fields.len());
+    for field in fields {
+        let name = field
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "field has no name".to_string())?;
+        let field_type = field
+            .get("type")
+            .ok_or_else(|| "field has no type".to_string())?;
+        let nullable = !field
+            .get("required")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        rendered.push(json!({
+            "name": name,
+            "type": delta_type(field_type)?,
+            "nullable": nullable,
+            "metadata": {},
+        }));
+    }
+    serde_json::to_string(&json!({ "type": "struct", "fields": rendered }))
+        .map_err(|e| e.to_string())
+}
+
+fn partition_columns(metadata: &serde_json::Value) -> Vec<String> {
+    let Some(default_spec_id) = metadata
+        .get("default-spec-id")
+        .and_then(serde_json::Value::as_i64)
+    else {
+        return Vec::new();
+    };
+    let Some(specs) = metadata
+        .get("partition-specs")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let Some(spec) = specs.iter().find(|spec| {
+        spec.get("spec-id").and_then(serde_json::Value::as_i64) == Some(default_spec_id)
+    }) else {
+        return Vec::new();
+    };
+    spec.get("fields")
+        .and_then(serde_json::Value::as_array)
+        .map(|fields| {
+            fields
+                .iter()
+                .filter_map(|field| {
+                    field
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn table_version_of(metadata: &serde_json::Value) -> i64 {
+    metadata
+        .get("snapshots")
+        .and_then(serde_json::Value::as_array)
+        .map(|snapshots| snapshots.len() as i64)
+        .unwrap_or(0)
+}
+
+fn metadata_object(
+    metadata: &serde_json::Value,
+    table_name: &str,
+) -> Result<serde_json::Value, String> {
+    let id = metadata
+        .get("table-uuid")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "metadata has no table-uuid".to_string())?;
+    Ok(json!({
+        "id": id,
+        "name": table_name,
+        "description": "",
+        "format": {"provider": "parquet", "options": {}},
+        "schemaString": delta_schema_string(metadata)?,
+        "partitionColumns": partition_columns(metadata),
+        "configuration": {},
+        "version": table_version_of(metadata),
+    }))
+}
+
+fn metadata_ndjson(meta: &serde_json::Value, version: i64) -> String {
+    let mut meta = meta.clone();
+    if let Some(object) = meta.as_object_mut() {
+        object.insert("version".to_string(), json!(version));
+    }
+    let protocol = json!({ "protocol": { "minReaderVersion": 1 } });
+    let metadata = json!({ "metaData": meta });
+    format!("{protocol}\n{metadata}\n")
+}
+
 fn audit_share_read(share: &str, recipient: &str) {
     tracing::info!(
         target: "audit",
@@ -812,6 +1208,166 @@ mod tests {
         assert_eq!(parse_table("finance.orders"), None);
         assert_eq!(parse_table("finance..raw"), None);
         assert_eq!(parse_table("a.b.c.d"), None);
+    }
+
+    fn load_table_metadata() -> Value {
+        json!({
+            "table-uuid": "5f8a1c2e-1b2d-4c3a-9f6e-2a7b8c9d0e1f",
+            "current-schema-id": 0,
+            "schemas": [{
+                "type": "struct",
+                "schema-id": 0,
+                "fields": [
+                    {"id": 1, "name": "id", "required": false, "type": "long"},
+                    {"id": 2, "name": "note", "required": true, "type": "string"}
+                ]
+            }],
+            "default-spec-id": 0,
+            "partition-specs": [{"spec-id": 0, "fields": []}],
+            "snapshots": [{"snapshot-id": 1, "timestamp-ms": 1}]
+        })
+    }
+
+    #[test]
+    fn delta_schema_string_renders_fields_in_schema_order() {
+        let metadata = load_table_metadata();
+        let rendered = delta_schema_string(&metadata).expect("a schema string");
+        let parsed: Value = serde_json::from_str(&rendered).expect("valid JSON");
+        assert_eq!(
+            parsed,
+            json!({
+                "type": "struct",
+                "fields": [
+                    {"metadata": {}, "name": "id", "nullable": true, "type": "long"},
+                    {"metadata": {}, "name": "note", "nullable": false, "type": "string"}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn delta_schema_string_falls_back_to_the_first_schema_without_a_current_id() {
+        let mut metadata = load_table_metadata();
+        metadata
+            .as_object_mut()
+            .unwrap()
+            .remove("current-schema-id");
+        let rendered = delta_schema_string(&metadata).expect("a schema string");
+        let parsed: Value = serde_json::from_str(&rendered).expect("valid JSON");
+        assert_eq!(parsed["fields"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn partition_columns_follow_the_default_partition_spec() {
+        assert_eq!(
+            partition_columns(&load_table_metadata()),
+            Vec::<String>::new()
+        );
+        let mut metadata = load_table_metadata();
+        metadata["partition-specs"][0]["fields"] =
+            json!([{"source-id": 1, "field-id": 1000, "name": "dt", "transform": "day"}]);
+        assert_eq!(partition_columns(&metadata), vec!["dt".to_string()]);
+    }
+
+    #[test]
+    fn table_version_of_counts_snapshots() {
+        assert_eq!(table_version_of(&load_table_metadata()), 1);
+        let mut metadata = load_table_metadata();
+        metadata["snapshots"] = json!([]);
+        assert_eq!(table_version_of(&metadata), 0);
+    }
+
+    #[test]
+    fn metadata_ndjson_is_two_lines_ending_in_a_newline() {
+        let metadata = load_table_metadata();
+        let meta = metadata_object(&metadata, "raw").expect("metadata");
+        let text = metadata_ndjson(&meta, 1);
+        assert!(text.ends_with('\n'));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let protocol: Value = serde_json::from_str(lines[0]).expect("protocol JSON");
+        assert_eq!(protocol, json!({"protocol": {"minReaderVersion": 1}}));
+        let metadata_line: Value = serde_json::from_str(lines[1]).expect("metaData JSON");
+        let meta_data = metadata_line["metaData"]
+            .as_object()
+            .expect("metaData object");
+        assert_eq!(meta_data["id"], "5f8a1c2e-1b2d-4c3a-9f6e-2a7b8c9d0e1f");
+        assert_eq!(meta_data["name"], "raw");
+        assert_eq!(meta_data["description"], "");
+        assert_eq!(
+            meta_data["format"],
+            json!({"provider": "parquet", "options": {}})
+        );
+        assert!(meta_data["schemaString"].is_string());
+        assert_eq!(meta_data["partitionColumns"], json!([]));
+        assert_eq!(meta_data["configuration"], json!({}));
+        assert_eq!(meta_data["version"], 1);
+        assert!(meta_data.get("size").is_none());
+        assert!(meta_data.get("numFiles").is_none());
+    }
+
+    #[test]
+    fn delta_type_maps_iceberg_primitives() {
+        let cases = [
+            (json!("boolean"), "boolean"),
+            (json!("int"), "integer"),
+            (json!("long"), "long"),
+            (json!("float"), "float"),
+            (json!("double"), "double"),
+            (json!("date"), "date"),
+            (json!("time"), "timestamp"),
+            (json!("timestamp"), "timestamp"),
+            (json!("timestamptz"), "timestamp"),
+            (json!("timestamp_ns"), "timestamp"),
+            (json!("timestamptz_ns"), "timestamp"),
+            (json!("string"), "string"),
+            (json!("uuid"), "string"),
+            (json!("binary"), "binary"),
+            (json!("fixed[16]"), "binary"),
+            (json!("decimal(9, 2)"), "decimal(9,2)"),
+            (json!("decimal(9,2)"), "decimal(9,2)"),
+            (json!({"type": "fixed", "length": 16}), "binary"),
+            (
+                json!({"type": "decimal", "precision": 9, "scale": 2}),
+                "decimal(9,2)",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                delta_type(&input).expect("a delta type"),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn delta_type_maps_nested_lists_maps_and_structs() {
+        assert_eq!(
+            delta_type(&json!({"type": "list", "element": {"type": "long"}})).unwrap(),
+            "array<long>"
+        );
+        assert_eq!(
+            delta_type(&json!({
+                "type": "map",
+                "key": "string",
+                "value": {"type": "list", "element": "int"}
+            }))
+            .unwrap(),
+            "map<string,array<integer>>"
+        );
+        assert_eq!(
+            delta_type(&json!({
+                "type": "struct",
+                "fields": [
+                    {"id": 1, "name": "a", "required": true, "type": "long"},
+                    {"id": 2, "name": "b", "required": false, "type": "string"}
+                ]
+            }))
+            .unwrap(),
+            "struct<a: long, b: string>"
+        );
+        assert!(delta_type(&json!("not-a-type")).is_err());
     }
 
     // --- fake API server for the router tests -------------------------------------------
@@ -1181,6 +1737,181 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         assert_eq!(body["errorCode"], "IP_NOT_ALLOWED", "{body}");
+    }
+
+    async fn start_fake_lakekeeper(metadata: Value) -> String {
+        let app = Router::new()
+            .route(
+                "/management/v1/warehouse",
+                get(|| async {
+                    Json(json!({
+                        "warehouses": [{"id": "wid-finance", "name": "finance"}]
+                    }))
+                }),
+            )
+            .route(
+                "/catalog/v1/wid-finance/namespaces/orders/tables/raw",
+                get(move || {
+                    let metadata = metadata.clone();
+                    async move {
+                        Json(json!({
+                            "metadata-location": "s3://warehouse/finance/orders/raw/metadata/v1",
+                            "metadata": metadata,
+                            "config": {}
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    async fn get_raw(
+        state: Arc<AppState>,
+        uri: &str,
+        token: Option<&str>,
+    ) -> (StatusCode, Vec<u8>, axum::http::HeaderMap) {
+        let app = public_router().with_state(state);
+        let mut builder = Request::builder().method("GET").uri(uri);
+        if let Some(token) = token {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
+        let response = app
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, bytes.to_vec(), headers)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn table_version_and_metadata_routes_guard_access_and_serve_metadata() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let partner_token = new_token().expect("a token");
+        insert_token_row(&pool, "partner", &partner_token).await;
+        let lakekeeper_url = start_fake_lakekeeper(load_table_metadata()).await;
+        let client = start_fake(
+            vec![
+                share_object("sales", vec!["finance.orders.raw"], vec!["partner"]),
+                share_object("secret", vec!["finance.hidden.t"], vec!["someone-else"]),
+            ],
+            vec![recipient_object("partner", "2999-01-01T00:00:00Z", vec![])],
+        )
+        .await;
+        let mut state = crate::router_tests::test_state_with_kube(client);
+        {
+            let s = Arc::get_mut(&mut state).expect("a fresh state");
+            s.db = Some(pool);
+            s.lakekeeper_url = lakekeeper_url;
+        }
+
+        let (status, bytes, _) = get_raw(
+            Arc::clone(&state),
+            "/delta-sharing/shares/sales/schemas/finance.orders/tables/raw/version",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+
+        let (status, bytes, headers) = get_raw(
+            Arc::clone(&state),
+            "/delta-sharing/shares/sales/schemas/finance.orders/tables/raw/version",
+            Some(&partner_token),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert!(bytes.is_empty());
+        assert_eq!(
+            headers
+                .get("delta-table-version")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        assert_eq!(
+            headers.get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        let (status, bytes, headers) = get_raw(
+            Arc::clone(&state),
+            "/delta-sharing/shares/sales/schemas/finance.orders/tables/raw/metadata",
+            Some(&partner_token),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(
+            headers.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/x-ndjson")
+        );
+        assert_eq!(
+            headers
+                .get("delta-table-version")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let text = String::from_utf8(bytes.clone()).expect("utf-8");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        let protocol: Value = serde_json::from_str(lines[0]).expect("protocol JSON");
+        assert_eq!(protocol, json!({"protocol": {"minReaderVersion": 1}}));
+        let metadata_line: Value = serde_json::from_str(lines[1]).expect("metaData JSON");
+        let meta_data = metadata_line["metaData"]
+            .as_object()
+            .expect("metaData object");
+        let expected_schema: Value =
+            serde_json::from_str(meta_data["schemaString"].as_str().expect("schemaString"))
+                .expect("schemaString JSON");
+        assert_eq!(
+            expected_schema,
+            json!({
+                "type": "struct",
+                "fields": [
+                    {"metadata": {}, "name": "id", "nullable": true, "type": "long"},
+                    {"metadata": {}, "name": "note", "nullable": false, "type": "string"}
+                ]
+            })
+        );
+        assert!(meta_data.get("size").is_none());
+        assert!(meta_data.get("numFiles").is_none());
+
+        let (status, bytes, _) = get_raw(
+            Arc::clone(&state),
+            "/delta-sharing/shares/sales/schemas/finance.orders/tables/missing/version",
+            Some(&partner_token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["errorCode"], "TABLE_NOT_FOUND", "{body}");
+
+        let (status, bytes, _) = get_raw(
+            Arc::clone(&state),
+            "/delta-sharing/shares/secret/schemas/finance.hidden/tables/t/metadata",
+            Some(&partner_token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["errorCode"], "FORBIDDEN", "{body}");
     }
 
     fn auth_with_public_url(public_url: &str) -> Arc<crate::auth::AuthState> {

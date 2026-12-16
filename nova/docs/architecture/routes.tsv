@@ -69,6 +69,8 @@ GET	/api/dashboards/{id}/export	superset	main	signed-in
 GET	/api/delta-sharing/shares	sharing	sharing	public
 GET	/api/delta-sharing/shares/{share}/schemas	sharing	sharing	public
 GET	/api/delta-sharing/shares/{share}/schemas/{schema}/tables	sharing	sharing	public
+GET	/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata	sharing	sharing	public
+GET	/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version	sharing	sharing	public
 GET	/api/deployments	deployments	deployments	signed-in
 GET	/api/deployments/{id}	deployments	deployments	signed-in
 GET	/api/destinations	destinations	main	signed-in

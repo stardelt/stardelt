@@ -753,6 +753,8 @@ mod tests {
         "/api/delta-sharing/shares",
         "/api/delta-sharing/shares/{share}/schemas",
         "/api/delta-sharing/shares/{share}/schemas/{schema}/tables",
+        "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version",
+        "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata",
     ];
 
     /// The `.route("<path>"` literals inside the router function that starts
