@@ -23,6 +23,8 @@ export default function AskUsageMenu() {
     queryKey: ['ask', 'my-usage'],
     queryFn: api.myModelUsage,
     enabled: open,
+    // Every open is a fresh read of the month and the last calls (a new question just ran).
+    staleTime: 0,
   })
 
   const data = usage.data

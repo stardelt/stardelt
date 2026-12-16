@@ -53,7 +53,7 @@
 | `saved_queries.rs` | SQL & query log | 384 | 62 | 5 | PostgreSQL state store |
 | `workspace.rs` | Notebooks & compute | 380 | 460 | 3 | JupyterHub |
 | `catalog_search.rs` | Catalog | 354 | 494 | 1 | Lakekeeper (Iceberg REST) |
-| `model_usage.rs` | AI (Ask, MCP, models) | 314 | 180 | 2 | PostgreSQL state store |
+| `model_usage.rs` | AI (Ask, MCP, models) | 315 | 240 | 2 | PostgreSQL state store |
 | `stages.rs` | Pipelines & delivery | 296 | 54 | 1 | - |
 | `catalog_token.rs` | Core & identity | 287 | 502 | 0 | OIDC provider |
 | `mcp_audit.rs` | AI (Ask, MCP, models) | 282 | 237 | 2 | PostgreSQL state store |
@@ -88,4 +88,4 @@
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (87 files)** | | **68798** | **64577** | **217** | |
+| **total (87 files)** | | **68799** | **64637** | **217** | |

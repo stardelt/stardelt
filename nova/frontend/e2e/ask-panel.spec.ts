@@ -276,13 +276,13 @@ test('the Agent panel close control shows its tooltip on keyboard focus', async 
   await expect(tooltip).toHaveCount(0)
 })
 
-test('the panel header is four icon buttons with names, and no Wider button', async ({ page }) => {
+test('the panel header is five icon buttons with names, and no Wider button', async ({ page }) => {
   await stub(page)
   await view(page, 'dark', 1440, 900)
   const header = page.getByTestId('ask-header')
   await expect(header.getByRole('button', { name: 'Wider' })).toHaveCount(0)
   await expect(header.getByRole('button', { name: 'New question' })).toHaveCount(0)
-  for (const name of ['Open full screen', 'History', 'Close Agent']) {
+  for (const name of ['Open full screen', 'History', 'Your usage', 'Close Agent']) {
     const button = header.getByRole('button', { name })
     await expect(button).toBeVisible()
     // An icon, not a word: the name is the aria-label and the tooltip.

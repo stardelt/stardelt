@@ -1,9 +1,10 @@
 //! What the platform used of each model endpoint this month (design nova#890, item 5).
 //!
 //! The administrator's read of `model_call`: tokens per group and endpoint since the first
-//! of the month, and the last calls. Administrators only (`admin_router()` puts
-//! `auth::require_admin` in front). No prompt and no answer text: the table stores sizes and
-//! hashes, so this view cannot leak a conversation.
+//! of the month, and the last calls (`admin_router()` puts `auth::require_admin` in front).
+//! Since stardelt/stardelt#3715 a signed-in person also reads their own usage and last calls
+//! (`mine`, in `api_router()`), scoped to `caller_identity().sub`. No prompt and no answer
+//! text: the table stores sizes and hashes, so neither view can leak a conversation.
 
 use std::sync::Arc;
 
@@ -397,6 +398,66 @@ mod tests {
 
         assert_eq!(my_totals(&pool, "carol").await.unwrap(), (0, 0, 0, 0));
         assert!(my_calls(&pool, "carol", 50).await.unwrap().is_empty());
+
+        // The handler itself: the caller's identity decides the rows, never a query parameter.
+        let state = || crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let principal = |sub: &str| {
+            Some(Extension(Principal {
+                identity: crate::auth::Identity::dev_admin(sub),
+                via: "bearer",
+                access_token: None,
+                client_id: None,
+            }))
+        };
+        let response = mine(
+            State(state()),
+            Query(MyUsageParams { limit: None }),
+            principal("alice"),
+        )
+        .await;
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a body");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(body["month"].as_str().map(str::len), Some(7));
+        assert_eq!(body["tokensIn"], 1_300);
+        assert_eq!(body["calls"], 2);
+        let recent = body["recent"].as_array().expect("recent");
+        assert_eq!(recent.len(), 2);
+        assert!(
+            recent.iter().all(|row| row["sub"] == "alice"),
+            "another person's rows never appear: {body}"
+        );
+        let response = mine(
+            State(state()),
+            Query(MyUsageParams { limit: None }),
+            principal("bob"),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a body");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(body["tokensIn"], 7_000);
+        assert_eq!(body["calls"], 1);
+    }
+
+    #[tokio::test]
+    async fn mine_answers_503_without_a_state_store() {
+        let response = mine(
+            State(crate::router_tests::test_state_with_db(None)),
+            Query(MyUsageParams { limit: None }),
+            None,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[tokio::test]
