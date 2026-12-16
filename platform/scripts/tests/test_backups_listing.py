@@ -66,13 +66,15 @@ class ListingPodContract(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp(prefix="backups-listing-test-"))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         shim = self.dir / "kubectl"
-        shim.write_text(SHIM)
+        shim.write_text(SHIM, encoding="utf-8")
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         (self.dir / "pvc.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": "test-pgdump-pvc"}}]})
+            json.dumps({"items": [{"metadata": {"name": "test-pgdump-pvc"}}]}),
+            encoding="utf-8",
         )
         (self.dir / "cronjob.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": "airflow-pg-dump"}, "status": {}}]})
+            json.dumps({"items": [{"metadata": {"name": "airflow-pg-dump"}, "status": {}}]}),
+            encoding="utf-8",
         )
         self.script = self.dir / "verify-backups-all.sh"
         # #3644 moved Superset/Airflow to CNPG, so RULES now has no pgdump PVC. The listing
@@ -80,13 +82,14 @@ class ListingPodContract(unittest.TestCase):
         self.script.write_text(
             SCRIPT.read_text(encoding="utf-8").replace(
                 "RULES=(\n", "RULES=(\n  'test-pgdump-pvc|pgdump|airflow|-'\n", 1
-            )
+            ),
+            encoding="utf-8",
         )
         self.logs = self.dir / "logs.txt"
         self.now = int(time.time())
 
     def run_script(self, logs, wait_exit=0, attempts="2"):
-        self.logs.write_text(logs)
+        self.logs.write_text(logs, encoding="utf-8")
         env = dict(
             os.environ,
             PATH=f"{self.dir}{os.pathsep}{os.environ['PATH']}",
@@ -100,11 +103,11 @@ class ListingPodContract(unittest.TestCase):
 
     def names(self):
         path = self.dir / "run-names"
-        return path.read_text().split() if path.exists() else []
+        return path.read_text(encoding="utf-8").split() if path.exists() else []
 
     def deleted(self):
         path = self.dir / "deleted"
-        return path.read_text().split() if path.exists() else []
+        return path.read_text(encoding="utf-8").split() if path.exists() else []
 
     def test_a_pod_that_answers_nothing_is_retried_and_said_to_have_answered_nothing(self):
         done = self.run_script("")

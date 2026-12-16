@@ -6,12 +6,24 @@ divergence is semantic, so it needs a test, not a lint.
 """
 import pathlib
 import re
+import shutil
+import subprocess
 import unittest
 
 import yaml
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 CHART = REPO / "chart"
+HELM = shutil.which("helm")
+
+
+def missing_subcharts():
+    """Sub-chart names `chart/Chart.yaml` declares but `chart/charts/` lacks."""
+    with open(CHART / "Chart.yaml", encoding="utf-8") as handle:
+        deps = yaml.safe_load(handle).get("dependencies") or []
+    present = [p.name for p in (CHART / "charts").glob("*.tgz")]
+    return [d["name"] for d in deps
+            if not any(p.startswith(d["name"] + "-") for p in present)]
 
 
 class ChartBackupPlugin(unittest.TestCase):
@@ -166,6 +178,66 @@ class ChartBackupPlugin(unittest.TestCase):
             if bundled:
                 self.assertIn("not yet switched", template, app)
                 self.assertIn("chart/values.yaml", template, app)
+
+
+class ChartObjectStoreGates(unittest.TestCase):
+    """The chart's ObjectStore hook respects each app's `enabled` and `database.enabled`."""
+
+    @classmethod
+    def setUpClass(cls):
+        if HELM is None:
+            raise unittest.SkipTest("helm is not on PATH")
+        missing = missing_subcharts()
+        if missing:
+            print(f"skip: chart/charts/ lacks {', '.join(missing)} "
+                  "(run `helm dependency update chart`)")
+            raise unittest.SkipTest(f"chart dependencies not fetched: {', '.join(missing)}")
+
+    def object_stores(self, *settings):
+        out = subprocess.run(
+            [HELM, "template", "stardelt", "chart", "-n", "stardelt", *settings],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        return {
+            doc["metadata"]["name"]
+            for doc in yaml.safe_load_all(out.stdout)
+            if isinstance(doc, dict) and doc.get("kind") == "ObjectStore"
+        }
+
+    def test_defaults_render_the_four_base_object_stores(self):
+        stores = self.object_stores()
+        self.assertEqual(
+            stores,
+            {
+                "lakekeeper-pg-backups",
+                "openfga-pg-backups",
+                "keycloak-pg-backups",
+                "nova-pg-backups",
+            },
+        )
+
+    def test_superset_object_store_follows_superset_enabled_and_database_enabled(self):
+        with_superset = self.object_stores("--set", "superset.enabled=true")
+        self.assertEqual(len(with_superset), 5)
+        self.assertIn("superset-pg-backups", with_superset)
+        without_database = self.object_stores(
+            "--set", "superset.enabled=true", "--set", "superset.database.enabled=false"
+        )
+        self.assertEqual(len(without_database), 4)
+        self.assertNotIn("superset-pg-backups", without_database)
+
+    def test_airflow_object_store_follows_airflow_enabled_and_database_enabled(self):
+        with_airflow = self.object_stores("--set", "airflow.enabled=true")
+        self.assertEqual(len(with_airflow), 5)
+        self.assertIn("airflow-pg-backups", with_airflow)
+        without_database = self.object_stores(
+            "--set", "airflow.enabled=true", "--set", "airflow.database.enabled=false"
+        )
+        self.assertEqual(len(without_database), 4)
+        self.assertNotIn("airflow-pg-backups", without_database)
 
 
 if __name__ == "__main__":

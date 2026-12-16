@@ -47,7 +47,7 @@ pub fn plan_platform(spec: &PlatformInstanceSpec) -> Vec<ComponentPlan> {
     }
     // The barman-cloud plugin (platform#1234, the operator twin): CloudNativePG 1.32.0 removes
     // `spec.backup.barmanObjectStore`, and this plugin's `ObjectStore` CRD is what replaces it.
-    // It is planned last because nothing else in the plan depends on it: the four ObjectStores
+    // It is planned last because nothing else in the plan depends on it: the six ObjectStores
     // are applied after the whole plan (`provision::ensure_barman_cloud`), so its CRD exists by
     // then. `stop_platform` scales its Deployment to zero like any other component.
     plan.push(ComponentPlan {

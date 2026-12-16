@@ -43,15 +43,13 @@ class SupersetAirflowRules(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         shim = self.dir / "kubectl"
-        shim.write_text(SHIM)
+        shim.write_text(SHIM, encoding="utf-8")
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
         names = ["data-superset-postgresql-0", "data-airflow-postgresql-0",
                  "superset-pg-1", "airflow-pg-1"]
-        (self.dir / "pvc.json").write_text(
-            json.dumps({"items": [{"metadata": {"name": name}} for name in names]})
-        )
+        self.write_json("pvc.json", {"items": [{"metadata": {"name": name}} for name in names]})
         apps = ["superset", "airflow"]
-        (self.dir / "clusters.json").write_text(json.dumps({"items": [
+        self.write_json("clusters.json", {"items": [
             {
                 "metadata": {"name": f"{app}-pg"},
                 "spec": {"plugins": [{
@@ -67,29 +65,74 @@ class SupersetAirflowRules(unittest.TestCase):
                 },
             }
             for app in apps
-        ]}))
-        (self.dir / "cronjob.json").write_text(json.dumps({"items": []}))
-        (self.dir / "scheduledbackup.json").write_text(json.dumps({"items": [
+        ]})
+        self.write_json("cronjob.json", {"items": []})
+        self.write_json("scheduledbackup.json", {"items": [
             {"metadata": {"name": f"{app}-pg-daily"}} for app in apps
-        ]}))
-        (self.dir / "objectstore.json").write_text(json.dumps({"items": [
+        ]})
+        self.write_json("objectstore.json", {"items": [
             {"metadata": {"name": f"{app}-pg-backups"},
              "spec": {"configuration": {"destinationPath": f"s3://backups/{app}-pg"}}}
             for app in apps
-        ]}))
-        (self.dir / "backups.json").write_text(json.dumps({"items": []}))
+        ]})
+        self.write_json("backups.json", {"items": []})
 
-    def test_superset_and_airflow_pvcs_are_mapped(self):
+    def write_json(self, name, value):
+        (self.dir / name).write_text(json.dumps(value), encoding="utf-8")
+
+    def edit_json(self, name, change):
+        path = self.dir / name
+        value = json.loads(path.read_text(encoding="utf-8"))
+        change(value)
+        path.write_text(json.dumps(value), encoding="utf-8")
+
+    def run_script(self):
         env = dict(os.environ, PATH=f"{self.dir}:{os.environ['PATH']}", NAMESPACE="stardelt",
                    FAKE_DIR=str(self.dir))
-        done = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_superset_and_airflow_pvcs_are_mapped(self):
+        done = self.run_script()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("superset-pg-1", done.stdout)
-        self.assertIn("airflow-pg-1", done.stdout)
-        self.assertIn("CNPG superset-pg", done.stdout)
-        self.assertIn("CNPG airflow-pg", done.stdout)
-        self.assertIn("accepted (#3275)", done.stdout)
-        self.assertNotIn("no backup mechanism is mapped", done.stderr)
+        rows = {}
+        for line in done.stdout.splitlines():
+            fields = [field.strip() for field in line.split("|")]
+            if len(fields) == 4:
+                rows[fields[0]] = fields
+        for pvc in ("data-superset-postgresql-0", "data-airflow-postgresql-0"):
+            self.assertEqual(rows[pvc][1], "accepted (#3275)", pvc)
+            self.assertEqual(rows[pvc][3], "ACCEPTED", pvc)
+        for app in ("superset", "airflow"):
+            row = rows[f"{app}-pg-1"]
+            self.assertEqual(row[1], f"CNPG {app}-pg: WAL + {app}-pg-daily", app)
+            self.assertEqual(row[3], "PASS", app)
+
+    def test_an_unmapped_pvc_fails_and_names_it(self):
+        self.edit_json("pvc.json", lambda value: value["items"].append(
+            {"metadata": {"name": "unmapped-pvc"}}))
+        done = self.run_script()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("unmapped-pvc", done.stdout)
+        self.assertIn("no backup mechanism is mapped", done.stderr)
+
+    def test_a_missing_object_store_fails(self):
+        self.edit_json("objectstore.json", lambda value: value.update(
+            items=[item for item in value["items"]
+                   if item["metadata"]["name"] != "superset-pg-backups"]))
+        done = self.run_script()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(
+            "Cluster superset-pg names ObjectStore superset-pg-backups, which does not exist",
+            done.stderr,
+        )
+
+    def test_a_missing_scheduledbackup_fails(self):
+        self.edit_json("scheduledbackup.json", lambda value: value.update(
+            items=[item for item in value["items"]
+                   if item["metadata"]["name"] != "airflow-pg-daily"]))
+        done = self.run_script()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("no ScheduledBackup airflow-pg-daily", done.stderr)
 
 
 if __name__ == "__main__":

@@ -21,10 +21,17 @@ pub const SERVICE_MONITOR_CRD: &str = "servicemonitors.monitoring.coreos.com";
 /// How often Prometheus scrapes the platform's endpoints.
 pub const SCRAPE_INTERVAL: &str = "30s";
 
-/// The four CloudNative-PG clusters the platform installs. They are applied by two
+/// The six CloudNative-PG clusters the platform installs. They are applied by several
 /// controllers, so this list is deliberately static: a PodMonitor for a cluster that is not
 /// installed selects no pod and costs nothing.
-pub const CNPG_CLUSTERS: [&str; 4] = ["lakekeeper-pg", "openfga-pg", "keycloak-pg", "nova-pg"];
+pub const CNPG_CLUSTERS: [&str; 6] = [
+    "lakekeeper-pg",
+    "openfga-pg",
+    "keycloak-pg",
+    "nova-pg",
+    "superset-pg",
+    "airflow-pg",
+];
 
 /// The `ServiceMonitor` resource (`monitoring.coreos.com/v1`).
 pub fn service_monitor_resource() -> ApiResource {
@@ -347,13 +354,13 @@ pub async fn ensure(
         Some(status(
             "monitoring",
             false,
-            "planned (dry-run): 4 ServiceMonitors, 4 PodMonitors, 1 PrometheusRule",
+            "planned (dry-run): 4 ServiceMonitors, 6 PodMonitors, 1 PrometheusRule",
         ))
     } else {
         Some(status(
             "monitoring",
             true,
-            "applied: 4 ServiceMonitors, 4 PodMonitors, 1 PrometheusRule",
+            "applied: 4 ServiceMonitors, 6 PodMonitors, 1 PrometheusRule",
         ))
     }
 }
@@ -403,9 +410,9 @@ mod tests {
     }
 
     #[test]
-    fn the_four_cnpg_clusters_get_a_pod_monitor() {
+    fn the_six_cnpg_clusters_get_a_pod_monitor() {
         let monitors = podmonitors("stardelt", &BTreeMap::new());
-        assert_eq!(monitors.len(), 4);
+        assert_eq!(monitors.len(), 6);
         for (monitor, cluster) in monitors.iter().zip(CNPG_CLUSTERS) {
             assert_eq!(
                 monitor.metadata.name.as_deref(),
