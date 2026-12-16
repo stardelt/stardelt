@@ -55,6 +55,14 @@ pub const HIDDEN_CATALOGS: [&str; 6] = [
     "jmx",
 ];
 
+/// The prefix of the operator's read-only source catalogs (`add_source_catalogs` in
+/// `operator/crates/stardelt-operator/src/controller.rs`, named `src_<connection name>` with
+/// dashes turned into underscores). They are Trino-only, have no Lakekeeper warehouse, layer,
+/// owner or grants, so they are not browseable catalogs in Nova's terms; they also cannot
+/// collide with a warehouse catalog name because `valid_catalog` allows only lower-case
+/// letters and digits (never an underscore).
+pub const SOURCE_CATALOG_PREFIX: &str = "src_";
+
 /// How long one person's catalog visibility is trusted before Trino is asked again.
 const ACCESS_TTL: Duration = Duration::from_secs(30);
 
@@ -707,9 +715,10 @@ fn upstream_error(status: StatusCode, body: &[u8]) -> Response {
 ///
 /// `SHOW CATALOGS` runs with the caller's own token through `trino::execute_from`, so the
 /// platform's permission bridge filters it (stardelt-platform, authz 8/8); Nova only drops
-/// the engine's own catalogs ([`HIDDEN_CATALOGS`]). The answer is cached for 30 s per
-/// subject: a grant change shows up within half a minute, and browsing the catalog does
-/// not run a statement per click.
+/// the engine's own catalogs ([`HIDDEN_CATALOGS`]) and the operator's Trino-only source
+/// catalogs ([`SOURCE_CATALOG_PREFIX`], `src_*`, which have no Lakekeeper warehouse). The
+/// answer is cached for 30 s per subject: a grant change shows up within half a minute, and
+/// browsing the catalog does not run a statement per click.
 ///
 /// `dev` mode, which has no caller, has one catalog and no permission bridge: the
 /// configured warehouse, exactly as before. An unreachable engine is the
@@ -741,6 +750,7 @@ pub async fn allowed_catalogs(
         if let Some(name) = row.first().and_then(serde_json::Value::as_str)
             && !name.is_empty()
             && !HIDDEN_CATALOGS.contains(&name)
+            && !name.starts_with(SOURCE_CATALOG_PREFIX)
         {
             allowed.insert(name.to_string());
         }
@@ -963,7 +973,7 @@ pub async fn first_writable_catalog(
     operation_id = "catalogs_list",
     path = "/api/catalog/catalogs",
     tag = "public",
-    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it. The order is the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
+    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it. The order is the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
     responses(
         (status = 200, description = "The browsable catalogs and the default one", body = CatalogsResponse),
         (status = 502, description = "The query engine or the catalog is not reachable", body = crate::openapi::ErrorResponse),
@@ -2044,6 +2054,41 @@ mod tests {
             3,
             "a second call within 30 s must not run SHOW CATALOGS again"
         );
+    }
+
+    #[tokio::test]
+    async fn source_catalogs_are_not_browsable() {
+        let (trino, _calls) = fake_trino(&[("ada", &["warehouse", "finance", "src_crm_db"])]).await;
+        let lakekeeper = fake_lakekeeper().await;
+        let state = crate::router_tests::catalog_scope_test_state(&trino, &lakekeeper);
+        let ada = person("ada");
+
+        assert_eq!(
+            allowed_catalogs(&state, Some(&ada))
+                .await
+                .expect("the engine answers"),
+            BTreeSet::from(["finance".to_string(), "warehouse".to_string()])
+        );
+        let (name, id) = catalog_scope(&state, Some(&ada), None)
+            .await
+            .expect("the default catalog resolves");
+        assert_eq!((name.as_str(), id.as_str()), ("warehouse", "wid-warehouse"));
+
+        let response =
+            list_catalogs(State(state.clone()), Some(axum::Extension(person("ada")))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        let names: Vec<&str> = body["catalogs"]
+            .as_array()
+            .expect("catalogs array")
+            .iter()
+            .map(|c| c["name"].as_str().expect("catalog name"))
+            .collect();
+        assert_eq!(names, vec!["finance", "warehouse"]);
+        assert!(!names.contains(&"src_crm_db"));
     }
 
     #[tokio::test]
