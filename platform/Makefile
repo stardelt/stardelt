@@ -461,6 +461,10 @@ spike-delta-migration: _context ## Can Trino read a Delta table in place and ice
 spike-external-catalog: _context ## Can Trino and Spark read a remote Iceberg REST catalog while writes are refused (#71)
 	@NS=$(NAMESPACE) bash scripts/spike-external-catalog.sh
 
+.PHONY: spike-delta-sharing
+spike-delta-sharing: _context ## Can a standard Delta Sharing client read one Iceberg table from a hand-written server (#49)
+	@NS=$(NAMESPACE) bash scripts/spike-delta-sharing.sh
+
 # #492 question 2: which credential a notebook/dbt task pod still needs. Creates one pod,
 # prints the rows it can take, deletes it. The standing rollout permission covers this.
 # Q1 needs the Connect ingress and Q5 the catalog ingress, so a full answer is two runs:
