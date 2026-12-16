@@ -303,6 +303,21 @@ pub async fn list_dashboards(
     }
 }
 
+/// The ids of the caller's dashboards whose title is in `titles`.
+pub(crate) async fn dashboard_ids_titled(
+    client: &PersonClient,
+    titles: &[String],
+) -> Result<Vec<i64>, SupersetError> {
+    let body = client
+        .get("/api/v1/dashboard/?q=(order_column:changed_on_delta_humanized,order_direction:desc,page_size:100)")
+        .await?;
+    Ok(dashboards_of(&body)
+        .into_iter()
+        .filter(|dashboard| titles.iter().any(|title| title == &dashboard.title))
+        .map(|dashboard| dashboard.id)
+        .collect())
+}
+
 /// Delete one dashboard by id as the person, with the person client's CSRF. Superset's
 /// person API removes what the person owns; unlike `DELETE /api/dashboards/{id}` it does
 /// not require a bundle stamp.
