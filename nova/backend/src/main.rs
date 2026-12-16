@@ -832,11 +832,12 @@ fn admin_console_url(issuer: &str) -> Option<String> {
 }
 
 /// Routes that stay outside sign-in even in `oidc` mode: the kubelet probe,
-/// the API description, and `/api/volumes/{name}/presigned/{token}`, whose
-/// HMAC token is the authorization. The document carries shapes, never data,
-/// so gating it would buy nothing and cost every unauthenticated client
-/// (editors, CI) a login. Everything else in `api_router` / `admin_router`
-/// requires a principal in `oidc` mode.
+/// the API description, `/api/volumes/{name}/presigned/{token}`, whose HMAC
+/// token is the authorization, and `/api/delta-sharing/*`, which a Delta
+/// Sharing client calls with the recipient's own bearer token. The document
+/// carries shapes, never data, so gating it would buy nothing and cost every
+/// unauthenticated client (editors, CI) a login. Everything else in
+/// `api_router` / `admin_router` requires a principal in `oidc` mode.
 fn public_router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/health", get(health))
