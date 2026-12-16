@@ -734,7 +734,8 @@ mod tests {
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-protected-resource/mcp",
         // Delta Sharing (#49 slice 2): protocol routes use the recipient bearer token and
-        // the issuance profile is documented with the clients slice (#49 slice 3+).
+        // the issuance profile is documented with the clients slice. Temporary: document
+        // them and delete these lines in stardelt/stardelt#3731.
         "/api/shares/recipients/{name}/token",
         "/api/delta-sharing/shares",
         "/api/delta-sharing/shares/{share}/schemas",

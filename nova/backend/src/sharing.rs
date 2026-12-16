@@ -185,13 +185,15 @@ fn delta_sharing_endpoint(state: &AppState) -> Option<String> {
 }
 
 /// In OIDC mode the configured public URL is authoritative; only dev mode falls back to
-/// `NOVA_PUBLIC_URL`.
+/// `NOVA_PUBLIC_URL`. A malformed URL is no URL: issuance refuses rather than handing out an
+/// unusable endpoint.
 fn endpoint_from(public_url: Option<&str>, env: Option<&str>) -> Option<String> {
     let base = match public_url {
         Some(url) => url.trim().trim_end_matches('/'),
         None => env?.trim().trim_end_matches('/'),
     };
-    if base.is_empty() {
+    let parsed = url::Url::parse(base).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return None;
     }
     Some(format!("{base}/api/delta-sharing"))
@@ -258,8 +260,19 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     (!token.is_empty()).then_some(token)
 }
 
+/// The shape `new_token()` produces: `stsh_` + 43 base64url characters. Reject anything else
+/// before touching the database, so random unauthenticated bearers cannot load the pool.
+fn token_shape_ok(token: &str) -> bool {
+    token.strip_prefix("stsh_").is_some_and(|rest| {
+        rest.len() == 43
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+
 fn protocol_error(status: StatusCode, code: &str, message: &str) -> Response {
-    tracing::info!(
+    tracing::debug!(
         target: "audit",
         action = "share_read_refused",
         status = status.as_u16(),
@@ -299,6 +312,13 @@ async fn recipient_from_request(
             "a bearer token is required",
         ));
     };
+    if !token_shape_ok(token) {
+        return Err(protocol_error(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "unknown bearer token",
+        ));
+    }
     let Some(db) = state.db.as_ref() else {
         return Err(protocol_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -590,6 +610,15 @@ mod tests {
     }
 
     #[test]
+    fn token_shape_accepts_only_the_generated_form() {
+        assert!(token_shape_ok(&new_token().expect("a token")));
+        assert!(!token_shape_ok("stsh_unknown"));
+        assert!(!token_shape_ok("Bearer token"));
+        assert!(!token_shape_ok(&format!("stsh_{}", "a".repeat(44))));
+        assert!(!token_shape_ok(&format!("stsh_{}", "!".repeat(43))));
+    }
+
+    #[test]
     fn endpoint_prefers_the_config_and_falls_back_to_the_environment() {
         assert_eq!(
             endpoint_from(
@@ -604,6 +633,8 @@ mod tests {
         );
         assert_eq!(endpoint_from(None, None), None);
         assert_eq!(endpoint_from(Some("  "), None), None);
+        assert_eq!(endpoint_from(None, Some("not-a-url")), None);
+        assert_eq!(endpoint_from(Some("ftp://nova.example.com"), None), None);
     }
 
     #[test]
@@ -868,6 +899,7 @@ mod tests {
         let restricted_token = new_token().expect("a token");
         let deleted_token = new_token().expect("a token");
         let bad_date_token = new_token().expect("a token");
+        let unknown_token = new_token().expect("a token");
         insert_token_row(&pool, "partner", &partner_token).await;
         insert_token_row(&pool, "lonely", &lonely_token).await;
         insert_token_row(&pool, "expired", &expired_token).await;
@@ -1011,7 +1043,17 @@ mod tests {
         let (status, body, _) = get_json(
             Arc::clone(&state),
             "/delta-sharing/shares",
-            Some("stsh_unknown"),
+            Some(&unknown_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+
+        let (status, body, _) = get_json(
+            Arc::clone(&state),
+            "/delta-sharing/shares",
+            Some("stsh_short"),
             None,
         )
         .await;
