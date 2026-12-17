@@ -154,3 +154,19 @@ test('each table view is named in Title Case in the DOM, not by CSS (#3109)', as
   await page.getByRole('tab', { name: 'Columns' }).click()
   await expect(page).toHaveURL(/[?&]tab=columns\b/)
 })
+
+test('a table opened from the tree keeps its page when a view tab is clicked', async ({ page }) => {
+  await stub(page)
+  await page.goto('/catalog?catalog=warehouse&ns=sales')
+
+  const tree = page.getByRole('list', { name: 'Catalogs' })
+  await tree.getByRole('button', { name: /orders/ }).click()
+  const strip = page.getByRole('tablist', { name: 'Table views' })
+  await expect(strip).toBeVisible()
+
+  for (const name of ['Lineage', 'Columns', 'Details', 'History', 'Health']) {
+    await strip.getByRole('tab', { name }).click()
+    await expect(page).toHaveURL(new RegExp(`tab=${name.toLowerCase()}`))
+    await expect(strip.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true')
+  }
+})

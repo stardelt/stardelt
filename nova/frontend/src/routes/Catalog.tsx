@@ -62,12 +62,15 @@ export default function Catalog() {
   const [filter, setFilter] = useState(params.get('q') ?? '')
 
   // `?catalog=` and the two selection params arrive in one history entry, so the selection
-  // is read from the URL rather than kept beside it: switching catalogs clears it.
+  // is read from the URL rather than kept beside it: switching catalogs clears it. Only these
+  // three params decide it: a table opened from the tree has no `tbl` in the URL, and a tab
+  // click (`?tab=`) must not drop it back to the schema page.
+  const urlCatalog = params.get('catalog')
+  const urlNs = params.get('ns')
+  const urlTbl = params.get('tbl')
   useEffect(() => {
-    const ns = params.get('ns')
-    const tbl = params.get('tbl')
-    setSelected(ns && tbl ? { ns, tbl } : null)
-  }, [params])
+    setSelected(urlNs && urlTbl ? { ns: urlNs, tbl: urlTbl } : null)
+  }, [urlCatalog, urlNs, urlTbl])
 
   useEffect(() => {
     const q = params.get('q')
