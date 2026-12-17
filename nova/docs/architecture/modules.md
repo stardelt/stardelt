@@ -17,7 +17,7 @@
 | `volume_files.rs` | Catalog | 1321 | 1337 | 7 | Kubernetes API (CRDs), S3 (SeaweedFS) |
 | `agent_actions.rs` | AI (Ask, MCP, models) | 1249 | 1215 | 3 | Airflow REST, PostgreSQL state store, Trino |
 | `lineage_api.rs` | Lineage | 1242 | 685 | 4 | PostgreSQL state store |
-| `sharing.rs` | Catalog | 1185 | 1347 | 8 | Kubernetes API (CRDs), PostgreSQL state store |
+| `sharing.rs` | Catalog | 1207 | 1463 | 8 | Kubernetes API (CRDs), PostgreSQL state store |
 | `deployments.rs` | Pipelines & delivery | 1180 | 829 | 5 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `evals.rs` | Catalog | 1072 | 339 | 6 | PostgreSQL state store |
 | `agent_pods.rs` | AI (Ask, MCP, models) | 1066 | 1502 | 5 | Kubernetes API (CRDs) |
@@ -89,4 +89,4 @@
 | `version.rs` | Core & identity | 53 | 28 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (88 files)** | | **71619** | **66945** | **223** | |
+| **total (88 files)** | | **71641** | **67061** | **223** | |

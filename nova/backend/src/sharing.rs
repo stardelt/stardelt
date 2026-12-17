@@ -292,6 +292,9 @@ async fn issue_token(
         )
         .into_response();
     }
+    let Some(recipient_uid) = recipient.metadata.uid.filter(|uid| !uid.is_empty()) else {
+        return Fail::new(StatusCode::BAD_GATEWAY, "the Recipient has no uid").into_response();
+    };
     let Some(endpoint) = delta_sharing_endpoint(&state) else {
         return Fail::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -309,7 +312,10 @@ async fn issue_token(
             .into_response();
         }
     };
-    if store_token(db, &name, &token, &who.sub).await.is_err() {
+    if store_token(db, &name, &recipient_uid, &token, &who.sub)
+        .await
+        .is_err()
+    {
         return Fail::new(StatusCode::BAD_GATEWAY, "the state store did not answer")
             .into_response();
     }
@@ -330,23 +336,32 @@ async fn issue_token(
 async fn store_token(
     pool: &sqlx::PgPool,
     recipient: &str,
+    recipient_uid: &str,
     token: &str,
     issued_by: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO share_recipient_token (recipient, token_sha256, issued_by) \
-         VALUES ($1, $2, $3) \
+        "INSERT INTO share_recipient_token (recipient, recipient_uid, token_sha256, issued_by) \
+         VALUES ($1, $2, $3, $4) \
          ON CONFLICT (recipient) DO UPDATE SET \
              token_sha256 = EXCLUDED.token_sha256, \
+             recipient_uid = EXCLUDED.recipient_uid, \
              issued_at = now(), \
              issued_by = EXCLUDED.issued_by",
     )
     .bind(recipient)
+    .bind(recipient_uid)
     .bind(digest_hex(token))
     .bind(issued_by)
     .execute(pool)
     .await
     .map(|_| ())
+}
+
+/// A stored token row only authenticates when its pinned uid is non-empty and matches the
+/// Recipient's current `metadata.uid`. A deleted-and-recreated name has a different uid.
+fn recipient_uid_matches(stored: &str, current: Option<&str>) -> bool {
+    !stored.is_empty() && current.is_some_and(|uid| !uid.is_empty() && uid == stored)
 }
 
 fn new_token() -> Result<String, String> {
@@ -551,14 +566,14 @@ async fn recipient_from_request(
             "the cluster is not available",
         ));
     };
-    let recipient_name = match sqlx::query_scalar::<_, String>(
-        "SELECT recipient FROM share_recipient_token WHERE token_sha256 = $1",
+    let (recipient_name, pinned_uid) = match sqlx::query_as::<_, (String, String)>(
+        "SELECT recipient, recipient_uid FROM share_recipient_token WHERE token_sha256 = $1",
     )
     .bind(digest_hex(token))
     .fetch_optional(db)
     .await
     {
-        Ok(Some(name)) => name,
+        Ok(Some(row)) => row,
         Ok(None) => {
             return Err(protocol_error(
                 StatusCode::UNAUTHORIZED,
@@ -594,6 +609,13 @@ async fn recipient_from_request(
             ));
         }
     };
+    if !recipient_uid_matches(&pinned_uid, recipient.metadata.uid.as_deref()) {
+        return Err(protocol_error(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "unknown bearer token",
+        ));
+    }
     if recipient_expired(&recipient.spec) {
         return Err(protocol_error(
             StatusCode::FORBIDDEN,
@@ -1270,6 +1292,16 @@ mod tests {
     }
 
     #[test]
+    fn recipient_uid_must_be_non_empty_and_match() {
+        assert!(recipient_uid_matches("uid-a", Some("uid-a")));
+        assert!(!recipient_uid_matches("", Some("")));
+        assert!(!recipient_uid_matches("", Some("uid-a")));
+        assert!(!recipient_uid_matches("uid-a", Some("uid-b")));
+        assert!(!recipient_uid_matches("uid-a", Some("")));
+        assert!(!recipient_uid_matches("uid-a", None));
+    }
+
+    #[test]
     fn recipient_name_ok_matches_the_resource_rule() {
         assert!(recipient_name_ok("partner"));
         assert!(recipient_name_ok("partner-1"));
@@ -1632,11 +1664,15 @@ mod tests {
         kube::Client::try_from(kube::Config::new(url)).expect("a client for the fake API")
     }
 
+    fn recipient_uid(name: &str) -> String {
+        format!("uid-{name}")
+    }
+
     fn recipient_object(name: &str, expires_at: &str, allowed_ips: Vec<&str>) -> Value {
         json!({
             "apiVersion": "stardelt.io/v1alpha1",
             "kind": "Recipient",
-            "metadata": { "name": name, "namespace": "stardelt" },
+            "metadata": { "name": name, "namespace": "stardelt", "uid": recipient_uid(name) },
             "spec": {
                 "ownerGroup": "analytics",
                 "expiresAt": expires_at,
@@ -1659,11 +1695,21 @@ mod tests {
     }
 
     async fn insert_token_row(pool: &sqlx::PgPool, recipient: &str, token: &str) {
+        insert_token_row_with_uid(pool, recipient, &recipient_uid(recipient), token).await;
+    }
+
+    async fn insert_token_row_with_uid(
+        pool: &sqlx::PgPool,
+        recipient: &str,
+        recipient_uid: &str,
+        token: &str,
+    ) {
         sqlx::query(
-            "INSERT INTO share_recipient_token (recipient, token_sha256, issued_by) \
-             VALUES ($1, $2, $3)",
+            "INSERT INTO share_recipient_token (recipient, recipient_uid, token_sha256, issued_by) \
+             VALUES ($1, $2, $3, $4)",
         )
         .bind(recipient)
+        .bind(recipient_uid)
         .bind(digest_hex(token))
         .bind("test")
         .execute(pool)
@@ -2486,6 +2532,94 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn recreating_a_recipient_name_does_not_revive_its_old_token() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let member = signed_in(&["analytics"], false);
+        let share = || {
+            vec![share_object(
+                "sales",
+                vec!["finance.orders.raw"],
+                vec!["partner", "legacy"],
+            )]
+        };
+        let client_a = start_fake(
+            share(),
+            vec![recipient_object("partner", "2999-01-01T00:00:00Z", vec![])],
+        )
+        .await;
+        let mut state_a = crate::router_tests::test_state_with_kube(client_a);
+        {
+            let s = Arc::get_mut(&mut state_a).expect("a fresh state");
+            s.db = Some(pool.clone());
+            s.auth = Some(auth_with_public_url("https://nova.example.com/"));
+        }
+        let (status, body, _) = post_token(Arc::clone(&state_a), "partner", Some(&member)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let old_token = body["bearerToken"]
+            .as_str()
+            .expect("a bearer token")
+            .to_string();
+
+        // Same Recipient name, new uid: the fake server now answers the recreated object.
+        let mut recreated = recipient_object("partner", "2999-01-01T00:00:00Z", vec![]);
+        recreated["metadata"]["uid"] = json!("uid-partner-recreated");
+        let client_b = start_fake(
+            share(),
+            vec![
+                recreated,
+                recipient_object("legacy", "2999-01-01T00:00:00Z", vec![]),
+            ],
+        )
+        .await;
+        let mut state_b = crate::router_tests::test_state_with_kube(client_b);
+        {
+            let s = Arc::get_mut(&mut state_b).expect("a fresh state");
+            s.db = Some(pool.clone());
+            s.auth = Some(auth_with_public_url("https://nova.example.com/"));
+        }
+
+        let (status, body, _) = get_json(
+            Arc::clone(&state_b),
+            "/delta-sharing/shares",
+            Some(&old_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+
+        let (status, body, _) = post_token(Arc::clone(&state_b), "partner", Some(&member)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let new_token_value = body["bearerToken"]
+            .as_str()
+            .expect("a bearer token")
+            .to_string();
+        assert_ne!(old_token, new_token_value);
+        let (status, body, _) = get_json(
+            Arc::clone(&state_b),
+            "/delta-sharing/shares",
+            Some(&new_token_value),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, json!({ "items": [{ "name": "sales" }] }));
+
+        let empty_uid_token = new_token().expect("a token");
+        insert_token_row_with_uid(&pool, "legacy", "", &empty_uid_token).await;
+        let (status, body, _) = get_json(
+            Arc::clone(&state_b),
+            "/delta-sharing/shares",
+            Some(&empty_uid_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
     async fn token_row_stores_only_the_digest_and_reissuing_replaces_it() {
         let pool = crate::db::test_support::fresh_pool().await;
         crate::db::migrate(&pool)
@@ -2493,40 +2627,44 @@ mod tests {
             .expect("apply the migrations");
 
         let first = new_token().expect("a token");
-        store_token(&pool, "partner", &first, "alice")
+        store_token(&pool, "partner", "uid-a", &first, "alice")
             .await
             .expect("store the first token");
-        let rows: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT recipient, token_sha256, issued_by FROM share_recipient_token")
-                .fetch_all(&pool)
-                .await
-                .expect("read the token row back");
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT recipient, recipient_uid, token_sha256, issued_by FROM share_recipient_token",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("read the token row back");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "partner");
-        assert_eq!(rows[0].1, digest_hex(&first));
+        assert_eq!(rows[0].1, "uid-a");
+        assert_eq!(rows[0].2, digest_hex(&first));
         assert_ne!(
-            rows[0].1, first,
+            rows[0].2, first,
             "the stored value is the digest, never the token"
         );
-        assert_eq!(rows[0].2, "alice");
+        assert_eq!(rows[0].3, "alice");
 
         let second = new_token().expect("a token");
-        store_token(&pool, "partner", &second, "bob")
+        store_token(&pool, "partner", "uid-b", &second, "bob")
             .await
             .expect("replace the token");
-        let rows: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT recipient, token_sha256, issued_by FROM share_recipient_token")
-                .fetch_all(&pool)
-                .await
-                .expect("read the replaced row back");
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT recipient, recipient_uid, token_sha256, issued_by FROM share_recipient_token",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("read the replaced row back");
         assert_eq!(rows.len(), 1, "re-issuing replaces the row");
         assert_eq!(rows[0].0, "partner");
-        assert_eq!(rows[0].1, digest_hex(&second));
+        assert_eq!(rows[0].1, "uid-b");
+        assert_eq!(rows[0].2, digest_hex(&second));
         assert_ne!(
-            rows[0].1, second,
+            rows[0].2, second,
             "the stored value is the digest, never the token"
         );
-        assert_ne!(rows[0].1, digest_hex(&first), "the old token is gone");
-        assert_eq!(rows[0].2, "bob");
+        assert_ne!(rows[0].2, digest_hex(&first), "the old token is gone");
+        assert_eq!(rows[0].3, "bob");
     }
 }
