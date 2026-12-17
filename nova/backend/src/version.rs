@@ -9,6 +9,11 @@ pub struct Version {
     pub version: String,
     /// `NOVA_COMMIT` when the deployment sets it, else `unknown`.
     pub commit: String,
+    /// Where this install takes its images from: `NOVA_CHANNEL` when the deployment sets it
+    /// (for example `dev` on an install that follows main), else `release`. The footer shows
+    /// a non-release channel with the commit instead of the version number, because a build
+    /// from main is not that release.
+    pub channel: String,
 }
 
 /// One environment value, where empty counts as absent: a container that exports
@@ -23,7 +28,13 @@ pub fn current(version: Option<String>, commit: Option<String>) -> Version {
     Version {
         version: present(version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
         commit: present(commit).unwrap_or_else(|| "unknown".to_string()),
+        channel: channel(None),
     }
+}
+
+/// The install's channel from `NOVA_CHANNEL`: absent or empty is `release`.
+pub fn channel(value: Option<String>) -> String {
+    present(value).unwrap_or_else(|| "release".to_string())
 }
 
 /// The running version for a response header (`main.rs::security_headers`): the value
@@ -38,17 +49,20 @@ pub fn header_value() -> String {
     operation_id = "nova_version",
     path = "/api/version",
     tag = "public",
-    description = "The version and commit of the running Nova process: `version` is `NOVA_VERSION` when the deployment sets it and the crate version otherwise, `commit` is `NOVA_COMMIT` or `unknown`. Nothing is fetched and nothing leaves the instance.",
+    description = "The version and commit of the running Nova process: `version` is `NOVA_VERSION` when the deployment sets it and the crate version otherwise, `commit` is `NOVA_COMMIT` or `unknown`, `channel` is `NOVA_CHANNEL` (for example `dev`) or `release`. Nothing is fetched and nothing leaves the instance.",
     responses(
         (status = 200, description = "The running version", body = Version),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn version() -> Json<Version> {
-    Json(current(
-        std::env::var("NOVA_VERSION").ok(),
-        std::env::var("NOVA_COMMIT").ok(),
-    ))
+    Json(Version {
+        channel: channel(std::env::var("NOVA_CHANNEL").ok()),
+        ..current(
+            std::env::var("NOVA_VERSION").ok(),
+            std::env::var("NOVA_COMMIT").ok(),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -77,5 +91,14 @@ mod tests {
         let v = current(Some(String::new()), Some(String::new()));
         assert_eq!(v.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(v.commit, "unknown");
+    }
+
+    /// The channel: `release` unless the deployment names another one; empty is absent.
+    #[test]
+    fn channel_defaults_to_release() {
+        assert_eq!(channel(None), "release");
+        assert_eq!(channel(Some(String::new())), "release");
+        assert_eq!(channel(Some("dev".into())), "dev");
+        assert_eq!(current(None, None).channel, "release");
     }
 }

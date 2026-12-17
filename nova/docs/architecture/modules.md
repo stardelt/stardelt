@@ -86,7 +86,7 @@
 | `agent_prompt.rs` | AI (Ask, MCP, models) | 81 | 61 | 0 | - |
 | `api_json.rs` | Core & identity | 75 | 123 | 0 | - |
 | `catalog_products.rs` | Catalog | 75 | 92 | 1 | - |
-| `version.rs` | Core & identity | 53 | 28 | 1 | - |
+| `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (88 files)** | | **71686** | **67173** | **223** | |
+| **total (88 files)** | | **71700** | **67182** | **223** | |

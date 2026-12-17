@@ -3127,7 +3127,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The version and commit of the running Nova process: `version` is `NOVA_VERSION` when the deployment sets it and the crate version otherwise, `commit` is `NOVA_COMMIT` or `unknown`. Nothing is fetched and nothing leaves the instance. */
+        /** @description The version and commit of the running Nova process: `version` is `NOVA_VERSION` when the deployment sets it and the crate version otherwise, `commit` is `NOVA_COMMIT` or `unknown`, `channel` is `NOVA_CHANNEL` (for example `dev`) or `release`. Nothing is fetched and nothing leaves the instance. */
         get: operations["nova_version"];
         put?: never;
         post?: never;
@@ -7340,6 +7340,13 @@ export interface components {
         };
         /** @description The version and the commit of the running process. */
         Version: {
+            /**
+             * @description Where this install takes its images from: `NOVA_CHANNEL` when the deployment sets it
+             *     (for example `dev` on an install that follows main), else `release`. The footer shows
+             *     a non-release channel with the commit instead of the version number, because a build
+             *     from main is not that release.
+             */
+            channel: string;
             /** @description `NOVA_COMMIT` when the deployment sets it, else `unknown`. */
             commit: string;
             /** @description `NOVA_VERSION` when the deployment sets it, else the crate version. */

@@ -15489,7 +15489,7 @@
         "tags": [
           "public"
         ],
-        "description": "The version and commit of the running Nova process: `version` is `NOVA_VERSION` when the deployment sets it and the crate version otherwise, `commit` is `NOVA_COMMIT` or `unknown`. Nothing is fetched and nothing leaves the instance.",
+        "description": "The version and commit of the running Nova process: `version` is `NOVA_VERSION` when the deployment sets it and the crate version otherwise, `commit` is `NOVA_COMMIT` or `unknown`, `channel` is `NOVA_CHANNEL` (for example `dev`) or `release`. Nothing is fetched and nothing leaves the instance.",
         "operationId": "nova_version",
         "responses": {
           "200": {
@@ -27381,9 +27381,14 @@
         "description": "The version and the commit of the running process.",
         "required": [
           "version",
-          "commit"
+          "commit",
+          "channel"
         ],
         "properties": {
+          "channel": {
+            "type": "string",
+            "description": "Where this install takes its images from: `NOVA_CHANNEL` when the deployment sets it\n(for example `dev` on an install that follows main), else `release`. The footer shows\na non-release channel with the commit instead of the version number, because a build\nfrom main is not that release."
+          },
           "commit": {
             "type": "string",
             "description": "`NOVA_COMMIT` when the deployment sets it, else `unknown`."

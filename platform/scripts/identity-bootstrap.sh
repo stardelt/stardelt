@@ -217,6 +217,13 @@ agent_write_groups="${AGENT_WRITE_GROUPS:-}"
 if [ -z "$agent_write_groups" ]; then
   agent_write_groups="$(kubectl -n "$NAMESPACE" get configmap stardelt-identity -o jsonpath='{.data.agentWriteGroups}' 2>/dev/null || true)"
 fi
+# The install's channel (`GET /api/version`): empty on a fresh install (release). A re-run keeps
+# the live value unless CHANNEL is given, so `make install-identity` cannot turn a dev install
+# back into one that claims a release number.
+channel="${CHANNEL:-}"
+if [ -z "$channel" ]; then
+  channel="$(kubectl -n "$NAMESPACE" get configmap stardelt-identity -o jsonpath='{.data.channel}' 2>/dev/null || true)"
+fi
 apply_configmap stardelt-identity \
   --from-literal=issuerUrl="https://id.${BASE_DOMAIN}/realms/stardelt" \
   --from-literal=tokenEndpoint="https://id.${BASE_DOMAIN}/realms/stardelt/protocol/openid-connect/token" \
@@ -233,5 +240,6 @@ apply_configmap stardelt-identity \
   --from-literal=mcpWritesPerHour="${mcp_writes_per_hour}" \
   --from-literal=agentImage="${agent_image}" \
   --from-literal=agentWriteGroups="${agent_write_groups}" \
+  --from-literal=channel="${channel}" \
   --from-literal=trinoUrl="https://trino.${NAMESPACE}.svc.cluster.local:8443"
 echo "› ConfigMap stardelt-identity (issuer https://id.${BASE_DOMAIN}/realms/stardelt)"

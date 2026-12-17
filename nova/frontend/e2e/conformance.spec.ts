@@ -216,6 +216,22 @@ test.describe('project footer', () => {
     await page.context().close()
   })
 
+  test('an install that follows main says "dev build" and links the commit, not a release number', async ({ browser }) => {
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage()
+    const commit = '75bba24e0123456789abcdef0123456789abcdef'
+    await page.route('**/api/version', (route) =>
+      route.fulfill({ contentType: 'application/json', body: JSON.stringify({ version: '0.0.5', commit, channel: 'dev' }) }),
+    )
+    await page.goto('/')
+
+    const label = page.locator('#primary-nav footer [data-testid=build-label]')
+    await expect(label).toContainText('stardelt dev build · 75bba24')
+    await expect(label).not.toContainText('v0.0.5')
+    await expect(label.getByRole('link', { name: '75bba24' })).toHaveAttribute('href', `https://github.com/stardelt/stardelt/commit/${commit}`)
+    await expect(label).toHaveAttribute('title', /not a release/)
+    await page.context().close()
+  })
+
   test('both links are reachable with the keyboard at 360 px', async ({ browser }) => {
     const page = await (await browser.newContext({ viewport: { width: 360, height: 740 } })).newPage()
     await page.goto('/')

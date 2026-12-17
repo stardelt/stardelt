@@ -4,6 +4,7 @@ import { Link, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { bindUser } from '../catalogCache'
+import { buildLabel } from '../buildLabel'
 import { Icon } from './Icon'
 import { isAdmin } from '../roles'
 import { NAV_SECTIONS, badgeText, sectionBadge, sectionOf, type NavSection } from '../nav'
@@ -171,6 +172,11 @@ export default function Shell() {
   // (`backend/src/ask.rs`, `ready_ask_endpoints`). Without one the button never shows, and
   // the panel's switcher offers every one that has it (#2342).
   const endpoints = useQuery({ queryKey: ['model-endpoints'], queryFn: api.modelEndpoints, staleTime: 60_000 })
+  // What the footer names: the release number, or — on an install that follows main
+  // (`channel` other than `release`) — "dev build" and the commit, because such a build is
+  // not that release. Until the answer arrives, the version this bundle was built with.
+  const running = useQuery({ queryKey: ['version'], queryFn: api.version, staleTime: Infinity })
+  const build = buildLabel(running.data)
   // The endpoint list is an array or nothing; an answer that is neither leaves Ask off
   // rather than taking the shell down with it. The filter is the page's own (#2418).
   const askEndpoints = askEndpointsOf(endpoints.data)
@@ -308,7 +314,7 @@ export default function Shell() {
               <Icon name={collapsed ? 'panel-left-open' : 'panel-left-close'} className="w-4 h-4" />
             </TooltipTrigger>
             <TooltipContent>
-              {collapsed ? `Expand navigation · stardelt v${__APP_VERSION__}` : 'Collapse navigation'}
+              {collapsed ? `Expand navigation · stardelt ${build.text}` : 'Collapse navigation'}
             </TooltipContent>
           </Tooltip>
         </div>
@@ -331,7 +337,29 @@ export default function Shell() {
         {/* The project names itself: the version that is running, and where to read more
             or report a problem. A person should not have to leave Nova to find them. */}
         <footer className={['px-3 pb-3 pt-2 border-t border-border', collapsed && 'md:hidden'].filter(Boolean).join(' ')}>
-          <div className="px-2 text-[11px] text-text-mute">stardelt v{__APP_VERSION__}</div>
+          <div className="px-2 text-[11px] text-text-mute" data-testid="build-label" title={build.title}>
+            stardelt{' '}
+            {build.dev ? (
+              <>
+                <span className="font-medium text-warn">dev build</span>
+                {build.commitUrl && (
+                  <>
+                    {' · '}
+                    <a
+                      href={build.commitUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono underline underline-offset-2 hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    >
+                      {build.commit}
+                    </a>
+                  </>
+                )}
+              </>
+            ) : (
+              `v${build.version}`
+            )}
+          </div>
           <div className="px-2 mt-1 flex flex-wrap gap-x-3 gap-y-1">
             <a
               href="https://stardelt.io"

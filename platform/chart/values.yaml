@@ -721,6 +721,12 @@ nova:
   # `catalogLayers`; setting it to an empty string there turns layers off.
   catalogLayers: []
 
+  # The install's channel, answered by `GET /api/version`. Empty = `release`. Set `dev` on an
+  # install that follows main: the sidebar footer then shows "dev build" and the commit
+  # instead of the release number. The plain-manifest install reads the `stardelt-identity`
+  # ConfigMap, key `channel`.
+  channel: ""
+
   # Per-component override of the global `images.pullSecrets` (platform
   # settings at the top of this file). Unset = use the global default.
   # imagePullSecrets:
