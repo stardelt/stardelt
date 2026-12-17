@@ -3,7 +3,11 @@
 //!
 //! A Delta Sharing profile is the small JSON document a recipient imports into its client:
 //! `{"recipient": "<name>", "endpoint": "<NOVA_PUBLIC_URL>/api/delta-sharing",
-//! "bearerToken": "<token>", "expiresAt": "<spec.expiresAt>"}`. An administrator or a member
+//! "bearerToken": "<token>", "expiresAt": "<spec.expiresAt>",
+//! "shareCredentialsVersion": 1, "expirationTime": "<spec.expiresAt>"}`. The
+//! `shareCredentialsVersion` and `expirationTime` keys are the Delta Sharing profile fields
+//! `DeltaSharingProfile.from_json` reads; Nova's own fields are `recipient`, `endpoint`,
+//! `bearerToken` and `expiresAt`. An administrator or a member
 //! of the Recipient's `spec.ownerGroup` issues it once with
 //! `POST /api/shares/recipients/{name}/token`; Nova stores only the token's SHA-256 hex
 //! digest and shows the token only in that answer.
@@ -249,6 +253,20 @@ pub(crate) fn public_router() -> Router<Arc<AppState>> {
         .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
 }
 
+/// The Delta Sharing profile `POST /api/shares/recipients/{name}/token` answers: the
+/// client-read `shareCredentialsVersion` and `expirationTime` keys plus Nova's
+/// `recipient`, `endpoint`, `bearerToken` and `expiresAt`.
+fn token_profile(recipient: &Recipient, endpoint: &str, bearer_token: &str) -> serde_json::Value {
+    json!({
+        "recipient": recipient.metadata.name.clone().unwrap_or_default(),
+        "endpoint": endpoint,
+        "bearerToken": bearer_token,
+        "expiresAt": recipient.spec.expires_at,
+        "shareCredentialsVersion": 1,
+        "expirationTime": recipient.spec.expires_at,
+    })
+}
+
 /// `POST /api/shares/recipients/{name}/token`: issue (or replace) one recipient's bearer
 /// token and answer the Delta Sharing profile that carries it, once.
 async fn issue_token(
@@ -292,7 +310,12 @@ async fn issue_token(
         )
         .into_response();
     }
-    let Some(recipient_uid) = recipient.metadata.uid.filter(|uid| !uid.is_empty()) else {
+    let Some(recipient_uid) = recipient
+        .metadata
+        .uid
+        .as_deref()
+        .filter(|uid| !uid.is_empty())
+    else {
         return Fail::new(StatusCode::BAD_GATEWAY, "the Recipient has no uid").into_response();
     };
     let Some(endpoint) = delta_sharing_endpoint(&state) else {
@@ -312,7 +335,7 @@ async fn issue_token(
             .into_response();
         }
     };
-    if store_token(db, &name, &recipient_uid, &token, &who.sub)
+    if store_token(db, &name, recipient_uid, &token, &who.sub)
         .await
         .is_err()
     {
@@ -320,13 +343,7 @@ async fn issue_token(
             .into_response();
     }
     audit_token_issued(&name, &who);
-    let mut response = Json(json!({
-        "recipient": name,
-        "endpoint": endpoint,
-        "bearerToken": token,
-        "expiresAt": recipient.spec.expires_at,
-    }))
-    .into_response();
+    let mut response = Json(token_profile(&recipient, &endpoint, &token)).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1224,6 +1241,31 @@ mod tests {
         assert!(first.starts_with("stsh_"));
         assert_eq!(first.len(), "stsh_".len() + 43);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn token_profile_pins_the_delta_sharing_profile_keys_and_values() {
+        let recipient: Recipient =
+            serde_json::from_value(recipient_object("partner", "2999-01-01T00:00:00Z", vec![]))
+                .expect("a Recipient");
+        let profile = token_profile(
+            &recipient,
+            "https://nova.example.com/api/delta-sharing",
+            "stsh_example",
+        );
+        assert_eq!(
+            profile,
+            json!({
+                "recipient": "partner",
+                "endpoint": "https://nova.example.com/api/delta-sharing",
+                "bearerToken": "stsh_example",
+                "expiresAt": "2999-01-01T00:00:00Z",
+                "shareCredentialsVersion": 1,
+                "expirationTime": "2999-01-01T00:00:00Z",
+            })
+        );
+        assert_eq!(profile["shareCredentialsVersion"], 1);
+        assert_eq!(profile["expirationTime"], profile["expiresAt"]);
     }
 
     #[test]
@@ -2421,6 +2463,9 @@ mod tests {
             "https://nova.example.com/api/delta-sharing"
         );
         assert_eq!(body["expiresAt"], "2999-01-01T00:00:00Z");
+        assert_eq!(body["shareCredentialsVersion"], 1);
+        assert_eq!(body["expirationTime"], "2999-01-01T00:00:00Z");
+        assert_eq!(body["expirationTime"], body["expiresAt"]);
         assert_eq!(
             headers.get("cache-control").and_then(|v| v.to_str().ok()),
             Some("no-store")
