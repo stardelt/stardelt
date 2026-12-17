@@ -3,12 +3,26 @@
  * (stardelt/stardelt#2418, D3): every ready endpoint with its location, and the one sentence
  * saying where the next question's prompts go.
  *
- * `Auto` is the default (#2342): the backend ranks the ready endpoints by this catalog's
- * evals and falls back once. The person's choice is kept in this browser.
+ * `Auto` is the default (#2342): Auto in Ask mode ranks by the catalog's Ask evals; Auto in
+ * Agent mode ranks by the newest Agent eval day, and the picker marks an endpoint under 4/6
+ * as not recommended for Agent mode. The person's choice is kept in this browser.
  */
 import { useState } from 'react'
-import type { ModelEndpoint } from '../api'
+import { useQuery } from '@tanstack/react-query'
+import { api, type AgentEvals, type ModelEndpoint } from '../api'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
+
+/**
+ * The endpoints whose newest Agent eval day passed strictly fewer than four of six tasks
+ * (#3727); empty without scores.
+ */
+export function notRecommendedForAgent(evals: AgentEvals | undefined): Set<string> {
+  const names = new Set<string>()
+  for (const result of evals?.results ?? []) {
+    if (result.total > 0 && result.passed * 3 < result.total * 2) names.add(result.endpoint)
+  }
+  return names
+}
 
 /** Where this browser keeps the person's endpoint choice (`auto` when nothing is stored). */
 const ENDPOINT_KEY = 'stardelt.ask.endpoint'
@@ -78,8 +92,16 @@ export function AgentModelPicker({ endpoints, selected, onSelect, promise, id }:
     : endpoints.find(e => e.name === selected)?.location === 'cloud'
   // The labels live in one list: `SelectValue` resolves the closed trigger's text from `items`
   // (Base UI's rule), and the popup renders the same strings.
+  const { data: evals } = useQuery({
+    queryKey: ['agent', 'evals'],
+    queryFn: api.agentEvals,
+    staleTime: 300_000,
+    retry: false,
+  })
+  const notRecommended = notRecommendedForAgent(evals)
   const auto = endpoints.some(e => e.location === 'cloud') ? 'Auto · may use a cloud model' : 'Auto'
-  const labelOf = (e: ModelEndpoint) => `${e.model} · ${e.location === 'cloud' ? 'cloud' : 'on-premise'}`
+  const labelOf = (e: ModelEndpoint) =>
+    `${e.model} · ${e.location === 'cloud' ? 'cloud' : 'on-premise'}${notRecommended.has(e.name) ? ' · not recommended for Agent mode' : ''}`
   const choices = [{ value: 'auto', label: auto }, ...endpoints.map(e => ({ value: e.name, label: labelOf(e) }))]
   return (
     <div className="text-[11px] flex flex-wrap items-center gap-x-2 gap-y-1">

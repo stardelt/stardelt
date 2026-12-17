@@ -129,6 +129,8 @@ const CONVERSATION = {
 type Options = {
   /** What `/api/model-endpoints` answers; one ready row by default. */
   endpoints?: unknown[]
+  /** What `/api/agent-evals` answers; an empty day by default. */
+  agentEvals?: unknown
   /** What `/api/ask/stream` answers; the passed answer by default. */
   ask?: unknown
   /** The status the stream's route answers with; `200` unless a refusal is under test. */
@@ -172,6 +174,9 @@ async function stub(page: Page, options: Options = {}) {
     if (pathname === '/api/apps/links') return json(route, [])
     if (pathname === '/api/catalog/metrics') return json(route, METRICS)
     if (pathname === '/api/model-endpoints') return json(route, options.endpoints ?? [ENDPOINT])
+    if (pathname === '/api/agent-evals') {
+      return json(route, options.agentEvals ?? { day: null, results: [], regressions: [] })
+    }
     if (pathname === '/api/lineage/read-tables') return json(route, READ_TABLES)
     if (pathname === '/api/ask' || pathname === '/api/ask/stream') {
       const sent = route.request().postDataJSON() as Record<string, unknown>
@@ -318,6 +323,31 @@ test('the model picker opens and chooses with the keyboard alone', async ({ page
   await expect(trigger).toHaveText(/llama-3.3-70b · on-premise/)
   await expect(panel.getByText('on-premise · prompts stay here')).toBeVisible()
   expect(await page.evaluate(() => localStorage.getItem('stardelt.ask.endpoint'))).toBe('lab')
+})
+
+test('the model picker marks an endpoint under 4 of 6 as not recommended for Agent mode', async ({ page }) => {
+  await stub(page, {
+    endpoints: [ENDPOINT, { ...ENDPOINT, name: 'weak', model: 'small-1' }],
+    agentEvals: {
+      day: '2026-12-16',
+      results: [
+        { endpoint: 'lab', model: 'llama-3.3-70b', passed: 5, total: 6, tasks: [] },
+        { endpoint: 'weak', model: 'small-1', passed: 3, total: 6, tasks: [] },
+      ],
+      regressions: [],
+    },
+  })
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Agent: ask about your data' })).toBeVisible()
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  const trigger = panel.getByRole('combobox', { name: 'Model' })
+  await expect(trigger).toBeVisible()
+  await trigger.focus()
+  await page.keyboard.press('Enter')
+  const weak = page.getByRole('option', { name: /small-1/ })
+  await expect(weak).toContainText('not recommended for Agent mode')
+  await expect(page.getByRole('option', { name: /llama-3\.3-70b/ })).not.toContainText('not recommended for Agent mode')
 })
 
 test('an answer renders its statement, its check line and its sources', async ({ page }) => {

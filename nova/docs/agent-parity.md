@@ -26,7 +26,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `admin_model_usage` | `GET /api/admin/model-usage` | admin | no | modelUsage | — | no | not exposed | — |
 | `admin_teams_create` | `POST /api/admin/teams` | admin | no | createTeam | — | no | not exposed | — |
 | `agent_calls` | `GET /api/agent-calls` | read | yes | — | — | yes | cli | — |
-| `agent_evals_list` | `GET /api/agent-evals` | read | no | — | — | no | not exposed | — |
+| `agent_evals_list` | `GET /api/agent-evals` | read | no | agentEvals | — | no | not exposed | — |
 | `agent_pods_ask` | `POST /api/agent-pods/{name}/ask` | execute | no | — | — | no | not exposed | — |
 | `agent_pods_create` | `POST /api/agent-pods` | execute | no | startAgentPod | — | no | not exposed | — |
 | `agent_pods_heartbeat` | `POST /api/agent-pods/{name}/heartbeat` | metadata | no | — | — | no | not exposed | — |

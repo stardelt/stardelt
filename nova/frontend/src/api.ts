@@ -240,6 +240,8 @@ export type NewEval = Schema<'NewEval'>
 export type NewEvalRun = Schema<'NewEvalRun'>
 /** One stored eval run and its verdict. */
 export type EvalRun = Schema<'EvalRun'>
+/** The nightly Agent eval scores of the newest (or requested) day (#3727). */
+export type AgentEvals = Schema<'AgentEvalsResponse'>
 
 /** The freshness promise and the status it yields (#402 slice 2). */
 export type TableFreshness = Schema<'TableFreshness'>
@@ -2061,6 +2063,8 @@ export const api = {
   },
   /** The model endpoints an administrator connected, without their URL or key. */
   modelEndpoints: () => jget<ModelEndpoint[]>('/api/model-endpoints'),
+  /** `GET /api/agent-evals`: the newest Agent eval day's scores and regressions (#3727). */
+  agentEvals:   ()                              => jget<AgentEvals>('/api/agent-evals'),
   /** The caller's own managed agent pod, zero or one row (`GET /api/agent-pods`). `503` when the
    * platform sets no `NOVA_AGENT_IMAGE`; the card shows that sentence. */
   agentPods:    ()                              => jget<AgentPod[]>('/api/agent-pods'),
