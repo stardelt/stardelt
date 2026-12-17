@@ -349,7 +349,7 @@ export default function Shell() {
                       href={build.commitUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="font-mono underline underline-offset-2 hover:text-text rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      className="font-mono underline underline-offset-2 hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                     >
                       {build.commit}
                     </a>
