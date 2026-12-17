@@ -432,6 +432,11 @@ spec:
             - name: NOVA_CATALOG_LAYERS
               valueFrom:
                 configMapKeyRef: { name: stardelt-identity, key: catalogLayers, optional: true }
+            # The install's channel (`GET /api/version`): unset = release; `dev` on an install
+            # that follows main, so the footer shows the commit, not a release number.
+            - name: NOVA_CHANNEL
+              valueFrom:
+                configMapKeyRef: { name: stardelt-identity, key: channel, optional: true }
             # The per-person write budget (stardelt-nova#984): 20 by default, 1-600. The
             # same ConfigMap rule as the switch, so a re-apply cannot reset an
             # administrator's value.
