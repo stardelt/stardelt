@@ -364,6 +364,29 @@ async fn eval_shares(
         .collect())
 }
 
+/// How many of one endpoint's Agent eval tasks passed on the newest stored day:
+/// `endpoint → (passed, total)`.
+async fn agent_eval_shares(
+    pool: &sqlx::PgPool,
+) -> Result<std::collections::HashMap<String, (i64, i64)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT endpoint, count(*) FILTER (WHERE passed), count(*) \
+         FROM agent_eval_run WHERE day = (SELECT max(day) FROM agent_eval_run) \
+         GROUP BY endpoint",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<String, _>(0),
+                (row.get::<i64, _>(1), row.get::<i64, _>(2)),
+            )
+        })
+        .collect())
+}
+
 /// An endpoint's pass share on the catalog, or `None` when it has fewer than three runs:
 /// three runs are the least that says anything.
 fn pass_share(shares: &std::collections::HashMap<String, (i64, i64)>, name: &str) -> Option<f64> {
@@ -1919,7 +1942,7 @@ fn draft_sql_of(text: &str) -> Option<String> {
     operation_id = "ask_answer",
     path = "/api/ask",
     tag = "public",
-    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In `ask` and `agent` mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in either tool mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and, when it fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In `ask` mode the model gets the read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In `agent` mode it may also propose a plan (`propose_actions`: 1 to 5 SQL data changes and `pipeline_start` runs) whose steps may also write documentation, evals and notebooks outside production. In both tool modes, at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` result reaches the model whole or without its rows, while the endpoint's `sendLogs` decides whether a `pipeline_task_log` result reaches the model whole or without its log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. The proposal is available in `agent` mode, in every stage: a plan of 1 to 5 steps (each an `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS` SQL change, or a `pipeline_start` run), which runs nothing — every step is checked as the caller before it is stored (SQL through `EXPLAIN` and the catalog write check, a pipeline through the caller's pipeline view), stored for 15 minutes and answered as `pendingAction` (`id`, `statement` filled for a one-step SQL plan, `steps`, `reason`, `expiresAt`), for that person to approve or reject once in their own browser session with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. Approval runs the steps in order as the caller and stops at the first failure. An explicit `ask` or `agent` on a model that cannot use tools is a `400`; so is an explicit `ask` or `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In `ask` and `agent` mode a `sql_read` result reaches the model with its rows only when an administrator set `sendRows` on that endpoint (off by default), and a `pipeline_task_log` result with its text only when `sendLogs` is on for that endpoint (on by default); otherwise the model gets the columns and the row count, or the log's line count. An eval's expected answer never reaches the model, and a verified query's expected rows only when `sendRows` is on. With `sendAggregates` on, a `sql_read` result of one row and one column reaches the model whole even when `sendRows` is off. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
+    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In `ask` and `agent` mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in either tool mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (bronze, silver, gold, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which in `ask` and `sql` mode asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and in `agent` mode ranks by the newest Agent eval day (`agent_eval_run`: pass share over the six tasks, ties and unscored endpoints in name order), and, when the first fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In `ask` mode the model gets the read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In `agent` mode it may also propose a plan (`propose_actions`: 1 to 5 SQL data changes and `pipeline_start` runs) whose steps may also write documentation, evals and notebooks outside production. In both tool modes, at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` result reaches the model whole or without its rows, while the endpoint's `sendLogs` decides whether a `pipeline_task_log` result reaches the model whole or without its log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. The proposal is available in `agent` mode, in every stage: a plan of 1 to 5 steps (each an `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS` SQL change, or a `pipeline_start` run), which runs nothing — every step is checked as the caller before it is stored (SQL through `EXPLAIN` and the catalog write check, a pipeline through the caller's pipeline view), stored for 15 minutes and answered as `pendingAction` (`id`, `statement` filled for a one-step SQL plan, `steps`, `reason`, `expiresAt`), for that person to approve or reject once in their own browser session with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. Approval runs the steps in order as the caller and stops at the first failure. An explicit `ask` or `agent` on a model that cannot use tools is a `400`; so is an explicit `ask` or `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In `ask` and `agent` mode a `sql_read` result reaches the model with its rows only when an administrator set `sendRows` on that endpoint (off by default), and a `pipeline_task_log` result with its text only when `sendLogs` is on for that endpoint (on by default); otherwise the model gets the columns and the row count, or the log's line count. An eval's expected answer never reaches the model, and a verified query's expected rows only when `sendRows` is on. With `sendAggregates` on, a `sql_read` result of one row and one column reaches the model whole even when `sendRows` is off. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
     params(("catalog" = Option<String>, Query, description = "The catalog to search for tables; omitted, every catalog the caller may browse")),
     request_body = AskRequest,
     responses(
@@ -2008,7 +2031,12 @@ async fn answer_question(
         .catalog
         .clone()
         .unwrap_or_else(|| state.warehouse_name.clone());
-    let shares = match eval_shares(pool, &catalog).await {
+    let agent_ranked = request.mode.as_deref() == Some("agent");
+    let shares = match if agent_ranked {
+        agent_eval_shares(pool).await
+    } else {
+        eval_shares(pool, &catalog).await
+    } {
         Ok(shares) => shares,
         Err(e) => {
             // Without the eval history auto is today's behaviour, name order.
@@ -3230,6 +3258,90 @@ mod tests {
         let ranked = rank(ready_pair(), &shares);
         let names: Vec<&str> = ranked.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, vec!["b", "a"], "four of four before one of four");
+    }
+
+    #[test]
+    fn agent_auto_ranks_by_the_agent_eval_day() {
+        let mut shares = std::collections::HashMap::new();
+        shares.insert("a".to_string(), (2, 6));
+        shares.insert("b".to_string(), (5, 6));
+        let ranked = rank(ready_pair(), &shares);
+        let names: Vec<&str> = ranked.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["b", "a"], "five of six before two of six");
+        // An equal share is decided by name.
+        let mut ties = std::collections::HashMap::new();
+        ties.insert("a".to_string(), (4, 6));
+        ties.insert("b".to_string(), (4, 6));
+        let ranked = rank(ready_pair(), &ties);
+        let names: Vec<&str> = ranked.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b"], "a tie goes by name");
+        // An endpoint with no row on the newest day sorts after a ranked one.
+        let mut one = std::collections::HashMap::new();
+        one.insert("a".to_string(), (6, 6));
+        let ranked = rank(ready_pair(), &one);
+        let names: Vec<&str> = ranked.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b"], "the unscored endpoint comes after");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn agent_eval_shares_reads_the_latest_day() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        let insert = |day: &str,
+                      endpoint: &str,
+                      model: &str,
+                      task: &str,
+                      passed: bool,
+                      detail: &str| {
+            sqlx::query("INSERT INTO agent_eval_run (day, endpoint, model, task, passed, detail) VALUES ($1::text::date, $2, $3, $4, $5, $6)")
+                .bind(day)
+                .bind(endpoint)
+                .bind(model)
+                .bind(task)
+                .bind(passed)
+                .bind(detail)
+                .execute(&pool)
+        };
+        // The older day: every task passed, and it must be ignored.
+        insert("2026-12-15", "a", "model-a", "task-1", true, "old day")
+            .await
+            .expect("insert the older day");
+        for task in 1..=6 {
+            let passed = task <= 3;
+            insert(
+                "2026-12-16",
+                "a",
+                "model-a",
+                &format!("task-{task}"),
+                passed,
+                "a day",
+            )
+            .await
+            .expect("insert a row for a");
+            insert(
+                "2026-12-16",
+                "b",
+                "model-b",
+                &format!("task-{task}"),
+                true,
+                "b day",
+            )
+            .await
+            .expect("insert a row for b");
+        }
+        let shares = agent_eval_shares(&pool).await.expect("read the shares");
+        assert_eq!(shares.get("a"), Some(&(3, 6)), "the older day is ignored");
+        assert_eq!(shares.get("b"), Some(&(6, 6)));
+        let fresh = migrated_pool().await;
+        assert!(
+            agent_eval_shares(&fresh)
+                .await
+                .expect("an empty map")
+                .is_empty(),
+            "no rows, no shares"
+        );
     }
 
     #[test]

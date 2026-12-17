@@ -154,6 +154,7 @@ async function stub(page: Page, options: {
     if (pathname === '/api/apps/links') return json(route, [])
     if (pathname === '/api/catalog/metrics') return json(route, METRICS)
     if (pathname === '/api/model-endpoints') return json(route, options.endpoints ?? [ENDPOINT])
+    if (pathname === '/api/agent-evals') return json(route, { day: null, results: [], regressions: [] })
     if (pathname === '/api/lineage/read-tables') return json(route, { tables: [] })
     if (pathname === '/api/ask/conversations') return json(route, options.conversations ?? CONVERSATIONS)
     if (/^\/api\/ask\/conversations\/\d+$/.test(pathname)) return json(route, options.conversation ?? CONVERSATION)
