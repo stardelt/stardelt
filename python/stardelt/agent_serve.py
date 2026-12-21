@@ -10,8 +10,15 @@ question and stream the steps back:
   ``text/event-stream``: one ``step`` event (``{"text": "..."}``) per tool call as it returns,
   then — in Agent mode only — one ``proposal`` event with the plan (``{"steps": [...],
   "reason": "..."}``), then one ``answer`` event (``{"text": "..."}``), or one ``error`` event
-  (``{"error": "...", "status": <code>}``) in place of the answer. One question at a time:
-  while another question is running the door answers ``429`` before any stream header.
+  (``{"error": "...", "status": <code>}``) in place of the answer;
+- ``POST /v1/jobs`` runs one durable Agent job (#3729 slice 3): it takes
+  ``{"jobId": "<id>", "messages": [...], "mode": "agent"}`` and answers
+  ``text/event-stream`` with ``step``, ``budget``, ``answer`` and ``error`` events. The job
+  never emits ``proposal``: its ``propose_actions`` tool posts the plan to Nova
+  (``agent_job_propose``) and polls ``agent_job_proposal`` until the person decides.
+
+One question, ask or job, runs at a time on the pod: while another is running the door
+answers ``429`` before any stream header.
 
 The pod holds no person's token: its Nova client reads the projected ``nova-agent`` token
 from ``STARDELT_TOKEN_FILE`` on every request (``stardelt.cli``), and Nova maps the pod to
@@ -20,9 +27,9 @@ inside the pod, where the NetworkPolicy is the door. The pod's door withholds ro
 its endpoint allows them.
 
 Inside a managed pod the operator mounts a per-pod credential as ``STARDELT_DOOR_TOKEN``:
-Nova sends it as ``Authorization: Bearer …`` and the door refuses ``/v1/ask`` to a caller
-that does not present it. ``/healthz`` stays open (the readiness probe); a local
-``stardelt agent serve`` without the variable keeps serving as before.
+Nova sends it as ``Authorization: Bearer …`` and the door refuses ``/v1/ask`` and
+``/v1/jobs`` to a caller that does not present it. ``/healthz`` stays open (the readiness
+probe); a local ``stardelt agent serve`` without the variable keeps serving as before.
 """
 
 import hmac
@@ -82,15 +89,28 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log, token="", config=
                 self._json(404, {"error": f"no route {self.path}"})
 
         def do_POST(self):
-            if self.path != "/v1/ask":
+            if self.path not in ("/v1/ask", "/v1/jobs"):
                 self._json(404, {"error": f"no route {self.path}"})
                 return
             body = self._body()
             if body is None:
                 return
-            messages = body.get("messages") if isinstance(body, dict) else None
-            mode = body.get("mode", "ask") if isinstance(body, dict) else "ask"
-            problem = _check(messages, mode)
+            job_id = None
+            if self.path == "/v1/jobs":
+                job_id = body.get("jobId") if isinstance(body, dict) else None
+                messages = body.get("messages") if isinstance(body, dict) else None
+                mode = body.get("mode") if isinstance(body, dict) else None
+                if not isinstance(job_id, str) or not job_id.strip():
+                    self._json(400, {"error": "jobId must be a non-empty string"})
+                    return
+                if mode != "agent":
+                    self._json(400, {"error": "mode is agent for a job"})
+                    return
+                problem = _check(messages, mode)
+            else:
+                messages = body.get("messages") if isinstance(body, dict) else None
+                mode = body.get("mode", "ask") if isinstance(body, dict) else "ask"
+                problem = _check(messages, mode)
             if problem:
                 self._json(400, {"error": problem})
                 return
@@ -109,21 +129,34 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log, token="", config=
                 self.send_header("Connection", "close")
                 self.end_headers()
                 try:
-                    text = agent.ask(
-                        nova,
-                        tools,
-                        endpoint,
-                        messages,
-                        max_steps=max_steps,
-                        send_rows=send_rows,
-                        config=config,
-                        say=lambda line: self._event("step", {"text": line}),
-                        propose=(
-                            (lambda plan: self._event("proposal", plan))
-                            if mode == "agent"
-                            else None
-                        ),
-                    )
+                    if self.path == "/v1/jobs":
+                        text = agent.run_job(
+                            nova,
+                            tools,
+                            endpoint,
+                            messages,
+                            job_id=job_id,
+                            config=config,
+                            say=lambda line: self._event("step", {"text": line}),
+                            on_budget=lambda budget: self._event("budget", budget),
+                            send_rows=send_rows,
+                        )
+                    else:
+                        text = agent.ask(
+                            nova,
+                            tools,
+                            endpoint,
+                            messages,
+                            max_steps=max_steps,
+                            send_rows=send_rows,
+                            config=config,
+                            say=lambda line: self._event("step", {"text": line}),
+                            propose=(
+                                (lambda plan: self._event("proposal", plan))
+                                if mode == "agent"
+                                else None
+                            ),
+                        )
                 except Exception as error:  # the door answers a sentence, never a traceback
                     self._event("error", {"error": _sentence(error), "status": _status(error)})
                 else:

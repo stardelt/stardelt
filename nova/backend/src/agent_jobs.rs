@@ -81,8 +81,8 @@ impl RunState {
     }
 }
 
-/// One SSE event a run recorded: its name (`step`, `budget`, `pending`, `answer` or `error`)
-/// and its JSON payload.
+/// One SSE event a run recorded: its name (`step`, `budget`, `pending`, `answer`, `error` or
+/// `observation`) and its JSON payload.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StoredEvent {
     pub(crate) event: String,
@@ -291,6 +291,86 @@ pub(crate) async fn register_continuation(
         conversation: stored_conversation,
         started_at,
     })
+}
+
+/// Why a new pod job was not registered.
+#[derive(Debug)]
+pub(crate) enum PodJobError {
+    /// The person already has a running pod job.
+    Running,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for PodJobError {
+    fn from(error: sqlx::Error) -> Self {
+        PodJobError::Db(error)
+    }
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| code == "23505")
+}
+
+/// Registers a running pod job, refusing a person who already has one running.
+pub(crate) async fn register_pod_job(
+    pool: &PgPool,
+    sub: &str,
+    question: &str,
+    endpoint: &str,
+    pod: &str,
+) -> Result<Job, PodJobError> {
+    sweep_interrupted(pool).await?;
+    prune(pool).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(sub)
+        .execute(&mut *tx)
+        .await?;
+    let running: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_job \
+         WHERE sub = $1 AND state = 'running' AND pod IS NOT NULL",
+    )
+    .bind(sub)
+    .fetch_one(&mut *tx)
+    .await?;
+    if running > 0 {
+        tx.rollback().await?;
+        return Err(PodJobError::Running);
+    }
+    let inserted: Result<(String, String, Option<i64>), sqlx::Error> = sqlx::query_as(
+        "INSERT INTO agent_job \
+         (sub, question, mode, endpoint, pod, owner, heartbeat_at) \
+         VALUES ($1, $2, 'agent', $3, $4, $5, now()) \
+         RETURNING id::text, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), conversation_id",
+    )
+    .bind(sub)
+    .bind(question)
+    .bind(endpoint)
+    .bind(pod)
+    .bind(process_owner())
+    .fetch_one(&mut *tx)
+    .await;
+    match inserted {
+        Ok((id, started_at, conversation)) => {
+            tx.commit().await?;
+            Ok(Job {
+                id,
+                conversation,
+                started_at,
+            })
+        }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            if is_unique_violation(&error) {
+                Err(PodJobError::Running)
+            } else {
+                Err(PodJobError::Db(error))
+            }
+        }
+    }
 }
 
 /// Refreshes a running job's heartbeat lease; an ended or missing job is left alone.
@@ -652,6 +732,206 @@ pub(crate) async fn job_events_since(
         .into_iter()
         .map(|(seq, event, data)| (seq, StoredEvent { event, data }))
         .collect())
+}
+
+/// One pod job's state a proposal route checks, or `None` when no job has that id.
+#[derive(Clone, Debug)]
+pub(crate) struct PodJobInfo {
+    pub(crate) sub: String,
+    pub(crate) pod: Option<String>,
+    pub(crate) state: String,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) has_pending_action: bool,
+}
+
+/// Reads one job's owner, pod, state, endpoint and whether a plan is already waiting.
+pub(crate) async fn pod_job(pool: &PgPool, id: &str) -> Result<Option<PodJobInfo>, sqlx::Error> {
+    if Uuid::parse_str(id).is_err() {
+        return Ok(None);
+    }
+    type PodJobRow = (String, Option<String>, String, Option<String>, bool);
+    let row: Option<PodJobRow> = sqlx::query_as(
+        "SELECT sub, pod, state, endpoint, pending_action IS NOT NULL \
+         FROM agent_job WHERE id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(sub, pod, state, endpoint, has_pending_action)| PodJobInfo {
+            sub,
+            pod,
+            state,
+            endpoint,
+            has_pending_action,
+        },
+    ))
+}
+
+/// The number of plans a job has stored as `pending` events.
+pub(crate) async fn pending_event_count(pool: &PgPool, job_id: &str) -> Result<i64, sqlx::Error> {
+    if Uuid::parse_str(job_id).is_err() {
+        return Ok(0);
+    }
+    sqlx::query_scalar(
+        "SELECT count(*) FROM agent_job_event WHERE job_id = $1::uuid AND event = 'pending'",
+    )
+    .bind(job_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Stores the plan a pod job waits on and appends its `pending` event, in one transaction.
+pub(crate) async fn record_pending(
+    pool: &PgPool,
+    job_id: &str,
+    action_id: &str,
+    data: &Value,
+) -> Result<bool, sqlx::Error> {
+    if Uuid::parse_str(job_id).is_err() || Uuid::parse_str(action_id).is_err() {
+        return Ok(false);
+    }
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT state, pod, pending_action IS NOT NULL \
+         FROM agent_job WHERE id = $1::uuid FOR UPDATE",
+    )
+    .bind(job_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((state, pod, has_pending)) = row else {
+        tx.rollback().await?;
+        return Ok(false);
+    };
+    if state != RunState::Running.as_str() || pod.is_none() || has_pending {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE agent_job SET pending_action = $2::uuid, heartbeat_at = now() \
+         WHERE id = $1::uuid",
+    )
+    .bind(job_id)
+    .bind(action_id)
+    .execute(&mut *tx)
+    .await?;
+    let seq = next_seq(&mut tx, job_id).await?;
+    sqlx::query(
+        "INSERT INTO agent_job_event (job_id, seq, event, data) \
+         VALUES ($1::uuid, $2, 'pending', $3)",
+    )
+    .bind(job_id)
+    .bind(seq)
+    .bind(data)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// A pod job's recorded observation for one plan.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Observation {
+    pub(crate) approved: bool,
+    pub(crate) text: String,
+}
+
+/// The `observation` event a running pod job recorded for `action_id`, when one exists.
+pub(crate) async fn observation_for_action(
+    pool: &PgPool,
+    job_id: &str,
+    action_id: &str,
+) -> Result<Option<Observation>, sqlx::Error> {
+    if Uuid::parse_str(job_id).is_err() || Uuid::parse_str(action_id).is_err() {
+        return Ok(None);
+    }
+    let data: Option<Value> = sqlx::query_scalar(
+        "SELECT data FROM agent_job_event \
+         WHERE job_id = $1::uuid AND event = 'observation' AND data->>'actionId' = $2 \
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(job_id)
+    .bind(action_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(data.map(|data| Observation {
+        approved: data
+            .get("approved")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        text: data
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    }))
+}
+
+/// The endpoint a running pod job waits on `action_id` for, when it matches one.
+pub(crate) async fn pending_pod_endpoint(
+    pool: &PgPool,
+    action_id: &str,
+) -> Result<Option<Option<String>>, sqlx::Error> {
+    if Uuid::parse_str(action_id).is_err() {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "SELECT endpoint FROM agent_job \
+         WHERE pending_action = $1::uuid AND state = 'running' AND pod IS NOT NULL \
+         LIMIT 1",
+    )
+    .bind(action_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Appends a plan's `observation` event with the person's decision and clears the job's wait.
+pub(crate) async fn finish_proposal_for_action(
+    pool: &PgPool,
+    action_id: &str,
+    approved: bool,
+    text: &str,
+) -> Result<bool, sqlx::Error> {
+    if Uuid::parse_str(action_id).is_err() {
+        return Ok(false);
+    }
+    let mut tx = pool.begin().await?;
+    let job: Option<String> = sqlx::query_scalar(
+        "SELECT id::text FROM agent_job \
+         WHERE pending_action = $1::uuid AND state = 'running' AND pod IS NOT NULL \
+         FOR UPDATE",
+    )
+    .bind(action_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(job_id) = job else {
+        tx.rollback().await?;
+        return Ok(false);
+    };
+    sqlx::query(
+        "UPDATE agent_job SET pending_action = NULL, heartbeat_at = now() \
+         WHERE id = $1::uuid",
+    )
+    .bind(&job_id)
+    .execute(&mut *tx)
+    .await?;
+    let seq = next_seq(&mut tx, &job_id).await?;
+    let data = json!({
+        "actionId": action_id,
+        "approved": approved,
+        "text": text,
+    });
+    sqlx::query(
+        "INSERT INTO agent_job_event (job_id, seq, event, data) \
+         VALUES ($1::uuid, $2, 'observation', $3)",
+    )
+    .bind(&job_id)
+    .bind(seq)
+    .bind(&data)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Remembers the task continuation a pending plan can resume from.
@@ -2283,6 +2563,150 @@ mod tests {
         assert_eq!(
             body_json(response).await,
             json!({"error": "the Agent run already ended"})
+        );
+    }
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn one_running_pod_job_per_person_is_registered_and_a_second_is_refused() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let first = crate::agent_jobs::register_pod_job(
+            &pool,
+            "alice",
+            "do the work",
+            "default",
+            "alice-pod",
+        )
+        .await
+        .expect("the first pod job registers");
+        let row: (String, String, String, Option<String>) =
+            sqlx::query_as("SELECT mode, state, endpoint, pod FROM agent_job WHERE id = $1::uuid")
+                .bind(&first.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            row,
+            (
+                "agent".to_string(),
+                "running".to_string(),
+                "default".to_string(),
+                Some("alice-pod".to_string())
+            )
+        );
+        let refused =
+            crate::agent_jobs::register_pod_job(&pool, "alice", "again", "default", "alice-pod")
+                .await;
+        assert!(
+            matches!(refused, Err(crate::agent_jobs::PodJobError::Running)),
+            "a person may have one running pod job: {refused:?}"
+        );
+        // Another person still has theirs.
+        crate::agent_jobs::register_pod_job(&pool, "bob", "bob's work", "default", "bob-pod")
+            .await
+            .expect("bob's own pod job registers");
+        // An inline job does not block a pod job.
+        register(&pool, "carol", "inline", None, None, None)
+            .await
+            .unwrap();
+        crate::agent_jobs::register_pod_job(&pool, "carol", "pod work", "default", "carol-pod")
+            .await
+            .expect("a running inline job is not a pod job");
+        // Cancelling the first one frees the slot.
+        cancel_job(&pool, &first.id, "alice")
+            .await
+            .expect("cancelled");
+        crate::agent_jobs::register_pod_job(&pool, "alice", "again", "default", "alice-pod")
+            .await
+            .expect("after cancel a pod job may start");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn a_pending_plan_sets_pending_action_and_appends_the_pending_event() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let job = crate::agent_jobs::register_pod_job(
+            &pool,
+            "alice",
+            "do the work",
+            "default",
+            "alice-pod",
+        )
+        .await
+        .unwrap();
+        let action = new_id();
+        let data = json!({"id": action, "reason": "why", "steps": []});
+        assert!(
+            crate::agent_jobs::record_pending(&pool, &job.id, &action, &data)
+                .await
+                .unwrap()
+        );
+        let pending: Option<String> =
+            sqlx::query_scalar("SELECT pending_action::text FROM agent_job WHERE id = $1::uuid")
+                .bind(&job.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(pending.as_deref(), Some(action.as_str()));
+        assert_eq!(
+            crate::agent_jobs::pending_event_count(&pool, &job.id)
+                .await
+                .unwrap(),
+            1
+        );
+        let (event, stored): (String, Value) = sqlx::query_as(
+            "SELECT event, data FROM agent_job_event WHERE job_id = $1::uuid ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(&job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(event, "pending");
+        assert_eq!(stored, data);
+        assert!(
+            !crate::agent_jobs::record_pending(&pool, &job.id, &new_id(), &data)
+                .await
+                .unwrap(),
+            "a second plan waits until the first is decided"
+        );
+
+        assert!(
+            crate::agent_jobs::finish_proposal_for_action(&pool, &action, true, "the plan ran")
+                .await
+                .unwrap()
+        );
+        let pending: Option<String> =
+            sqlx::query_scalar("SELECT pending_action::text FROM agent_job WHERE id = $1::uuid")
+                .bind(&job.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(pending.is_none(), "pending_action is cleared");
+        assert_eq!(
+            crate::agent_jobs::observation_for_action(&pool, &job.id, &action)
+                .await
+                .unwrap(),
+            Some(crate::agent_jobs::Observation {
+                approved: true,
+                text: "the plan ran".to_string(),
+            })
+        );
+        let (event, stored): (String, Value) = sqlx::query_as(
+            "SELECT event, data FROM agent_job_event WHERE job_id = $1::uuid ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(&job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(event, "observation");
+        assert_eq!(
+            stored,
+            json!({"actionId": action, "approved": true, "text": "the plan ran"})
+        );
+        assert!(
+            !crate::agent_jobs::finish_proposal_for_action(&pool, &action, false, "too late")
+                .await
+                .unwrap(),
+            "one decision per plan"
         );
     }
 }

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from stardelt import agent, mcp
+from stardelt import agent, api, mcp
 from tests.test_api import FakeResponse
 
 CATALOG_SEARCH = {"results": [{"namespace": "shop", "table": "orders", "catalog": "silver"}]}
@@ -50,6 +50,12 @@ def config_with(**inline):
     return config
 
 
+def job_config(**pod):
+    config = json.loads(json.dumps(HARNESS_CONFIG))
+    config["budgets"]["pod"].update(pod)
+    return config
+
+
 ROOMY_CONFIG = config_with(maxToolResultChars=20000)
 
 SQL_VIEW = {
@@ -63,15 +69,29 @@ SQL_VIEW = {
 
 
 class FakeNova:
-    """A Nova that answers canned chat-completions bodies and one catalog operation."""
+    """A Nova that answers canned chat-completions bodies, job operations and one catalog operation."""
 
-    def __init__(self, *answers, endpoints=None, operation=None, config=None):
+    def __init__(
+        self,
+        *answers,
+        endpoints=None,
+        operation=None,
+        config=None,
+        plans=None,
+        proposal_answers=None,
+        propose_errors=None,
+    ):
         self.answers = list(answers)
         self.bodies = []
         self.requests = []
         self.endpoints = list(endpoints or [])
         self.operation = CATALOG_SEARCH if operation is None else operation
         self.config = HARNESS_CONFIG if config is None else config
+        self.plans = list(plans or [])
+        self.proposal_answers = list(proposal_answers or [])
+        self.propose_errors = list(propose_errors or [])
+        self.proposed = []
+        self.polled = []
 
     def _request(self, method, path, **kwargs):
         self.requests.append((method, path))
@@ -83,6 +103,28 @@ class FakeNova:
             return self.config
         if operation_id == "model_endpoints_list":
             return self.endpoints
+        if operation_id == "agent_job_propose":
+            self.proposed.append({"path": path, "body": body})
+            if self.propose_errors:
+                error = self.propose_errors.pop(0)
+                if error is not None:
+                    raise error
+            if self.plans:
+                return self.plans.pop(0) if len(self.plans) > 1 else self.plans[0]
+            return {
+                "id": "action-1",
+                "statement": "add one customer",
+                "reason": (body or {}).get("reason") or "",
+                "expiresAt": "2026-12-21T20:15:00Z",
+                "steps": (body or {}).get("steps") or [],
+            }
+        if operation_id == "agent_job_proposal":
+            self.polled.append({"path": path})
+            if not self.proposal_answers:
+                return {"state": "approved", "observation": "the approved observation"}
+            if len(self.proposal_answers) > 1:
+                return self.proposal_answers.pop(0)
+            return self.proposal_answers[0]
         return self.operation
 
 
@@ -506,3 +548,194 @@ def test_load_config_rejects_an_answer_that_is_not_the_loop_specification():
         with pytest.raises(ValueError) as raised:
             agent.load_config(Bad(bad))
         assert str(raised.value) == "harness_config did not return the loop specification"
+
+
+def test_run_job_streams_a_tool_and_answers_with_the_pod_budget():
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("call_1", "catalog_search", {"q": "orders"})]),
+        answer(content="silver.shop.orders holds the orders."),
+    )
+    messages = [{"role": "user", "content": "where are the orders?"}]
+    said = []
+    budgets = []
+
+    text = agent.run_job(
+        nova,
+        mcp.Server(nova),
+        "local",
+        messages,
+        job_id="job-1",
+        say=said.append,
+        on_budget=budgets.append,
+        config=ROOMY_CONFIG,
+    )
+
+    assert text == "silver.shop.orders holds the orders."
+    assert said == ['· catalog_search {"q": "orders"}']
+    assert budgets == []
+    assert messages[-1] == {"role": "assistant", "content": "silver.shop.orders holds the orders."}
+    assert agent.PROPOSE_TOOL in [t["function"]["name"] for t in nova.bodies[0]["tools"]]
+
+
+def test_run_job_posts_a_plan_and_feeds_the_observation_back():
+    plan = {"steps": [{"sql": "INSERT INTO silver.shop (id) VALUES (1)"}], "reason": "add one"}
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("call_1", agent.PROPOSE_TOOL, plan)]),
+        answer(content="added one"),
+        plans=[dict(plan, id="action-9", statement="add one", expiresAt="2026-12-21T20:15:00Z")],
+        proposal_answers=[{"state": "pending"}, {"state": "approved", "observation": "the plan ran"}],
+    )
+    messages = [{"role": "user", "content": "add one customer"}]
+    polled = []
+
+    text = agent.run_job(
+        nova,
+        mcp.Server(nova),
+        "local",
+        messages,
+        job_id="job-1",
+        poll_seconds=0,
+        config=ROOMY_CONFIG,
+    )
+
+    assert text == "added one"
+    assert nova.proposed == [{"path": {"id": "job-1"}, "body": plan}]
+    assert nova.polled == [{"path": {"id": "job-1", "actionId": "action-9"}}] * 2
+    tool = [m for m in nova.bodies[1]["messages"] if m["role"] == "tool"][-1]
+    assert tool == {"role": "tool", "tool_call_id": "call_1", "content": "the plan ran"}
+    assert len(polled) == 0
+
+
+def test_run_job_rejection_and_expiry_stop_with_the_sentence():
+    plan = {"steps": [{"sql": "SELECT 1"}], "reason": "check"}
+    for decision, expected in [
+        ("rejected", agent.JOB_REJECTED_TEXT),
+        ("expired", agent.JOB_EXPIRED_TEXT),
+        ("failed", agent.JOB_FAILED_TEXT),
+    ]:
+        nova = FakeNova(
+            answer(tool_calls=[tool_call("call_1", agent.PROPOSE_TOOL, plan)]),
+            proposal_answers=[{"state": decision}],
+        )
+        messages = [{"role": "user", "content": "check"}]
+        text = agent.run_job(
+            nova, mcp.Server(nova), "local", messages, job_id="job-1", poll_seconds=0, config=ROOMY_CONFIG
+        )
+        assert text == expected
+        assert len(nova.bodies) == 1, "the model is not asked again after a stopped plan"
+        assert messages[-1] == {"role": "assistant", "content": expected}
+
+
+def test_run_job_cancelled_plan_raises_the_409():
+    plan = {"steps": [{"sql": "SELECT 1"}], "reason": "check"}
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("call_1", agent.PROPOSE_TOOL, plan)]),
+        proposal_answers=[{"state": "cancelled"}],
+    )
+    with pytest.raises(api.StardeltApiError) as raised:
+        agent.run_job(
+            nova,
+            mcp.Server(nova),
+            "local",
+            [{"role": "user", "content": "check"}],
+            job_id="job-1",
+            poll_seconds=0,
+            config=ROOMY_CONFIG,
+        )
+    assert raised.value.status == 409
+    assert raised.value.message == "the job was cancelled"
+
+
+def test_run_job_validation_error_is_an_observation_and_the_model_reproposes():
+    bad = {"steps": [{"sql": "DROP TABLE silver.shop"}], "reason": "bad"}
+    good = {"steps": [{"sql": "SELECT 1"}], "reason": "good"}
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("call_1", agent.PROPOSE_TOOL, bad)]),
+        answer(tool_calls=[tool_call("call_2", agent.PROPOSE_TOOL, good)]),
+        answer(content="done"),
+        propose_errors=[api.StardeltApiError(400, "the step is not plannable")],
+        proposal_answers=[{"state": "approved", "observation": "the plan ran"}],
+    )
+    text = agent.run_job(
+        nova,
+        mcp.Server(nova),
+        "local",
+        [{"role": "user", "content": "do it"}],
+        job_id="job-2",
+        poll_seconds=0,
+        config=ROOMY_CONFIG,
+    )
+    assert text == "done"
+    assert [entry["body"] for entry in nova.proposed] == [bad, good]
+    replies = [m for m in nova.bodies[-1]["messages"] if m["role"] == "tool"]
+    assert replies[0]["content"] == "the plan was not accepted: the step is not plannable"
+    assert replies[1]["content"] == "the plan ran"
+
+
+def test_run_job_budget_caps_emit_one_budget_event_and_ask_for_words_without_tools():
+    def run(config, *answers):
+        nova = FakeNova(*answers, config=config)
+        budgets = []
+        messages = [{"role": "user", "content": "hi"}]
+        text = agent.run_job(
+            nova,
+            mcp.Server(nova),
+            "local",
+            messages,
+            job_id="job-1",
+            on_budget=budgets.append,
+            poll_seconds=0,
+            config=config,
+        )
+        return text, budgets, nova
+
+    call = answer(tool_calls=[tool_call("1", "catalog_search", {"q": "x"})])
+
+    text, budgets, nova = run(job_config(maxModelCalls=1), call, answer(content="done"))
+    assert budgets == [{"kind": "modelCalls", "limit": 1, "spent": 1}]
+    assert text.endswith(
+        "I stopped after 120 tool calls, so this answer may be incomplete; ask a narrower follow-up to go on."
+    )
+    assert "tools" not in nova.bodies[-1]
+
+    text, budgets, nova = run(job_config(maxToolCalls=1), call, answer(content="done"))
+    assert budgets == [{"kind": "toolCalls", "limit": 1, "spent": 1}]
+    assert "tools" not in nova.bodies[-1]
+
+    plan = {"steps": [{"sql": "SELECT 1"}], "reason": "check"}
+    text, budgets, nova = run(
+        job_config(maxProposals=1),
+        answer(tool_calls=[tool_call("1", agent.PROPOSE_TOOL, plan)]),
+        answer(content="done"),
+    )
+    assert budgets == [{"kind": "proposals", "limit": 1, "spent": 1}]
+    assert "tools" not in nova.bodies[-1]
+
+    text, budgets, nova = run(job_config(maxMinutes=0), answer(content="done"))
+    assert budgets == [{"kind": "minutes", "limit": 0, "spent": 0}]
+    assert text.endswith(
+        "I stopped after 120 tool calls, so this answer may be incomplete; ask a narrower follow-up to go on."
+    )
+    assert "tools" not in nova.bodies[-1]
+
+
+def test_run_job_withholds_rows_unless_send_rows_is_on():
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("1", "sql_read", {"sql": "select 1 as one"})]),
+        answer(content="one is 1"),
+        operation=SQL_VIEW,
+    )
+    agent.run_job(
+        nova,
+        mcp.Server(nova),
+        "local",
+        [{"role": "user", "content": "what is one?"}],
+        job_id="job-1",
+        config=ROOMY_CONFIG,
+    )
+    tool = [m for m in nova.bodies[1]["messages"] if m["role"] == "tool"][-1]
+    assert json.loads(tool["content"]) == {
+        "columns": [{"name": "one", "type": "integer"}],
+        "rowCount": 1,
+        "note": agent.ROWS_WITHHELD,
+    }

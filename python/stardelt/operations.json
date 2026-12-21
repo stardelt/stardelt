@@ -62,6 +62,46 @@
         "exposed": true
       }
     },
+    "agent_job_proposal": {
+      "method": "GET",
+      "path": "/api/agent-jobs/{id}/proposal/{actionId}",
+      "path_params": [
+        "id",
+        "actionId"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
+    "agent_job_propose": {
+      "method": "POST",
+      "path": "/api/agent-jobs/{id}/propose",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": false
+      }
+    },
+    "agent_pods_job_start": {
+      "method": "POST",
+      "path": "/api/agent-pods/{name}/jobs",
+      "path_params": [
+        "name"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "execute",
+        "exposed": false
+      }
+    },
     "ask_action_approve": {
       "method": "POST",
       "path": "/api/ask/actions/{id}/approve",

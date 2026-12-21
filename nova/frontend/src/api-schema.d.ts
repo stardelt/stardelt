@@ -260,6 +260,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent-jobs/{id}/proposal/{actionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/agent-jobs/{id}/proposal/{actionId}`: what became of a pod job's plan.
+         * @description What became of one plan a managed pod job proposed: `{"state": "pending"|"approved"|"rejected"|"expired"|"cancelled"|"failed", "observation": "..."}`. `observation` is present for `approved`, `rejected` and `expired`: the text the model continues from, built as approval builds it. A job `cancelled` answers `cancelled`; a job `failed` or `interrupted` answers `failed`; otherwise a recorded `observation` event answers `approved` or `rejected`, a pending action past its expiry answers `expired`, and an already decided action with no recorded observation yet answers `approved` or `rejected` from the action row. The job and the action must belong to the caller; anything else is a `404`.
+         */
+        get: operations["agent_job_proposal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-jobs/{id}/propose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/agent-jobs/{id}/propose`: check and store one plan a pod job proposed.
+         * @description Checks every step of a plan a managed pod job's model proposed, as the job's person, and stores it as a `pending` action: answers the `PendingAction` JSON (`id`, `statement`, `reason`, `expiresAt`, `steps`). A step that cannot be planned answers `400` `{"error": "<sentence>"}` and stores nothing. The job must be the caller's own (a foreign or missing job is a `404`; an agent principal may only reach its own pod's job), `running`, a pod job, and have no plan waiting: otherwise `409`. A job may propose at most 10 plans (`POD_MAX_PROPOSALS`): the eleventh is a `409` `this job has proposed 10 plans, its limit`. The pod still holds no right: the plan is checked and later approved as the person.
+         */
+        post: operations["agent_job_propose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent-pods": {
         parameters: {
             query?: never;
@@ -338,6 +378,26 @@ export interface paths {
          * @description Write `status.lastUsedAt` on the caller's own pod: the heartbeat the operator's idle stop counts from. A name that is not the caller's answers `404`. Answers `503` when the platform sets no `NOVA_AGENT_IMAGE`.
          */
         post: operations["agent_pods_heartbeat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-pods/{name}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/agent-pods/{name}/jobs`: start one durable Agent job on the caller's own pod.
+         * @description Starts one durable Agent job on the caller's own managed pod and answers `202` `{"id": "<job id>", "state": "running"}`. Nova dispatches the job to the pod's `POST /v1/jobs` with the door credential and stores the stream's `step`, `budget`, `answer` and `error` events in the job, which `GET /api/ask/runs/{id}/events` replays and `POST /api/ask/runs/{id}/cancel` cancels. A person may have one running pod job at a time: a second start is a `409` `you already have a pod job running; wait for it or cancel it`. The question is 1 to 2000 characters. The pod must be the caller's own, `Running`, and name a model endpoint with `agentWrites`; a pod that is not `Running` is a `409`. A stream that ends without a terminal event, a non-200 door answer or a connection failure marks the job `failed` with a generic sentence.
+         */
+        post: operations["agent_pods_job_start"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3661,6 +3721,20 @@ export interface components {
             regressions: components["schemas"]["AgentEvalRegression"][];
             results: components["schemas"]["AgentEvalEndpointResult"][];
         };
+        /** @description One plan's state for the pod job polling its decision. */
+        AgentJobProposalState: {
+            /** @description What the model continues from, present for `approved`, `rejected` and `expired`. */
+            observation?: string | null;
+            /** @description `pending`, `approved`, `rejected`, `expired`, `cancelled` or `failed`. */
+            state: string;
+        };
+        /** @description `POST /api/agent-jobs/{id}/propose` body: the plan a pod job's model proposes. */
+        AgentJobProposeRequest: {
+            /** @description Why the model proposes the plan, at most 500 characters. */
+            reason: string;
+            /** @description The plan's steps (1 to 5, same shapes as `propose_actions`): SQL, tool or operation. */
+            steps: Record<string, never>[];
+        };
         /**
          * @description One of the caller's plans as the Proposals page lists it (#123): the plan, how it stands
          *     and, once decided, how it ended.
@@ -3690,6 +3764,18 @@ export interface components {
             question: string;
             /** @description The conversation so far, oldest first, at most 10 turns. */
             thread?: components["schemas"]["AskTurn"][];
+        };
+        /** @description `POST /api/agent-pods/{name}/jobs` body: the task to run on the caller's pod. */
+        AgentPodJobRequest: {
+            /** @description The task, 1 to 2000 characters. */
+            question: string;
+        };
+        /** @description The pod job `POST /api/agent-pods/{name}/jobs` started. */
+        AgentPodJobStarted: {
+            /** @description The job's id: `GET /api/ask/runs/{id}/events` replays it and `/cancel` cancels it. */
+            id: string;
+            /** @description Always `running`. */
+            state: string;
         };
         /** @description `POST /api/agent-pods`. */
         AgentPodRequest: {
@@ -8675,6 +8761,148 @@ export interface operations {
             };
         };
     };
+    agent_job_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The job id */
+                id: string;
+                /** @description The plan's id */
+                actionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan's state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentJobProposalState"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such job or plan for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The proposal was not read */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_job_propose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The job id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentJobProposeRequest"];
+            };
+        };
+        responses: {
+            /** @description The checked plan, now pending the person's decision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingAction"];
+                };
+            };
+            /** @description The plan is not plannable as written */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such job for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The job is not running, is not a pod job, has a plan waiting, or reached its plan limit */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The plan was not stored */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     agent_pods_list: {
         parameters: {
             query?: never;
@@ -8954,6 +9182,96 @@ export interface operations {
                 };
             };
             /** @description Managed agent pods are not configured, or there is no cluster connection */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_pods_job_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The pod's name (`name_for` the caller's subject) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentPodJobRequest"];
+            };
+        };
+        responses: {
+            /** @description The pod job started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPodJobStarted"];
+                };
+            };
+            /** @description The question is empty or too long */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller may not use Agent mode, or the pod's endpoint does not allow agent writes */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such pod, or it is not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The pod is not running, or the caller already has a pod job running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The pod job was not started */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Managed agent pods are not configured, there is no database or cluster connection, or the pod has no door credential */
             503: {
                 headers: {
                     [name: string]: unknown;

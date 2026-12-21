@@ -734,8 +734,12 @@ fn token_parsing_and_expiry_predicate() {
     assert!(usable_token(Some(&stale), now).is_none());
 }
 
+/// The run guard is process-wide, so the two tests that hold it run one at a time.
+static GUARD_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn run_now_answers_503_and_409_and_the_guard_is_single() {
+    let _serial = GUARD_TESTS.lock().await;
     let off = run_now_with(crate::router_tests::test_state(), None).await;
     assert_eq!(off.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body: Value = serde_json::from_slice(
@@ -809,6 +813,7 @@ fn ready_test_state() -> Arc<AppState> {
 
 #[tokio::test]
 async fn run_now_answers_202_and_the_nightly_tick_takes_the_guard() {
+    let _serial = GUARD_TESTS.lock().await;
     let config = EvalConfig {
         client_id: "sp-agent-evals".into(),
         client_secret: Secret::new("secret"),

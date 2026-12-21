@@ -18,6 +18,9 @@ the columns and the row count.
 """
 
 import json
+import time
+
+from stardelt.api import StardeltApiError
 
 NO_ENDPOINT = "no model endpoint is offered to agents; an administrator adds the agents purpose to one"
 ROWS_WITHHELD = "rows are not sent to this model (sendRows is off)"
@@ -26,6 +29,19 @@ SHOWN_ARGUMENTS = 120
 PROPOSE_TOOL = "propose_actions"
 PROPOSE_UNAVAILABLE = "this tool is not available in Ask mode"
 PROPOSED_TEXT = "I proposed a plan; approve or reject it in the Agent panel."
+
+JOB_POLL_SECONDS = 2
+JOB_REJECTED_TEXT = "The person rejected the plan."
+JOB_EXPIRED_TEXT = "The plan expired before the person approved it."
+JOB_FAILED_TEXT = "The job failed before the plan was decided."
+
+
+class _BudgetCap(Exception):
+    def __init__(self, kind, limit, spent):
+        super().__init__(kind)
+        self.kind = kind
+        self.limit = limit
+        self.spent = spent
 
 
 def load_config(nova):
@@ -224,6 +240,170 @@ def ask(nova, server, endpoint, messages, *, max_steps=None, max_tools=None, sen
         text = f"{text}\n\nI stopped after {max_tools} tool calls, so this answer may be incomplete; ask a narrower follow-up to go on."
     messages.append({"role": "assistant", "content": text})
     return text
+
+
+def run_job(
+    nova,
+    server,
+    endpoint,
+    messages,
+    *,
+    job_id,
+    config=None,
+    say=lambda line: None,
+    on_budget=lambda event: None,
+    poll_seconds=None,
+    send_rows=False,
+    send_aggregates=False,
+):
+    """Run one durable pod job: the pod budget, plans through Nova, and final words.
+
+    The loop uses the served ``budgets.pod`` limits. A ``propose_actions`` call posts the
+    plan to Nova (``agent_job_propose``) and polls ``agent_job_proposal`` until the person
+    decides; an approved plan's observation continues the loop, a rejected or expired plan
+    ends it with that sentence, and a cancelled job raises the door's 409 sentence. Each
+    budget cap emits one ``on_budget`` event and asks the model once more without tools.
+    """
+    if config is None:
+        config = load_config(nova)
+    pod = config["budgets"]["pod"]
+    max_model_calls = pod["maxModelCalls"]
+    max_tool_calls = pod["maxToolCalls"]
+    max_proposals = pod["maxProposals"]
+    max_minutes = pod["maxMinutes"]
+    result_limit = pod["maxToolResultChars"]
+    budget_hint = config["recoveryHints"]["budgetSpent"]
+    system_prompt = config["systemPrompt"]
+    listed = (server.handle({"jsonrpc": "2.0", "id": 0, "method": "tools/list"}) or {}).get("result") or {}
+    tools = openai_tools(listed.get("tools") or [], propose=True, config=config)
+    path = f"/api/models/{endpoint}/v1/chat/completions"
+    poll = JOB_POLL_SECONDS if poll_seconds is None else poll_seconds
+    started = time.monotonic()
+    deadline = started + max_minutes * 60
+    model_calls = 0
+    used_tools = 0
+    proposals = 0
+
+    def check_wall():
+        if time.monotonic() >= deadline:
+            raise _BudgetCap("minutes", max_minutes, int((time.monotonic() - started) // 60))
+
+    def stop(text):
+        messages.append({"role": "assistant", "content": text})
+        return text
+
+    try:
+        while True:
+            check_wall()
+            if model_calls >= max_model_calls:
+                raise _BudgetCap("modelCalls", max_model_calls, model_calls)
+            if used_tools >= max_tool_calls:
+                raise _BudgetCap("toolCalls", max_tool_calls, used_tools)
+            if proposals >= max_proposals:
+                raise _BudgetCap("proposals", max_proposals, proposals)
+            body = {"messages": [{"role": "system", "content": system_prompt}] + messages}
+            if tools:
+                body["tools"] = tools
+            message = _message_of(nova._request("POST", path, json=body).json())
+            model_calls += 1
+            calls = message.get("tool_calls") or []
+            if not calls:
+                text = message.get("content") or ""
+                return stop(text)
+            planned_tools = sum(
+                1 for call in calls if ((call.get("function") or {}).get("name") or "") != PROPOSE_TOOL
+            )
+            planned_proposals = len(calls) - planned_tools
+            if used_tools + planned_tools > max_tool_calls:
+                raise _BudgetCap("toolCalls", max_tool_calls, used_tools)
+            if proposals + planned_proposals > max_proposals:
+                raise _BudgetCap("proposals", max_proposals, proposals)
+            messages.append(message)
+            for index, call in enumerate(calls):
+                name = (call.get("function") or {}).get("name") or ""
+                arguments = _arguments_of(call)
+                if name == PROPOSE_TOOL:
+                    proposals += 1
+                    try:
+                        plan = nova.call(
+                            "agent_job_propose",
+                            path={"id": job_id},
+                            body={"steps": arguments.get("steps"), "reason": arguments.get("reason") or ""},
+                        )
+                    except StardeltApiError as error:
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call.get("id"),
+                                "content": f"the plan was not accepted: {error.message}",
+                            }
+                        )
+                        continue
+                    outcome = _poll_proposal(nova, job_id, plan, poll, check_wall, deadline)
+                    if outcome[0] == "approved":
+                        messages.append(
+                            {"role": "tool", "tool_call_id": call.get("id"), "content": outcome[1]}
+                        )
+                        continue
+                    return stop(outcome[1])
+                say(f"· {name} {_cut(json.dumps(arguments, ensure_ascii=False), SHOWN_ARGUMENTS)}")
+                reply = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": index + 1,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": arguments},
+                    }
+                )
+                result = (reply or {}).get("result") or {}
+                text = "".join(
+                    part.get("text") or "" for part in result.get("content") or [] if isinstance(part, dict)
+                )
+                if name == "sql_read" and not send_rows and not (send_aggregates and one_value(text)):
+                    text = without_rows(text)
+                if len(text) > result_limit:
+                    text = text[:result_limit] + f"\n… cut at {result_limit} characters; narrow the request"
+                messages.append(
+                    {"role": "tool", "tool_call_id": call.get("id"), "content": text or "(no content)"}
+                )
+                used_tools += 1
+    except _BudgetCap as cap:
+        on_budget({"kind": cap.kind, "limit": cap.limit, "spent": cap.spent})
+        messages.append({"role": "user", "content": budget_hint})
+        body = {"messages": [{"role": "system", "content": system_prompt}] + messages}
+        message = _message_of(nova._request("POST", path, json=body).json())
+        text = message.get("content") or ""
+        if text:
+            text = (
+                f"{text}\n\nI stopped after {max_tool_calls} tool calls, so this answer may be "
+                "incomplete; ask a narrower follow-up to go on."
+            )
+        return stop(text)
+
+
+def _poll_proposal(nova, job_id, plan, poll_seconds, check_wall, deadline):
+    """Poll Nova for one stored plan's decision; return ("approved", text) or ("stop", sentence)."""
+    action_id = plan.get("id")
+    while True:
+        check_wall()
+        result = nova.call("agent_job_proposal", path={"id": job_id, "actionId": action_id}) or {}
+        state = result.get("state")
+        if state == "pending":
+            check_wall()
+            remaining = deadline - time.monotonic()
+            wait = min(poll_seconds, max(0.0, remaining))
+            if wait > 0:
+                time.sleep(wait)
+            continue
+        if state == "approved":
+            return ("approved", result.get("observation") or "")
+        if state == "rejected":
+            return ("stop", JOB_REJECTED_TEXT)
+        if state == "expired":
+            return ("stop", JOB_EXPIRED_TEXT)
+        if state == "cancelled":
+            raise StardeltApiError(409, "the job was cancelled")
+        return ("stop", JOB_FAILED_TEXT)
 
 
 def _message_of(answer):
