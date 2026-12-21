@@ -97,7 +97,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Change one catalog's `spec.owner`, `spec.managedAccess` and `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb or a duplicate grant is a 400 in the words the form shows; a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`, and a catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`. */
+        /** @description Change one catalog's `spec.owner`, `spec.managedAccess`, `spec.grants` and `spec.tags` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb, tag or a duplicate grant or tag is a 400 in the words the form shows; a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`, and a catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`. */
         put: operations["admin_catalogs_access_update"];
         post?: never;
         delete?: never;
@@ -753,7 +753,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller. */
+        /** @description The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller. */
         get: operations["catalogs_list"];
         put?: never;
         post?: never;
@@ -3586,6 +3586,8 @@ export interface components {
             phase: string;
             /** @description `metadata.resourceVersion`: the version this row was read at. */
             resourceVersion?: string | null;
+            /** @description `spec.tags`, in the order the resource declares them, empty when it declares none. */
+            tags: string[];
             /** @description `status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it. */
             warehouseId?: string | null;
         };
@@ -4210,6 +4212,8 @@ export interface components {
             owner: string;
             /** @description `metadata.resourceVersion` from the row the page holds. */
             resourceVersion: string;
+            /** @description `spec.tags`: at most 20 unique tags, each `key` or `key=value`. */
+            tags: string[];
         };
         /** @description One condition of a `Catalog`'s status, reduced to the four fields the page shows. */
         CatalogCondition: {
@@ -4273,6 +4277,11 @@ export interface components {
              *     when there is no resource or it names no owner (stardelt-nova#577).
              */
             owner?: string | null;
+            /**
+             * @description `spec.tags` of the catalog's `Catalog` resource, in the order it declares them:
+             *     free `key` or `key=value` tags, empty when there is no resource or no tag.
+             */
+            tags: string[];
         };
         /** @description What the newest finished `maint-<catalog>` Job did (operator#476 slice c). */
         CatalogMaintenance: {
@@ -8033,7 +8042,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminCatalog"];
                 };
             };
-            /** @description The owner, a group name, a verb or the grant list is invalid */
+            /** @description The owner, a group name, a verb, the grant list or a tag is invalid */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -735,10 +735,11 @@ pub fn agent_data_change_event(sub: &str, action_id: &str, status: &str, stateme
     );
 }
 
-/// One catalog-permission change: who, which catalog, the owner before and after, and the
-/// added and removed `(group, verb)` pairs with the number that stayed the same. Group names
-/// and verbs are permissions, not secrets; there is deliberately no field for the request
-/// body, a description or a storage credential (stardelt-nova#253).
+/// One catalog-permission change: who, which catalog, the owner and tags before and after,
+/// and the added and removed `(group, verb)` pairs with the number that stayed the same.
+/// Group names, verbs and tags are not secrets; there is deliberately no field for the
+/// request body, a description or a storage credential (stardelt-nova#253).
+#[allow(clippy::too_many_arguments)]
 pub fn catalog_access_changed(
     who: &crate::auth::Identity,
     catalog: &str,
@@ -747,6 +748,8 @@ pub fn catalog_access_changed(
     added: &[(String, String)],
     removed: &[(String, String)],
     unchanged: usize,
+    tags_before: &str,
+    tags_after: &str,
 ) {
     let added_text = pairs_text(added);
     let removed_text = pairs_text(removed);
@@ -756,6 +759,8 @@ pub fn catalog_access_changed(
         catalog = %catalog,
         owner_before = owner_before.unwrap_or(""),
         owner_after = %owner_after,
+        tags_before = %tags_before,
+        tags_after = %tags_after,
         added = %added_text,
         removed = %removed_text,
         added_count = added.len(),
@@ -770,6 +775,8 @@ pub fn catalog_access_changed(
         catalog: catalog.to_string(),
         owner_before: owner_before.map(str::to_string),
         owner_after: owner_after.to_string(),
+        tags_before: tags_before.to_string(),
+        tags_after: tags_after.to_string(),
         added: added.to_vec(),
         removed: removed.to_vec(),
         unchanged,
@@ -813,6 +820,8 @@ pub(crate) mod catalog_test_sink {
         pub catalog: String,
         pub owner_before: Option<String>,
         pub owner_after: String,
+        pub tags_before: String,
+        pub tags_after: String,
         pub added: Vec<(String, String)>,
         pub removed: Vec<(String, String)>,
         pub unchanged: usize,

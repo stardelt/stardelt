@@ -8,6 +8,7 @@ import LayerBadge from './LayerBadge'
 import ObjectIcon from './ObjectIcon'
 import { formatCount, relativeTime } from '../format'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { cn } from 'cn'
 
 /** A 403 says no: the person's grants do not change by asking again. */
@@ -42,6 +43,7 @@ function maintenanceLine(m?: Catalog['maintenance']): string {
 export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
   const [, setParams] = useSearchParams()
   const grants = catalog.grants ?? []
+  const tags = catalog.tags ?? []
   const groupsWith = (verbs: string[]) =>
     [...new Set(grants.filter((grant) => verbs.includes(grant.verb)).map((grant) => grant.group))]
   const read = groupsWith(READ_VERBS)
@@ -96,6 +98,17 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
           <p className="text-text-dim break-words">{description}</p>
         ) : (
           <p className="text-text-mute text-sm">No description yet.</p>
+        )}
+        {tags.length > 0 && (
+          <ul className="flex flex-wrap gap-1.5" aria-label="Tags">
+            {tags.map((tag) => (
+              <li key={tag} className="min-w-0 max-w-full">
+                <Badge variant="outline" className="h-auto whitespace-normal break-words text-text-dim">
+                  {tag}
+                </Badge>
+              </li>
+            ))}
+          </ul>
         )}
       </header>
 

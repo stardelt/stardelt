@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
@@ -13,6 +13,9 @@ import EnvironmentBadge from '../components/EnvironmentBadge'
 import LayerBadge from '../components/LayerBadge'
 import { StatusBadge } from '../components/StatusBadge'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Label } from '@/components/ui/label'
+import { Alert } from '@/components/ui/alert'
 import {
   Dialog,
   DialogContent,
@@ -22,8 +25,8 @@ import {
 } from '@/components/ui/dialog'
 
 // Administrator view of every catalog and its grants (stardelt-nova#251), and the one
-// write (stardelt-nova#253): an administrator changes the owner, managed access and
-// grants in the Edit dialog, which sends a merge patch on the Catalog resource. The
+// write (stardelt-nova#253): an administrator changes the owner, managed access, grants and
+// tags in the Edit dialog, which sends a merge patch on the Catalog resource. The
 // resource stays the source of truth; the access-sync job applies the new spec to
 // Lakekeeper within about two minutes, and the page polls until it reports back.
 //
@@ -58,6 +61,11 @@ const MAX_DESCRIPTION = 500
 const OWNER_SENTENCE = 'the owner is one group name'
 const TOO_MANY_GRANTS = 'at most 50 grants'
 const MAX_GRANTS = 50
+const MAX_TAGS = 20
+const TAG_RULE =
+  'Tags are key or key=value: each part lower-case letters, digits, dash and underscore, up to 32 characters'
+/** The API's tag rule, `^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$`. */
+const TAG_RE = /^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$/
 const UNKNOWN_GROUP_SENTENCE =
   'One of the groups does not exist in the realm; nothing is granted for it.'
 const WAITING_SENTENCE = 'Waiting for the sync; it runs every 2 minutes.'
@@ -388,6 +396,20 @@ function ByCatalog({
                   {catalog.displayName && (
                     <div className="text-xs text-text-mute break-words">{catalog.displayName}</div>
                   )}
+                  {(catalog.tags ?? []).length > 0 && (
+                    <ul className="mt-1 flex flex-wrap gap-1.5">
+                      {(catalog.tags ?? []).map((tag) => (
+                        <li key={tag} className="min-w-0 max-w-full">
+                          <Badge
+                            variant="outline"
+                            className="h-auto whitespace-normal break-words text-text-dim"
+                          >
+                            {tag}
+                          </Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </td>
                 <td className="td px-3 py-3 break-words">
                   {catalog.owner ?? <span className="text-text-mute">—</span>}
@@ -526,8 +548,8 @@ function validGroup(group: string): boolean {
 /**
  * The Edit dialog (stardelt-nova#253). The generated dialog traps focus, makes the page
  * behind inert, closes on Escape, ignores a press on the backdrop and returns focus to the
- * button that opened it. The body is exactly the PUT body: the owner, managed access, and one
- * row per group with five checkboxes. The validation sentences are the API's own, so the
+ * button that opened it. The body is exactly the PUT body: the owner, managed access, tags,
+ * and one row per group with five checkboxes. The validation sentences are the API's own, so the
  * request cannot be refused for something the form did not say first.
  *
  * Two changes are destructive enough to need a second click (`Confirm`): removing every
@@ -549,12 +571,16 @@ function EditCatalogDialog({
   const listId = useId()
   const ownerId = useId()
   const addId = useId()
+  const tagsId = useId()
   const ownerInput = useRef<HTMLInputElement>(null)
   const nextKey = useRef(catalog.grants.length)
 
   const [owner, setOwner] = useState(catalog.owner ?? '')
   const [managedAccess, setManagedAccess] = useState(catalog.managedAccess)
   const [rows, setRows] = useState<GrantRow[]>(() => grantRows(catalog.grants))
+  const [tags, setTags] = useState<string[]>(() => catalog.tags ?? [])
+  const [tagDraft, setTagDraft] = useState('')
+  const [tagError, setTagError] = useState<string | null>(null)
   const [newGroup, setNewGroup] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -568,6 +594,34 @@ function EditCatalogDialog({
   if (grants.length > MAX_GRANTS) problems.push(TOO_MANY_GRANTS)
   if (rows.some((row) => !validGroup(row.group))) problems.push(GROUP_SENTENCE)
   const uniqueProblems = [...new Set(problems)]
+
+  function addTag() {
+    const tag = tagDraft.trim()
+    if (!tag) return
+    if (!TAG_RE.test(tag)) {
+      setTagError(TAG_RULE)
+      return
+    }
+    if (tags.includes(tag)) {
+      setTagDraft('')
+      setTagError(null)
+      return
+    }
+    if (tags.length >= MAX_TAGS) {
+      setTagError(`At most ${MAX_TAGS} tags`)
+      return
+    }
+    setTags((current) => [...current, tag].sort())
+    setTagDraft('')
+    setTagError(null)
+  }
+
+  function onTagKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Enter' || event.key === ',') {
+      event.preventDefault()
+      addTag()
+    }
+  }
 
   const removesAll = catalog.grants.length > 0 && grants.length === 0
   const removesUsers =
@@ -611,7 +665,7 @@ function EditCatalogDialog({
     })
   }
 
-  async function save() {
+  async function save(finalTags: string[]) {
     setSaving(true)
     setError(null)
     try {
@@ -620,6 +674,7 @@ function EditCatalogDialog({
         owner: ownerValue,
         managedAccess,
         grants,
+        tags: finalTags,
       })
       onSaved(row)
     } catch (e) {
@@ -633,11 +688,29 @@ function EditCatalogDialog({
     event.preventDefault()
     if (saving) return
     if (uniqueProblems.length > 0) return
+    const draftTag = tagDraft.trim()
+    let finalTags = tags
+    if (draftTag !== '') {
+      if (!TAG_RE.test(draftTag)) {
+        setTagError(TAG_RULE)
+        return
+      }
+      if (!finalTags.includes(draftTag)) {
+        if (finalTags.length >= MAX_TAGS) {
+          setTagError(`At most ${MAX_TAGS} tags`)
+          return
+        }
+        finalTags = [...finalTags, draftTag].sort()
+        setTags(finalTags)
+      }
+      setTagDraft('')
+      setTagError(null)
+    }
     if (confirmSentences.length > 0 && !confirming) {
       setConfirming(true)
       return
     }
-    void save()
+    void save(finalTags)
   }
 
   return (
@@ -692,6 +765,44 @@ function EditCatalogDialog({
                 <p className="mt-1 text-xs text-text-mute">
                   The owner cannot grant on this catalog; only administrators can.
                 </p>
+              </div>
+
+              <div>
+                <Label htmlFor={tagsId} className="mb-1.5">Tags</Label>
+                <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-input bg-transparent px-2.5 py-1">
+                  {tags.map((tag) => (
+                    <Badge key={tag} variant="outline" className="h-auto whitespace-normal break-words text-text-dim">
+                      <span className="break-words">{tag}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove tag ${tag}`}
+                        className="text-text-mute hover:text-text"
+                        onClick={() => setTags((current) => current.filter((value) => value !== tag))}
+                      >
+                        ×
+                      </button>
+                    </Badge>
+                  ))}
+                  <input
+                    id={tagsId}
+                    aria-label="Tags"
+                    className="min-w-[8rem] flex-1 border-0 bg-transparent px-1 py-0.5 text-sm text-text outline-hidden placeholder:text-text-mute"
+                    value={tagDraft}
+                    onChange={(event) => {
+                      setTagDraft(event.target.value)
+                      if (tagError) setTagError(null)
+                    }}
+                    onKeyDown={onTagKeyDown}
+                    onBlur={addTag}
+                    placeholder={tags.length === 0 ? 'Add a tag or key=value…' : undefined}
+                  />
+                </div>
+                {tagError && (
+                  <Alert variant="destructive" className="mt-1 px-3 py-2 text-xs break-words">
+                    {tagError}
+                  </Alert>
+                )}
+                <p className="mt-1 text-xs text-text-mute">Press Enter or comma to add a tag. {MAX_TAGS} at most. {TAG_RULE}.</p>
               </div>
 
               <fieldset className="space-y-2">

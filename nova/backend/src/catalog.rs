@@ -230,6 +230,9 @@ pub struct CatalogInfo {
     /// `spec.grants` of the catalog's `Catalog` resource, in the order it declares them:
     /// one group and one verb each, empty when there is no resource or no grant.
     pub grants: Vec<crate::admin_catalogs::CatalogGrant>,
+    /// `spec.tags` of the catalog's `Catalog` resource, in the order it declares them:
+    /// free `key` or `key=value` tags, empty when there is no resource or no tag.
+    pub tags: Vec<String>,
     /// The newest finished maintenance run of this catalog's `Catalog` resource, or `null`
     /// (operator#476 slice d).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1013,7 +1016,7 @@ pub async fn first_writable_catalog(
     operation_id = "catalogs_list",
     path = "/api/catalog/catalogs",
     tag = "public",
-    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
+    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
     responses(
         (status = 200, description = "The browsable catalogs and the default one", body = CatalogsResponse),
         (status = 502, description = "The query engine or the catalog is not reachable", body = crate::openapi::ErrorResponse),
@@ -1073,6 +1076,7 @@ pub async fn list_catalogs(
         let owner = entry.and_then(|row| row.owner.clone());
         let description = entry.and_then(|row| row.description.clone());
         let grants = entry.map(|row| row.grants.clone()).unwrap_or_default();
+        let tags = entry.map(|row| row.tags.clone()).unwrap_or_default();
         catalogs.push(CatalogInfo {
             name,
             id,
@@ -1082,6 +1086,7 @@ pub async fn list_catalogs(
             owner,
             description,
             grants,
+            tags,
             maintenance: entry.and_then(|row| row.maintenance.clone()),
         });
     }
@@ -2372,7 +2377,8 @@ mod tests {
                     "canWrite": true,
                     "owner": null,
                     "description": null,
-                    "grants": []
+                    "grants": [],
+                    "tags": []
                 }],
                 "default": "warehouse",
                 "layers": ["bronze", "silver", "gold"]
@@ -2404,13 +2410,18 @@ mod tests {
 
     #[tokio::test]
     async fn catalogs_carry_owner_description_and_grants() {
-        let (trino, _) = fake_trino(&[("ada", &["finance"])]).await;
+        let (trino, _) = fake_trino(&[("ada", &["finance", "warehouse"])]).await;
         let lakekeeper = fake_lakekeeper().await;
-        let (kube, _) = fake_catalog_api::start(vec![catalog_with_access(
+        let mut finance = catalog_with_access(
             "finance",
             "finance-team",
             &[("analysts", "select"), ("engineers", "write")],
-        )])
+        );
+        finance["spec"]["tags"] = json!(["domain=finance"]);
+        let (kube, _) = fake_catalog_api::start(vec![
+            finance,
+            catalog_with_access("warehouse", "platform-team", &[]),
+        ])
         .await;
         let state = state_with_catalogs(&trino, &lakekeeper, kube);
 
@@ -2428,7 +2439,16 @@ mod tests {
                 "grants": [
                     {"group": "analysts", "verb": "select"},
                     {"group": "engineers", "verb": "write"}
-                ]
+                ],
+                "tags": ["domain=finance"]
+            }, {
+                "name": "warehouse",
+                "id": "wid-warehouse",
+                "canWrite": false,
+                "owner": "platform-team",
+                "description": "the finance lakehouse",
+                "grants": [],
+                "tags": []
             }])
         );
         // A catalog whose resource carries no `status.maintenance` has no key at all.
