@@ -23,7 +23,7 @@
 | `agent_pods.rs` | AI (Ask, MCP, models) | 1066 | 1504 | 5 | Kubernetes API (CRDs) |
 | `agent_jobs.rs` | AI (Ask, MCP, models) | 1053 | 1235 | 3 | PostgreSQL state store |
 | `streams.rs` | Pipelines & delivery | 1044 | 1148 | 5 | Kubernetes API (CRDs), Trino |
-| `admin_catalogs.rs` | Catalog | 1019 | 1418 | 3 | Kubernetes API (CRDs) |
+| `admin_catalogs.rs` | Catalog | 1018 | 1418 | 3 | Kubernetes API (CRDs) |
 | `airflow.rs` | Pipelines & delivery | 980 | 1115 | 0 | Airflow REST |
 | `apps.rs` | Platform view | 953 | 358 | 4 | JupyterHub, Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Superset, Trino |
 | `ask_agent.rs` | AI (Ask, MCP, models) | 882 | 2251 | 0 | Model endpoints (external) |
@@ -89,4 +89,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (88 files)** | | **73994** | **69756** | **226** | |
+| **total (88 files)** | | **73993** | **69756** | **226** | |
