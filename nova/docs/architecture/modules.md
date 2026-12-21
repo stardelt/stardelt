@@ -5,7 +5,7 @@
 | `ask.rs` ⚠ | AI (Ask, MCP, models) | 3769 | 2452 | 11 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2964 | 2820 | 4 | Airflow REST, Superset, Trino |
 | `auth.rs` ⚠ | Core & identity | 2904 | 2814 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
-| `catalog_docs.rs` ⚠ | Catalog | 2781 | 2270 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
+| `catalog_docs.rs` ⚠ | Catalog | 2792 | 2336 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2697 | 2766 | 8 | S3 (SeaweedFS) |
 | `agent_evals.rs` ⚠ | AI (Ask, MCP, models) | 1982 | 1515 | 2 | Kubernetes API (CRDs), PostgreSQL state store, Trino |
 | `connection_routes.rs` ⚠ | Connections | 1954 | 2401 | 12 | Kubernetes API (CRDs), PostgreSQL state store, Secret store (OpenBao) |
@@ -53,13 +53,13 @@
 | `model_proxy.rs` | AI (Ask, MCP, models) | 390 | 83 | 2 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `saved_queries.rs` | SQL & query log | 384 | 62 | 5 | PostgreSQL state store |
 | `workspace.rs` | Notebooks & compute | 380 | 460 | 3 | JupyterHub |
-| `catalog_search.rs` | Catalog | 354 | 494 | 1 | Lakekeeper (Iceberg REST) |
+| `catalog_search.rs` | Catalog | 356 | 510 | 1 | Lakekeeper (Iceberg REST) |
 | `model_usage.rs` | AI (Ask, MCP, models) | 315 | 240 | 2 | PostgreSQL state store |
 | `stages.rs` | Pipelines & delivery | 296 | 54 | 1 | - |
 | `catalog_token.rs` | Core & identity | 287 | 502 | 0 | OIDC provider |
 | `mcp_audit.rs` | AI (Ask, MCP, models) | 282 | 237 | 2 | PostgreSQL state store |
 | `model_calls.rs` | AI (Ask, MCP, models) | 282 | 339 | 0 | PostgreSQL state store |
-| `catalog_doc_store.rs` | Catalog | 242 | 209 | 0 | PostgreSQL state store |
+| `catalog_doc_store.rs` | Catalog | 261 | 231 | 0 | PostgreSQL state store |
 | `cluster.rs` | Platform view | 234 | 111 | 1 | Kubernetes API (CRDs) |
 | `model_endpoints.rs` | AI (Ask, MCP, models) | 233 | 245 | 2 | Kubernetes API (CRDs) |
 | `volumes.rs` | Catalog | 228 | 301 | 1 | Kubernetes API (CRDs) |
@@ -89,4 +89,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (88 files)** | | **73372** | **68701** | **225** | |
+| **total (88 files)** | | **73404** | **68805** | **225** | |
