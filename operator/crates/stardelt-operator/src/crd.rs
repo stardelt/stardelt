@@ -1908,7 +1908,10 @@ pub struct CatalogDomainSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(
         length(max = 20),
-        inner(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$"))
+        inner(
+            length(max = 65),
+            regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$")
+        )
     )]
     pub tags: Vec<String>,
     /// True: the owner cannot grant on this catalog; only platform administrators can.
@@ -5733,6 +5736,10 @@ spec:
         assert!(
             yaml.contains("!has(self.tags) || self.tags.all(t, self.tags.exists_one(u, u == t))"),
             "the CRD rule must admit a Catalog without spec.tags"
+        );
+        assert!(
+            yaml.contains("maxLength: 65"),
+            "the tags item must bound its length so the CEL uniqueness rule fits the API server's cost budget"
         );
     }
 
