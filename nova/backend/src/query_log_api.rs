@@ -25,6 +25,7 @@ use utoipa::ToSchema;
 
 use crate::AppState;
 use crate::auth::Principal;
+
 use crate::people;
 use crate::query_hints;
 use crate::query_log::{RowOwner, Scope, Viewer, in_scope, redact_literals, visible};
@@ -35,6 +36,12 @@ const MAX_LIMIT: i64 = 200;
 const MAX_SEARCH_CHARS: usize = 200;
 /// The statement preview in the list; the detail has the whole text.
 const PREVIEW_CHARS: i32 = 300;
+
+/// Hide Nova's internal catalog-visibility probes from the list, usage and repeated
+/// views. `nova-catalog-probe` is the source of the new probes; legacy rows carry
+/// `nova-catalog` with `SHOW CATALOGS` (user `COMMENT ON COLUMN` shares that source
+/// but is not a probe). `COALESCE(source, '')` keeps rows where `source IS NULL`.
+const EXCLUDE_INTERNAL_PROBES_SQL: &str = " AND NOT (COALESCE(source, '') = 'nova-catalog-probe' OR (COALESCE(source, '') = 'nova-catalog' AND upper(btrim(sql_text)) = 'SHOW CATALOGS'))";
 
 /// How long the subject→owner lookup is reused. A principal is created rarely; a stale
 /// minute only costs one member not seeing a brand-new principal's queries yet.
@@ -427,6 +434,7 @@ pub async fn list(
          (extract(epoch FROM created_at) * 1000000)::bigint AS created_us, \
          wall_ms, output_rows, error_code FROM query_log WHERE true"
     ));
+    q.push(EXCLUDE_INTERNAL_PROBES_SQL);
     if params.scope == Scope::Mine {
         // The engine user is the sub once authz 8/8 is live; rows written before it (or in a
         // deployment that has not switched) still carry the sign-in name.
@@ -787,6 +795,7 @@ fn push_usage_predicates(
     q.push(" AND created_at <= 'epoch'::timestamptz + (")
         .push_bind(params.to_ms)
         .push("::bigint * interval '1 millisecond')");
+    q.push(EXCLUDE_INTERNAL_PROBES_SQL);
 }
 
 /// `GET /api/query-log/usage?scope=&by=&warehouse=&from=&to=` — compute and bytes added up.
@@ -1010,6 +1019,7 @@ pub async fn repeated(
          WHERE state = 'FINISHED' AND sql_fingerprint IS NOT NULL \
            AND created_at > now() - interval '30 days'",
     );
+    q.push(EXCLUDE_INTERNAL_PROBES_SQL);
     if params.scope == Scope::Mine {
         q.push(" AND (principal = ")
             .push_bind(who.username.clone())
@@ -2128,5 +2138,176 @@ mod tests {
         name_principals(&mut items, &names);
         assert_eq!(items[0].key, "demo");
         assert_eq!(items[1].key, "superset");
+    }
+
+    fn admin_principal() -> Principal {
+        Principal {
+            identity: crate::auth::Identity {
+                sub: "root".into(),
+                display_name: "root".into(),
+                email: None,
+                name: None,
+                groups: vec![],
+                roles: vec![],
+                groups_overage: false,
+                is_admin: true,
+            },
+            via: "session",
+            access_token: None,
+            client_id: None,
+        }
+    }
+
+    async fn json_body(response: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        serde_json::from_slice(&bytes).expect("json")
+    }
+
+    /// Seed two rows per group: the new and legacy internal probes, a user `SHOW CATALOGS`
+    /// from the SQL editor, a `COMMENT ON COLUMN` from `nova-catalog`, and a row whose
+    /// `source` is NULL. Each group has its own warehouse and fingerprint so the views
+    /// can be told apart.
+    async fn seed_probe_rows(pool: &sqlx::PgPool) {
+        let groups: [(&str, Option<&str>, &str, &str); 5] = [
+            (
+                "probe-new",
+                Some("nova-catalog-probe"),
+                "SHOW CATALOGS",
+                "fp-probe-new",
+            ),
+            (
+                "probe-legacy",
+                Some("nova-catalog"),
+                "show catalogs",
+                "fp-probe-legacy",
+            ),
+            (
+                "user-show",
+                Some("nova-sql-editor"),
+                "SHOW CATALOGS",
+                "fp-user-show",
+            ),
+            (
+                "comment",
+                Some("nova-catalog"),
+                "COMMENT ON COLUMN warehouse.a.b.c IS 'x'",
+                "fp-comment",
+            ),
+            ("null-source", None, "SELECT 1", "fp-null"),
+        ];
+        for (key, source, sql, fingerprint) in groups {
+            for i in 0..2 {
+                sqlx::query(
+                    "INSERT INTO query_log \
+                     (query_id, warehouse, state, principal, source, sql_text, sql_hash, \
+                      created_at, execution_ms, sql_fingerprint) \
+                     VALUES ($1, $2, 'FINISHED', 'alice', $3, $4, $5, \
+                             now() - interval '1 hour', 100, $6)",
+                )
+                .bind(format!("{key}-{i}"))
+                .bind(format!("w-{key}"))
+                .bind(source)
+                .bind(sql)
+                .bind(format!("h-{key}"))
+                .bind(fingerprint)
+                .execute(pool)
+                .await
+                .expect("seed a query-log row");
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn internal_catalog_probes_are_hidden_from_list_usage_and_repeated() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        seed_probe_rows(&pool).await;
+        let state = crate::router_tests::test_state_with_db(Some(pool));
+        let admin = admin_principal();
+
+        // list hides both probe shapes, keeps the user SHOW CATALOGS, COMMENT ON COLUMN
+        // and the NULL source row.
+        let list_response = list(
+            State(state.clone()),
+            Some(Extension(admin.clone())),
+            Query(raw(&[("scope", "all"), ("limit", "50")])),
+        )
+        .await;
+        assert_eq!(list_response.status(), StatusCode::OK);
+        let listed = json_body(list_response).await;
+        let mut ids: Vec<String> = listed["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|i| i["id"].as_str().expect("id").to_string())
+            .collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec![
+                "comment-0".to_string(),
+                "comment-1".to_string(),
+                "null-source-0".to_string(),
+                "null-source-1".to_string(),
+                "user-show-0".to_string(),
+                "user-show-1".to_string(),
+            ],
+            "probes are absent from the list: {listed}"
+        );
+
+        // usage excludes the probe rows from both the grouped rows and the total.
+        let usage_response = usage(
+            State(state.clone()),
+            Some(Extension(admin.clone())),
+            Query(raw(&[("scope", "all"), ("by", "warehouse")])),
+        )
+        .await;
+        assert_eq!(usage_response.status(), StatusCode::OK);
+        let usage_body = json_body(usage_response).await;
+        let mut keys: Vec<String> = usage_body["items"]
+            .as_array()
+            .expect("usage items")
+            .iter()
+            .map(|i| i["key"].as_str().expect("key").to_string())
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec!["w-comment", "w-null-source", "w-user-show"],
+            "probes are absent from usage: {usage_body}"
+        );
+        assert_eq!(usage_body["total"]["queries"], 6, "{usage_body}");
+
+        // repeated excludes the probe statements; the three visible statements keep
+        // their two-run groups.
+        let repeated_response = repeated(
+            State(state.clone()),
+            Some(Extension(admin)),
+            Query(raw(&[("scope", "all")])),
+        )
+        .await;
+        assert_eq!(repeated_response.status(), StatusCode::OK);
+        let repeated_body = json_body(repeated_response).await;
+        let statements = repeated_body["statements"].as_array().expect("statements");
+        assert_eq!(statements.len(), 3, "{repeated_body}");
+        let mut sqls: Vec<String> = statements
+            .iter()
+            .map(|s| s["sql"].as_str().expect("sql").to_string())
+            .collect();
+        sqls.sort();
+        assert_eq!(
+            sqls,
+            vec![
+                "COMMENT ON COLUMN warehouse.a.b.c IS 'x'".to_string(),
+                "SELECT 1".to_string(),
+                "SHOW CATALOGS".to_string(),
+            ],
+            "probes are absent from repeated: {repeated_body}"
+        );
+        for statement in statements {
+            assert_eq!(statement["runs"], 2, "{statement}");
+        }
     }
 }

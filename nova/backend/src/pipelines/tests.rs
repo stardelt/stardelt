@@ -1089,6 +1089,7 @@ fn test_state_at(
         stages: Vec::new(),
         catalog_ids: std::sync::RwLock::new(std::collections::HashMap::new()),
         catalog_access: std::sync::Mutex::new(std::collections::HashMap::new()),
+        catalog_access_inflight: std::sync::Mutex::new(std::collections::HashMap::new()),
         catalog_metrics: std::sync::Mutex::new(std::collections::HashMap::new()),
         metrics_in_flight: std::sync::Mutex::new(std::collections::HashSet::new()),
         metrics_round: tokio::sync::Mutex::new(()),
