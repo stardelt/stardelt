@@ -935,7 +935,6 @@ pub enum StorageImpl {
     ByoS3,
 }
 
-
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct CatalogSpec {
     #[serde(default)]
@@ -1154,7 +1153,6 @@ pub fn connection_secret_name(name: &str) -> String {
 pub fn connection_env_prefix(name: &str) -> String {
     format!("CONN_{}_", name.to_ascii_uppercase().replace('-', "_"))
 }
-
 
 /// What a grant lets a group do with a catalog (decision D21, internal note
 /// `design/multitenant-catalogs.md` §5.2). Six verbs exist; `use` belongs to compute (`SqlWarehouse`)
@@ -1591,13 +1589,13 @@ pub use stardelt_crds::spark_cluster::{
     SparkCluster, SparkClusterOwner, SparkClusterSize, SparkClusterSpec, SparkClusterState,
     SparkClusterStatus, SparkEnvVar, SparkResources,
 };
-pub use stardelt_crds::stream_app::{
-    DeletionPolicy, SinkMode, StreamApp, StreamAppSpec, StreamAppStatus, StreamEngine,
-    StreamFormat, StreamRestartPolicy, StreamSink, StreamSource,
-};
 pub use stardelt_crds::sql_warehouse::{
     LakehouseRef, SqlWarehouse, SqlWarehouseSpec, SqlWarehouseStatus, WarehouseConcurrency,
     WarehouseGrant, WarehouseScale, WarehouseScheduling, WarehouseSize, idle_minutes,
+};
+pub use stardelt_crds::stream_app::{
+    DeletionPolicy, SinkMode, StreamApp, StreamAppSpec, StreamAppStatus, StreamEngine,
+    StreamFormat, StreamRestartPolicy, StreamSink, StreamSource,
 };
 pub use stardelt_crds::volume::{
     ExternalStorage, ManagedStorage, Volume, VolumeGrant, VolumePurpose, VolumeSpec, VolumeStatus,
