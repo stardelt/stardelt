@@ -21,6 +21,7 @@ async function stub(page: import('@playwright/test').Page) {
       return json(r, {
         catalogs: [{ name: 'warehouse', id: '1', canWrite: false, grants: [] }, { name: 'bronze', id: '2', layer: 'bronze' }],
         default: 'warehouse',
+        layers: ['bronze', 'silver', 'gold'],
       })
     }
     if (path === '/api/catalog/namespaces') {

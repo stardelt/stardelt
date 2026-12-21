@@ -51,10 +51,11 @@ export type SqlWarehouse = Schema<'SqlWarehouse'>
  * addresses and the Lakekeeper warehouse id behind it. A catalog a person may not
  * browse is not in the list at all — the engine's `SHOW CATALOGS` filters it.
  *
- * `layer` is the medallion layer Nova knows for the catalog (stardelt-nova#109):
- * `bronze`, `silver` or `gold`, from the `stardelt.io/layer` label on the `Catalog`
- * resource or the catalog's own name. The API omits it for every other catalog, and
- * sends the list already ordered bronze, silver, gold, then alphabetically.
+ * `layer` is the configured layer value Nova knows for the catalog (matched
+ * case-insensitively; the API sends it in the configured spelling): from the
+ * `stardelt.io/layer` label on the `Catalog` resource or the catalog's own name. The API
+ * omits it for every other catalog, and sends the list already ordered by the configured
+ * layer order, then alphabetically.
  *
  * `owner`, `description` and `grants` come from the catalog's `Catalog` resource
  * (stardelt-nova#577): the owning group, the resource's description, and one
@@ -76,7 +77,12 @@ export type Catalog = {
   maintenance?: { lastRun?: string; lastResult?: string; tablesDone?: number; tablesFailed?: number }
 }
 
-export type CatalogList = { catalogs: Catalog[]; default: string }
+export type CatalogList = {
+  catalogs: Catalog[]
+  default: string
+  /** The configured layer order (`NOVA_CATALOG_LAYERS`, default `bronze, silver, gold`); empty when layers are off. */
+  layers: string[]
+}
 
 /** One table the catalog search found (`GET /api/catalog/search`). */
 export type SearchMatch = Schema<'SearchMatch'>

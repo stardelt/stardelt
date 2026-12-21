@@ -13,7 +13,7 @@ test('catalog explorer shows a tree of catalogs, schemas and tables', async ({ p
       return json(r, { user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse', is_admin: false, groups: ['analytics'] })
     }
     if (path === '/api/catalog/catalogs') {
-      return json(r, { catalogs: [{ name: 'warehouse', id: '1' }, { name: 'bronze', id: '2', layer: 'bronze' }], default: 'warehouse' })
+      return json(r, { catalogs: [{ name: 'warehouse', id: '1' }, { name: 'bronze', id: '2', layer: 'bronze' }], default: 'warehouse', layers: ['bronze', 'silver', 'gold'] })
     }
     if (path === '/api/catalog/namespaces') {
       if (catalog === 'warehouse') return json(r, { namespaces: [['sales'], ['ops']] })

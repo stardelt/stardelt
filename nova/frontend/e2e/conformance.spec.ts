@@ -1747,6 +1747,7 @@ test.describe('catalog explorer', () => {
           { name: 'shared', id: 'wid-shared' },
         ],
         default: 'warehouse',
+        layers: ['bronze', 'silver', 'gold'],
       },
     })
     await page.goto('/catalog')
@@ -4875,6 +4876,8 @@ test.describe('admin catalogs', () => {
     const page = await context.newPage()
     if (init) await page.addInitScript(init)
     await page.route('**/api/admin/catalogs', (route) => json(route, catalogs))
+    await page.route('**/api/catalog/catalogs', (route) =>
+      json(route, { catalogs: [], default: 'warehouse', layers: ['bronze', 'silver', 'gold'] }))
     if (me) await page.route('**/api/me', (route) => json(route, me))
     return { context, page }
   }
@@ -4940,10 +4943,14 @@ test.describe('admin catalogs', () => {
     const rows = table.locator('tbody tr')
     await expect(rows.locator('td:first-child > div:first-child > span:first-child'))
       .toHaveText(['bronze', 'silver', 'gold', 'warehouse'])
-    await expect(rows.nth(0).locator('td').first().getByText('Bronze', { exact: true })).toBeVisible()
-    await expect(rows.nth(1).locator('td').first().getByText('Silver', { exact: true })).toBeVisible()
-    await expect(rows.nth(2).locator('td').first().getByText('Gold', { exact: true })).toBeVisible()
-    await expect(rows.nth(3).locator('td').first().getByText(/^(Bronze|Silver|Gold)$/)).toHaveCount(0)
+    await expect(rows.nth(0).locator('td').first().locator('span.badge')).toHaveText('bronze')
+    await expect(rows.nth(1).locator('td').first().locator('span.badge')).toHaveText('silver')
+    await expect(rows.nth(2).locator('td').first().locator('span.badge')).toHaveText('gold')
+    await expect(rows.nth(3).locator('td').first().locator('span.badge')).toHaveCount(0)
+    // Coloured by position in the configured list, never by name: first, middle, last.
+    await expect(rows.nth(0).locator('td').first().locator('span.badge')).toHaveClass(/border-info\/40/)
+    await expect(rows.nth(1).locator('td').first().locator('span.badge')).toHaveClass(/border-accent\/40/)
+    await expect(rows.nth(2).locator('td').first().locator('span.badge')).toHaveClass(/border-ok\/40/)
     judge('/admin/catalogs', await auditPage(page))
     await context.close()
 
@@ -5519,6 +5526,8 @@ test.describe('overview metrics', () => {
     const page = await context.newPage()
     if (init) await page.addInitScript(init)
     await page.route('**/api/catalog/metrics', (route) => json(route, metrics, status))
+    await page.route('**/api/catalog/catalogs', (route) =>
+      json(route, { catalogs: [], default: 'warehouse', layers: ['bronze', 'silver', 'gold'] }))
     return { context, page }
   }
 
@@ -5589,11 +5598,15 @@ test.describe('overview metrics', () => {
     const table = page.getByRole('table', { name: 'Catalogs you can see' })
     const rows = table.locator('tbody tr')
     await expect(rows.locator('td:first-child a')).toHaveText(['bronze', 'silver', 'gold', 'warehouse'])
-    await expect(rows.nth(0).getByText('Bronze', { exact: true })).toBeVisible()
-    await expect(rows.nth(1).getByText('Silver', { exact: true })).toBeVisible()
-    await expect(rows.nth(2).getByText('Gold', { exact: true })).toBeVisible()
-    // Warehouse is not a medallion layer: no badge is invented for it.
-    await expect(rows.nth(3).getByText(/^(Bronze|Silver|Gold)$/)).toHaveCount(0)
+    await expect(rows.nth(0).locator('td:first-child span.badge')).toHaveText('bronze')
+    await expect(rows.nth(1).locator('td:first-child span.badge')).toHaveText('silver')
+    await expect(rows.nth(2).locator('td:first-child span.badge')).toHaveText('gold')
+    // Coloured by position in the configured list, never by name: first, middle, last.
+    await expect(rows.nth(0).locator('td:first-child span.badge')).toHaveClass(/border-info\/40/)
+    await expect(rows.nth(1).locator('td:first-child span.badge')).toHaveClass(/border-accent\/40/)
+    await expect(rows.nth(2).locator('td:first-child span.badge')).toHaveClass(/border-ok\/40/)
+    // Warehouse is not a configured layer: no badge is invented for it.
+    await expect(rows.nth(3).locator('td:first-child span.badge')).toHaveCount(0)
     judge('/', await auditPage(page))
     await context.close()
   })

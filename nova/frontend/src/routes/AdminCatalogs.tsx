@@ -102,7 +102,7 @@ export default function AdminCatalogs() {
   const [pending, setPending] = useState<Record<string, Pending>>({})
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({})
 
-  // The API orders the rows (stardelt-nova#109): bronze, silver, gold first, then
+  // The API orders the rows (stardelt-nova#109): configured layers first, then
   // alphabetically. Both views use that order, so a list the API already sorted is never
   // rearranged here.
   const rows = catalogs.data ?? []
