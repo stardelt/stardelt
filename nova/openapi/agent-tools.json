@@ -127,6 +127,7 @@
     "sql_explain": [
       "query_run"
     ],
+    "sql_propose": [],
     "sql_read": [
       "query_run"
     ],
