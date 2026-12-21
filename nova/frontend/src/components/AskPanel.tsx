@@ -22,6 +22,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPendingAction, type AskPrevious, type ModelEndpoint } from '../api'
 import { carryThread, modeOfTurns, restoredTurns, turnsToThread } from '../agentThread'
+import { ASK_RUNS_KEY, broadcastRunStarted, useAskRuns } from '../agentRuns'
 import { AgentThread, type ThreadTurn } from './AgentThread'
 import { AgentComposer, agentRefusal, valuesNote, type AgentMode } from './AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
@@ -173,15 +174,10 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   // The running and recently finished Agent runs of this person (#3723 slice 2): a run still
   // running for the open conversation is reattached so its turn keeps updating.
   const queryClient = useQueryClient()
-  const runs = useQuery({
-    queryKey: ['ask-runs'],
-    queryFn: api.askRuns,
-    retry: false,
-    refetchInterval: 5_000,
-  })
+  const runs = useAskRuns(5_000)
   const runningRun = conversation == null
     ? undefined
-    : (runs.data?.runs ?? []).find(run => run.conversation === conversation && run.state === 'running')
+    : runs.find(run => run.conversation === conversation && run.state === 'running')
 
   const sqlOfLastTurn = turns.length > 0 ? turns[turns.length - 1].answer?.sql ?? null : null
 
@@ -221,6 +217,10 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         },
         {
           signal: controller.signal,
+          onRun: run => {
+            broadcastRunStarted(run)
+            void queryClient.invalidateQueries({ queryKey: ASK_RUNS_KEY })
+          },
           onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
           onBudget: budget => patchTurn(index, () => ({ budget })),
           onAnswer: body => { answer = body },
@@ -390,7 +390,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           setBusy(false)
         }
         if (active) {
-          void queryClient.invalidateQueries({ queryKey: ['ask-runs'] })
+          void queryClient.invalidateQueries({ queryKey: ASK_RUNS_KEY })
           void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY })
         }
       }
@@ -507,6 +507,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
             conversations={conversations}
             currentId={conversation}
             error={history.error}
+            runs={runs}
             onOpen={(c) => void openConversation(c)}
           />
         ) : (

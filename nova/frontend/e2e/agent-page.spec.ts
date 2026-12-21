@@ -913,6 +913,53 @@ test('opening a conversation with a running run attaches and shows its step and 
   expect(sent).toHaveLength(0)
 })
 
+test('a running run shows the shell indicator and the History row while the conversation attaches', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  let attached = false
+  const STEP = {
+    tool: 'sql_read',
+    arguments: { sql: 'SELECT count(*) FROM lakehouse.staging.orders' },
+    summary: 'sql_read: 1 row',
+    rows: null,
+  }
+  const ATTACHED = { ...ANSWER, sql: null, steps: [STEP], conversationId: 2 }
+  await stub(page, {
+    sent,
+    runs: (route) => json(route, {
+      runs: [{
+        id: 'run-1', conversation: 2, question: 'Which customer bought the most?',
+        state: 'running', startedAt: '2026-12-17T10:00:00Z', endedAt: null, stepCount: 2,
+      }],
+    }),
+    attach: (route) => {
+      attached = true
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `event: step\ndata: ${JSON.stringify(STEP)}\n\n`
+          + `event: answer\ndata: ${JSON.stringify(ATTACHED)}\n\n`,
+      })
+    },
+  })
+  await page.goto('/agent')
+
+  const indicator = page.getByTestId('agent-working-indicator')
+  await expect(indicator).toBeVisible()
+  await expect(indicator).toHaveAttribute('href', '/agent')
+  const row = page.getByTestId('agent-history').locator('[data-testid=history-row]').first()
+  await expect(row.getByTestId('history-running')).toHaveText('Running · 2 steps')
+
+  await row.locator('[data-testid=history-open]').click()
+  // The queued run attaches: its step and answer arrive in the open conversation.
+  await expect(page.getByTestId('agent-turn')).toHaveCount(2)
+  await expect(page.getByText('Which customer bought the most?')).toBeVisible()
+  await expect(page.getByTestId('agent-answer').last()).toContainText('silver.shop')
+  await expect(page.getByTestId('agent-worked-toggle')).toHaveText('Worked · 1 step')
+  expect(attached).toBe(true)
+  expect(sent).toHaveLength(0)
+  await expect(page.getByTestId('agent-history').getByTestId('history-running').first()).toBeVisible()
+})
+
 test('the empty Agent page says changes run only when approved', async ({ page }) => {
   await stub(page)
   await page.goto('/agent')

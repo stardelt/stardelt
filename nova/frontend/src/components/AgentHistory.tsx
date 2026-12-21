@@ -11,7 +11,7 @@
  */
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, errorMessage, type AskConversationSummary } from '../api'
+import { api, errorMessage, type AskConversationSummary, type AskRunSummary } from '../api'
 import { formatTime } from '../format'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -62,8 +62,13 @@ function turnsLabel(turns: number): string {
   return `${turns} turn${turns === 1 ? '' : 's'}`
 }
 
+/** `1 step`, `3 steps`. */
+function stepsLabel(steps: number): string {
+  return `${steps} step${steps === 1 ? '' : 's'}`
+}
+
 /** The list, its pin and delete actions, and the sentences that say what went wrong. */
-export function AgentHistory({ conversations, error, onOpen, currentId }: {
+export function AgentHistory({ conversations, error, onOpen, currentId, runs = [] }: {
   /** The caller's own conversations, pinned first, then newest first. */
   conversations: AskConversationSummary[]
   /** Why the list is not there, when the query failed. */
@@ -72,6 +77,8 @@ export function AgentHistory({ conversations, error, onOpen, currentId }: {
   onOpen: (conversation: AskConversationSummary) => void
   /** The conversation open beside the list, if any. */
   currentId?: number | null
+  /** The caller's Agent runs, so a running conversation shows it (#3723 slice 3). */
+  runs?: AskRunSummary[]
 }) {
   const queryClient = useQueryClient()
   const [confirmId, setConfirmId] = useState<number | null>(null)
@@ -112,19 +119,31 @@ export function AgentHistory({ conversations, error, onOpen, currentId }: {
   /** One History row: opening it, pinning it and deleting it are siblings (#2396). */
   function historyRow(c: AskConversationSummary) {
     const current = currentId != null && c.id === currentId
+    const running = runs.find(run => run.conversation === c.id && run.state === 'running')
     return (
       <div key={c.id}>
         <div data-testid="history-row" className="group flex items-center">
-          <button
-            type="button"
-            data-testid="history-open"
-            aria-current={current ? 'true' : undefined}
-            className={`min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-sm hover:bg-bg-soft${current ? ' bg-bg-soft font-medium' : ''}`}
-            title={`${c.title} — ${turnsLabel(c.turns)}, ${relativeTime(c.updatedAt)}`}
-            onClick={() => onOpen(c)}
-          >
-            {c.title}
-          </button>
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              data-testid="history-open"
+              aria-current={current ? 'true' : undefined}
+              className={`w-full min-w-0 truncate rounded px-2 py-1 text-left text-sm hover:bg-bg-soft${current ? ' bg-bg-soft font-medium' : ''}`}
+              title={`${c.title} — ${turnsLabel(c.turns)}, ${relativeTime(c.updatedAt)}`}
+              onClick={() => onOpen(c)}
+            >
+              {c.title}
+            </button>
+            {running && (
+              <p
+                data-testid="history-running"
+                className="flex items-center gap-1.5 px-2 pb-1 text-xs text-text-mute"
+              >
+                <span className="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+                Running · {stepsLabel(running.stepCount)}
+              </p>
+            )}
+          </div>
           <DropdownMenu>
             <DropdownMenuTrigger
               type="button"

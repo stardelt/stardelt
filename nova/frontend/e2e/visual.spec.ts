@@ -66,6 +66,32 @@ async function stubHistory(page: Page) {
   await page.route('**/api/ask/conversations', (route) => json(route, HISTORY))
 }
 
+/** One running Agent run for conversation 6, so the shell indicator and its History row show (#3723). */
+async function stubAgentWorking(page: Page) {
+  await stubHistory(page)
+  await page.route('**/api/ask/runs', (route) => json(route, {
+    runs: [{
+      id: 'run-6', conversation: 6, question: 'Which pipelines failed last night?',
+      state: 'running', startedAt: '2026-11-14T11:55:00Z', endedAt: null, stepCount: 2,
+    }],
+  }))
+}
+
+/** The Agent page with a running conversation, at one theme. */
+async function openAgentWorking(page: Page, theme: string) {
+  await page.clock.setFixedTime(new Date('2026-11-14T12:00:00Z'))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript((t) => {
+    try { localStorage.setItem('stardelt-nova:theme', t) } catch { /* ignore */ }
+  }, theme)
+  await stubAgentWorking(page)
+  await page.goto('/agent')
+  await expect(page.getByTestId('agent-working-indicator')).toBeVisible()
+  await expect(page.getByTestId('history-row')).toHaveCount(HISTORY.length)
+  await expect(page.getByTestId('history-running')).toHaveCount(1)
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+}
+
 /** Two catalogs, so `/products` renders the switcher (`CatalogSelect` needs two or more). */
 async function stubProducts(page: Page) {
   await stubShell(page)
@@ -286,6 +312,24 @@ for (const theme of THEMES) {
     })
   }
 }
+
+test.describe('agent working presence', () => {
+  for (const theme of ['dark', 'light'] as const) {
+    test(`agent-working-${theme}`, async ({ page }) => {
+      await openAgentWorking(page, theme)
+      await expect(page).toHaveScreenshot(`agent-working-${theme}.png`, { mask: hostMask(page) })
+    })
+  }
+  test.describe('at 360 px', () => {
+    test.use({ viewport: { width: 360, height: 800 } })
+    for (const theme of ['dark', 'light'] as const) {
+      test(`agent-working-360-${theme}`, async ({ page }) => {
+        await openAgentWorking(page, theme)
+        await expect(page).toHaveScreenshot(`agent-working-360-${theme}.png`, { mask: hostMask(page) })
+      })
+    }
+  })
+})
 
 // The generated components' `dark:` utilities follow the chosen theme, not the operating
 // system (stardelt/stardelt#2864): a Light theme on a dark OS must paint the light surface,
