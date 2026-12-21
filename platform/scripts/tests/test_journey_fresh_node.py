@@ -60,50 +60,52 @@ class StubHandler(BaseHTTPRequestHandler):
         pass
 
 
-def setUpModule():
-    if shutil.which("openssl") is None:
-        raise unittest.SkipTest("openssl is not available to make the stub's certificate")
-    try:
-        socket.create_connection(("127.0.0.1", PORT), timeout=0.2).close()
-    except OSError:
-        pass
-    else:
-        raise unittest.SkipTest("127.0.0.1:%d is already bound; the body hardcodes the port" % PORT)
-
-    work = tempfile.TemporaryDirectory(prefix="journey-fresh-node-")
-    STUB["work"] = work
-    folder = Path(work.name)
-    key, cert = folder / "key.pem", folder / "cert.pem"
-    made = subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-         "-keyout", str(key), "-out", str(cert), "-subj", "/CN=127.0.0.1"],
-        capture_output=True,
-    )
-    if made.returncode != 0:
-        raise AssertionError("openssl req failed: %s" % made.stderr.decode())
-    (folder / "body.py").write_text(trino_body())
-    (folder / "token").write_text("stub-token")
-
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), StubHandler)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    STUB["server"] = server
-    STUB["thread"] = thread
-
-
-def tearDownModule():
-    if "server" in STUB:
-        STUB["server"].shutdown()
-        STUB["server"].server_close()
-        STUB["thread"].join(timeout=10)
-    if "work" in STUB:
-        STUB["work"].cleanup()
-
-
 class TrinoSql(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("openssl") is None:
+            raise unittest.SkipTest("openssl is not available to make the stub's certificate")
+        try:
+            socket.create_connection(("127.0.0.1", PORT), timeout=0.2).close()
+        except OSError:
+            pass
+        else:
+            raise unittest.SkipTest("127.0.0.1:%d is already bound; the body hardcodes the port" % PORT)
+
+        work = tempfile.TemporaryDirectory(prefix="journey-fresh-node-")
+        STUB["work"] = work
+        folder = Path(work.name)
+        key, cert = folder / "key.pem", folder / "cert.pem"
+        made = subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-keyout", str(key), "-out", str(cert), "-subj", "/CN=127.0.0.1"],
+            capture_output=True,
+        )
+        if made.returncode != 0:
+            raise AssertionError("openssl req failed: %s" % made.stderr.decode())
+        (folder / "body.py").write_text(trino_body())
+        (folder / "token").write_text("stub-token")
+
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), StubHandler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        STUB["server"] = server
+        STUB["thread"] = thread
+
+    @classmethod
+    def tearDownClass(cls):
+        if "server" in STUB:
+            STUB["server"].shutdown()
+            STUB["server"].server_close()
+            STUB["thread"].join(timeout=10)
+            del STUB["server"], STUB["thread"]
+        if "work" in STUB:
+            STUB["work"].cleanup()
+            del STUB["work"]
+
     def run_body(self, sql):
         """Run the extracted heredoc body against the stub; no cluster, no Trino."""
         folder = Path(STUB["work"].name)
@@ -231,23 +233,70 @@ class CatalogConvergence(unittest.TestCase):
 
 
 class ExitReadKeyShape(unittest.TestCase):
-    """X1's needle and prefix select the journey's Lakekeeper 0.15 table key (#3654)."""
+    """X1's needle and per-table prefix select the journey's Lakekeeper 0.15 table key (#3654)."""
 
     def test_phase_exit_read_selects_the_journey_table_key(self):
         try:
-            from test_journey_read import NEW_KEY
+            import journey_read
+            from test_journey_read import (
+                NEW_KEY,
+                OLD_KEY,
+                OTHER_KEY,
+                TWO_PAGES,
+                NEAR_MISS_ARCHIVE,
+                NEAR_MISS_OTHER_CATALOG,
+                make_modules,
+            )
         except ImportError:
-            from scripts.tests.test_journey_read import NEW_KEY
+            sys.path.insert(0, str(SCRIPT.parent))
+            try:
+                import journey_read
+                from scripts.tests.test_journey_read import (
+                    NEW_KEY,
+                    OLD_KEY,
+                    OTHER_KEY,
+                    TWO_PAGES,
+                    NEAR_MISS_ARCHIVE,
+                    NEAR_MISS_OTHER_CATALOG,
+                    make_modules,
+                )
+            finally:
+                sys.path.remove(str(SCRIPT.parent))
         text = SCRIPT.read_text()
         start = text.index("phase_exit_read() {")
         end = text.index("# --- J4: a refusal", start)
         block = text[start:end]
         needle = re.search(r"--needle\s+(\S+)", block)
-        prefix = re.search(r"--prefix\s+(\S+)", block)
         self.assertIsNotNone(needle, "phase_exit_read must pass --needle")
+        self.assertEqual(needle.group(1), "/exit_test-")
+        self.assertNotIn("--prefix journey/", block)
+
+        table_prefix = NEW_KEY.split("/metadata/", 1)[0] + "/"
+        self.assertRegex(table_prefix, r"^journey/exit_test-[0-9a-f]{32}/$")
+        prefix = re.search(r"--prefix\s+(\"[^\"]*\"|\S+)", block)
         self.assertIsNotNone(prefix, "phase_exit_read must pass --prefix")
-        self.assertIn(needle.group(1), NEW_KEY)
-        self.assertTrue(NEW_KEY.startswith(prefix.group(1)))
+        self.assertEqual(prefix.group(1), '"$location"')
+        self.assertIn("$tmp/exit-read-location", block)
+
+        write_start = text.index("phase_write() {")
+        write_end = text.index("# --- X1: the way out", write_start)
+        phase_write = text[write_start:write_end]
+        self.assertIn('journey.e2e."exit_test$files"', phase_write)
+        self.assertIn("file_path", phase_write)
+        self.assertIn("journey/exit_test-[0-9a-f]{32}", phase_write)
+        self.assertIn("$tmp/exit-read-location", phase_write)
+
+        self.assertFalse(NEAR_MISS_ARCHIVE.startswith(table_prefix))
+        self.assertFalse(OTHER_KEY.startswith(table_prefix))
+        self.assertFalse(NEAR_MISS_OTHER_CATALOG.startswith(table_prefix))
+        self.assertNotIn("/exit_test-", NEAR_MISS_ARCHIVE)
+        self.assertNotIn("/exit_test-", OTHER_KEY)
+        self.assertIn("/exit_test-", NEAR_MISS_OTHER_CATALOG)
+
+        modules = make_modules(TWO_PAGES, [], 3)
+        client = modules["boto3"].client("s3")
+        selected = journey_read.newest_metadata(client, "lakehouse", needle.group(1), table_prefix)
+        self.assertEqual(selected, NEW_KEY)
 
 
 if __name__ == "__main__":

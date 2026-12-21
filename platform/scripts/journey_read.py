@@ -17,6 +17,8 @@ def newest_metadata(client, bucket, needle, prefix=None):
         page = client.list_objects_v2(**kwargs)
         for row in page.get("Contents") or []:
             key = row["Key"]
+            if prefix and not key.startswith(prefix):
+                continue
             if needle in key and key.endswith(".metadata.json"):
                 # SeaweedFS answers LastModified at second granularity, so two commits of the same
                 # second tie; the zero-padded version prefix in the key breaks the tie.
