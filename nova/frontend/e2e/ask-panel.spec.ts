@@ -1649,6 +1649,55 @@ test('opening a conversation with a running run attaches and shows its step and 
   expect(sent).toHaveLength(0)
 })
 
+/** One stored conversation and the run it is waiting on (#3723 slice 3). */
+const RUNNING_CONVERSATION = {
+  id: 6, title: 'Which pipelines failed last night?', turns: 3,
+  updatedAt: '2026-12-21T10:00:00Z', pinned: false,
+}
+const RUNNING_RUN = {
+  id: 'run-6', conversation: 6, question: 'Which pipelines failed last night?',
+  state: 'running', startedAt: '2026-12-21T10:00:00Z', endedAt: null, stepCount: 2,
+}
+
+test('History shows a conversation with a running run as Running · n steps', async ({ page }) => {
+  await stub(page, {
+    conversations: route => json(route, [RUNNING_CONVERSATION]),
+    runs: route => json(route, { runs: [RUNNING_RUN] }),
+  })
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await panel.getByRole('button', { name: 'History' }).click()
+  const row = panel.locator('#ask-history [data-testid=history-row]').first()
+  await expect(row.getByTestId('history-running')).toHaveText('Running · 2 steps')
+  // The title button and its tooltip stay as they were.
+  await expect(row.locator('[data-testid=history-open]')).toHaveText(RUNNING_CONVERSATION.title)
+})
+
+test('a run-started message from another tab shows the indicator and History line at once', async ({ page }) => {
+  let started = false
+  await stub(page, {
+    conversations: route => json(route, [RUNNING_CONVERSATION]),
+    runs: route => json(route, { runs: started ? [RUNNING_RUN] : [] }),
+  })
+  // Nothing is running yet, and the polls are 30 s away in the shell.
+  await expect(page.getByTestId('agent-working-indicator')).toHaveCount(0)
+  started = true
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel('nova-agent-runs')
+    channel.postMessage({
+      type: 'run-started', id: 'run-6', conversation: 6, startedAt: '2026-12-21T10:00:00Z',
+    })
+    channel.close()
+  })
+  const indicator = page.getByTestId('agent-working-indicator')
+  await expect(indicator).toBeVisible()
+  await expect(indicator).toHaveAttribute('href', '/agent')
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await panel.getByRole('button', { name: 'History' }).click()
+  await expect(panel.locator('#ask-history [data-testid=history-running]')).toHaveText('Running · 2 steps')
+})
+
 test('the answer\'s SQL disclosure runs a read in place too', async ({ page }) => {
   await stub(page, { ask: PASSED, query: (route) => json(route, SELECTED) })
   await view(page, 'dark', 1440, 900)

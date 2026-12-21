@@ -1,8 +1,9 @@
 import { useMe, useMenuFirstItemFocus, useNavBadges } from '../hooks'
 import { useEffect, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
+import { ASK_RUNS_KEY, subscribeRunStarted, useAskRuns } from '../agentRuns'
 import { bindUser } from '../catalogCache'
 import { buildLabel } from '../buildLabel'
 import { Icon } from './Icon'
@@ -17,6 +18,7 @@ import SectionTabs from './SectionTabs'
 import StageBadge from './StageBadge'
 import StageCard from './StageCard'
 import UserMenu from './UserMenu'
+import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { cn } from 'cn'
 import {
@@ -181,6 +183,15 @@ export default function Shell() {
   // rather than taking the shell down with it. The filter is the page's own (#2418).
   const askEndpoints = askEndpointsOf(endpoints.data)
   const askReady = askEndpoints.length > 0
+  const queryClient = useQueryClient()
+  // The person's running Agent runs, for the header indicator only (#3723 slice 3): polled
+  // slowly here; the panel and the page poll every 5 s while they are open.
+  const runs = useAskRuns(30_000, askReady)
+  const agentWorking = runs.some(run => run.state === 'running')
+  // Another tab's run start: refresh at once instead of waiting for the 30 s poll.
+  useEffect(() => subscribeRunStarted(() => {
+    void queryClient.invalidateQueries({ queryKey: ASK_RUNS_KEY })
+  }), [queryClient])
   const [askOpen, setAskOpen] = useState(false)
   // A question handed to the panel by the ⌘K row; cleared once the panel has asked it.
   const [askQuestion, setAskQuestion] = useState<string | null>(null)
@@ -442,6 +453,18 @@ export default function Shell() {
               <span className="hidden sm:inline">Agent</span>
               <kbd className="hidden lg:inline rounded-sm border border-border px-1 font-sans text-[11px] text-text-mute">⌘J</kbd>
             </Button>
+          )}
+          {askReady && agentWorking && (
+            <Badge
+              variant="outline"
+              render={<Link to="/agent" />}
+              data-testid="agent-working-indicator"
+              aria-label="Agent working"
+              className="h-8 gap-1.5 border-border bg-bg-soft px-2.5 py-1 text-xs text-text-mute hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+              <span className="hidden sm:inline">Agent working</span>
+            </Badge>
           )}
           <AppSwitcher />
           <UserMenu me={me.data} />

@@ -539,6 +539,8 @@ export type AskStreamBody = {
 
 /** What a streamed answer reports: each step as it returns, then the answer or the refusal. */
 export type AskStreamHandlers = {
+  /** The run just started (`POST /api/ask/stream` always sends it first). */
+  onRun?: (run: AskRunStart) => void
   /** One tool call, the moment its tool returned. */
   onStep?: (step: AskStep) => void
   /** One task budget snapshot, as the task starts and after every call or proposal. */
@@ -551,6 +553,13 @@ export type AskStreamHandlers = {
   onError?: (error: ApiError) => void
   /** Cancels the request and the stream. */
   signal?: AbortSignal
+}
+
+/** The first `run` event of `POST /api/ask/stream` (stardelt/stardelt#3723). */
+export type AskRunStart = {
+  id: string
+  conversation: number | null
+  startedAt: string
 }
 
 /** One of the caller's Agent runs (`GET /api/ask/runs`, stardelt/stardelt#3723). */
@@ -1750,7 +1759,9 @@ async function readAnswerStream(path: string, init: RequestInit, handlers: AskSt
         // A line that is not JSON is not one of the route's events; the answer still comes.
         continue
       }
-      if (event.event === 'step') {
+      if (event.event === 'run') {
+        handlers.onRun?.(payload as AskRunStart)
+      } else if (event.event === 'step') {
         handlers.onStep?.(payload as AskStep)
       } else if (event.event === 'budget') {
         handlers.onBudget?.(payload as AskTaskBudgetStatus)

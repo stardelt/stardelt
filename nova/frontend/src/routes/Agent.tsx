@@ -21,6 +21,7 @@ import {
   type AskPendingAction,
 } from '../api'
 import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread } from '../agentThread'
+import { ASK_RUNS_KEY, broadcastRunStarted, useAskRuns } from '../agentRuns'
 import { AgentThread, type ThreadTurn } from '../components/AgentThread'
 import { AgentComposer, agentRefusal, valuesNote, type AgentMode } from '../components/AgentComposer'
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
@@ -70,12 +71,7 @@ export default function Agent() {
   // The running and recently finished Agent runs of this person (#3723 slice 2): a run still
   // running for the open conversation is reattached so its turn keeps updating.
   const queryClient = useQueryClient()
-  const runs = useQuery({
-    queryKey: ['ask-runs'],
-    queryFn: api.askRuns,
-    retry: false,
-    refetchInterval: 5_000,
-  })
+  const runs = useAskRuns(5_000)
   // The turns the panel handed over with "Open full screen" (D6); read once.
   const carried = useRef<CarriedThread | null>(null)
   if (carried.current === null) carried.current = carriedThread()
@@ -86,7 +82,7 @@ export default function Agent() {
   const [conversation, setConversation] = useState<number | null>(start.conversation)
   const runningRun = conversation == null
     ? undefined
-    : (runs.data?.runs ?? []).find(run => run.conversation === conversation && run.state === 'running')
+    : runs.find(run => run.conversation === conversation && run.state === 'running')
   // The mode the next question runs in (#2875): the panel's, for a carried thread; else Ask.
   const [mode, setMode] = useState<AgentMode>(start.mode)
   const [question, setQuestion] = useState('')
@@ -187,6 +183,10 @@ export default function Agent() {
           },
           {
             signal: controller.signal,
+            onRun: run => {
+              broadcastRunStarted(run)
+              void queryClient.invalidateQueries({ queryKey: ASK_RUNS_KEY })
+            },
             onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
             onBudget: budget => patchTurn(index, () => ({ budget })),
             onAnswer: body => { settled = body },
@@ -305,7 +305,7 @@ export default function Agent() {
           setBusy(false)
         }
         if (active) {
-          void queryClient.invalidateQueries({ queryKey: ['ask-runs'] })
+          void queryClient.invalidateQueries({ queryKey: ASK_RUNS_KEY })
           void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY })
         }
       }
@@ -329,6 +329,7 @@ export default function Agent() {
         conversations={conversations}
         currentId={conversation}
         error={history.error}
+        runs={runs}
         onOpen={(c) => void openConversation(c)}
       />
     )
