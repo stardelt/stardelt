@@ -659,6 +659,9 @@ enum SourceCatalogKind {
         oauth_scope: Option<String>,
         credentials: IcebergRestCredentials,
     },
+    Delta {
+        hive_metastore_uri: String,
+    },
 }
 
 /// How an `iceberg-rest` connection holds its credential (#71).
@@ -790,6 +793,15 @@ async fn source_catalogs(
                     credentials,
                 }
             }
+            ConnectionType::Delta => {
+                let Some(uri) = setting("hiveMetastoreUri") else {
+                    tracing::warn!(connection = %name, "readableAsCatalog delta without hiveMetastoreUri; skipped");
+                    continue;
+                };
+                SourceCatalogKind::Delta {
+                    hive_metastore_uri: uri,
+                }
+            }
             other => {
                 tracing::warn!(connection = %name, ?other, "readableAsCatalog of unsupported type; skipped");
                 continue;
@@ -811,6 +823,30 @@ fn add_source_catalogs(
     if catalogs.is_empty() {
         return Ok(());
     }
+    let delta_s3_lines = if catalogs
+        .iter()
+        .any(|catalog| matches!(catalog.kind, SourceCatalogKind::Delta { .. }))
+    {
+        let warehouse = values["catalogs"]["warehouse"].as_str().ok_or_else(|| {
+            "the Trino warehouse catalog is missing; a delta source catalog needs its S3 settings"
+                .to_string()
+        })?;
+        let lines: Vec<String> = warehouse
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("s3.") || line.starts_with("fs.s3."))
+            .map(str::to_string)
+            .collect();
+        if !lines.iter().any(|line| line.starts_with("s3.endpoint=")) {
+            return Err(
+                "the Trino warehouse catalog has no S3 settings for a delta source catalog"
+                    .to_string(),
+            );
+        }
+        lines
+    } else {
+        Vec::new()
+    };
     // Two sequential borrows, not two live ones: catalogs first, then env.
     let catalog_map = values
         .get_mut("catalogs")
@@ -869,6 +905,16 @@ fn add_source_catalogs(
                 ]);
                 lines.join("\n")
             }
+            SourceCatalogKind::Delta { hive_metastore_uri } => {
+                let mut lines = vec![
+                    "connector.name=delta_lake".to_string(),
+                    format!("hive.metastore.uri={hive_metastore_uri}"),
+                ];
+                lines.extend(delta_s3_lines.iter().cloned());
+                lines.push("delta.register-table-procedure.enabled=true".to_string());
+                lines.push("delta.security=read_only".to_string());
+                lines.join("\n")
+            }
         };
         catalog_map.insert(name.clone(), serde_json::json!(properties));
         rule_entries.push(serde_json::json!({
@@ -912,6 +958,7 @@ fn add_source_catalogs(
                 env.push(entry("CLIENTID", "clientId"));
                 env.push(entry("CLIENTSECRET", "clientSecret"));
             }
+            SourceCatalogKind::Delta { .. } => {}
         }
     }
 
@@ -3419,6 +3466,30 @@ mod tests {
                 "type": "iceberg-rest",
                 "config": config,
                 "secret": { "keys": keys },
+                "readableAsCatalog": true
+            }
+        })
+    }
+
+    /// One `delta` Connection JSON value for the delta source-catalog tests (#81 slice 1b).
+    fn delta_connection(
+        name: &str,
+        group: &str,
+        hive_metastore_uri: Option<&str>,
+    ) -> serde_json::Value {
+        let mut config = serde_json::Map::new();
+        if let Some(uri) = hive_metastore_uri {
+            config.insert("hiveMetastoreUri".to_string(), serde_json::json!(uri));
+        }
+        serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Connection",
+            "metadata": { "name": name, "namespace": "stardelt" },
+            "spec": {
+                "scope": "group",
+                "ownerGroup": group,
+                "type": "delta",
+                "config": config,
                 "readableAsCatalog": true
             }
         })
@@ -6516,6 +6587,88 @@ metadata:
             serde_json::json!({"group": "stardelt-admins", "allow": "all"})
         );
         assert_eq!(idx_all, catalogs_rules.len() - 1);
+    }
+
+    #[tokio::test]
+    async fn a_readable_delta_connection_becomes_a_read_only_delta_lake_catalog() {
+        let conn = delta_connection(
+            "delta-lake",
+            "analytics",
+            Some("thrift://hive.example.com:9083"),
+        );
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, "[]");
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalog = trino["catalogs"]["src_delta_lake"]
+            .as_str()
+            .expect("catalog");
+        for expected in [
+            "connector.name=delta_lake",
+            "hive.metastore.uri=thrift://hive.example.com:9083",
+            "s3.endpoint=http://seaweedfs-s3:8333",
+            "s3.aws-access-key=${ENV:S3_ACCESS_KEY}",
+            "s3.aws-secret-key=${ENV:S3_SECRET_KEY}",
+            "delta.register-table-procedure.enabled=true",
+            "delta.security=read_only",
+        ] {
+            assert!(catalog.contains(expected), "missing {expected}: {catalog}");
+        }
+        let env = trino["env"].as_array().expect("env");
+        assert!(
+            !env.iter().any(|e| e["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("CONN_DELTA_LAKE_"))),
+            "delta catalog must add no env entries"
+        );
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+        let catalogs_rules = rules["catalogs"].as_array().expect("catalogs rules");
+        assert_eq!(
+            catalogs_rules[0],
+            serde_json::json!({"catalog": "src_delta_lake", "group": "\\Qanalytics\\E", "allow": "read-only"})
+        );
+        assert_eq!(
+            catalogs_rules[1],
+            serde_json::json!({"catalog": "src_delta_lake", "allow": "none"})
+        );
+        assert_eq!(
+            catalogs_rules[2],
+            serde_json::json!({"group": "stardelt-admins", "allow": "all"})
+        );
+        assert_eq!(
+            catalogs_rules.last().unwrap(),
+            &serde_json::json!({"allow": "all"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_readable_delta_connection_without_a_metastore_uri_renders_no_catalog() {
+        let conn = delta_connection("delta-lake", "analytics", None);
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, "[]");
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        assert!(trino["catalogs"].get("src_delta_lake").is_none());
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        assert!(
+            !rules_text.contains("src_delta_lake"),
+            "no file-access rule may name the skipped catalog: {rules_text}"
+        );
     }
 
     #[tokio::test]
