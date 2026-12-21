@@ -913,8 +913,12 @@ superset:
   # manifests/superset-pg.yaml. CNPG generates Secret `superset-pg-app` with a
   # random password. The Superset subchart is wired to this Cluster (slice c):
   # host/port/user/name render into `superset-env`, and `DB_PASS` in
-  # `extraEnvRaw` reads the password from `superset-pg-app`. `false` skips this
-  # Cluster; backups follow `postgres.backup`.
+  # `extraEnvRaw` reads the password from `superset-pg-app`. The app has no
+  # bundled PostgreSQL since platform#3275 slice c: setting this `false` while
+  # the app is `enabled` fails the chart render with a clear error (see the
+  # template guard); it may only be `false` while the app is disabled (for
+  # example in a release that installs only Airflow). Backups follow
+  # `postgres.backup`.
   database:
     enabled: true
     host: superset-pg-rw
@@ -1211,8 +1215,11 @@ airflow:
   # random password. The Airflow subchart is wired to this Cluster (slice c):
   # `airflow-pg-app` holds the full URL in key `uri`, so the built-in env entries
   # (key `connection`) are disabled and the same two variables are declared
-  # through top-level `secret` below. `false` skips this Cluster; backups follow
-  # `postgres.backup`.
+  # through top-level `secret` below. The app has no bundled PostgreSQL since
+  # platform#3275 slice c: setting this `false` while the app is `enabled`
+  # fails the chart render with a clear error (see the template guard); it may
+  # only be `false` while the app is disabled (for example in a release that
+  # installs only Airflow). Backups follow `postgres.backup`.
   database:
     enabled: true
     # Pinned: without `imageName` a Cluster tracks the operator's default image
