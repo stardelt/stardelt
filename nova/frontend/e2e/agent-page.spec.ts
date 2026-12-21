@@ -145,6 +145,10 @@ async function stub(page: Page, options: {
   me?: unknown
   /** What `/api/model-endpoints` answers; one ready row by default. */
   endpoints?: unknown[]
+  /** What `GET /api/ask/runs` answers; no running runs, by default. */
+  runs?: (route: Route) => void
+  /** What `GET /api/ask/runs/{id}/events` streams; a 404 by default. */
+  attach?: (route: Route) => void
 } = {}) {
   let streamed = 0
   await page.route('**/api/**', async (route) => {
@@ -156,6 +160,14 @@ async function stub(page: Page, options: {
     if (pathname === '/api/model-endpoints') return json(route, options.endpoints ?? [ENDPOINT])
     if (pathname === '/api/agent-evals') return json(route, { day: null, results: [], regressions: [] })
     if (pathname === '/api/lineage/read-tables') return json(route, { tables: [] })
+    if (pathname === '/api/ask/runs') {
+      return options.runs ? options.runs(route) : json(route, { runs: [] })
+    }
+    if (/^\/api\/ask\/runs\/[^/]+\/events$/.test(pathname)) {
+      return options.attach
+        ? options.attach(route)
+        : json(route, { error: 'no such Agent run' }, 404)
+    }
     if (pathname === '/api/ask/conversations') return json(route, options.conversations ?? CONVERSATIONS)
     if (/^\/api\/ask\/conversations\/\d+$/.test(pathname)) return json(route, options.conversation ?? CONVERSATION)
     if (pathname === '/api/ask/stream') {
@@ -860,6 +872,45 @@ test('/agent in Agent mode shows the pod-proposed plan as an approval card', asy
   expect(podSent).toEqual([{
     question: 'add one customer to bronze.shop.customers', thread: [], mode: 'agent',
   }])
+})
+
+test('opening a conversation with a running run attaches and shows its step and answer', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  let attached = false
+  const STEP = {
+    tool: 'sql_read',
+    arguments: { sql: 'SELECT count(*) FROM lakehouse.staging.orders' },
+    summary: 'sql_read: 1 row',
+    rows: null,
+  }
+  const ATTACHED = { ...ANSWER, sql: null, steps: [STEP], conversationId: 2 }
+  await stub(page, {
+    sent,
+    runs: (route) => json(route, {
+      runs: attached ? [] : [{
+        id: 'run-1', conversation: 2, question: 'Which customer bought the most?',
+        state: 'running', startedAt: '2026-12-17T10:00:00Z', endedAt: null, stepCount: 1,
+      }],
+    }),
+    attach: (route) => {
+      attached = true
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `event: step\ndata: ${JSON.stringify(STEP)}\n\n`
+          + `event: answer\ndata: ${JSON.stringify(ATTACHED)}\n\n`,
+      })
+    },
+  })
+  await page.goto('/agent')
+  await page.getByTestId('agent-history').locator('[data-testid=history-open]').first().click()
+
+  // The running turn is attached without asking again: its step and answer arrive.
+  await expect(page.getByTestId('agent-turn')).toHaveCount(2)
+  await expect(page.getByText('Which customer bought the most?')).toBeVisible()
+  await expect(page.getByTestId('agent-answer').last()).toContainText('silver.shop')
+  await expect(page.getByTestId('agent-worked-toggle')).toHaveText('Worked · 1 step')
+  expect(sent).toHaveLength(0)
 })
 
 test('the empty Agent page says changes run only when approved', async ({ page }) => {

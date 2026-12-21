@@ -19,8 +19,8 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPrevious, type ModelEndpoint } from '../api'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPendingAction, type AskPrevious, type ModelEndpoint } from '../api'
 import { carryThread, modeOfTurns, restoredTurns, turnsToThread } from '../agentThread'
 import { AgentThread, type ThreadTurn } from './AgentThread'
 import { AgentComposer, agentRefusal, valuesNote, type AgentMode } from './AgentComposer'
@@ -170,6 +170,18 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     retry: false,
   })
   const conversations = history.data ?? []
+  // The running and recently finished Agent runs of this person (#3723 slice 2): a run still
+  // running for the open conversation is reattached so its turn keeps updating.
+  const queryClient = useQueryClient()
+  const runs = useQuery({
+    queryKey: ['ask-runs'],
+    queryFn: api.askRuns,
+    retry: false,
+    refetchInterval: 5_000,
+  })
+  const runningRun = conversation == null
+    ? undefined
+    : (runs.data?.runs ?? []).find(run => run.conversation === conversation && run.state === 'running')
 
   const sqlOfLastTurn = turns.length > 0 ? turns[turns.length - 1].answer?.sql ?? null : null
 
@@ -321,6 +333,77 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
       // The list stays open with its own sentence; nothing is shown half-restored.
     }
   }
+
+  // Reattach to the open conversation's running turn (#3723 slice 2): its recorded steps
+  // replay, then live ones until the answer. Aborting stops reading only, never the run.
+  useEffect(() => {
+    const run = runningRun
+    if (!run || inFlight.current) return
+    inFlight.current = true
+    const index =
+      turns.length > 0 && turns[turns.length - 1].question === run.question
+        ? turns.length - 1
+        : turns.length
+    if (index === turns.length) {
+      setTurns(current => [...current, { question: run.question, steps: [] }])
+      scrolledUp.current = false
+    }
+    const controller = new AbortController()
+    abort.current = controller
+    setBusy(true)
+    let active = true
+    void (async () => {
+      let answer: AskAnswer | undefined
+      let refusal: unknown
+      let pending: AskPendingAction | undefined
+      try {
+        await api.attachRun(run.id, {
+          signal: controller.signal,
+          onStep: step => { if (active) patchTurn(index, turn => ({ steps: [...turn.steps, step] })) },
+          onPending: action => { pending = action },
+          onAnswer: body => { answer = body },
+          onError: error => { refusal = error },
+        })
+        if (!active) return
+        if (refusal) throw refusal
+        if (!answer) throw new ApiError('The answer stopped before it finished. Try again.', 0)
+        const body = pending && !answer.pendingAction ? { ...answer, pendingAction: pending } : answer
+        patchTurn(index, () => ({ answer: body }))
+        setConversation(body.conversationId ?? conversation ?? run.conversation ?? null)
+        if (body.sql !== null) {
+          setFollowUp({ question: run.question, sql: body.sql, tables: body.tables })
+        }
+      } catch (e) {
+        if (!active) return
+        if (controller.signal.aborted) {
+          patchTurn(index, () => ({ stopped: true }))
+        } else {
+          const budget = e instanceof ApiError && e.status === 429
+          patchTurn(index, () => ({ error: { message: errorMessage(e), budget } }))
+        }
+      } finally {
+        if (abort.current === controller) {
+          abort.current = null
+          inFlight.current = false
+          setBusy(false)
+        }
+        if (active) {
+          void queryClient.invalidateQueries({ queryKey: ['ask-runs'] })
+          void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY })
+        }
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+      if (abort.current === controller) {
+        abort.current = null
+        inFlight.current = false
+        setBusy(false)
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one attachment per run id
+  }, [runningRun?.id])
 
   // D5 (#2434): the list follows the conversation. A new question and the busy line stay at
   // the bottom; an answer opens at its first line — or at its end when it fits — unless the

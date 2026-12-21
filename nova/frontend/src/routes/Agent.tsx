@@ -11,7 +11,7 @@
  * page continues the conversation rather than starting a second one.
  */
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ApiError,
   api,
@@ -67,7 +67,15 @@ export default function Agent() {
     retry: false,
   })
   const conversations = history.data ?? []
-
+  // The running and recently finished Agent runs of this person (#3723 slice 2): a run still
+  // running for the open conversation is reattached so its turn keeps updating.
+  const queryClient = useQueryClient()
+  const runs = useQuery({
+    queryKey: ['ask-runs'],
+    queryFn: api.askRuns,
+    retry: false,
+    refetchInterval: 5_000,
+  })
   // The turns the panel handed over with "Open full screen" (D6); read once.
   const carried = useRef<CarriedThread | null>(null)
   if (carried.current === null) carried.current = carriedThread()
@@ -76,6 +84,9 @@ export default function Agent() {
     () => start.turns.map(turn => ({ ...turn, steps: turn.answer?.steps ?? [] })),
   )
   const [conversation, setConversation] = useState<number | null>(start.conversation)
+  const runningRun = conversation == null
+    ? undefined
+    : (runs.data?.runs ?? []).find(run => run.conversation === conversation && run.state === 'running')
   // The mode the next question runs in (#2875): the panel's, for a carried thread; else Ask.
   const [mode, setMode] = useState<AgentMode>(start.mode)
   const [question, setQuestion] = useState('')
@@ -243,6 +254,71 @@ export default function Agent() {
       // The list stays open with its own sentence; nothing is shown half-restored.
     }
   }
+
+  // Reattach to the open conversation's running turn (#3723 slice 2): its recorded steps
+  // replay, then live ones until the answer. Aborting stops reading only, never the run.
+  useEffect(() => {
+    const run = runningRun
+    if (!run || inFlight.current) return
+    inFlight.current = true
+    const index =
+      turns.length > 0 && turns[turns.length - 1].question === run.question
+        ? turns.length - 1
+        : turns.length
+    if (index === turns.length) setTurns(current => [...current, { question: run.question, steps: [] }])
+    const controller = new AbortController()
+    abort.current = controller
+    setBusy(true)
+    let active = true
+    void (async () => {
+      let answer: AskAnswer | undefined
+      let refusal: ApiError | undefined
+      let pending: AskPendingAction | undefined
+      try {
+        await api.attachRun(run.id, {
+          signal: controller.signal,
+          onStep: step => { if (active) patchTurn(index, turn => ({ steps: [...turn.steps, step] })) },
+          onPending: action => { pending = action },
+          onAnswer: body => { answer = body },
+          onError: error => { refusal = error },
+        })
+        if (!active) return
+        if (refusal) throw refusal
+        if (!answer) throw new ApiError('The answer stopped before it finished. Try again.', 0)
+        const body = pending && !answer.pendingAction ? { ...answer, pendingAction: pending } : answer
+        patchTurn(index, () => ({ answer: body }))
+        setConversation(body.conversationId ?? conversation ?? run.conversation ?? null)
+      } catch (e) {
+        if (!active) return
+        if (controller.signal.aborted) {
+          patchTurn(index, () => ({ stopped: true }))
+        } else {
+          const budget = e instanceof ApiError && e.status === 429
+          patchTurn(index, () => ({ error: { message: errorMessage(e), budget } }))
+        }
+      } finally {
+        if (abort.current === controller) {
+          abort.current = null
+          inFlight.current = false
+          setBusy(false)
+        }
+        if (active) {
+          void queryClient.invalidateQueries({ queryKey: ['ask-runs'] })
+          void queryClient.invalidateQueries({ queryKey: CONVERSATIONS_KEY })
+        }
+      }
+    })()
+    return () => {
+      active = false
+      controller.abort()
+      if (abort.current === controller) {
+        abort.current = null
+        inFlight.current = false
+        setBusy(false)
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one attachment per run id
+  }, [runningRun?.id])
 
   /** One History list, in the sidebar and in the phone's drawer. */
   function historyList() {
