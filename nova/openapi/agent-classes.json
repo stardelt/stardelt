@@ -277,6 +277,10 @@
       "class": "read",
       "exposed": true
     },
+    "delta_sharing_query": {
+      "class": "read",
+      "exposed": false
+    },
     "delta_sharing_schemas": {
       "class": "read",
       "exposed": false

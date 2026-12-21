@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Nova API",
-    "description": "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the eight routes that answer without a credential (the document itself, health, the sign-in config, the two presigned-link routes, whose HMAC token is the authorization, and the three Delta Sharing protocol routes, whose recipient bearer token is the authorization) carry an empty `security`.",
+    "description": "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the nine routes that answer without a credential (the document itself, health, the sign-in config, the two presigned-link routes, whose HMAC token is the authorization, and the four Delta Sharing protocol routes, whose recipient bearer token is the authorization) carry an empty `security`.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -7307,6 +7307,141 @@
           },
           "503": {
             "description": "Nova has no cluster connection or state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query": {
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`POST /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query`: the\ncurrent snapshot's data files as presigned URLs, or a 409 when the table carries\nIceberg v2 delete files.",
+        "description": "Delta Sharing query: answer the current snapshot of one table as `application/x-ndjson`: a `protocol` line, a `metaData` line and one `{\"file\": …}` line per data file, each with a presigned GET URL. A table that carries Iceberg v2 delete files is refused with 409 `DELETE_FILES_UNSUPPORTED` before any URL is minted. Request-body hints are ignored. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+        "operationId": "delta_sharing_query",
+        "parameters": [
+          {
+            "name": "share",
+            "in": "path",
+            "description": "Share name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schema",
+            "in": "path",
+            "description": "Schema name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "description": "Table name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Optional Delta Sharing query hints (`predicateHints`, `limitHint`, `version`, …); ignored",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The protocol, metadata and data-file actions as newline-delimited JSON",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or unknown recipient token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such share or table",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The table has Iceberg v2 delete files and is refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster, catalog or object store did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection, state store or share storage",
             "content": {
               "application/json": {
                 "schema": {
