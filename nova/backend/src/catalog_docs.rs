@@ -46,7 +46,8 @@
 //! A description is trimmed and capped at 4,000 characters and must not contain a NUL; a
 //! guide (the `stardelt.guide` property) is trimmed at its ends, capped at 16,000
 //! characters, keeps its line breaks and must not contain a NUL; at
-//! most 20 tags are allowed, each `^[a-z0-9][a-z0-9_-]{0,31}$` and unique; an owner is a
+//! most 20 tags are allowed, each `key` or `key=value` with each part
+//! `^[a-z0-9][a-z0-9_-]{0,31}$` (at most one `=`) and unique; an owner is a
 //! group name ([`crate::connections::group_ok`]); a domain is
 //! `^[a-z0-9][a-z0-9_-]{0,39}$`. Validation happens before any request is sent. A key that
 //! is absent from a write body changes nothing; `null` (or an empty tag list, or a blank
@@ -1399,10 +1400,19 @@ fn checked_guide(raw: Option<String>) -> Result<Option<String>, String> {
     Ok(Some(text.to_string()))
 }
 
-/// A tag: 1 to 32 lower-case ASCII letters, digits, `-` or `_`, starting with a letter or
-/// digit — `^[a-z0-9][a-z0-9_-]{0,31}$`.
+/// A tag: `key` or `key=value`, where each part is 1 to 32 lower-case ASCII letters,
+/// digits, `-` or `_`, starting with a letter or digit — `^[a-z0-9][a-z0-9_-]{0,31}$`.
 fn tag_ok(tag: &str) -> bool {
-    let bytes = tag.as_bytes();
+    match tag.split_once('=') {
+        Some((key, value)) => tag_part_ok(key) && tag_part_ok(value),
+        None => tag_part_ok(tag),
+    }
+}
+
+/// One key or value of a tag: 1 to 32 lower-case ASCII letters, digits, `-` or `_`,
+/// starting with a letter or digit — `^[a-z0-9][a-z0-9_-]{0,31}$`.
+fn tag_part_ok(part: &str) -> bool {
+    let bytes = part.as_bytes();
     (1..=32).contains(&bytes.len())
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
         && bytes
@@ -1471,8 +1481,9 @@ fn validate_update(req: DocumentationUpdate) -> Result<Requested, String> {
                 for tag in &tags {
                     if !tag_ok(tag) {
                         return Err(
-                            "tags must be 1 to 32 lower-case letters, digits, dashes or \
-                             underscores, starting with a letter or digit"
+                            "tags must be key or key=value: each part 1 to 32 lower-case \
+                             letters, digits, dashes or underscores, starting with a letter or \
+                             digit"
                                 .into(),
                         );
                     }
@@ -2515,7 +2526,7 @@ pub(crate) async fn documentation_for(
     operation_id = "table_documentation_update",
     path = "/api/catalog/tables/{ns}/{tbl}/documentation",
     tag = "public",
-    description = "Set or remove a table's description, tags, owner, domain and guide in one Lakekeeper commit. `?catalog=` picks the catalog. Every key is optional: absent changes nothing, `null` (or an empty tag list, or a blank description or guide) removes the property, and a write with nothing to change sends no commit. Description at most 4,000 characters; guide at most 16,000 characters and keeps its line breaks; at most 20 unique tags `^[a-z0-9][a-z0-9_-]{0,31}$`; owner a group name; domain `^[a-z0-9][a-z0-9_-]{0,39}$`. `lifecycle` is `draft`, `published` or `deprecated`; `replacedBy` is `catalog.schema.table` and only on a deprecated table. Publishing needs an owner, a description and a domain, and is refused with 409 while one of the table's verified queries failed its last check; a table with no verified query can publish. The check is only made when the lifecycle enters `published`, so a published table can still be edited. Only a caller who may write the catalog (one of their groups holds `write`, `create` or `manage` on it, or an administrator) may change a table's metadata; reading the table is not enough. An ownerless table must then be claimed: the request sets `owner` to one of the caller's own groups. A non-administrator may set `owner` only to one of their own groups and may not remove it; an administrator may set any group or `null`. **The interim rule is enforced by Nova; the catalog does not enforce it yet** — anyone who reaches Lakekeeper or Trino directly can still change these properties. Edits of one table are serialised by Nova and a contended commit is retried; a catalog that stays busy answers 502 `the catalog is busy, try again`.",
+    description = "Set or remove a table's description, tags, owner, domain and guide in one Lakekeeper commit. `?catalog=` picks the catalog. Every key is optional: absent changes nothing, `null` (or an empty tag list, or a blank description or guide) removes the property, and a write with nothing to change sends no commit. Description at most 4,000 characters; guide at most 16,000 characters and keeps its line breaks; at most 20 unique tags `key` or `key=value` with each part `^[a-z0-9][a-z0-9_-]{0,31}$`; owner a group name; domain `^[a-z0-9][a-z0-9_-]{0,39}$`. `lifecycle` is `draft`, `published` or `deprecated`; `replacedBy` is `catalog.schema.table` and only on a deprecated table. Publishing needs an owner, a description and a domain, and is refused with 409 while one of the table's verified queries failed its last check; a table with no verified query can publish. The check is only made when the lifecycle enters `published`, so a published table can still be edited. Only a caller who may write the catalog (one of their groups holds `write`, `create` or `manage` on it, or an administrator) may change a table's metadata; reading the table is not enough. An ownerless table must then be claimed: the request sets `owner` to one of the caller's own groups. A non-administrator may set `owner` only to one of their own groups and may not remove it; an administrator may set any group or `null`. **The interim rule is enforced by Nova; the catalog does not enforce it yet** — anyone who reaches Lakekeeper or Trino directly can still change these properties. Edits of one table are serialised by Nova and a contended commit is retried; a catalog that stays busy answers 502 `the catalog is busy, try again`.",
     params(
         ("ns" = String, Path, description = "Namespace (schema) name"),
         ("tbl" = String, Path, description = "Table name"),
@@ -3494,6 +3505,68 @@ mod tests {
     // 4. Validation happens before any request
     // -----------------------------------------------------------------------
 
+    #[test]
+    fn tag_ok_accepts_keys_and_key_value_tags() {
+        for good in ["finance", "domain=finance", "owner-team=ops"] {
+            assert!(tag_ok(good), "{good:?}");
+        }
+        let long = "x".repeat(33);
+        for bad in [
+            "Domain=finance",
+            "domain=",
+            "=finance",
+            "a=b=c",
+            long.as_str(),
+        ] {
+            assert!(!tag_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn write_stores_key_value_tags_sorted() {
+        let (fake, addr) = fake_catalog().await;
+        let state = test_state();
+        let catalog = catalog(&state, &addr);
+        let member = who("ada", &["data-eng"], false);
+
+        write_documentation(
+            &state,
+            &catalog,
+            &member,
+            "sales",
+            "orders",
+            update_body(
+                None,
+                Some(Some(&["tier=gold", "pii", "domain=finance"])),
+                None,
+                None,
+            ),
+        )
+        .await
+        .expect("the key=value tags are valid");
+        let (commits, _, _) = fake.snapshot();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(
+            commits[0]["updates"][0]["updates"]["stardelt.tags"],
+            json!("domain=finance,pii,tier=gold")
+        );
+
+        // Lakekeeper stores the committed property; the read splits it back in the same order.
+        let mut load = load_fixture();
+        load["metadata"]["properties"]
+            .as_object_mut()
+            .expect("properties")
+            .insert(
+                "stardelt.tags".into(),
+                commits[0]["updates"][0]["updates"]["stardelt.tags"].clone(),
+            );
+        fake.set_load(load);
+        let doc = read_documentation(&state, &catalog, &member, "sales", "orders")
+            .await
+            .expect("the table loads");
+        assert_eq!(doc.tags, ["domain=finance", "pii", "tier=gold"]);
+    }
+
     #[tokio::test]
     async fn validation_refuses_before_any_request() {
         let (fake, addr) = fake_catalog().await;
@@ -3509,6 +3582,10 @@ mod tests {
             update_body(None, Some(Some(&many)), None, None),
             update_body(None, Some(Some(&["Finance"])), None, None),
             update_body(None, Some(Some(&["pii", "pii"])), None, None),
+            update_body(None, Some(Some(&["domain="])), None, None),
+            update_body(None, Some(Some(&["=finance"])), None, None),
+            update_body(None, Some(Some(&["a=b=c"])), None, None),
+            update_body(None, Some(Some(&["Domain=finance"])), None, None),
             update_body(None, None, Some(Some("bad group!")), Some(Some("sales.eu"))),
             update_body(Some(Some("a\0b")), None, None, None),
         ];

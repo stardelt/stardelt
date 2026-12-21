@@ -5,13 +5,19 @@ use sqlx::PgPool;
 use crate::catalog_docs::TableDocumentation;
 
 /// The text the search slice matches word by word: `namespace.table`, the description,
-/// every tag, the owner and the domain, lowercased and space separated.
+/// every tag (and `key:value` for a `key=value` tag), the owner and the domain, lowercased
+/// and space separated.
 pub fn search_text(namespace: &str, table: &str, doc: &TableDocumentation) -> String {
     let mut parts = vec![format!("{namespace}.{table}")];
     if let Some(description) = &doc.description {
         parts.push(description.clone());
     }
-    parts.extend(doc.tags.iter().cloned());
+    for tag in &doc.tags {
+        parts.push(tag.clone());
+        if tag.contains('=') {
+            parts.push(tag.replace('=', ":"));
+        }
+    }
     if let Some(owner) = &doc.owner {
         parts.push(owner.clone());
     }
@@ -150,6 +156,19 @@ pub async fn rows(pool: Option<&PgPool>, catalog: &str) -> Vec<IndexedDoc> {
     }
 }
 
+/// Whether one tag matches the filter: `key` matches the plain tag `key` and any `key=…`;
+/// `key=value` matches exactly; `key:value` normalises to `key=value` and matches exactly.
+fn tag_filter_matches(tags: &[String], filter: &str) -> bool {
+    let normalized = if filter.contains(':') && !filter.contains('=') {
+        filter.replace(':', "=")
+    } else {
+        filter.to_string()
+    };
+    let prefix = format!("{normalized}=");
+    tags.iter()
+        .any(|tag| *tag == normalized || (!normalized.contains('=') && tag.starts_with(&prefix)))
+}
+
 /// Whether one indexed row answers every word and every given filter. `words` are already
 /// lowercased; `search_text` is lowercased when it is written.
 pub fn row_matches(
@@ -160,7 +179,7 @@ pub fn row_matches(
     domain: Option<&str>,
 ) -> bool {
     if let Some(tag) = tag
-        && !row.tags.iter().any(|t| t == tag)
+        && !tag_filter_matches(&row.tags, tag)
     {
         return false;
     }
@@ -354,11 +373,33 @@ mod tests {
 
     #[test]
     fn search_text_lowercases_every_field() {
-        let text = search_text("gold", "daily_revenue", &doc());
+        let mut d = doc();
+        d.tags.push("domain=sales".into());
+        let text = search_text("gold", "daily_revenue", &d);
         assert_eq!(
             text,
-            "gold.daily_revenue daily revenue per shop finance daily analytics sales"
+            "gold.daily_revenue daily revenue per shop finance daily domain=sales domain:sales analytics sales"
         );
+        assert!(text.contains("domain=sales") && text.contains("domain:sales"));
+    }
+
+    #[test]
+    fn a_key_value_tag_matches_its_key_exact_value_and_colon_alias() {
+        let mut doc = doc();
+        doc.tags.push("domain=sales".into());
+        let row = IndexedDoc {
+            namespace: "shop".into(),
+            table: "daily_revenue".into(),
+            search_text: search_text("shop", "daily_revenue", &doc),
+            tags: doc.tags.clone(),
+            owner: doc.owner.clone(),
+            domain: doc.domain.clone(),
+        };
+        assert!(row_matches(&row, &[], Some("domain"), None, None));
+        assert!(row_matches(&row, &[], Some("domain=sales"), None, None));
+        assert!(row_matches(&row, &[], Some("domain:sales"), None, None));
+        assert!(!row_matches(&row, &[], Some("domain=ops"), None, None));
+        assert!(row_matches(&row, &words("domain:sales"), None, None, None));
     }
 
     #[tokio::test]
