@@ -1,37 +1,33 @@
+import { useCatalogLayers } from '../catalogList'
+
 /**
- * The medallion layer a catalog belongs to (stardelt-nova#109): `bronze`, `silver` or
- * `gold`, named as a person reads it. The API validates the value and omits it for
- * every other catalog, so this renders nothing there. An unexpected value is still
- * rendered as text — React escapes it — never interpreted.
+ * The configured layer a catalog belongs to (stardelt-nova#109): the API sends the layer
+ * as written and the configured list (`NOVA_CATALOG_LAYERS`). The badge renders every
+ * value as text — React escapes it — never interpreted, and colours it by its position in
+ * the configured list, never by its name.
  */
 
-/** The layers, in the order the platform reads them. */
-export const LAYERS = ['bronze', 'silver', 'gold'] as const
-export type Layer = (typeof LAYERS)[number]
-
-/** The layer a value names, or `null` when it is not one of the three. */
-export function knownLayer(value: string | null | undefined): Layer | null {
-  const name = value?.trim().toLowerCase()
-  return LAYERS.find((layer) => layer === name) ?? null
-}
-
-/** `bronze` → `Bronze`; used for the badge and the switcher's group labels. */
-export function layerLabel(layer: Layer): string {
-  return layer.charAt(0).toUpperCase() + layer.slice(1)
+/** The badge tone for `index` in a configuration of `count` layers: first, last, else middle. */
+export function layerTone(index: number, count: number): string {
+  if (index === 0) return 'border-info/40 bg-info/10 text-info'
+  if (index === count - 1) return 'border-ok/40 bg-ok/10 text-ok'
+  return 'border-accent/40 bg-accent/10 text-accent'
 }
 
 export default function LayerBadge({ layer, className }: { layer?: string | null; className?: string }) {
+  const layers = useCatalogLayers()
   const value = layer?.trim()
   if (!value) return null
-  const known = knownLayer(value)
+  const index = layers.findIndex((item) => item.toLowerCase() === value.toLowerCase())
   return (
     <span
       className={[
-        'badge border-accent/40 bg-accent/10 text-accent max-w-full break-words',
+        'badge max-w-full break-words',
+        index >= 0 ? layerTone(index, layers.length) : 'border-border bg-bg-soft text-text-dim',
         className,
       ].filter(Boolean).join(' ')}
     >
-      {known ? layerLabel(known) : value}
+      {value}
     </span>
   )
 }

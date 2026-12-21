@@ -76,6 +76,7 @@ async function stubProducts(page: Page) {
         { name: 'bronze', id: '2', canWrite: false, grants: [], layer: 'bronze' },
       ],
       default: 'warehouse',
+      layers: ['bronze', 'silver', 'gold'],
     }))
 }
 

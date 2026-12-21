@@ -1,51 +1,42 @@
-import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
-import { api, type Catalog, type CatalogList } from '../api'
-import { recall, remember } from '../catalogCache'
-import { LAYERS, knownLayer, layerLabel } from './LayerBadge'
+import { type Catalog } from '../api'
+import { configuredLayers, useCatalogs } from '../catalogList'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from './ui/select'
 
-/**
- * The catalogs the person may browse (stardelt-nova#234). One query key, so a page that
- * also reads the list — the Catalog page has to tell "denied" from "one catalog" — shares
- * the answer instead of asking twice.
- *
- * The last answer is in the browser (stardelt-nova#644): the list shows at once and the
- * query refreshes it in the background.
- */
-export function useCatalogs() {
-  return useQuery({
-    queryKey: ['catalog', 'catalogs'],
-    queryFn: async () => remember('catalogs', await api.catalogs()),
-    placeholderData: () => recall<CatalogList>('catalogs'),
-    staleTime: 300_000,
-  })
-}
+export { useCatalogs } from '../catalogList'
 
 /** One `<optgroup>` of the switcher; `key` is stable and `label` is what a person reads. */
 type CatalogGroup = { key: string; label: string; catalogs: Catalog[] }
 
 /**
- * The medallion layers as groups (stardelt-nova#109), or `null` when no catalog has one:
- * a flat list is what the switcher showed before layers existed, and a group header with
- * nothing to group would only add noise. The API sends the catalogs already ordered
- * bronze, silver, gold, then alphabetically; this keeps that order inside each group and
- * in `Other`, which holds every catalog without a layer.
+ * The configured layers as groups (stardelt-nova#109), or `null` when no catalog matches
+ * one: a flat list is what the switcher showed before layers existed, and a group header
+ * with nothing to group would only add noise. The API sends the catalogs already ordered
+ * by the configured layer order, then alphabetically; this keeps that order inside each
+ * group and in `Other`, which holds every catalog whose layer is not configured.
  *
- * A layer value the API never sends (it validates) is not invented as a group label: the
- * catalog stays in the API's order under `Other`.
+ * A layer value the API never sends is not invented as a group label: the catalog stays
+ * in the API's order under `Other`.
  */
-function catalogGroups(catalogs: Catalog[]): CatalogGroup[] | null {
-  if (!catalogs.some((catalog) => knownLayer(catalog.layer))) return null
-  const groups: CatalogGroup[] = LAYERS
+function catalogGroups(catalogs: Catalog[], layers: string[]): CatalogGroup[] | null {
+  const unique = configuredLayers(layers)
+  const buckets = new Map(unique.map((layer) => [layer.toLowerCase(), [] as Catalog[]]))
+  const other: Catalog[] = []
+  for (const catalog of catalogs) {
+    const layer = catalog.layer?.trim().toLowerCase()
+    const bucket = layer ? buckets.get(layer) : undefined
+    if (bucket) bucket.push(catalog)
+    else other.push(catalog)
+  }
+  const groups: CatalogGroup[] = unique
     .map((layer) => ({
-      key: layer,
-      label: layerLabel(layer),
-      catalogs: catalogs.filter((catalog) => knownLayer(catalog.layer) === layer),
+      key: `layer:${layer.toLowerCase()}`,
+      label: layer,
+      catalogs: buckets.get(layer.toLowerCase()) ?? [],
     }))
     .filter((group) => group.catalogs.length > 0)
-  const other = catalogs.filter((catalog) => !knownLayer(catalog.layer))
-  if (other.length > 0) groups.push({ key: 'other', label: 'Other', catalogs: other })
+  if (groups.length === 0) return null
+  if (other.length > 0) groups.push({ key: 'group:other', label: 'Other', catalogs: other })
   return groups
 }
 
@@ -54,8 +45,8 @@ function catalogGroups(catalogs: Catalog[]): CatalogGroup[] | null {
  * may browse. A catalog they may not browse never reaches the list, and Nova does not
  * re-implement that rule (design/multitenant-catalogs.md §5.4).
  *
- * With medallion layers (stardelt-nova#109) the options are grouped `Bronze`, `Silver`,
- * `Gold`, `Other`; without a layer anywhere the select stays one flat list.
+ * With configured layers (stardelt-nova#109) the options are grouped by the API's layer
+ * list then `Other`; without a match anywhere the select stays one flat list.
  *
  * The choice lives in the URL (`?catalog=`), so the table list, the table detail, a
  * reload and a pasted link all agree on it, and Back returns to the previous catalog.
@@ -88,7 +79,7 @@ export default function CatalogSelect({ className }: { className?: string }) {
     setParams(next)
   }
 
-  const groups = catalogGroups(list)
+  const groups = catalogGroups(list, catalogs.data?.layers ?? [])
 
   return (
     <Select value={value} onValueChange={(next) => choose(next as string)}>
