@@ -136,7 +136,7 @@ pub(crate) struct PlanStep {
 }
 
 /// One plan the Agent proposed and a person has not decided on yet (#2877).
-#[derive(Clone, Debug, PartialEq, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PendingAction {
     /// The `agent_action` row the decision names.
@@ -807,7 +807,7 @@ pub(crate) async fn approve(
         Ok(Ok(row)) => row,
         Ok(Err(refusal)) => {
             if matches!(refusal.status, StatusCode::GONE | StatusCode::CONFLICT) {
-                state.ask_runs.forget_continuation(&id.to_string());
+                crate::ask::forget_continuation(pool, &id.to_string()).await;
             }
             return fail(refusal.status, refusal.message);
         }
@@ -828,7 +828,7 @@ pub(crate) async fn approve(
     match claimed {
         Ok(done) if done.rows_affected() == 1 => {}
         Ok(_) => {
-            state.ask_runs.forget_continuation(&id.to_string());
+            crate::ask::forget_continuation(pool, &id.to_string()).await;
             return fail(StatusCode::CONFLICT, DECIDED);
         }
         Err(e) => return store_failed(e),
@@ -910,7 +910,7 @@ pub(crate) async fn approve(
         expires_at,
         steps: steps.clone(),
     };
-    if let Some(continuation) = state.ask_runs.take_continuation(&id.to_string(), &sub) {
+    if let Some(continuation) = crate::ask::take_continuation(pool, &id.to_string(), &sub).await {
         let observation = continuation_observation(
             &approved,
             &action_answer,
@@ -924,7 +924,8 @@ pub(crate) async fn approve(
             approved,
             action_answer.clone(),
             observation,
-        );
+        )
+        .await;
     }
     no_store((StatusCode::OK, Json(action_answer)).into_response())
 }
@@ -1175,7 +1176,7 @@ pub(crate) async fn reject(
         Ok(Ok(row)) => row,
         Ok(Err(refusal)) => {
             if matches!(refusal.status, StatusCode::GONE | StatusCode::CONFLICT) {
-                state.ask_runs.forget_continuation(&id.to_string());
+                crate::ask::forget_continuation(pool, &id.to_string()).await;
             }
             return fail(refusal.status, refusal.message);
         }
@@ -1192,7 +1193,7 @@ pub(crate) async fn reject(
     match stored {
         Ok(done) if done.rows_affected() == 1 => {}
         Ok(_) => {
-            state.ask_runs.forget_continuation(&id.to_string());
+            crate::ask::forget_continuation(pool, &id.to_string()).await;
             return fail(StatusCode::CONFLICT, DECIDED);
         }
         Err(e) => return store_failed(e),
@@ -1203,7 +1204,7 @@ pub(crate) async fn reject(
         "rejected",
         statement.as_deref().unwrap_or(""),
     );
-    state.ask_runs.forget_continuation(&id.to_string());
+    crate::ask::forget_continuation(pool, &id.to_string()).await;
     no_store(
         (
             StatusCode::OK,

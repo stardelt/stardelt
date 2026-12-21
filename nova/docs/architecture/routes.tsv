@@ -41,8 +41,8 @@ GET	/api/ask/actions	agent_actions	main	signed-in
 GET	/api/ask/conversations	ask	main	signed-in
 GET	/api/ask/conversations/{id}	ask	main	signed-in
 GET	/api/ask/history	ask	main	signed-in
-GET	/api/ask/runs	ask_runs	main	signed-in
-GET	/api/ask/runs/{id}/events	ask_runs	main	signed-in
+GET	/api/ask/runs	agent_jobs	main	signed-in
+GET	/api/ask/runs/{id}/events	agent_jobs	main	signed-in
 GET	/api/auth/callback	auth	auth	sign-in
 GET	/api/auth/config	auth	auth	sign-in
 GET	/api/auth/login	auth	auth	sign-in
@@ -143,6 +143,7 @@ POST	/api/ask	ask	main	signed-in
 POST	/api/ask/actions/{id}/approve	agent_actions	main	signed-in
 POST	/api/ask/actions/{id}/reject	agent_actions	main	signed-in
 POST	/api/ask/feedback	ask	main	signed-in
+POST	/api/ask/runs/{id}/cancel	agent_jobs	main	signed-in
 POST	/api/ask/stream	ask	main	signed-in
 POST	/api/auth/logout	auth	auth	sign-in
 POST	/api/catalog/evals	evals	main	signed-in
