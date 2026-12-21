@@ -49,10 +49,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use kube::api::{Api, ApiResource, DynamicObject, PostParams};
-use kube::core::GroupVersionKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use stardelt_crds::agent_pod::AgentPod;
 use tracing::{info, warn};
 use url::Url;
 
@@ -2055,15 +2055,8 @@ impl AuthState {
             .and_then(|values| values.first())
             .cloned()
             .ok_or(AuthError::Unauthenticated)?;
-        let api: Api<DynamicObject> = Api::namespaced_with(
-            client,
-            &namespace,
-            &ApiResource::from_gvk(&GroupVersionKind::gvk(
-                "stardelt.io",
-                "v1alpha1",
-                "AgentPod",
-            )),
-        );
+        let api: Api<DynamicObject> =
+            Api::namespaced_with(client, &namespace, &ApiResource::erase::<AgentPod>(&()));
         let object = match api.get(name).await {
             Ok(object) => object,
             Err(kube::Error::Api(answer)) if answer.code == 404 => {
