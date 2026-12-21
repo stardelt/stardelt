@@ -1594,14 +1594,17 @@ pub(crate) async fn take_continuation(
     pool: &sqlx::PgPool,
     action_id: &str,
     sub: &str,
-) -> Option<PendingContinuation> {
+) -> Result<Option<PendingContinuation>, sqlx::Error> {
     let context = crate::agent_jobs::take_continuation(pool, action_id, sub).await?;
+    let Some(context) = context else {
+        return Ok(None);
+    };
     match serde_json::from_value::<PendingContinuation>(context) {
-        Ok(continuation) if continuation.sub == sub => Some(continuation),
-        Ok(_) => None,
+        Ok(continuation) if continuation.sub == sub => Ok(Some(continuation)),
+        Ok(_) => Ok(None),
         Err(e) => {
             tracing::warn!(error = %e, "ask: the continuation was not readable");
-            None
+            Ok(None)
         }
     }
 }
@@ -2578,16 +2581,21 @@ impl EventWriter {
                         } else {
                             crate::agent_jobs::record_budget(&pool, &id, data.clone()).await
                         };
-                        if let Err(e) = result {
-                            tracing::warn!(error = %e, "ask: the run event was not stored");
-                        }
-                        if let Some(tx) = &sse {
-                            let stored = crate::agent_jobs::StoredEvent {
-                                event: kind.to_string(),
-                                data,
-                            };
-                            if let Ok(event) = stored.to_sse() {
-                                let _ = tx.send(event).await;
+                        match result {
+                            Ok(true) => {
+                                if let Some(tx) = &sse {
+                                    let stored = crate::agent_jobs::StoredEvent {
+                                        event: kind.to_string(),
+                                        data,
+                                    };
+                                    if let Ok(event) = stored.to_sse() {
+                                        let _ = tx.send(event).await;
+                                    }
+                                }
+                            }
+                            Ok(false) => crate::agent_jobs::live_abort(&id),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "ask: the run event was not stored");
                             }
                         }
                     }
