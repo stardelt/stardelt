@@ -1872,6 +1872,10 @@ impl Default for RemoveOrphanFilesSpec {
     {
         "rule": "!has(self.storage) || !has(self.storage.keyPrefix) || (!self.storage.keyPrefix.contains('..') && !self.storage.keyPrefix.contains('//'))",
         "message": "storage.keyPrefix must not contain .. or //"
+    },
+    {
+        "rule": "self.tags.all(t, self.tags.exists_one(u, u == t))",
+        "message": "spec.tags names each tag once"
     }
 ]))]
 pub struct CatalogDomainSpec {
@@ -1898,6 +1902,15 @@ pub struct CatalogDomainSpec {
     #[serde(default)]
     #[schemars(length(max = 50))]
     pub grants: Vec<CatalogGrant>,
+    /// Free tags, each `key` or `key=value` (lower-case letters, digits, dashes and
+    /// underscores, each part 1 to 32, starting with a letter or digit), at most 20 and
+    /// unique.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        length(max = 20),
+        inner(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$"))
+    )]
+    pub tags: Vec<String>,
     /// True: the owner cannot grant on this catalog; only platform administrators can.
     #[serde(default, rename = "managedAccess")]
     pub managed_access: bool,
@@ -1916,6 +1929,23 @@ const RESERVED_CATALOG_NAMES: [&str; 6] = [
     "tpcds",
     "jmx",
 ];
+
+/// A tag: `key` or `key=value`, each part 1 to 32 lower-case letters, digits, dashes and
+/// underscores, starting with a letter or digit.
+fn valid_tag(tag: &str) -> bool {
+    fn part_ok(part: &str) -> bool {
+        let bytes = part.as_bytes();
+        (1..=32).contains(&bytes.len())
+            && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+    }
+    match tag.split_once('=') {
+        Some((key, value)) => part_ok(key) && part_ok(value),
+        None => part_ok(tag),
+    }
+}
 
 impl CatalogDomainSpec {
     /// The rules the schema enforces, repeated for the controller and the tests, plus the name:
@@ -1950,6 +1980,20 @@ impl CatalogDomainSpec {
             && (prefix.contains("..") || prefix.contains("//"))
         {
             return Err("storage.keyPrefix must not contain .. or //".to_string());
+        }
+        if self.tags.len() > 20 {
+            return Err("at most 20 tags".to_string());
+        }
+        let mut tags = std::collections::BTreeSet::new();
+        for tag in &self.tags {
+            if !valid_tag(tag) {
+                return Err(format!(
+                    "tag `{tag}` must be key or key=value: each part 1 to 32 lower-case letters, digits, dashes or underscores, starting with a letter or digit"
+                ));
+            }
+            if !tags.insert(tag.as_str()) {
+                return Err(format!("tags must be unique: `{tag}` appears twice"));
+            }
         }
         self.maintenance.validate()?;
         Ok(())
@@ -5655,6 +5699,35 @@ spec:
         for name in ["system", "information_schema", "memory", "tpch"] {
             assert!(spec.validate(name).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn catalog_tags_are_validated() {
+        let good = catalog(finance(serde_json::json!({
+            "tags": ["pii", "domain=finance", "owner-team=ops"]
+        })));
+        assert!(good.spec.validate("finance").is_ok());
+
+        for tag in ["Domain=finance", "domain=", "=finance", "a=b=c"] {
+            let bad = catalog(finance(serde_json::json!({ "tags": [tag] })));
+            assert!(
+                bad.spec.validate("finance").is_err(),
+                "tag {tag:?} must be refused"
+            );
+        }
+        let duplicate = catalog(finance(serde_json::json!({
+            "tags": ["pii", "pii"]
+        })));
+        assert!(
+            duplicate
+                .spec
+                .validate("finance")
+                .unwrap_err()
+                .contains("unique")
+        );
+        let many: Vec<String> = (0..21).map(|i| format!("tag{i}")).collect();
+        let too_many = catalog(finance(serde_json::json!({ "tags": many })));
+        assert!(too_many.spec.validate("finance").is_err());
     }
 
     #[test]

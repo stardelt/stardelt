@@ -90,6 +90,8 @@ pub struct AdminCatalog {
     pub managed_by: Option<String>,
     /// `spec.grants`, in the order the resource declares them.
     pub grants: Vec<CatalogGrant>,
+    /// `spec.tags`, in the order the resource declares them, empty when it declares none.
+    pub tags: Vec<String>,
     /// `status.conditions`: what the access-sync job last reported.
     pub conditions: Vec<CatalogCondition>,
     /// `status.maintenance`: what the newest finished maintenance run did, or absent when
@@ -170,6 +172,8 @@ pub struct CatalogAccessUpdate {
     pub managed_access: bool,
     /// The whole `spec.grants` array, each `{group, verb}` once.
     pub grants: Vec<CatalogGrant>,
+    /// `spec.tags`: at most 20 unique tags, each `key` or `key=value`.
+    pub tags: Vec<String>,
 }
 
 /// One `POST /api/admin/teams` body: a new team space.
@@ -230,12 +234,12 @@ pub(crate) async fn list(State(state): State<Arc<AppState>>) -> Response {
     operation_id = "admin_catalogs_access_update",
     path = "/api/admin/catalogs/{name}/access",
     tag = "internal",
-    description = "Change one catalog's `spec.owner`, `spec.managedAccess` and `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb or a duplicate grant is a 400 in the words the form shows; a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`, and a catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`.",
+    description = "Change one catalog's `spec.owner`, `spec.managedAccess`, `spec.grants` and `spec.tags` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb, tag or a duplicate grant or tag is a 400 in the words the form shows; a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`, and a catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`.",
     params(("name" = String, Path, description = "The catalog's name")),
     request_body = CatalogAccessUpdate,
     responses(
         (status = 200, description = "The updated row", body = AdminCatalog),
-        (status = 400, description = "The owner, a group name, a verb or the grant list is invalid", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "The owner, a group name, a verb, the grant list or a tag is invalid", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The caller is not a platform administrator", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such catalog", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The catalog changed since the page read it, or a GitOps tool owns it", body = crate::openapi::ErrorResponse),
@@ -310,6 +314,7 @@ pub(crate) async fn update_access(
             "owner": update.owner,
             "managedAccess": update.managed_access,
             "grants": update.grants,
+            "tags": update.tags,
         }
     });
     let object = match api
@@ -345,6 +350,8 @@ pub(crate) async fn update_access(
         &update.owner,
         &before.grants,
         &update.grants,
+        &before.tags.join(","),
+        &update.tags.join(","),
     );
     (
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -680,7 +687,38 @@ fn validate_access(update: &CatalogAccessUpdate) -> Result<(), Fail> {
             )));
         }
     }
+    if update.tags.len() > 20 {
+        return Err(bad_request("at most 20 tags"));
+    }
+    let mut seen_tags = HashSet::new();
+    for tag in &update.tags {
+        if !valid_tag(tag) {
+            return Err(bad_request(
+                "tags must be key or key=value: each part 1 to 32 lower-case letters, digits, dashes or underscores, starting with a letter or digit",
+            ));
+        }
+        if !seen_tags.insert(tag.as_str()) {
+            return Err(bad_request("tags must be unique"));
+        }
+    }
     Ok(())
+}
+
+/// A tag: `key` or `key=value`, each part 1 to 32 lower-case letters, digits, dashes and
+/// underscores, starting with a letter or digit.
+fn valid_tag(tag: &str) -> bool {
+    fn part_ok(part: &str) -> bool {
+        let bytes = part.as_bytes();
+        (1..=32).contains(&bytes.len())
+            && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+    }
+    match tag.split_once('=') {
+        Some((key, value)) => part_ok(key) && part_ok(value),
+        None => part_ok(tag),
+    }
 }
 
 const GROUP_SENTENCE: &str =
@@ -757,6 +795,7 @@ fn take_slot(
 /// The audit line for one change: who, which catalog, the owner before and after, and the
 /// added and removed `(group, verb)` pairs. Group names and verbs are permissions, not
 /// secrets; no body, description or credential can reach the record.
+#[allow(clippy::too_many_arguments)]
 fn audit_change(
     who: &Identity,
     catalog: &str,
@@ -764,6 +803,8 @@ fn audit_change(
     owner_after: &str,
     before: &[CatalogGrant],
     after: &[CatalogGrant],
+    tags_before: &str,
+    tags_after: &str,
 ) {
     let before_pairs: std::collections::BTreeSet<(String, String)> = before
         .iter()
@@ -784,6 +825,8 @@ fn audit_change(
         &added,
         &removed,
         unchanged,
+        tags_before,
+        tags_after,
     );
 }
 
@@ -859,6 +902,7 @@ pub(crate) fn row_from_object(object: &Value) -> AdminCatalog {
         resource_version: text(metadata.get("resourceVersion")),
         managed_by: gitops_owner(metadata),
         grants: grants_of(spec),
+        tags: tags_of(spec),
         conditions: conditions_of(status),
         maintenance: maintenance_of(status),
     }
@@ -900,6 +944,17 @@ fn grants_of(spec: &Value) -> Vec<CatalogGrant> {
                         verb: text(grant.get("verb"))?,
                     })
                 })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn tags_of(spec: &Value) -> Vec<String> {
+    spec.get("tags")
+        .and_then(Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter_map(|tag| tag.as_str().map(str::to_string))
                 .collect()
         })
         .unwrap_or_default()
@@ -1089,6 +1144,7 @@ mod tests {
                         verb: "select".into()
                     },
                 ],
+                tags: vec![],
                 conditions: vec![
                     CatalogCondition {
                         r#type: "CatalogReady".into(),
@@ -1513,10 +1569,12 @@ mod tests {
 
     #[tokio::test]
     async fn lists_the_clusters_catalogs_sorted() {
+        let mut finance = catalog_object("finance", Some("Ready"));
+        finance["spec"]["tags"] = json!(["domain=finance"]);
         let client = fake_kube::start(
             vec![
                 catalog_object("warehouse", Some("Ready")),
-                catalog_object("finance", Some("Ready")),
+                finance,
                 catalog_object("sandbox", None),
             ],
             StatusCode::OK,
@@ -1535,6 +1593,8 @@ mod tests {
                 verb: "select".into()
             }
         );
+        assert_eq!(rows[0].tags, vec!["domain=finance".to_string()]);
+        assert!(rows[1].tags.is_empty());
     }
 
     fn wanted_update() -> CatalogAccessUpdate {
@@ -1552,6 +1612,7 @@ mod tests {
                     verb: "browse".into(),
                 },
             ],
+            tags: vec!["domain=finance".into(), "pii".into()],
         }
     }
 
@@ -1617,7 +1678,8 @@ mod tests {
             "resourceVersion": "1",
             "owner": "stardelt-finops",
             "managedAccess": false,
-            "grants": [{ "group": "stardelt-users", "verb": "browse" }]
+            "grants": [{ "group": "stardelt-users", "verb": "browse" }],
+            "tags": []
         });
 
         let (status, refused) = status_for(Some(identity(false)), &body).await;
@@ -1675,9 +1737,42 @@ mod tests {
                     "grants": [
                         { "group": "stardelt-finops", "verb": "browse" },
                         { "group": "stardelt-analytics", "verb": "browse" }
-                    ]
+                    ],
+                    "tags": ["domain=finance", "pii"]
                 }
             })]
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_tags_are_a_400() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![catalog_object("finance", Some("Ready"))],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let too_many: Vec<String> = (0..21).map(|index| format!("tag{index}")).collect();
+        for tags in [
+            vec!["Domain=finance".to_string()],
+            vec!["pii".to_string(), "pii".to_string()],
+            too_many,
+        ] {
+            let mut update = wanted_update();
+            update.tags = tags;
+            let response = update_access(
+                State(state.clone()),
+                Path("finance".to_string()),
+                None,
+                ApiJson(update),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(
+            fake.lock().unwrap().patches.is_empty(),
+            "a refused tag list is never patched"
         );
     }
 
@@ -1906,6 +2001,7 @@ mod tests {
         let mut object = catalog_object("warehouse", Some("Ready"));
         object["metadata"]["resourceVersion"] = json!("1");
         object["spec"]["owner"] = json!("stardelt-admins");
+        object["spec"]["tags"] = json!(["pii"]);
         object["spec"]["grants"] = json!([
             { "group": "stardelt-admins", "verb": "browse" },
             { "group": "stardelt-admins", "verb": "select" },
@@ -1949,6 +2045,7 @@ mod tests {
                 { "group": "stardelt-analytics", "verb": "select" },
                 { "group": "stardelt-finops", "verb": "browse" }
             ],
+            "tags": ["domain=finance"],
             // An unknown field is not part of the change; the audit must not copy it.
             "description": CANARY
         });
@@ -1964,6 +2061,8 @@ mod tests {
         assert_eq!(record.catalog, "warehouse");
         assert_eq!(record.owner_before.as_deref(), Some("stardelt-admins"));
         assert_eq!(record.owner_after, "stardelt-finops");
+        assert_eq!(record.tags_before, "pii");
+        assert_eq!(record.tags_after, "domain=finance");
         assert_eq!(
             record.added,
             vec![

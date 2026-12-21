@@ -42,6 +42,7 @@ function maintenanceLine(m?: Catalog['maintenance']): string {
 export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
   const [, setParams] = useSearchParams()
   const grants = catalog.grants ?? []
+  const tags = catalog.tags ?? []
   const groupsWith = (verbs: string[]) =>
     [...new Set(grants.filter((grant) => verbs.includes(grant.verb)).map((grant) => grant.group))]
   const read = groupsWith(READ_VERBS)
@@ -96,6 +97,18 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
           <p className="text-text-dim break-words">{description}</p>
         ) : (
           <p className="text-text-mute text-sm">No description yet.</p>
+        )}
+        {tags.length > 0 && (
+          <ul className="flex flex-wrap gap-1.5" aria-label="Tags">
+            {tags.map((tag) => (
+              <li
+                key={tag}
+                className="badge min-w-0 max-w-full whitespace-normal break-words border-border bg-bg-soft text-text-dim"
+              >
+                {tag}
+              </li>
+            ))}
+          </ul>
         )}
       </header>
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
@@ -58,6 +58,11 @@ const MAX_DESCRIPTION = 500
 const OWNER_SENTENCE = 'the owner is one group name'
 const TOO_MANY_GRANTS = 'at most 50 grants'
 const MAX_GRANTS = 50
+const MAX_TAGS = 20
+const TAG_RULE =
+  'Tags are key or key=value: each part lower-case letters, digits, dash and underscore, up to 32 characters'
+/** The API's tag rule, `^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$`. */
+const TAG_RE = /^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$/
 const UNKNOWN_GROUP_SENTENCE =
   'One of the groups does not exist in the realm; nothing is granted for it.'
 const WAITING_SENTENCE = 'Waiting for the sync; it runs every 2 minutes.'
@@ -388,6 +393,18 @@ function ByCatalog({
                   {catalog.displayName && (
                     <div className="text-xs text-text-mute break-words">{catalog.displayName}</div>
                   )}
+                  {(catalog.tags ?? []).length > 0 && (
+                    <ul className="mt-1 flex flex-wrap gap-1.5">
+                      {(catalog.tags ?? []).map((tag) => (
+                        <li
+                          key={tag}
+                          className="badge min-w-0 max-w-full whitespace-normal break-words border-border bg-bg-soft text-text-dim"
+                        >
+                          {tag}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </td>
                 <td className="td px-3 py-3 break-words">
                   {catalog.owner ?? <span className="text-text-mute">—</span>}
@@ -549,12 +566,16 @@ function EditCatalogDialog({
   const listId = useId()
   const ownerId = useId()
   const addId = useId()
+  const tagsId = useId()
   const ownerInput = useRef<HTMLInputElement>(null)
   const nextKey = useRef(catalog.grants.length)
 
   const [owner, setOwner] = useState(catalog.owner ?? '')
   const [managedAccess, setManagedAccess] = useState(catalog.managedAccess)
   const [rows, setRows] = useState<GrantRow[]>(() => grantRows(catalog.grants))
+  const [tags, setTags] = useState<string[]>(() => catalog.tags ?? [])
+  const [tagDraft, setTagDraft] = useState('')
+  const [tagError, setTagError] = useState<string | null>(null)
   const [newGroup, setNewGroup] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -568,6 +589,34 @@ function EditCatalogDialog({
   if (grants.length > MAX_GRANTS) problems.push(TOO_MANY_GRANTS)
   if (rows.some((row) => !validGroup(row.group))) problems.push(GROUP_SENTENCE)
   const uniqueProblems = [...new Set(problems)]
+
+  function addTag() {
+    const tag = tagDraft.trim()
+    if (!tag) return
+    if (!TAG_RE.test(tag)) {
+      setTagError(TAG_RULE)
+      return
+    }
+    if (tags.includes(tag)) {
+      setTagDraft('')
+      setTagError(null)
+      return
+    }
+    if (tags.length >= MAX_TAGS) {
+      setTagError(`At most ${MAX_TAGS} tags`)
+      return
+    }
+    setTags([...tags, tag].sort())
+    setTagDraft('')
+    setTagError(null)
+  }
+
+  function onTagKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Enter' || event.key === ',') {
+      event.preventDefault()
+      addTag()
+    }
+  }
 
   const removesAll = catalog.grants.length > 0 && grants.length === 0
   const removesUsers =
@@ -620,6 +669,7 @@ function EditCatalogDialog({
         owner: ownerValue,
         managedAccess,
         grants,
+        tags,
       })
       onSaved(row)
     } catch (e) {
@@ -633,6 +683,22 @@ function EditCatalogDialog({
     event.preventDefault()
     if (saving) return
     if (uniqueProblems.length > 0) return
+    const draftTag = tagDraft.trim()
+    if (draftTag !== '') {
+      if (!TAG_RE.test(draftTag)) {
+        setTagError(TAG_RULE)
+        return
+      }
+      if (!tags.includes(draftTag)) {
+        if (tags.length >= MAX_TAGS) {
+          setTagError(`At most ${MAX_TAGS} tags`)
+          return
+        }
+        setTags([...tags, draftTag].sort())
+      }
+      setTagDraft('')
+      setTagError(null)
+    }
     if (confirmSentences.length > 0 && !confirming) {
       setConfirming(true)
       return
@@ -692,6 +758,40 @@ function EditCatalogDialog({
                 <p className="mt-1 text-xs text-text-mute">
                   The owner cannot grant on this catalog; only administrators can.
                 </p>
+              </div>
+
+              <div>
+                <label htmlFor={tagsId} className="label block mb-1.5">Tags</label>
+                <div className="input flex flex-wrap items-center gap-1.5 py-2">
+                  {tags.map((tag) => (
+                    <span key={tag} className="badge min-w-0 max-w-full border-border bg-bg-soft text-text-dim">
+                      <span className="break-words">{tag}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove tag ${tag}`}
+                        className="text-text-mute hover:text-text"
+                        onClick={() => setTags(tags.filter((value) => value !== tag))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  <input
+                    id={tagsId}
+                    aria-label="Tags"
+                    className="min-w-[8rem] flex-1 border-0 bg-transparent px-1 py-0.5 text-sm text-text outline-hidden placeholder:text-text-mute"
+                    value={tagDraft}
+                    onChange={(event) => {
+                      setTagDraft(event.target.value)
+                      if (tagError) setTagError(null)
+                    }}
+                    onKeyDown={onTagKeyDown}
+                    onBlur={addTag}
+                    placeholder={tags.length === 0 ? 'Add a tag or key=value…' : undefined}
+                  />
+                </div>
+                {tagError && <p role="alert" className="mt-1 text-xs text-bad break-words">{tagError}</p>}
+                <p className="mt-1 text-xs text-text-mute">Press Enter or comma to add a tag. {MAX_TAGS} at most. {TAG_RULE}.</p>
               </div>
 
               <fieldset className="space-y-2">

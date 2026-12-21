@@ -189,6 +189,16 @@ spec:
                     pattern: ^[A-Za-z0-9][A-Za-z0-9_./-]*$
                     type: string
                 type: object
+              tags:
+                description: |-
+                  Free tags, each `key` or `key=value` (lower-case letters, digits, dashes and
+                  underscores, each part 1 to 32, starting with a letter or digit), at most 20 and
+                  unique.
+                items:
+                  pattern: ^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$
+                  type: string
+                maxItems: 20
+                type: array
             required:
             - lakehouseRef
             - owner
@@ -198,6 +208,8 @@ spec:
               rule: self.grants.all(g, self.grants.exists_one(h, h.group == g.group && h.verb == g.verb))
             - message: storage.keyPrefix must not contain .. or //
               rule: '!has(self.storage) || !has(self.storage.keyPrefix) || (!self.storage.keyPrefix.contains(''..'') && !self.storage.keyPrefix.contains(''//''))'
+            - message: spec.tags names each tag once
+              rule: self.tags.all(t, self.tags.exists_one(u, u == t))
           status:
             nullable: true
             properties:

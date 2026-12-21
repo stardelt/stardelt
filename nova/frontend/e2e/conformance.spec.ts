@@ -1847,6 +1847,7 @@ test.describe('catalog explorer', () => {
             owner: 'finance-team',
             description: 'the finance lakehouse',
             canWrite: false,
+            tags: ['domain=finance'],
             grants: [
               { group: 'analysts', verb: 'select' },
               { group: 'engineers', verb: 'write' },
@@ -1865,6 +1866,7 @@ test.describe('catalog explorer', () => {
     await expect(facts).toContainText('engineers')
     await expect(facts).toContainText('Read only')
     await expect(main).toContainText('the finance lakehouse')
+    await expect(main.getByText('domain=finance', { exact: true })).toBeVisible()
     await expect(main).toContainText('To write here, ask finance-team or an administrator to add your group.')
     // The left pane is navigation only: nothing of the catalog's facts sits above the search box.
     const left = page.locator('aside.card')
@@ -4835,7 +4837,7 @@ test.describe('admin catalogs', () => {
   const row = (fields: Record<string, unknown>) => ({
     displayName: null, description: null, owner: null, managedAccess: false,
     keyPrefix: null, phase: 'Ready', warehouseId: null, generation: 1,
-    observedGeneration: 1, resourceVersion: '1', grants: [], conditions: [],
+    observedGeneration: 1, resourceVersion: '1', tags: [], grants: [], conditions: [],
     ...fields,
   })
   // The four catalogs of the rollout check, in the API's order (bronze/silver/gold first,
@@ -4843,6 +4845,7 @@ test.describe('admin catalogs', () => {
   const CATALOGS = [
     row({
       name: 'finance', displayName: 'Finance', owner: 'stardelt-finops', managedAccess: true,
+      tags: ['domain=finance'],
       grants: [
         { group: 'stardelt-finops', verb: 'browse' },
         { group: 'stardelt-analytics', verb: 'select' },
@@ -5178,6 +5181,7 @@ test.describe('admin catalogs', () => {
     await expect(dialog.getByRole('heading', { name: 'Edit finance' })).toBeVisible()
     await expect(dialog.getByLabel('Owner')).toHaveValue('stardelt-finops')
     await expect(dialog.getByRole('checkbox', { name: 'Managed access' })).toBeChecked()
+    await expect(dialog.getByRole('button', { name: 'Remove tag domain=finance' })).toBeVisible()
 
     await expect(dialog.getByRole('checkbox', { name: 'browse for stardelt-finops' })).toBeChecked()
     await expect(dialog.getByRole('checkbox', { name: 'select for stardelt-finops' })).not.toBeChecked()
@@ -5226,7 +5230,26 @@ test.describe('admin catalogs', () => {
         { group: 'stardelt-analytics', verb: 'write' },
         { group: 'stardelt-qa', verb: 'browse' },
       ],
+      tags: ['domain=finance'],
     })
+    await expect(dialog).toBeHidden()
+    await context.close()
+  })
+
+  test('tags_can_be_added_and_removed', async ({ browser }) => {
+    const { context, page, writes } = await openEditable(browser, {
+      onPut: (route) => json(route, editedFinance({ tags: ['owner-team=ops'] })),
+    })
+    const dialog = await openEdit(page)
+
+    await dialog.getByLabel('Tags').fill('owner-team=ops')
+    await dialog.getByLabel('Tags').press('Enter')
+    await expect(dialog.getByRole('button', { name: 'Remove tag owner-team=ops' })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Remove tag domain=finance' }).click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    await expect.poll(() => writes.length).toBe(1)
+    expect(JSON.parse(writes[0].body ?? 'null').tags).toEqual(['owner-team=ops'])
     await expect(dialog).toBeHidden()
     await context.close()
   })
