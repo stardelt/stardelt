@@ -32,7 +32,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `agent_pods_ask` | `POST /api/agent-pods/{name}/ask` | execute | no | — | — | no | not exposed | — |
 | `agent_pods_create` | `POST /api/agent-pods` | execute | no | startAgentPod | — | no | not exposed | — |
 | `agent_pods_heartbeat` | `POST /api/agent-pods/{name}/heartbeat` | metadata | no | — | — | no | not exposed | — |
-| `agent_pods_job_start` | `POST /api/agent-pods/{name}/jobs` | execute | no | — | — | yes | not exposed | — |
+| `agent_pods_job_start` | `POST /api/agent-pods/{name}/jobs` | execute | no | startPodJob | — | yes | not exposed | — |
 | `agent_pods_list` | `GET /api/agent-pods` | read | yes | agentPods | platform_read | no | tool | — |
 | `agent_pods_stop` | `DELETE /api/agent-pods/{name}` | execute | no | stopAgentPod | — | no | not exposed | — |
 | `apps_detail` | `GET /api/apps/{id}` | read | yes | app | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
