@@ -5725,7 +5725,7 @@ export interface components {
              * @description Render this connection as a read-only catalog in the query engines (`src_<name>`).
              *     Only a group `postgresql` connection with `config.database`, a group `iceberg-rest`
              *     connection with `config.uri` and `config.warehouse`, or a group `delta` connection with
-             *     `config.hiveMetastoreUri`, may set it (stardelt#1895, #71, #81).
+             *     `config.hiveMetastoreUri` and its own S3 settings, may set it (stardelt#1895, #71, #81).
              */
             readableAsCatalog?: boolean;
             refreshInterval?: string | null;
