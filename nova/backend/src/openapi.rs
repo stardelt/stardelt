@@ -69,6 +69,7 @@ pub struct ErrorResponse {
         crate::model_proxy::models,
         crate::ask::ask,
         crate::ask::ask_stream,
+        crate::ask::harness_config,
         crate::agent_jobs::list,
         crate::agent_jobs::events,
         crate::agent_jobs::cancel,

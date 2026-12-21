@@ -3101,6 +3101,23 @@ where
     )
 }
 
+/// `GET /api/ask/harness` — Nova's canonical Agent loop specification, the same JSON the
+/// MCP tool `harness_config` returns; the Python harness reads it at start.
+#[utoipa::path(
+    get, operation_id = "harness_config", path = "/api/ask/harness", tag = "public", description = "Nova's canonical Agent loop specification, the same JSON the MCP tool `harness_config` returns: the system prompt, capability card, worked examples, tool schemas, recovery hints and inline/pod budgets. Any signed-in person may read it; it holds no platform or personal data. The Python harness (`stardelt agent`, `stardelt agent serve`) reads it at start so it hard-codes no copy. Answers `Cache-Control: no-store`.",
+    responses((status = 200, description = "The loop specification", body = Object), (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse))
+)]
+pub(crate) async fn harness_config() -> Response {
+    (
+        [(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        )],
+        axum::Json(crate::mcp::harness_config()),
+    )
+        .into_response()
+}
+
 /// `POST /api/ask/feedback` body.
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -4914,6 +4931,34 @@ mod tests {
         });
         let (status, _, _) = ask_body_call(&app(crate::router_tests::test_state()), at_limit).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn harness_config_route_serves_the_mcp_payload() {
+        let app = Router::new().route("/api/ask/harness", axum::routing::get(harness_config));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/ask/harness")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, crate::mcp::harness_config());
     }
 
     // --- the feedback route (slice b) -------------------------------------------------

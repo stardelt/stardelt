@@ -9,7 +9,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | cli | 23 |
 | excluded | 29 |
 | not exposed | 66 |
-| tool | 93 |
+| tool | 94 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -99,6 +99,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `eval_run_list` | `GET /api/evals/{id}/runs` | read | yes | — | — | yes | cli | — |
 | `eval_update` | `PUT /api/evals/{id}` | metadata | yes | — | — | yes | cli | — |
 | `export_dashboard` | `GET /api/admin/dashboards/{id}/export` | admin | no | — | — | no | not exposed | — |
+| `harness_config` | `GET /api/ask/harness` | read | yes | — | harness_config | yes | tool | — |
 | `health` | `GET /api/health` | read | yes | — | platform_status | yes | tool | — |
 | `ingest_upload` | `POST /api/ingest/upload` | data | yes | upload | — | no | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
 | `jobs_list` | `GET /api/jobs` | read | yes | jobs | platform_read | no | tool | — |

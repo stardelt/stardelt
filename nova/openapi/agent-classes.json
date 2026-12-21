@@ -345,6 +345,10 @@
       "class": "admin",
       "exposed": false
     },
+    "harness_config": {
+      "class": "read",
+      "exposed": true
+    },
     "health": {
       "class": "read",
       "exposed": true

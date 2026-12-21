@@ -2362,6 +2362,38 @@
         }
       }
     },
+    "/api/ask/harness": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/ask/harness` — Nova's canonical Agent loop specification, the same JSON the\nMCP tool `harness_config` returns; the Python harness reads it at start.",
+        "description": "Nova's canonical Agent loop specification, the same JSON the MCP tool `harness_config` returns: the system prompt, capability card, worked examples, tool schemas, recovery hints and inline/pod budgets. Any signed-in person may read it; it holds no platform or personal data. The Python harness (`stardelt agent`, `stardelt agent serve`) reads it at start so it hard-codes no copy. Answers `Cache-Control: no-store`.",
+        "operationId": "harness_config",
+        "responses": {
+          "200": {
+            "description": "The loop specification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ask/history": {
       "get": {
         "tags": [

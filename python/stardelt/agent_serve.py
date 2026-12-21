@@ -35,24 +35,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from stardelt import agent, mcp
 
 MAX_BODY = 1 << 20  # 1 MiB: a thread of questions, not a file.
-MAX_STEPS = agent.MAX_STEPS
 
 # One question at a time: the pod has one in-process MCP server and one person.
 ASK_LOCK = threading.Lock()
 
 
-def server(
-    nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=MAX_STEPS, send_rows=False, log=lambda line: None
-):
+def server(nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=None, send_rows=False, log=lambda line: None):
     """The HTTP server, not yet serving: the caller starts ``serve_forever`` (tests use port 0)."""
     token = os.environ.get("STARDELT_DOOR_TOKEN", "").strip()
-    handler = _handler(nova, mcp.Server(nova), endpoint, max_steps, send_rows, log, token=token)
+    config = agent.load_config(nova)
+    handler = _handler(nova, mcp.Server(nova), endpoint, max_steps, send_rows, log, token=token, config=config)
     httpd = ThreadingHTTPServer((bind, port), handler)
     httpd.daemon_threads = True
     return httpd
 
 
-def serve(nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=MAX_STEPS, send_rows=False, log=None):
+def serve(nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=None, send_rows=False, log=None):
     """Answer questions until the process is stopped (SIGTERM from the pod's stop)."""
     log = log or (lambda line: sys.stderr.write(line + "\n"))
     httpd = server(nova, endpoint, bind=bind, port=port, max_steps=max_steps, send_rows=send_rows, log=log)
@@ -68,7 +66,7 @@ def serve(nova, endpoint, *, bind="127.0.0.1", port=8080, max_steps=MAX_STEPS, s
     return 0
 
 
-def _handler(nova, tools, endpoint, max_steps, send_rows, log, token=""):
+def _handler(nova, tools, endpoint, max_steps, send_rows, log, token="", config=None):
     class Handler(BaseHTTPRequestHandler):
         # The answer is a stream that ends with the connection; HTTP/1.0 says that without
         # chunking it by hand.
@@ -118,6 +116,7 @@ def _handler(nova, tools, endpoint, max_steps, send_rows, log, token=""):
                         messages,
                         max_steps=max_steps,
                         send_rows=send_rows,
+                        config=config,
                         say=lambda line: self._event("step", {"text": line}),
                         propose=(
                             (lambda plan: self._event("proposal", plan))

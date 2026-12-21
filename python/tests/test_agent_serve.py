@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from stardelt import agent, agent_serve, api, mcp
-from tests.test_agent import FakeNova, SQL_VIEW, answer, tool_call
+from tests.test_agent import FakeNova, ROOMY_CONFIG, SQL_VIEW, answer, tool_call
 
 
 @pytest.fixture
@@ -160,6 +160,7 @@ def test_the_door_withholds_sql_rows_by_default(door):
         answer(tool_calls=[tool_call("1", "sql_read", {"sql": "select 1 as one"})]),
         answer("one is 1"),
         operation=SQL_VIEW,
+        config=ROOMY_CONFIG,
     )
     port = door(nova)
     status, _, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "what is one?"}]})
@@ -178,6 +179,7 @@ def test_the_door_passes_send_rows_on(door):
         answer(tool_calls=[tool_call("1", "sql_read", {"sql": "select 1 as one"})]),
         answer("one is 1"),
         operation=SQL_VIEW,
+        config=ROOMY_CONFIG,
     )
     port = door(nova, send_rows=True)
     status, _, body = call(port, "POST", "/v1/ask", {"messages": [{"role": "user", "content": "what is one?"}]})

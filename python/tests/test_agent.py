@@ -8,6 +8,50 @@ from stardelt import agent, mcp
 from tests.test_api import FakeResponse
 
 CATALOG_SEARCH = {"results": [{"namespace": "shop", "table": "orders", "catalog": "silver"}]}
+HARNESS_CONFIG = {
+    "systemPrompt": "served prompt",
+    "tools": [
+        {
+            "type": "function",
+            "function": {
+                "name": "propose_actions",
+                "description": "served propose",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"steps": {"type": "array"}, "reason": {"type": "string"}},
+                    "required": ["steps", "reason"],
+                },
+            },
+        }
+    ],
+    "budgets": {
+        "inline": {
+            "maxModelCalls": 3,
+            "maxToolCalls": 2,
+            "maxProposals": 3,
+            "maxMinutes": 10,
+            "maxToolResultChars": 50,
+        },
+        "pod": {
+            "maxModelCalls": 60,
+            "maxToolCalls": 120,
+            "maxProposals": 10,
+            "maxMinutes": 120,
+            "maxToolResultChars": 8000,
+        },
+    },
+    "recoveryHints": {"budgetSpent": "served budget hint"},
+}
+
+
+def config_with(**inline):
+    config = json.loads(json.dumps(HARNESS_CONFIG))
+    config["budgets"]["inline"].update(inline)
+    return config
+
+
+ROOMY_CONFIG = config_with(maxToolResultChars=20000)
+
 SQL_VIEW = {
     "statementId": "q1",
     "state": "SUCCEEDED",
@@ -21,12 +65,13 @@ SQL_VIEW = {
 class FakeNova:
     """A Nova that answers canned chat-completions bodies and one catalog operation."""
 
-    def __init__(self, *answers, endpoints=None, operation=None):
+    def __init__(self, *answers, endpoints=None, operation=None, config=None):
         self.answers = list(answers)
         self.bodies = []
         self.requests = []
         self.endpoints = list(endpoints or [])
         self.operation = CATALOG_SEARCH if operation is None else operation
+        self.config = HARNESS_CONFIG if config is None else config
 
     def _request(self, method, path, **kwargs):
         self.requests.append((method, path))
@@ -34,6 +79,8 @@ class FakeNova:
         return FakeResponse(payload=self.answers.pop(0))
 
     def call(self, operation_id, path=None, query=None, body=None):
+        if operation_id == "harness_config":
+            return self.config
         if operation_id == "model_endpoints_list":
             return self.endpoints
         return self.operation
@@ -98,7 +145,7 @@ def test_ask_runs_a_tool_and_returns_the_answer():
     messages = [{"role": "user", "content": "where are the orders?"}]
     said = []
 
-    text = agent.ask(nova, server, "local", messages, say=said.append)
+    text = agent.ask(nova, server, "local", messages, say=said.append, config=ROOMY_CONFIG)
 
     assert text == "silver.shop.orders holds the orders."
     assert nova.requests == [
@@ -106,7 +153,7 @@ def test_ask_runs_a_tool_and_returns_the_answer():
         ("POST", "/api/models/local/v1/chat/completions"),
     ]
     first = nova.bodies[0]
-    assert first["messages"][0] == {"role": "system", "content": agent.SYSTEM_PROMPT}
+    assert first["messages"][0] == {"role": "system", "content": HARNESS_CONFIG["systemPrompt"]}
     offered = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
     assert [t["function"]["name"] for t in first["tools"]] == [t["name"] for t in offered]
     tool_messages = [m for m in nova.bodies[1]["messages"] if m["role"] == "tool"]
@@ -137,7 +184,7 @@ def test_ask_stops_at_the_tool_cap_and_asks_for_words():
     assert len(nova.bodies) == 3
     last = nova.bodies[-1]
     assert "tools" not in last
-    assert last["messages"][-1] == {"role": "user", "content": agent.ANSWER_NOW}
+    assert last["messages"][-1] == {"role": "user", "content": HARNESS_CONFIG["recoveryHints"]["budgetSpent"]}
     assert said == ['· catalog_search {"q": "orders"}']
 
 
@@ -165,7 +212,7 @@ def test_ask_notes_the_cap_when_one_answer_carries_too_many_calls():
     assert len(nova.bodies) == 2
     last = nova.bodies[-1]
     assert "tools" not in last
-    assert last["messages"][-1] == {"role": "user", "content": agent.ANSWER_NOW}
+    assert last["messages"][-1] == {"role": "user", "content": HARNESS_CONFIG["recoveryHints"]["budgetSpent"]}
     assert said == []
 
 
@@ -180,10 +227,10 @@ def test_endpoint_max_tools_defaults_without_a_row_value():
     assert agent.endpoint_max_tools(rows, "capped") == 3
     assert agent.endpoint_max_tools(rows, "zero") == 1
     assert agent.endpoint_max_tools(rows, "huge") == 24
-    assert agent.endpoint_max_tools(rows, "missing") is agent.MAX_TOOLS
-    assert agent.endpoint_max_tools(rows, "string") is agent.MAX_TOOLS
-    assert agent.endpoint_max_tools(rows, "unknown") is agent.MAX_TOOLS
-    assert agent.endpoint_max_tools([], "capped") is agent.MAX_TOOLS
+    assert agent.endpoint_max_tools(rows, "missing") is None
+    assert agent.endpoint_max_tools(rows, "string") is None
+    assert agent.endpoint_max_tools(rows, "unknown") is None
+    assert agent.endpoint_max_tools([], "capped") is None
 
 
 def test_the_thread_is_kept_between_questions():
@@ -229,7 +276,7 @@ def test_sql_read_rows_reach_the_model_only_when_send_rows_is_on():
             operation=SQL_VIEW,
         )
         messages = [{"role": "user", "content": "what is one?"}]
-        agent.ask(nova, mcp.Server(nova), "local", messages, send_rows=send_rows)
+        agent.ask(nova, mcp.Server(nova), "local", messages, send_rows=send_rows, config=ROOMY_CONFIG)
         return json.loads(nova.bodies[1]["messages"][-1]["content"])
 
     assert sent(False) == {
@@ -263,7 +310,7 @@ def test_a_single_value_reaches_the_model_with_send_aggregates():
             operation=operation,
         )
         messages = [{"role": "user", "content": "what is one?"}]
-        agent.ask(nova, mcp.Server(nova), "local", messages, send_rows=send_rows, send_aggregates=send_aggregates)
+        agent.ask(nova, mcp.Server(nova), "local", messages, send_rows=send_rows, send_aggregates=send_aggregates, config=ROOMY_CONFIG)
         return nova.bodies[1]["messages"][-1]["content"]
 
     assert json.loads(sent(False, True))["rows"] == [[1]]
@@ -303,7 +350,7 @@ def test_without_rows_fails_closed_when_mcp_cut_the_result():
         }
     )["result"]["content"][0]["text"]
     assert len(raw) > mcp.MAX_TEXT and "SECRET-" in raw  # mcp cut it: not JSON any more
-    agent.ask(nova, mcp.Server(nova), "local", messages)
+    agent.ask(nova, mcp.Server(nova), "local", messages, config=ROOMY_CONFIG)
 
     sent = nova.bodies[1]["messages"][-1]["content"]
     assert "SECRET-" not in sent
@@ -321,12 +368,10 @@ def test_propose_is_offered_only_with_a_callback():
     assert [t["function"]["name"] for t in offered] == [t["name"] for t in listed]
     assert agent.PROPOSE_TOOL not in [t["function"]["name"] for t in offered]
 
-    with_propose = agent.openai_tools(listed, propose=True)
+    with_propose = agent.openai_tools(listed, propose=True, config=HARNESS_CONFIG)
     propose = next(t for t in with_propose if t["function"]["name"] == agent.PROPOSE_TOOL)
-    parameters = propose["function"]["parameters"]
-    assert parameters["required"] == ["steps", "reason"]
-    assert parameters["properties"]["steps"]["minItems"] == 1
-    assert parameters["properties"]["steps"]["maxItems"] == 5
+    assert propose["function"]["description"] == "served propose"
+    assert propose["function"]["parameters"] == HARNESS_CONFIG["tools"][0]["function"]["parameters"]
 
 
 def test_a_proposal_ends_the_turn():
@@ -364,3 +409,100 @@ def test_a_proposal_without_a_callback_is_refused_and_the_loop_goes_on():
     assert said == [], "a refused proposal is not a step"
     offered = nova.bodies[0]["tools"]
     assert agent.PROPOSE_TOOL not in [t["function"]["name"] for t in offered]
+
+
+def test_the_system_prompt_comes_from_harness_config():
+    config = json.loads(json.dumps(HARNESS_CONFIG))
+    config["systemPrompt"] = "a served system prompt"
+    nova = FakeNova(answer(content="ok"), config=config)
+    agent.ask(nova, mcp.Server(nova), "local", [{"role": "user", "content": "hi"}])
+    assert nova.bodies[0]["messages"][0] == {"role": "system", "content": "a served system prompt"}
+
+
+def test_the_propose_schema_comes_from_harness_config():
+    listed = mcp.Server(FakeNova()).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+    with_propose = agent.openai_tools(listed, propose=True, config=HARNESS_CONFIG)
+    propose = next(t for t in with_propose if t["function"]["name"] == agent.PROPOSE_TOOL)
+    assert propose["function"]["description"] == "served propose"
+    assert propose["function"]["parameters"] == HARNESS_CONFIG["tools"][0]["function"]["parameters"]
+
+    with pytest.raises(ValueError) as missing:
+        agent.openai_tools(listed, propose=True)
+    assert str(missing.value) == "harness_config has no propose_actions tool"
+    with pytest.raises(ValueError) as empty:
+        agent.openai_tools(listed, propose=True, config={"tools": []})
+    assert str(empty.value) == "harness_config has no propose_actions tool"
+
+    nova = FakeNova(answer(content="ok"))
+    agent.ask(nova, mcp.Server(nova), "local", [{"role": "user", "content": "hi"}], propose=lambda plan: None)
+    offered = next(t for t in nova.bodies[0]["tools"] if t["function"]["name"] == agent.PROPOSE_TOOL)
+    assert offered["function"]["description"] == "served propose"
+    assert offered["function"]["parameters"] == HARNESS_CONFIG["tools"][0]["function"]["parameters"]
+
+
+def test_the_inline_budgets_come_from_harness_config():
+    # maxToolCalls = 2: the third tool call stops the loop and asks for words.
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("1", "catalog_search", {"q": "a"})]),
+        answer(tool_calls=[tool_call("2", "catalog_search", {"q": "b"})]),
+        answer(tool_calls=[tool_call("3", "catalog_search", {"q": "c"})]),
+        answer(content="done"),
+    )
+    text = agent.ask(nova, mcp.Server(nova), "local", [{"role": "user", "content": "hi"}], max_steps=5)
+    assert len(nova.bodies) == 4
+    assert text == (
+        "done\n\nI stopped after 2 tool calls, so this answer may be incomplete; "
+        "ask a narrower follow-up to go on."
+    )
+
+    # maxModelCalls = 3: three tool-call turns, then one final answer turn without tools.
+    nova_model = FakeNova(
+        answer(tool_calls=[tool_call("1", "catalog_search", {"q": "a"})]),
+        answer(tool_calls=[tool_call("2", "catalog_search", {"q": "b"})]),
+        answer(tool_calls=[tool_call("3", "catalog_search", {"q": "c"})]),
+        answer(content="done"),
+    )
+    text = agent.ask(
+        nova_model, mcp.Server(nova_model), "local", [{"role": "user", "content": "hi"}], max_tools=10
+    )
+    assert text == "done"
+    assert len(nova_model.bodies) == 4
+    assert "tools" not in nova_model.bodies[-1]
+
+
+def test_a_tool_result_is_cut_at_max_tool_result_chars():
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("1", "catalog_search", {"q": "orders"})]),
+        answer(content="done"),
+    )
+    agent.ask(nova, mcp.Server(nova), "local", [{"role": "user", "content": "hi"}])
+    full = json.dumps(CATALOG_SEARCH, ensure_ascii=False)
+    assert len(full) > HARNESS_CONFIG["budgets"]["inline"]["maxToolResultChars"]
+    sent = nova.bodies[1]["messages"][-1]["content"]
+    assert sent == full[:50] + "\n… cut at 50 characters; narrow the request"
+
+
+def test_the_budget_spent_hint_comes_from_harness_config():
+    config = json.loads(json.dumps(HARNESS_CONFIG))
+    config["recoveryHints"]["budgetSpent"] = "a served budget hint"
+    nova = FakeNova(
+        answer(tool_calls=[tool_call("1", "catalog_search", {"q": "x"})]),
+        answer(content="done"),
+        config=config,
+    )
+    agent.ask(nova, mcp.Server(nova), "local", [{"role": "user", "content": "hi"}], max_steps=1)
+    assert nova.bodies[-1]["messages"][-1] == {"role": "user", "content": "a served budget hint"}
+
+
+def test_load_config_rejects_an_answer_that_is_not_the_loop_specification():
+    class Bad:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def call(self, operation_id):
+            return self.answer
+
+    for bad in (None, [], {}, {"systemPrompt": "x"}, {"systemPrompt": 1, "tools": []}, {"systemPrompt": "x", "tools": {}}):
+        with pytest.raises(ValueError) as raised:
+            agent.load_config(Bad(bad))
+        assert str(raised.value) == "harness_config did not return the loop specification"
