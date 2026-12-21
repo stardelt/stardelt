@@ -160,6 +160,26 @@
                 "--cluster"
               ],
               "help": "a group SparkCluster this kernel uses; the host becomes spark-<cluster>.<Nova's domain>"
+            },
+            {
+              "flags": [
+                "--no-mcp"
+              ],
+              "help": "skip writing VS Code's mcp.json",
+              "flag": true
+            },
+            {
+              "flags": [
+                "--workspace"
+              ],
+              "help": "write mcp.json inside this workspace's .vscode folder instead of VS Code's user mcp.json"
+            },
+            {
+              "flags": [
+                "--mcp-url"
+              ],
+              "help": "configure direct HTTP (<nova>/api/mcp) instead of the default stardelt mcp stdio bridge",
+              "flag": true
             }
           ],
           "commands": []

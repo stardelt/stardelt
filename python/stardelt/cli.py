@@ -127,6 +127,22 @@ def _parser():
         "--cluster",
         help="a group SparkCluster this kernel uses; the host becomes spark-<cluster>.<Nova's domain>",
     )
+    editor.add_argument(
+        "--no-mcp",
+        action="store_true",
+        default=False,
+        help="skip writing VS Code's mcp.json",
+    )
+    editor.add_argument(
+        "--workspace",
+        help="write mcp.json inside this workspace's .vscode folder instead of VS Code's user mcp.json",
+    )
+    editor.add_argument(
+        "--mcp-url",
+        action="store_true",
+        default=False,
+        help="configure direct HTTP (<nova>/api/mcp) instead of the default stardelt mcp stdio bridge",
+    )
     sql = commands.add_parser("sql", help="run one statement as you")
     sql.add_argument("statement", nargs="?", help="the SQL text; or use -f")
     sql.add_argument("-f", "--file", help="read the SQL text from this file, or from standard input when it is -")
@@ -776,6 +792,11 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                 nova, host = _nova_client(args, environ, session, stderr)
                 cluster = compute.default(nova)["name"]
             path = vscode_setup.install(environ, host=args.host, spark_host=args.spark_host, cluster=cluster)
+            mcp_path = None
+            if not args.no_mcp:
+                mcp_path = vscode_setup.install_mcp(
+                    environ, host=args.host, workspace=args.workspace, mcp_url=args.mcp_url
+                )
         except _NoHost as err:
             stderr.write(f"stardelt: {err}\n")
             return USAGE
@@ -801,6 +822,8 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
             stderr.write(f"stardelt: {err}\n")
             return ERROR
         stdout.write(f"{path}\n")
+        if mcp_path is not None:
+            stdout.write(f"{mcp_path}\n")
         return OK
 
     if args.command == "doctor":
