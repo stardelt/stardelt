@@ -2708,7 +2708,7 @@ pub async fn ensure_access_sync(
 /// (decision D-op-5 of `design/operator-parity.md`: a constant per operator release).
 /// `stardelt-platform`'s `scripts/check-operator-pins.sh` compares this constant with its pin
 /// (stardelt-platform#759).
-pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:4a6e6b3bcf31c0856197112e834595e95c1d029514db4553ae2b217701d2f699";
+pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:535e42553ba2d5b3655ac9fa0647287272a989bb385acde345a0775321d13d11";
 
 /// Secrets the Nova Deployment reads and cannot start without: the state store's URL
 /// (created by CloudNative-PG), the object-store keys (created with the Lakehouse) and the
