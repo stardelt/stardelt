@@ -9,5 +9,6 @@ pub mod model_endpoint;
 pub mod pipeline;
 pub mod recipient;
 pub mod service_principal;
+pub mod spark_cluster;
 pub mod share;
 pub mod sql_warehouse;
