@@ -606,6 +606,13 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../openapi/nova.json")
     }
 
+    #[test]
+    fn descriptions_name_the_configured_layer_order() {
+        let json = document_json();
+        assert!(json.contains("the configured layer order"));
+        assert!(!json.contains(concat!("bronze", ", silver, gold")));
+    }
+
     /// Every `public` operation says what it does: the API reference and the MCP/CLI
     /// consumers show this text, and a bare path tells a reader nothing (#95).
     #[test]

@@ -57,8 +57,8 @@ use crate::error::Fail;
 pub struct AdminCatalog {
     /// `metadata.name`: the name users type (`finance.orders`) and the warehouse name.
     pub name: String,
-    /// A medallion layer (configured layer order, `NOVA_CATALOG_LAYERS`, default bronze,
-    /// silver, gold) from the `stardelt.io/layer` label or the catalog's own name; absent
+    /// A medallion layer (configured layer order, `NOVA_CATALOG_LAYERS`) from the
+    /// `stardelt.io/layer` label or the catalog's own name; absent
     /// for every other catalog (stardelt-nova#109).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
@@ -205,7 +205,7 @@ pub struct NewTeamResponse {
     operation_id = "admin_catalogs_list",
     path = "/api/admin/catalogs",
     tag = "internal",
-    description = "Every `Catalog` of the platform namespace, ordered by the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold), then the rest alphabetically (`layer`: the `stardelt.io/layer` label, else the catalog's own name; `environment`: `production` when the resource carries `stardelt.io/environment: production`, absent otherwise): identity, owner, managed access, the storage key prefix, phase and the grants and conditions the access-sync job last wrote. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. The write is `PUT /api/admin/catalogs/{name}/access`; this route never changes anything. A catalog the job has not observed yet answers `phase: \"Unknown\"` with no conditions. Without a cluster connection (a local run) the answer is an empty list. Answers `Cache-Control: no-store`.",
+    description = "Every `Catalog` of the platform namespace, ordered by the configured layer order (`NOVA_CATALOG_LAYERS`), then the rest alphabetically (`layer`: the `stardelt.io/layer` label, else the catalog's own name; `environment`: `production` when the resource carries `stardelt.io/environment: production`, absent otherwise): identity, owner, managed access, the storage key prefix, phase and the grants and conditions the access-sync job last wrote. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. The write is `PUT /api/admin/catalogs/{name}/access`; this route never changes anything. A catalog the job has not observed yet answers `phase: \"Unknown\"` with no conditions. Without a cluster connection (a local run) the answer is an empty list. Answers `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "One row per catalog, medallion layers first, then by name", body = [AdminCatalog]),
         (status = 403, description = "The caller is not a platform administrator", body = crate::openapi::ErrorResponse),

@@ -272,7 +272,7 @@ pub struct AppState {
     pub metrics_round: tokio::sync::Mutex<()>,
     /// When an administrator last asked for a refresh: at most one per minute (#263).
     pub metrics_refresh: Mutex<Option<std::time::Instant>>,
-    /// Which medallion layer each catalog carries (`bronze`, `silver`, `gold`), from the
+    /// Which medallion layer each catalog carries (a configured layer, catalog::configured_layers), from the
     /// `stardelt.io/layer` label on the `Catalog` resources and cached for 60 s
     /// (`catalog::catalog_layers`). Caller independent: a layer describes the catalog, the
     /// caller only decides which catalogs are listed.
