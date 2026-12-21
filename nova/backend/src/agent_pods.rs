@@ -2414,6 +2414,7 @@ mod tests {
                         arguments: None,
                         class: "data".to_string(),
                         target: Some("t".to_string()),
+                        object: None,
                         arguments_sha256: "aaa".to_string(),
                     }],
                 })
@@ -2487,6 +2488,7 @@ mod tests {
                         arguments: None,
                         class: "data".to_string(),
                         target: Some("t".to_string()),
+                        object: None,
                         arguments_sha256: "aaa".to_string(),
                     }],
                 })

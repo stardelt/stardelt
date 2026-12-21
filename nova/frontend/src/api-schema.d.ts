@@ -6215,6 +6215,8 @@ export interface components {
             class: string;
             /** @description `sql` or `tool`. */
             kind: string;
+            /** @description The written object name for a destructive step's typed confirmation. */
+            object?: string | null;
             /** @description The SQL text, for a `sql` step. */
             sql?: string | null;
             /** @description What the step touches: the catalog for SQL, `pipeline <ns>/<name>` for a run. */

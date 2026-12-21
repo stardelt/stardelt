@@ -23,6 +23,7 @@ fn sql_step(sql: &str) -> PlanStep {
         arguments: None,
         class: "data".into(),
         target: Some("playground".into()),
+        object: None,
         arguments_sha256: "0".repeat(64),
     }
 }
@@ -35,6 +36,7 @@ fn tool_step(tool: &str, class: &str, arguments: Value) -> PlanStep {
         arguments: Some(arguments),
         class: class.into(),
         target: None,
+        object: None,
         arguments_sha256: "0".repeat(64),
     }
 }

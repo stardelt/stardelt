@@ -31,6 +31,7 @@ import { cellText } from '../agentThread'
 import { tokenizeSql } from '../sqlHighlight'
 import { TOKEN_CLASS } from '../sqlTokens'
 import { Markdown } from './Markdown'
+import { ConfirmNameField } from './ConfirmName'
 import { SqlRunBlock } from './SqlRunBlock'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -509,6 +510,8 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
   const [busy, setBusy] = useState(false)
   // A refusal the API will repeat (gone, decided, not yours): the buttons go away.
   const [closed, setClosed] = useState(false)
+  // What the person typed for each destructive step's typed confirmation, by step index.
+  const [confirmTyped, setConfirmTyped] = useState<Record<number, string>>({})
   // The window closes on its own: the card re-renders at `expiresAt`, with no click (#2563, D3).
   const [now, setNow] = useState(() => Date.now())
   // Whole minutes left, never negative: the API refuses an expired proposal with a 410.
@@ -563,8 +566,14 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
           tool: null,
           arguments: null,
           target: null,
+          object: null,
         }]
       : []
+  const confirmName = (step: AskPlanStep) => (step.object ?? step.target ?? '').trim()
+  const confirmed = planSteps.every((step, index) =>
+    step.class !== 'destructive'
+    || (confirmName(step) !== '' && (confirmTyped[index] ?? '').trim() === confirmName(step)),
+  )
   const pipelineStarts = planSteps.filter(step => step.tool === 'pipeline_start').length
   const outcomes = Array.isArray((result?.result as { steps?: unknown } | null | undefined)?.steps)
     ? (result?.result as { steps: AskStepOutcome[] }).steps
@@ -579,11 +588,18 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
       <p className={`text-xs ${header.text_class}`}>{header.text}</p>
       <ol className="space-y-2" data-testid="ask-proposal-steps">
         {planSteps.map((step, index) => (
-          <li key={index} className="space-y-1" data-testid="ask-proposal-step">
+          <li
+            key={index}
+            className={`space-y-1${step.class === 'destructive' ? ' rounded-[10px] border border-bad/50 bg-bad/10 p-2' : ''}`}
+            data-testid="ask-proposal-step"
+            data-class={step.class}
+          >
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               <span className="text-text-dim">Step {index + 1}</span>
               <span
-                className="rounded border border-border px-1.5 py-px font-mono"
+                className={`rounded border px-1.5 py-px font-mono ${
+                  step.class === 'destructive' ? 'border-bad/60 bg-bad/10 text-bad' : 'border-border'
+                }`}
                 data-testid="ask-proposal-step-class"
               >{step.class}</span>
               {step.target && <span className="font-mono text-text-dim">{step.target}</span>}
@@ -604,6 +620,16 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
               >{JSON.stringify(step.arguments ?? {}, null, 2)}</pre>
             )}
             <StepOutcome step={step} outcome={outcomes?.[index] ?? null} index={index} />
+            {step.class === 'destructive' && result === null && !closed && !expired && (
+              <div data-testid="ask-proposal-step-confirm">
+                <ConfirmNameField
+                  name={confirmName(step)}
+                  typed={confirmTyped[index] ?? ''}
+                  setTyped={value => setConfirmTyped(m => ({ ...m, [index]: value }))}
+                  label={<>Type <span className="font-mono text-text">{confirmName(step)}</span> to confirm this destructive step.</>}
+                />
+              </div>
+            )}
           </li>
         ))}
       </ol>
@@ -623,7 +649,7 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
               type="button"
               className="py-1.5 px-3 text-sm"
               data-testid="ask-proposal-approve"
-              disabled={busy}
+              disabled={busy || !confirmed}
               onClick={() => void decide('approve')}
             >Approve</Button>
             <Button variant="raised"

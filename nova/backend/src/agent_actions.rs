@@ -131,6 +131,9 @@ pub(crate) struct PlanStep {
     /// What the step touches: the catalog for SQL, `pipeline <ns>/<name>` for a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The written object name for a destructive step's typed confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
     /// Hex SHA-256 of the step's exact SQL or canonical arguments (never the values).
     pub arguments_sha256: String,
 }
@@ -159,13 +162,16 @@ fn plan_sql_step(
     target: Option<crate::sql_class::Target>,
 ) -> PlanStep {
     let arguments_sha256 = sha256_hex(sql.as_bytes());
+    let object = target.as_ref().and_then(crate::sql_class::Target::written);
+    let catalog = target.as_ref().and_then(|t| t.catalog.clone());
     PlanStep {
         kind: "sql".to_string(),
         sql: Some(sql),
         tool: None,
         arguments: None,
         class: class.as_str().to_string(),
-        target: target.and_then(|target| target.catalog),
+        target: catalog,
+        object,
         arguments_sha256,
     }
 }
@@ -368,6 +374,7 @@ async fn check_step(
             arguments: Some(arguments),
             class: "data".to_string(),
             target,
+            object: None,
             arguments_sha256,
         });
     }
@@ -404,6 +411,7 @@ fn metadata_step(
         arguments: Some(arguments),
         class: "metadata".to_string(),
         target,
+        object: None,
         arguments_sha256,
     })
 }
@@ -468,6 +476,7 @@ fn api_step(state: &Arc<AppState>, operation: &str, raw: &Value) -> Result<PlanS
         arguments: Some(arguments),
         class: class.to_string(),
         target: Some(format!("{method} {uri}")),
+        object: None,
         arguments_sha256,
     })
 }
@@ -1530,11 +1539,18 @@ mod tests {
         let step = plan_sql_step(sql.to_string(), class, target);
         assert_eq!(step.class, "change");
         assert_eq!(step.target.as_deref(), Some("bronze"));
+        assert_eq!(step.object.as_deref(), Some("bronze.shop.customers"));
         let sql = "DROP TABLE bronze.shop.customers";
         let (class, _, target) = crate::sql_class::statement_class(sql).expect(sql);
         let step = plan_sql_step(sql.to_string(), class, target);
         assert_eq!(step.class, "destructive");
         assert_eq!(step.target.as_deref(), Some("bronze"));
+        assert_eq!(step.object.as_deref(), Some("bronze.shop.customers"));
+        let sql = "INSERT INTO shop.orders VALUES (1)";
+        let (class, _, target) = crate::sql_class::statement_class(sql).expect(sql);
+        let step = plan_sql_step(sql.to_string(), class, target);
+        assert_eq!(step.target, None);
+        assert_eq!(step.object.as_deref(), Some("shop.orders"));
     }
 
     #[tokio::test]
@@ -1594,6 +1610,7 @@ mod tests {
                     arguments: None,
                     class: "change".to_string(),
                     target: Some("bronze".to_string()),
+                    object: None,
                     arguments_sha256: "abc".to_string(),
                 },
                 PlanStep {
@@ -1603,6 +1620,7 @@ mod tests {
                     arguments: None,
                     class: "change".to_string(),
                     target: Some("bronze".to_string()),
+                    object: None,
                     arguments_sha256: "def".to_string(),
                 },
             ],
