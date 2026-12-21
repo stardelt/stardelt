@@ -221,7 +221,7 @@ fn propose_description() -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {{\"sql\": \"…\"}}, tool steps as {{\"tool\": \"<tool>\", \"arguments\": {{…}}}} with a tool from [{tools}] and that tool's arguments, and the person's own buttons as {{\"operation\": \"<operationId>\", \"path\": {{…}}}} from [{operations}]. A button that takes a JSON body carries it as `body`: one of [{body_operations}]; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person. You may call this at most 3 times per task; a refusal explains why and what to do next."
+        "Propose a plan of 1 to 5 steps, SQL first: anything you can say in SQL, propose as SQL, one complete statement per SQL step as {{\"sql\": \"…\"}}. A SQL step is in one of three classes: change (INSERT, UPDATE, DELETE with WHERE, MERGE, CREATE TABLE … AS) runs after the person approves; destructive (DROP, TRUNCATE, DELETE without WHERE, ALTER … DROP, CREATE OR REPLACE over an existing object) shows the step red and the person must type the object's name, must name its catalog, and on a production catalog only an administrator may propose it; never (GRANT, REVOKE and role/access statements) is refused with `access is managed on the Catalog resource, not with SQL`, and a statement that cannot be parsed is refused with `this statement cannot be proposed`; say the refusal's sentence and do not retry it. Then tool steps as {{\"tool\": \"<tool>\", \"arguments\": {{…}}}} with a tool from [{tools}] and that tool's arguments, and the person's own buttons as {{\"operation\": \"<operationId>\", \"path\": {{…}}}} from [{operations}]. A button that takes a JSON body carries it as `body`: one of [{body_operations}]; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person. You may call this at most 3 times per task; a refusal explains why and what to do next."
     )
 }
 /// The parameters of `propose_actions`.
@@ -243,7 +243,7 @@ fn propose_parameters() -> Value {
                     "properties": {
                         "sql": {
                             "type": "string",
-                            "description": "One complete Trino data-change statement. Look the table's columns up first.",
+                            "description": "One complete Trino SQL statement — a change or a destructive statement. Look the table's columns up first.",
                         },
                         "tool": {
                             "type": "string",
@@ -1188,12 +1188,33 @@ mod tests {
                 "description lost body operation {name}: {description}"
             );
         }
+        for needle in ["destructive", "Catalog resource"] {
+            assert!(
+                description.contains(needle),
+                "description lost {needle}: {description}"
+            );
+        }
         assert!(
             item["tool"]["description"]
                 .as_str()
                 .unwrap()
                 .contains("dashboard_apply")
         );
+    }
+
+    #[test]
+    fn propose_parameters_name_the_sql_classes() {
+        let parameters = propose_parameters();
+        let description =
+            parameters["properties"]["steps"]["items"]["properties"]["sql"]["description"]
+                .as_str()
+                .expect("the sql description");
+        for needle in ["change", "destructive", "columns"] {
+            assert!(
+                description.contains(needle),
+                "the sql description lost {needle}: {description}"
+            );
+        }
     }
 
     #[test]
