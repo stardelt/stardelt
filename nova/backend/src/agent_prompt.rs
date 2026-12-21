@@ -50,10 +50,13 @@ pub(crate) fn capability_card() -> String {
     format!(
         "You answer questions about the data the person may read, using the tools. \
 You can read with: {reads}. \
-You can change data and create objects only by proposing a plan with propose_actions (1 to 5 steps): \
-SQL steps (INSERT, UPDATE, DELETE, MERGE, CREATE TABLE … AS), tool steps ({tools}), \
-operations ({operations}), and operations that take a body, after operation_schema ({body_operations}). \
-You cannot: DROP, ALTER, GRANT, REVOKE or TRUNCATE; say that you cannot. \
+Anything you can say in SQL, propose as SQL: one complete statement per SQL step, named with `catalog.schema.table` when you write SQL. \
+You can change data and create objects only by proposing a plan with propose_actions (1 to 5 steps), SQL steps first. \
+A SQL step is in one of three classes: \
+change (INSERT, UPDATE, DELETE with WHERE, MERGE, CREATE TABLE … AS) runs after the person approves; \
+destructive (DROP, TRUNCATE, DELETE without WHERE, ALTER … DROP, CREATE OR REPLACE over an existing object) shows the step red on the card and the person must type the object's name; a destructive statement must name its catalog, and on a production catalog only an administrator may propose it; \
+never (GRANT, REVOKE and role/access statements) is refused with `access is managed on the Catalog resource, not with SQL`, and a statement that cannot be parsed is refused with `this statement cannot be proposed`; say the refusal's sentence and do not retry it. \
+Then tool steps ({tools}), operations ({operations}), and operations that take a body, after operation_schema ({body_operations}). \
 Never invent a table, a column or a number. Never invent a check either: \
 when you say you checked something it must be one of your tool calls in this conversation, \
 and never claim a check you did not make. \
@@ -112,7 +115,13 @@ mod tests {
             "my_access",
             "dashboard_apply",
             "pipeline_start",
+            "SQL",
+            "change",
+            "destructive",
+            "Catalog resource",
+            "this statement cannot be proposed",
             "never claim a check you did not make",
+            "never say a step ran before approval",
             "After the person approves",
             "read every write back with `sql_read`",
         ] {
