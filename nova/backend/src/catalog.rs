@@ -14,7 +14,7 @@
 //! before the person tries.
 //!
 //! **The medallion layer.** The lakehouse keeps one catalog per configured layer
-//! (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) next to the catalogs that carry
+//! (`NOVA_CATALOG_LAYERS`) next to the catalogs that carry
 //! none (stardelt-nova#109). The layer is the `stardelt.io/layer` label on the `Catalog`
 //! resource, else the catalog's own name when it is a configured layer
 //! ([`catalog_layers`], cached for 60 s); the catalog list, the Overview metrics and the
@@ -66,8 +66,8 @@ pub const SOURCE_CATALOG_PREFIX: &str = "src_";
 /// How long one person's catalog visibility is trusted before Trino is asked again.
 const ACCESS_TTL: Duration = Duration::from_secs(30);
 
-/// The default medallion layers, used when `NOVA_CATALOG_LAYERS` is unset: the configured
-/// layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold). One catalog per layer,
+/// The default medallion layers, used when `NOVA_CATALOG_LAYERS` is unset: the default
+/// configured layer order (`NOVA_CATALOG_LAYERS`). One catalog per layer,
 /// next to the catalogs that carry none (stardelt-nova#109,
 /// `design/data-engineer-workflow.md`).
 const DEFAULT_LAYERS: [&str; 3] = ["bronze", "silver", "gold"];
@@ -109,8 +109,8 @@ pub fn parse_layers(raw: Option<&str>) -> Vec<String> {
     layers
 }
 
-/// The configured layer order, read once per process from `NOVA_CATALOG_LAYERS` (default
-/// bronze, silver, gold; empty when layers are off).
+/// The configured layer order, read once per process from `NOVA_CATALOG_LAYERS` (empty
+/// when layers are off).
 pub fn configured_layers() -> &'static [String] {
     static CATALOG_LAYERS: OnceLock<Vec<String>> = OnceLock::new();
     CATALOG_LAYERS
@@ -204,8 +204,8 @@ pub struct CatalogInfo {
     pub name: String,
     /// The Lakekeeper warehouse id behind that name.
     pub id: String,
-    /// A configured layer (the configured layer order, `NOVA_CATALOG_LAYERS`, default
-    /// bronze, silver, gold) when the catalog is a medallion layer — from the
+    /// A configured layer (the configured layer order, `NOVA_CATALOG_LAYERS`) when the
+    /// catalog is a medallion layer — from the
     /// `stardelt.io/layer` label on its `Catalog` resource, else from its name. Absent for
     /// every other catalog.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -236,8 +236,8 @@ pub struct CatalogInfo {
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct CatalogsResponse {
     /// Every catalog the caller may browse (`?catalog=` accepts any of these names),
-    /// ordered by the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze,
-    /// silver, gold), then the rest alphabetically.
+    /// ordered by the configured layer order (`NOVA_CATALOG_LAYERS`), then the rest
+    /// alphabetically.
     pub catalogs: Vec<CatalogInfo>,
     /// The catalog a request without `?catalog=` works in.
     pub default: String,
@@ -446,24 +446,30 @@ pub fn layer_rank_in(layers: &[String], layer: Option<&str>) -> usize {
         .unwrap_or(layers.len())
 }
 
-/// [`layer_rank_in`] over the configured layer order.
-pub fn layer_rank(layer: Option<&str>) -> usize {
-    layer_rank_in(configured_layers(), layer)
-}
-
-/// Sort catalogs by [`layer_rank`], then by name: the configured layers first, in the
-/// configured order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold), then every other
-/// catalog alphabetically.
-pub fn sort_by_layer<T>(
+/// Sort catalogs by [`layer_rank_in`] over `layers`, then by name: the configured layers
+/// first, in the given order, then every other catalog alphabetically.
+pub fn sort_by_layer_in<T>(
+    layers: &[String],
     rows: &mut [T],
     layer: impl Fn(&T) -> Option<&str>,
     name: impl Fn(&T) -> &str,
 ) {
     rows.sort_by(|a, b| {
-        layer_rank(layer(a))
-            .cmp(&layer_rank(layer(b)))
+        layer_rank_in(layers, layer(a))
+            .cmp(&layer_rank_in(layers, layer(b)))
             .then_with(|| name(a).cmp(name(b)))
     });
+}
+
+/// Sort catalogs by [`layer_rank_in`] over the configured layer order, then by name: the
+/// configured layers first, in the configured order (`NOVA_CATALOG_LAYERS`), then every
+/// other catalog alphabetically.
+pub fn sort_by_layer<T>(
+    rows: &mut [T],
+    layer: impl Fn(&T) -> Option<&str>,
+    name: impl Fn(&T) -> &str,
+) {
+    sort_by_layer_in(configured_layers(), rows, layer, name);
 }
 
 /// Every catalog's medallion layer, from the `stardelt.io/layer` label on the `Catalog`
@@ -973,7 +979,7 @@ pub async fn first_writable_catalog(
     operation_id = "catalogs_list",
     path = "/api/catalog/catalogs",
     tag = "public",
-    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it. The order is the configured layer order (`NOVA_CATALOG_LAYERS`, default bronze, silver, gold) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
+    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
     responses(
         (status = 200, description = "The browsable catalogs and the default one", body = CatalogsResponse),
         (status = 502, description = "The query engine or the catalog is not reachable", body = crate::openapi::ErrorResponse),
@@ -2454,6 +2460,25 @@ mod tests {
         assert_eq!(layer_rank_in(&layers, Some("30_serve")), 2);
         assert_eq!(layer_rank_in(&layers, Some("bronze")), 3);
         assert_eq!(layer_rank_in(&layers, None), 3);
+    }
+
+    #[test]
+    fn sort_by_layer_in_custom_order() {
+        let layers: Vec<String> = ["10_raw", "20_clean", "30_serve"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let mut rows = vec![
+            ("zeta", None),
+            ("gold", Some("gold")),
+            ("serve", Some("30_serve")),
+            ("raw", Some("10_raw")),
+            ("clean", Some("20_clean")),
+            ("alpha", None),
+        ];
+        sort_by_layer_in(&layers, &mut rows, |row| row.1, |row| row.0);
+        let names: Vec<&str> = rows.iter().map(|row| row.0).collect();
+        assert_eq!(names, ["raw", "clean", "serve", "alpha", "gold", "zeta"]);
     }
 
     #[test]
