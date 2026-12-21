@@ -141,6 +141,10 @@
       "class": "metadata",
       "exposed": false
     },
+    "ask_run_cancel": {
+      "class": "execute",
+      "exposed": false
+    },
     "ask_run_events": {
       "class": "read",
       "exposed": false

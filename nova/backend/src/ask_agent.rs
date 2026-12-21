@@ -305,7 +305,7 @@ fn propose_parameters() -> Value {
 }
 
 /// One tool call an agent answer made, for the panel (D5).
-#[derive(Clone, Debug, PartialEq, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AskStep {
     /// The MCP tool the model called.

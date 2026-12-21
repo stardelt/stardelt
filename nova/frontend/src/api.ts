@@ -2143,6 +2143,9 @@ export const api = {
   attachRun,
   /** The caller's running and recently finished Agent runs (`GET /api/ask/runs`, #3723). */
   askRuns: () => jget<AskRunsResponse>('/api/ask/runs'),
+  /** Cancel one of the caller's running Agent runs (`POST /api/ask/runs/{id}/cancel`, #3821). */
+  askRunCancel: (id: string) =>
+    jpost<AskRunSummary>(`/api/ask/runs/${seg(id)}/cancel`, {}),
   /** The caller's own last 20 Ask conversations, newest first. The body is a bare array. */
   askHistory:   ()                                => jget<AskConversation[]>('/api/ask/history'),
   /** Keep one of the caller's own conversations for good, or let it fall off; the row back. */

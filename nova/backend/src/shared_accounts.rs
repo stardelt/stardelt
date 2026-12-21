@@ -74,6 +74,16 @@ pub async fn purge(pool: &PgPool, accounts: &[String]) -> sqlx::Result<u64> {
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    // Durable Agent jobs and their events (stardelt/stardelt#3729 slice 2): the question and
+    // every step a visitor asked; events cascade away with the job.
+    let jobs = sqlx::query(
+        "DELETE FROM agent_job WHERE sub IN \
+            (SELECT sub FROM person WHERE lower(username) = ANY($1))",
+    )
+    .bind(accounts)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     let settings = sqlx::query(
         "DELETE FROM user_setting WHERE owner_sub IN \
             (SELECT sub FROM person WHERE lower(username) = ANY($1))",
@@ -94,7 +104,7 @@ pub async fn purge(pool: &PgPool, accounts: &[String]) -> sqlx::Result<u64> {
     .await?
     .rows_affected();
     tx.commit().await?;
-    Ok(saved + asked + proposed + settings + history)
+    Ok(saved + asked + proposed + jobs + settings + history)
 }
 
 /// Reset the shared accounts once a night for as long as Nova runs. Without a configured
@@ -206,6 +216,12 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO agent_job (sub, question) VALUES ($1, $2)")
+            .bind(sub)
+            .bind(format!("{name} agent job"))
+            .execute(pool)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -216,7 +232,7 @@ mod tests {
         seed(&pool, "sub-ada", "ada").await;
         // The person is named `demo` in the directory, whatever case `NOVA_SHARED_ACCOUNTS`
         // carries; the comparison is lower on both sides.
-        assert_eq!(purge(&pool, &parse(" Demo ")).await.unwrap(), 5);
+        assert_eq!(purge(&pool, &parse(" Demo ")).await.unwrap(), 6);
 
         let owners: Vec<String> = sqlx::query_scalar("SELECT owner_sub FROM saved_query")
             .fetch_all(&pool)
@@ -243,6 +259,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(proposed, ["sub-ada"]);
+        let jobs: Vec<String> = sqlx::query_scalar("SELECT sub FROM agent_job")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs, ["sub-ada"]);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM person")
                 .fetch_one(&pool)
@@ -276,6 +297,7 @@ mod tests {
             tables,
             [
                 "agent_action",
+                "agent_job",
                 "ask_conversation",
                 "mcp_call",
                 "model_call",

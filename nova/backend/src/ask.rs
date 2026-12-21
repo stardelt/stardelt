@@ -85,7 +85,8 @@ const FALLBACK_ENDPOINTS: usize = 2;
 /// How a question is answered (stardelt/stardelt#2874): one checked statement (`sql`), the
 /// read-only agent (`ask`), or the agent that may also propose a plan whose steps may write
 /// metadata outside production (`agent`, #3263).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum AskMode {
     Sql,
     Ask,
@@ -223,8 +224,10 @@ pub(crate) struct AskAnswer {
     pub conversation_id: Option<i64>,
 }
 
-/// The in-memory state an approved plan resumes: the conversation messages, steps, budget and
-/// start time of the task so far, keyed by the pending action id until approval or rejection.
+/// The state an approved plan resumes: the conversation messages, steps, budget and
+/// elapsed seconds of the task so far, keyed by the pending action id in
+/// `agent_continuation` until approval or rejection.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct PendingContinuation {
     pub(crate) sub: String,
     pub(crate) group: Option<String>,
@@ -238,7 +241,8 @@ pub(crate) struct PendingContinuation {
     pub(crate) last_sql: Option<String>,
     pub(crate) usage: crate::ask_agent::TaskUsage,
     pub(crate) budget: crate::ask_agent::TaskBudget,
-    pub(crate) started_at: std::time::Instant,
+    /// Whole seconds since the task started, counted across restarts.
+    pub(crate) elapsed_seconds: u64,
     pub(crate) pending: crate::agent_actions::PendingAction,
     pub(crate) send_rows: bool,
     pub(crate) send_aggregates: bool,
@@ -1528,7 +1532,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         last_sql: answered.sql.clone(),
         usage: budget_snapshot.used.clone(),
         budget: budget_snapshot.limits.clone(),
-        started_at: answered.started_at,
+        elapsed_seconds: answered.started_at.elapsed().as_secs(),
         pending: pending.clone(),
         send_rows: answered.send_rows,
         send_aggregates: answered.send_aggregates,
@@ -1561,11 +1565,48 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     if let Some(mut continuation) = continuation {
         continuation.conversation = body.conversation_id;
         let key = continuation.pending.id.clone();
-        plan.state
-            .ask_runs
-            .remember_continuation(&key, continuation);
+        if let Err(e) = remember_continuation(plan.pool, &key, &continuation).await {
+            tracing::warn!(error = %e, "ask: the continuation was not remembered");
+            return Err(fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the Agent plan was not stored; ask again",
+            ));
+        }
     }
     Ok(body)
+}
+
+/// Remembers the task continuation a pending plan can resume from in `agent_continuation`.
+pub(crate) async fn remember_continuation(
+    pool: &sqlx::PgPool,
+    action_id: &str,
+    continuation: &PendingContinuation,
+) -> Result<(), sqlx::Error> {
+    let context = serde_json::to_value(continuation)
+        .map_err(|e| sqlx::Error::Protocol(format!("continuation JSON: {e}")))?;
+    crate::agent_jobs::remember_continuation(pool, action_id, &context).await
+}
+
+/// Takes the caller's continuation for `action_id`; an approval resumes it once.
+pub(crate) async fn take_continuation(
+    pool: &sqlx::PgPool,
+    action_id: &str,
+    sub: &str,
+) -> Option<PendingContinuation> {
+    let context = crate::agent_jobs::take_continuation(pool, action_id, sub).await?;
+    match serde_json::from_value::<PendingContinuation>(context) {
+        Ok(continuation) if continuation.sub == sub => Some(continuation),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the continuation was not readable");
+            None
+        }
+    }
+}
+
+/// Drops the continuation for `action_id`; a rejection ends the task.
+pub(crate) async fn forget_continuation(pool: &sqlx::PgPool, action_id: &str) {
+    crate::agent_jobs::forget_continuation(pool, action_id).await;
 }
 
 /// One question's attempt on one endpoint: the model call, `EXPLAIN` as the caller, and at
@@ -2507,10 +2548,96 @@ async fn answer_question(
     Ok(body)
 }
 
+/// Writes a run's `step` and `budget` events to `agent_job_event` in arrival order, and to
+/// the live SSE response when one is attached.
+#[derive(Clone)]
+struct EventWriter {
+    tx: tokio::sync::mpsc::UnboundedSender<WriteCmd>,
+}
+
+enum WriteCmd {
+    Event { kind: &'static str, data: Value },
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+impl EventWriter {
+    fn start(
+        pool: sqlx::PgPool,
+        id: String,
+        sse: Option<tokio::sync::mpsc::Sender<Event>>,
+    ) -> Self {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WriteCmd>();
+        tokio::spawn(async move {
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    WriteCmd::Event { kind, data } => {
+                        let result = if kind == "step" {
+                            crate::agent_jobs::record_step(&pool, &id, data.clone()).await
+                        } else {
+                            crate::agent_jobs::record_budget(&pool, &id, data.clone()).await
+                        };
+                        if let Err(e) = result {
+                            tracing::warn!(error = %e, "ask: the run event was not stored");
+                        }
+                        if let Some(tx) = &sse {
+                            let stored = crate::agent_jobs::StoredEvent {
+                                event: kind.to_string(),
+                                data,
+                            };
+                            if let Ok(event) = stored.to_sse() {
+                                let _ = tx.send(event).await;
+                            }
+                        }
+                    }
+                    WriteCmd::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        Self { tx }
+    }
+
+    fn step(&self, data: Value) {
+        let _ = self.tx.send(WriteCmd::Event { kind: "step", data });
+    }
+
+    fn budget(&self, data: Value) {
+        let _ = self.tx.send(WriteCmd::Event {
+            kind: "budget",
+            data,
+        });
+    }
+
+    /// Waits until every event sent so far is stored.
+    async fn flush(&self) {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        if self.tx.send(WriteCmd::Flush(done_tx)).is_ok() {
+            let _ = done_rx.await;
+        }
+    }
+}
+
+async fn fail_job(
+    pool: &sqlx::PgPool,
+    id: &str,
+    writer: &EventWriter,
+    payload: Value,
+) -> Option<crate::agent_jobs::StoredEvent> {
+    writer.flush().await;
+    match crate::agent_jobs::complete_failed(pool, id, payload).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the failed run was not stored");
+            None
+        }
+    }
+}
+
 /// Spawns the continuation of an approved task: a normal Agent run that carries the task's
 /// budget, usage, messages, steps and tables, sends the observation to the model, and updates
 /// the approved plan's conversation row with the follow-up answer.
-pub(crate) fn spawn_continuation(
+pub(crate) async fn spawn_continuation(
     state: &Arc<AppState>,
     continuation: PendingContinuation,
     principal: Option<crate::auth::Principal>,
@@ -2518,22 +2645,37 @@ pub(crate) fn spawn_continuation(
     action_answer: crate::agent_actions::ActionAnswer,
     observation: String,
 ) {
-    let entry = match state.ask_runs.register_continuation(
+    let Some(pool) = state.db.as_ref() else {
+        tracing::warn!("ask: the continuation run was not started");
+        return;
+    };
+    let job = match crate::agent_jobs::register_continuation(
+        pool,
         &continuation.sub,
         &continuation.question,
         Some(continuation.mode.as_str().to_string()),
         Some(continuation.endpoint.clone()),
         continuation.conversation,
-    ) {
-        Ok(entry) => entry,
-        Err(_) => {
-            tracing::warn!("ask: the continuation run was not started");
+    )
+    .await
+    {
+        Ok(job) => job,
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the continuation run was not started");
             return;
         }
     };
+    let pool = pool.clone();
+    let id = job.id.clone();
     let state = Arc::clone(state);
-    tokio::spawn(async move {
-        let _guard = crate::ask_runs::RunGuard::new(Arc::clone(&entry));
+    let started_at = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(continuation.elapsed_seconds))
+        .unwrap_or_else(std::time::Instant::now);
+    let tracked = id.clone();
+    crate::agent_jobs::spawn_tracked(&id, None, async move {
+        let job_id = tracked;
+        let _guard = crate::agent_jobs::LiveGuard::new(pool.clone(), job_id.clone());
+        let writer = EventWriter::start(pool.clone(), job_id.clone(), None);
         let endpoint_name = continuation.endpoint.clone();
         let not_ready = || {
             json!({
@@ -2544,21 +2686,20 @@ pub(crate) fn spawn_continuation(
         if continuation.mode == AskMode::Agent
             && !state.may_use_agent(principal.as_ref().map(|caller| &caller.identity))
         {
-            entry.complete_failed(json!({
-                "error": AGENT_GROUPS_REFUSAL,
-                "status": 403,
-            }));
+            fail_job(
+                &pool,
+                &job_id,
+                &writer,
+                json!({
+                    "error": AGENT_GROUPS_REFUSAL,
+                    "status": 403,
+                }),
+            )
+            .await;
             return;
         }
-        let Some(pool) = state.db.as_ref() else {
-            entry.complete_failed(json!({
-                "error": "Ask needs Nova's database, and this installation has none",
-                "status": 503,
-            }));
-            return;
-        };
         let Some(client) = crate::model_probe::http_client() else {
-            entry.complete_failed(not_ready());
+            fail_job(&pool, &job_id, &writer, not_ready()).await;
             return;
         };
         let object = match state.kube.clone() {
@@ -2582,28 +2723,40 @@ pub(crate) fn spawn_continuation(
                 && row.json_output == Some(true)
                 && row.tool_calling == Some(true)
         }) else {
-            entry.complete_failed(not_ready());
+            fail_job(&pool, &job_id, &writer, not_ready()).await;
             return;
         };
         if continuation.mode == AskMode::Agent && !object.spec.agent_writes {
-            entry.complete_failed(json!({
-                "error": AGENT_WRITES_REFUSAL,
-                "status": 403,
-            }));
+            fail_job(
+                &pool,
+                &job_id,
+                &writer,
+                json!({
+                    "error": AGENT_WRITES_REFUSAL,
+                    "status": 403,
+                }),
+            )
+            .await;
             return;
         }
         if state.mcp.is_none() {
-            entry.complete_failed(not_ready());
+            fail_job(&pool, &job_id, &writer, not_ready()).await;
             return;
         }
         let deadline = std::time::Duration::from_secs(continuation.budget.max_minutes as u64 * 60);
         if continuation.usage.model_calls >= continuation.budget.max_model_calls
-            || continuation.started_at.elapsed() >= deadline
+            || started_at.elapsed() >= deadline
         {
-            entry.complete_failed(json!({
-                "error": "the task budget is spent; the approved plan ran, but Nova could not read it back",
-                "status": 429,
-            }));
+            fail_job(
+                &pool,
+                &job_id,
+                &writer,
+                json!({
+                    "error": "the task budget is spent; the approved plan ran, but Nova could not read it back",
+                    "status": 429,
+                }),
+            )
+            .await;
             return;
         }
         let mcp_tools = crate::mcp::tools();
@@ -2611,17 +2764,17 @@ pub(crate) fn spawn_continuation(
         let mut messages = continuation.messages.clone();
         messages.push(json!({"role": "user", "content": observation}));
         let messages_value = Value::Array(messages);
-        let step_entry = Arc::clone(&entry);
+        let step_writer = writer.clone();
         let step_sink = std::sync::Mutex::new(Box::new(move |step: &crate::ask_agent::AskStep| {
             let data = serde_json::to_value(step).unwrap_or(Value::Null);
-            step_entry.record_step(data);
+            step_writer.step(data);
         })
             as Box<dyn FnMut(&crate::ask_agent::AskStep) + Send + 'static>);
-        let budget_entry = Arc::clone(&entry);
+        let budget_writer = writer.clone();
         let budget_sink = std::sync::Mutex::new(Box::new(
             move |status: &crate::ask_agent::TaskBudgetStatus| {
                 let data = serde_json::to_value(status).unwrap_or(Value::Null);
-                budget_entry.record_budget(data);
+                budget_writer.budget(data);
             },
         )
             as Box<dyn FnMut(&crate::ask_agent::TaskBudgetStatus) + Send + 'static>);
@@ -2630,7 +2783,7 @@ pub(crate) fn spawn_continuation(
         let asking = AgentCall {
             state: &state,
             principal: principal.as_ref(),
-            pool,
+            pool: &pool,
             client: &client,
             sub: &continuation.sub,
             group: continuation.group.as_deref(),
@@ -2648,7 +2801,7 @@ pub(crate) fn spawn_continuation(
                 &object,
                 continuation.budget.clone(),
                 continuation.usage.clone(),
-                continuation.started_at,
+                started_at,
             )
             .await;
         let (outcome, call_id, thinking) = match result {
@@ -2660,10 +2813,16 @@ pub(crate) fn spawn_continuation(
                     .and_then(Value::as_str)
                     .unwrap_or("the continuation did not answer")
                     .to_string();
-                entry.complete_failed(json!({
-                    "error": sentence,
-                    "status": status.as_u16(),
-                }));
+                fail_job(
+                    &pool,
+                    &job_id,
+                    &writer,
+                    json!({
+                        "error": sentence,
+                        "status": status.as_u16(),
+                    }),
+                )
+                .await;
                 return;
             }
         };
@@ -2710,12 +2869,18 @@ pub(crate) fn spawn_continuation(
             action_outcome,
             conversation_id: None,
         };
-        let updated = update_continuation_turn(pool, &continuation.sub, &action.id, &body).await;
+        let updated = update_continuation_turn(&pool, &continuation.sub, &action.id, &body).await;
         body.conversation_id = match updated {
             Ok(Some(id)) => Some(id),
             Ok(None) => {
-                record_conversation(pool, &continuation.sub, &continuation.question, None, &body)
-                    .await
+                record_conversation(
+                    &pool,
+                    &continuation.sub,
+                    &continuation.question,
+                    None,
+                    &body,
+                )
+                .await
             }
             Err(_) => None,
         };
@@ -2734,16 +2899,35 @@ pub(crate) fn spawn_continuation(
                 last_sql: body.sql.clone(),
                 usage: final_budget.used.clone(),
                 budget: final_budget.limits.clone(),
-                started_at: continuation.started_at,
+                elapsed_seconds: started_at.elapsed().as_secs(),
                 pending,
                 send_rows: continuation.send_rows,
                 send_aggregates: continuation.send_aggregates,
                 send_logs: continuation.send_logs,
             };
-            state.ask_runs.remember_continuation(&key, next);
+            if let Err(e) = remember_continuation(&pool, &key, &next).await {
+                tracing::warn!(error = %e, "ask: the continuation was not remembered");
+                fail_job(
+                    &pool,
+                    &job_id,
+                    &writer,
+                    json!({
+                        "error": "the Agent plan was not stored; ask again",
+                        "status": 500,
+                    }),
+                )
+                .await;
+                return;
+            }
         }
+        writer.flush().await;
         let payload = serde_json::to_value(&body).unwrap_or(Value::Null);
-        entry.complete_answered(body.conversation_id, payload);
+        if let Err(e) =
+            crate::agent_jobs::complete_answered(&pool, &job_id, body.conversation_id, payload)
+                .await
+        {
+            tracing::warn!(error = %e, "ask: the answered continuation was not stored");
+        }
     });
 }
 
@@ -2770,6 +2954,8 @@ pub(crate) fn spawn_continuation(
         (status = 200, description = "One `run` event, `step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 429, description = "The caller already has three running Agent questions", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The Agent run was not started", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn ask_stream(
@@ -2779,28 +2965,39 @@ pub(crate) async fn ask_stream(
     Json(request): Json<AskRequest>,
 ) -> Response {
     let sub = caller_sub(&state, caller.as_ref());
-    let entry = match state.ask_runs.try_register(
+    let Some(pool) = state.db.as_ref() else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Ask needs Nova's database, and this installation has none",
+        );
+    };
+    let job = match crate::agent_jobs::register(
+        pool,
         &sub,
         request.question.trim(),
         request.mode.clone(),
         request.endpoint.clone(),
         request.conversation,
-    ) {
-        Ok(entry) => entry,
-        Err(crate::ask_runs::RegisterError::LimitReached) => {
+    )
+    .await
+    {
+        Ok(job) => job,
+        Err(crate::agent_jobs::RegisterError::LimitReached) => {
             return fail(
                 StatusCode::TOO_MANY_REQUESTS,
-                crate::ask_runs::LIMIT_REFUSAL,
+                crate::agent_jobs::LIMIT_REFUSAL,
             );
         }
-        Err(crate::ask_runs::RegisterError::NoRandomness) => {
+        Err(crate::agent_jobs::RegisterError::Db(e)) => {
+            tracing::warn!(error = %e, "ask: the run was not registered");
             return fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the Agent run was not started",
             );
         }
     };
-    stream_run(entry, move |report| -> AnswerFuture {
+    let pool = pool.clone();
+    stream_run(pool, job, move |report| -> AnswerFuture {
         let RunReporter { on_step, on_budget } = report;
         Box::pin(async move {
             answer_question(state, caller, params, request, on_step, on_budget).await
@@ -2817,37 +3014,32 @@ pub(crate) struct RunReporter {
 pub(crate) type AnswerFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<AskAnswer, Response>> + Send>>;
 
-/// Streams one registered run: the `run` event first, then every `step`/terminal event recorded
-/// and broadcast into the registry's entry. An RAII guard marks the entry `interrupted` if the
-/// task drops while it is still running.
-pub(crate) fn stream_run<F>(entry: Arc<crate::ask_runs::RunEntry>, answer: F) -> Response
+/// Streams one registered job: the `run` event first, then every `step`/`budget` event as it
+/// is recorded and the terminal event. An RAII guard marks the job `interrupted` if the task
+/// drops while it is still running, and its abort handle is registered for cancel.
+pub(crate) fn stream_run<F>(pool: sqlx::PgPool, job: crate::agent_jobs::Job, answer: F) -> Response
 where
     F: FnOnce(RunReporter) -> AnswerFuture + Send + 'static,
 {
-    // The channel is what makes the steps and budgets live: the answering task sends, the
-    // response body reads.
+    // The channel is what makes the steps and budgets live on this response: the answering
+    // task sends, the response body reads. The database is the shared record.
     let (tx, rx) = tokio::sync::mpsc::channel::<Event>(128);
-    let _ = tx.try_send(entry.run_event());
-    let steps = tx.clone();
-    let guard = crate::ask_runs::RunGuard::new(Arc::clone(&entry));
-    tokio::spawn(async move {
-        let _guard = guard;
-        let report_entry = Arc::clone(&entry);
+    let _ = tx.try_send(job.run_event());
+    let id = job.id.clone();
+    let writer = EventWriter::start(pool.clone(), id.clone(), Some(tx.clone()));
+    let task_pool = pool.clone();
+    let task_id = id.clone();
+    crate::agent_jobs::spawn_tracked(&id, Some(tx.clone()), async move {
+        let _guard = crate::agent_jobs::LiveGuard::new(task_pool.clone(), task_id.clone());
+        let step_writer = writer.clone();
         let report_step = move |step: &crate::ask_agent::AskStep| {
             let data = serde_json::to_value(step).unwrap_or(Value::Null);
-            let stored = report_entry.record_step(data);
-            if let Ok(event) = stored.to_sse() {
-                let _ = steps.try_send(event);
-            }
+            step_writer.step(data);
         };
-        let budgets = tx.clone();
-        let budget_entry = Arc::clone(&entry);
+        let budget_writer = writer.clone();
         let report_budget = move |status: &crate::ask_agent::TaskBudgetStatus| {
             let data = serde_json::to_value(status).unwrap_or(Value::Null);
-            let stored = budget_entry.record_budget(data);
-            if let Ok(event) = stored.to_sse() {
-                let _ = budgets.try_send(event);
-            }
+            budget_writer.budget(data);
         };
         let reporter = RunReporter {
             on_step: Box::new(report_step),
@@ -2855,10 +3047,22 @@ where
         };
         let event = match answer(reporter).await {
             Ok(body) => {
+                writer.flush().await;
                 let payload = serde_json::to_value(&body).unwrap_or(Value::Null);
-                match entry.complete_answered(body.conversation_id, payload.clone()) {
-                    Some(stored) => stored.to_sse().ok(),
-                    None => Event::default().event("answer").json_data(&payload).ok(),
+                match crate::agent_jobs::complete_answered(
+                    &task_pool,
+                    &task_id,
+                    body.conversation_id,
+                    payload.clone(),
+                )
+                .await
+                {
+                    Ok(Some(stored)) => stored.to_sse().ok(),
+                    Ok(None) => Event::default().event("answer").json_data(&payload).ok(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "ask: the answer was not stored");
+                        Event::default().event("answer").json_data(&payload).ok()
+                    }
                 }
             }
             // A refusal before any answer is the stream's own error event: the person sees
@@ -2874,7 +3078,7 @@ where
                     "error": sentence,
                     "status": status.as_u16(),
                 });
-                match entry.complete_failed(payload.clone()) {
+                match fail_job(&task_pool, &task_id, &writer, payload.clone()).await {
                     Some(stored) => stored.to_sse().ok(),
                     None => Event::default().event("error").json_data(&payload).ok(),
                 }
