@@ -81,10 +81,10 @@ flowchart LR
   fe_admin -->|4| be_platform_view
   fe_admin -->|1| be_sql_query_log
   fe_agent -->|11| be_ai_ask_mcp_models
-  fe_agent -->|5| be_catalog
+  fe_agent -->|4| be_catalog
   fe_agent -->|1| be_sql_query_log
   fe_dashboards -->|1| be_platform_view
-  fe_data -->|21| be_catalog
+  fe_data -->|19| be_catalog
   fe_data -->|4| be_lineage
   fe_data -->|1| be_pipelines_delivery
   fe_data -->|3| be_sql_query_log
@@ -99,7 +99,7 @@ flowchart LR
   fe_home -->|1| be_lineage
   fe_home -->|1| be_platform_view
   fe_home -->|1| be_sql_query_log
-  fe_sql -->|6| be_catalog
+  fe_sql -->|5| be_catalog
   fe_sql -->|3| be_notebooks_compute
   fe_sql -->|7| be_pipelines_delivery
   fe_sql -->|12| be_sql_query_log
