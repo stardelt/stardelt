@@ -8,6 +8,7 @@ import LayerBadge from './LayerBadge'
 import ObjectIcon from './ObjectIcon'
 import { formatCount, relativeTime } from '../format'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { cn } from 'cn'
 
 /** A 403 says no: the person's grants do not change by asking again. */
@@ -101,11 +102,10 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
         {tags.length > 0 && (
           <ul className="flex flex-wrap gap-1.5" aria-label="Tags">
             {tags.map((tag) => (
-              <li
-                key={tag}
-                className="badge min-w-0 max-w-full whitespace-normal break-words border-border bg-bg-soft text-text-dim"
-              >
-                {tag}
+              <li key={tag} className="min-w-0 max-w-full">
+                <Badge variant="outline" className="h-auto whitespace-normal break-words text-text-dim">
+                  {tag}
+                </Badge>
               </li>
             ))}
           </ul>

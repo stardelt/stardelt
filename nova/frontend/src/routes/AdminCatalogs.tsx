@@ -13,6 +13,9 @@ import EnvironmentBadge from '../components/EnvironmentBadge'
 import LayerBadge from '../components/LayerBadge'
 import { StatusBadge } from '../components/StatusBadge'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Label } from '@/components/ui/label'
+import { Alert } from '@/components/ui/alert'
 import {
   Dialog,
   DialogContent,
@@ -396,11 +399,13 @@ function ByCatalog({
                   {(catalog.tags ?? []).length > 0 && (
                     <ul className="mt-1 flex flex-wrap gap-1.5">
                       {(catalog.tags ?? []).map((tag) => (
-                        <li
-                          key={tag}
-                          className="badge min-w-0 max-w-full whitespace-normal break-words border-border bg-bg-soft text-text-dim"
-                        >
-                          {tag}
+                        <li key={tag} className="min-w-0 max-w-full">
+                          <Badge
+                            variant="outline"
+                            className="h-auto whitespace-normal break-words text-text-dim"
+                          >
+                            {tag}
+                          </Badge>
                         </li>
                       ))}
                     </ul>
@@ -761,10 +766,10 @@ function EditCatalogDialog({
               </div>
 
               <div>
-                <label htmlFor={tagsId} className="label block mb-1.5">Tags</label>
-                <div className="input flex flex-wrap items-center gap-1.5 py-2">
+                <Label htmlFor={tagsId} className="mb-1.5">Tags</Label>
+                <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-input bg-transparent px-2.5 py-1">
                   {tags.map((tag) => (
-                    <span key={tag} className="badge min-w-0 max-w-full border-border bg-bg-soft text-text-dim">
+                    <Badge key={tag} variant="outline" className="h-auto whitespace-normal break-words text-text-dim">
                       <span className="break-words">{tag}</span>
                       <button
                         type="button"
@@ -774,7 +779,7 @@ function EditCatalogDialog({
                       >
                         ×
                       </button>
-                    </span>
+                    </Badge>
                   ))}
                   <input
                     id={tagsId}
@@ -790,7 +795,11 @@ function EditCatalogDialog({
                     placeholder={tags.length === 0 ? 'Add a tag or key=value…' : undefined}
                   />
                 </div>
-                {tagError && <p role="alert" className="mt-1 text-xs text-bad break-words">{tagError}</p>}
+                {tagError && (
+                  <Alert variant="destructive" className="mt-1 px-3 py-2 text-xs break-words">
+                    {tagError}
+                  </Alert>
+                )}
                 <p className="mt-1 text-xs text-text-mute">Press Enter or comma to add a tag. {MAX_TAGS} at most. {TAG_RULE}.</p>
               </div>
 
