@@ -206,6 +206,7 @@
         "tags": {
           "description": "Free tags, each `key` or `key=value` (lower-case letters, digits, dashes and\nunderscores, each part 1 to 32, starting with a letter or digit), at most 20 and\nunique.",
           "items": {
+            "maxLength": 65,
             "pattern": "^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$",
             "type": "string"
           },
