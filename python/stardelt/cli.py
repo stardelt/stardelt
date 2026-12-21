@@ -73,7 +73,7 @@ def _parser():
     )
     assistant.add_argument("--once", metavar="QUESTION", help="answer one question and exit (0 on an answer, 1 on an error)")
     assistant.add_argument(
-        "--max-steps", type=int, default=agent.MAX_STEPS, help=f"model calls per question (default {agent.MAX_STEPS})"
+        "--max-steps", type=int, default=None, help="model calls per question (default: the harness_config inline budget)"
     )
     agent_commands = assistant.add_subparsers(dest="agent_command")
     served = agent_commands.add_parser("serve", help="serve the agent over HTTP for the managed pod (no terminal)")
@@ -1209,6 +1209,7 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
             except ValueError as err:
                 stderr.write(f"stardelt: {err}\n")
                 return ERROR
+            config = agent.load_config(nova)
             send_rows = agent.endpoint_send_rows(endpoint_rows, endpoint)
             send_aggregates = agent.endpoint_send_aggregates(endpoint_rows, endpoint)
             max_tools = agent.endpoint_max_tools(endpoint_rows, endpoint)
@@ -1217,7 +1218,7 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
             if args.once is not None:
                 messages = [{"role": "user", "content": args.once}]
                 stdout.write(
-                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, max_tools=max_tools, send_rows=send_rows, send_aggregates=send_aggregates, say=say) + "\n"
+                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, max_tools=max_tools, send_rows=send_rows, send_aggregates=send_aggregates, say=say, config=config) + "\n"
                 )
                 return OK
             messages = []
@@ -1232,7 +1233,7 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                     return OK
                 messages.append({"role": "user", "content": question})
                 stdout.write(
-                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, max_tools=max_tools, send_rows=send_rows, send_aggregates=send_aggregates, say=say) + "\n"
+                    agent.ask(nova, tools_server, endpoint, messages, max_steps=args.max_steps, max_tools=max_tools, send_rows=send_rows, send_aggregates=send_aggregates, say=say, config=config) + "\n"
                 )
         if args.command == "mcp":
             allowed = list(mcp.DEFAULT_TOOLS) + [n for n in args.allow if n not in mcp.DEFAULT_TOOLS]

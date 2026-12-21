@@ -49,8 +49,7 @@
           "flags": [
             "--max-steps"
           ],
-          "help": "model calls per question (default 16)",
-          "default": "16"
+          "help": "model calls per question (default: the harness_config inline budget)"
         }
       ],
       "commands": [

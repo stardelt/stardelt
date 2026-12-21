@@ -497,9 +497,19 @@ def test_agent_withholds_sql_rows_when_send_rows_is_off():
         "columns": [{"name": "one", "type": "integer"}],
         "rows": [[1]], "rowCount": 1, "truncated": False,
     }
+    config = {
+        "systemPrompt": "served prompt",
+        "tools": [],
+        "budgets": {
+            "inline": {"maxModelCalls": 3, "maxToolCalls": 2, "maxProposals": 3, "maxToolResultChars": 20000},
+            "pod": {"maxModelCalls": 60, "maxToolCalls": 120, "maxProposals": 10, "maxToolResultChars": 8000},
+        },
+        "recoveryHints": {"budgetSpent": "served budget hint"},
+    }
     code, out, err, session = run(
         ["agent", "--once", "what is one?"],
         FakeResponse(payload=rows),
+        FakeResponse(payload=config),
         FakeResponse(payload=first),
         FakeResponse(payload=view),
         FakeResponse(204, None),
@@ -507,7 +517,7 @@ def test_agent_withholds_sql_rows_when_send_rows_is_off():
     )
     assert code == 0 and out == "one is 1\n"
     assert "· sql_read" in err
-    sent = session.calls[4][2]["json"]["messages"][-1]
+    sent = session.calls[5][2]["json"]["messages"][-1]
     assert sent["role"] == "tool"
     assert json.loads(sent["content"]) == {
         "columns": [{"name": "one", "type": "integer"}],

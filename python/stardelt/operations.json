@@ -860,6 +860,17 @@
         "exposed": true
       }
     },
+    "harness_config": {
+      "method": "GET",
+      "path": "/api/ask/harness",
+      "path_params": [],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
     "health": {
       "method": "GET",
       "path": "/api/health",

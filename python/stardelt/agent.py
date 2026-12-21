@@ -10,8 +10,8 @@ The agent runs on the person's own device and holds no key of its own:
 - its identity is the sign-in ``stardelt login`` already stored.
 
 The loop is bounded: a task costs at most ``max_steps`` model calls and ``max_tools`` tool calls, then
-the model is asked once more without tools to answer in words. The tool cap is the endpoint's
-``maxToolCalls`` (1..24, default 24).
+the model is asked once more without tools to answer in words. The served ``harness_config`` inline
+budget sets the defaults; an explicit argument or the endpoint's ``maxToolCalls`` (1..24) wins.
 
 The loop withholds ``sql_read``'s rows unless the endpoint's ``sendRows`` is on, and the model then gets
 the columns and the row count.
@@ -19,71 +19,28 @@ the columns and the row count.
 
 import json
 
-SYSTEM_PROMPT = (
-    "You answer questions about the data the person may read, using the tools. Use the catalog and "
-    "documentation tools to find tables, sql_read to look at data (read-only), and answer in words, "
-    "naming the tables and numbers you used. Never invent a table, a column or a number."
-)
 NO_ENDPOINT = "no model endpoint is offered to agents; an administrator adds the agents purpose to one"
 ROWS_WITHHELD = "rows are not sent to this model (sendRows is off)"
 SHOWN_ARGUMENTS = 120
-MAX_STEPS = 16
-MAX_TOOLS = 24
-ANSWER_NOW = "Answer now with what you have, in words."
 
 PROPOSE_TOOL = "propose_actions"
-PROPOSE_DESCRIPTION = (
-    "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE "
-    "or CREATE TABLE … AS) as {\"sql\": \"…\"} and pipeline starts as "
-    "{\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}. "
-    "Nothing runs: the person sees the steps and approves or rejects them once, and "
-    "approval runs them in order, as the person."
-)
-PROPOSE_PARAMETERS = {
-    "type": "object",
-    "properties": {
-        "steps": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 5,
-            "description": "The ordered steps. Each is {\"sql\": \"…\"} or {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}.",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "sql": {
-                        "type": "string",
-                        "description": "One complete Trino data-change statement. Look the table's columns up first.",
-                    },
-                    "tool": {
-                        "type": "string",
-                        "description": "The MCP tool for a tool step: only pipeline_start.",
-                        "enum": ["pipeline_start"],
-                    },
-                    "arguments": {
-                        "type": "object",
-                        "description": "The tool arguments, for example {\"pipeline\": \"demo/shop-1-bronze\"}.",
-                        "properties": {
-                            "pipeline": {
-                                "type": "string",
-                                "description": "The pipeline as <namespace>/<name>.",
-                            },
-                        },
-                    },
-                },
-            },
-        },
-        "reason": {
-            "type": "string",
-            "description": "Why this plan, in one sentence, for the person who approves it.",
-        },
-    },
-    "required": ["steps", "reason"],
-}
 PROPOSE_UNAVAILABLE = "this tool is not available in Ask mode"
 PROPOSED_TEXT = "I proposed a plan; approve or reject it in the Agent panel."
 
 
-def openai_tools(listed, propose=False):
+def load_config(nova):
+    """The served Agent loop specification, or ValueError when the answer is not one."""
+    config = nova.call("harness_config")
+    if (
+        not isinstance(config, dict)
+        or not isinstance(config.get("systemPrompt"), str)
+        or not isinstance(config.get("tools"), list)
+    ):
+        raise ValueError("harness_config did not return the loop specification")
+    return config
+
+
+def openai_tools(listed, propose=False, config=None):
     """MCP `tools/list` entries -> OpenAI function tools (D2)."""
     tools = [
         {
@@ -97,13 +54,22 @@ def openai_tools(listed, propose=False):
         for tool in listed
     ]
     if propose:
+        schema = None
+        if isinstance(config, dict):
+            for tool in config.get("tools") or []:
+                function = tool.get("function") if isinstance(tool, dict) else None
+                if isinstance(function, dict) and function.get("name") == PROPOSE_TOOL:
+                    schema = function
+                    break
+        if schema is None:
+            raise ValueError("harness_config has no propose_actions tool")
         tools.append(
             {
                 "type": "function",
                 "function": {
                     "name": PROPOSE_TOOL,
-                    "description": PROPOSE_DESCRIPTION,
-                    "parameters": PROPOSE_PARAMETERS,
+                    "description": schema.get("description") or "",
+                    "parameters": schema.get("parameters") or {"type": "object", "properties": {}},
                 },
             }
         )
@@ -153,11 +119,11 @@ def one_value(text):
 
 
 def endpoint_max_tools(rows, name):
-    """This endpoint's tool-call cap (D5), 1 to 24 as the resource allows; the default when its row names none."""
+    """This endpoint's tool-call cap (D5), 1 to 24 as the resource allows; None when its row names none."""
     for row in rows or []:
         if row.get("name") == name and isinstance(row.get("maxToolCalls"), int):
             return min(24, max(1, row["maxToolCalls"]))
-    return MAX_TOOLS
+    return None
 
 
 def without_rows(text):
@@ -182,7 +148,7 @@ def without_rows(text):
     )
 
 
-def ask(nova, server, endpoint, messages, *, max_steps=MAX_STEPS, max_tools=MAX_TOOLS, send_rows=False, send_aggregates=False, say=lambda line: None, propose=None):
+def ask(nova, server, endpoint, messages, *, max_steps=None, max_tools=None, send_rows=False, send_aggregates=False, say=lambda line: None, propose=None, config=None):
     """Run the loop for the last user message in `messages`; return the answer text.
 
     `messages` is extended in place, so a REPL keeps the thread. When `propose` is a
@@ -190,14 +156,24 @@ def ask(nova, server, endpoint, messages, *, max_steps=MAX_STEPS, max_tools=MAX_
     `propose(arguments)` and ends the turn. Without it, such a call is answered
     "this tool is not available in Ask mode" and the loop goes on.
     """
+    if config is None:
+        config = load_config(nova)
+    inline = config["budgets"]["inline"]
+    if max_steps is None:
+        max_steps = inline["maxModelCalls"]
+    if max_tools is None:
+        max_tools = inline["maxToolCalls"]
+    result_limit = inline["maxToolResultChars"]
+    budget_hint = config["recoveryHints"]["budgetSpent"]
+    system_prompt = config["systemPrompt"]
     listed = (server.handle({"jsonrpc": "2.0", "id": 0, "method": "tools/list"}) or {}).get("result") or {}
     offer_propose = callable(propose)
-    tools = openai_tools(listed.get("tools") or [], propose=offer_propose)
+    tools = openai_tools(listed.get("tools") or [], propose=offer_propose, config=config)
     path = f"/api/models/{endpoint}/v1/chat/completions"
     used_tools = 0
     hit_cap = False
     for _ in range(max(0, max_steps)):
-        body = {"messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages}
+        body = {"messages": [{"role": "system", "content": system_prompt}] + messages}
         if tools:
             body["tools"] = tools
         message = _message_of(nova._request("POST", path, json=body).json())
@@ -236,10 +212,12 @@ def ask(nova, server, endpoint, messages, *, max_steps=MAX_STEPS, max_tools=MAX_
             )
             if name == "sql_read" and not send_rows and not (send_aggregates and one_value(text)):
                 text = without_rows(text)
+            if len(text) > result_limit:
+                text = text[:result_limit] + f"\n… cut at {result_limit} characters; narrow the request"
             messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": text or "(no content)"})
             used_tools += 1
-    messages.append({"role": "user", "content": ANSWER_NOW})
-    body = {"messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages}
+    messages.append({"role": "user", "content": budget_hint})
+    body = {"messages": [{"role": "system", "content": system_prompt}] + messages}
     message = _message_of(nova._request("POST", path, json=body).json())
     text = message.get("content") or ""
     if text and (used_tools >= max_tools or hit_cap):

@@ -911,6 +911,10 @@ fn api_router() -> Router<Arc<AppState>> {
         .route("/ask/runs", get(agent_jobs::list))
         .route("/ask/runs/{id}/events", get(agent_jobs::events))
         .route("/ask/runs/{id}/cancel", post(agent_jobs::cancel))
+        // Nova's canonical Agent loop specification, the same JSON the MCP tool
+        // `harness_config` returns; the Python harness reads it at start
+        // (stardelt/stardelt#3830).
+        .route("/ask/harness", get(ask::harness_config))
         // One 👍 or 👎 on the row an answer wrote (stardelt-nova#1011, Ask slice b): the model
         // check's input; somebody else's call id is a 404.
         .route("/ask/feedback", post(ask::feedback))

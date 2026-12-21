@@ -40,6 +40,7 @@ GET	/api/apps/{id}	apps	main	admin
 GET	/api/ask/actions	agent_actions	main	signed-in
 GET	/api/ask/conversations	ask	main	signed-in
 GET	/api/ask/conversations/{id}	ask	main	signed-in
+GET	/api/ask/harness	ask	main	signed-in
 GET	/api/ask/history	ask	main	signed-in
 GET	/api/ask/runs	agent_jobs	main	signed-in
 GET	/api/ask/runs/{id}/events	agent_jobs	main	signed-in
