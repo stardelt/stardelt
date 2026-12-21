@@ -19,18 +19,31 @@ type CatalogGroup = { key: string; label: string; catalogs: Catalog[] }
  * in the API's order under `Other`.
  */
 function catalogGroups(catalogs: Catalog[], layers: string[]): CatalogGroup[] | null {
-  const matches = (catalog: Catalog, layer: string) =>
-    catalog.layer?.trim().toLowerCase() === layer.toLowerCase()
-  if (!layers.some((layer) => catalogs.some((catalog) => matches(catalog, layer)))) return null
-  const groups: CatalogGroup[] = layers
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const layer of layers) {
+    const key = layer.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(layer)
+  }
+  const buckets = new Map(unique.map((layer) => [layer.toLowerCase(), [] as Catalog[]]))
+  const other: Catalog[] = []
+  for (const catalog of catalogs) {
+    const layer = catalog.layer?.trim().toLowerCase()
+    const bucket = layer ? buckets.get(layer) : undefined
+    if (bucket) bucket.push(catalog)
+    else other.push(catalog)
+  }
+  const groups: CatalogGroup[] = unique
     .map((layer) => ({
-      key: layer,
+      key: `layer:${layer.toLowerCase()}`,
       label: layer,
-      catalogs: catalogs.filter((catalog) => matches(catalog, layer)),
+      catalogs: buckets.get(layer.toLowerCase()) ?? [],
     }))
     .filter((group) => group.catalogs.length > 0)
-  const other = catalogs.filter((catalog) => !layers.some((layer) => matches(catalog, layer)))
-  if (other.length > 0) groups.push({ key: 'other', label: 'Other', catalogs: other })
+  if (groups.length === 0) return null
+  if (other.length > 0) groups.push({ key: 'group:other', label: 'Other', catalogs: other })
   return groups
 }
 

@@ -63,26 +63,14 @@ export type SqlWarehouse = Schema<'SqlWarehouse'>
  * Each is `null`/empty when the resource or the field is absent — a member sees no
  * guessed owner.
  */
-export type Catalog = {
-  name: string
-  id: string
-  layer?: string | null
-  /** `production` when the Catalog carries stardelt.io/environment: production (#103). */
-  environment?: string | null
-  canWrite?: boolean
-  owner?: string | null
-  description?: string | null
-  grants?: { group: string; verb: string }[]
-  /** The newest finished maintenance run of the catalog's `Catalog` resource (operator#476). */
-  maintenance?: { lastRun?: string; lastResult?: string; tablesDone?: number; tablesFailed?: number }
-}
+export type Catalog = Schema<'CatalogInfo'>
 
-export type CatalogList = {
-  catalogs: Catalog[]
-  default: string
-  /** The configured layer order (`NOVA_CATALOG_LAYERS`, default `bronze, silver, gold`); empty when layers are off. */
-  layers: string[]
-}
+/**
+ * `GET /api/catalog/catalogs`: the catalogs the caller may browse, the default one, and
+ * the configured layer order (`NOVA_CATALOG_LAYERS`, default `bronze, silver, gold`),
+ * empty when layers are off.
+ */
+export type CatalogList = Schema<'CatalogsResponse'>
 
 /** One table the catalog search found (`GET /api/catalog/search`). */
 export type SearchMatch = Schema<'SearchMatch'>

@@ -5516,9 +5516,10 @@ test.describe('overview metrics', () => {
   const METRICS = { catalogs: CATALOGS, totals: TOTALS, generatedAt: now }
 
   /** The Overview with its one metrics answer stubbed; every test overrides what it needs. */
-  async function open(browser: Browser, { metrics = METRICS, status, viewport = { width: 1280, height: 800 }, init }: {
+  async function open(browser: Browser, { metrics = METRICS, status, layers = ['bronze', 'silver', 'gold'], viewport = { width: 1280, height: 800 }, init }: {
     metrics?: unknown
     status?: number
+    layers?: string[]
     viewport?: { width: number; height: number }
     init?: () => void
   } = {}) {
@@ -5527,7 +5528,7 @@ test.describe('overview metrics', () => {
     if (init) await page.addInitScript(init)
     await page.route('**/api/catalog/metrics', (route) => json(route, metrics, status))
     await page.route('**/api/catalog/catalogs', (route) =>
-      json(route, { catalogs: [], default: 'warehouse', layers: ['bronze', 'silver', 'gold'] }))
+      json(route, { catalogs: [], default: 'warehouse', layers }))
     return { context, page }
   }
 
@@ -5611,6 +5612,47 @@ test.describe('overview metrics', () => {
     await context.close()
   })
 
+  test('badge_tones_follow_position_with_custom_layer_names', async ({ browser }) => {
+    const layers = ['10_raw', '20_clean', '30_serve', '40_archive']
+    const catalogs = layers.map((layer, index) => ({
+      name: layer, layer,
+      schemas: 1, tables: 1, records: index, sizeBytes: 1, lastCommitMs: null, truncated: false,
+      pending: false, updatedAt: now,
+    }))
+    const { context, page } = await open(browser, {
+      layers,
+      metrics: { catalogs, totals: { catalogs: 4, schemas: 4, tables: 4, records: 6, sizeBytes: 4 }, generatedAt: now },
+    })
+    await page.goto('/')
+
+    const rows = page.getByRole('table', { name: 'Catalogs you can see' }).locator('tbody tr')
+    await expect(rows.locator('td:first-child span.badge')).toHaveText(layers)
+    await expect(rows.nth(0).locator('td:first-child span.badge')).toHaveClass(/border-info\/40/)
+    await expect(rows.nth(1).locator('td:first-child span.badge')).toHaveClass(/border-accent\/40/)
+    await expect(rows.nth(2).locator('td:first-child span.badge')).toHaveClass(/border-accent\/40/)
+    await expect(rows.nth(3).locator('td:first-child span.badge')).toHaveClass(/border-ok\/40/)
+    judge('/', await auditPage(page))
+    await context.close()
+  })
+
+  test('badge_without_configured_layers_is_neutral', async ({ browser }) => {
+    const catalogs = [
+      { name: 'bronze', layer: 'bronze', schemas: 1, tables: 1, records: 0, sizeBytes: 0, lastCommitMs: null, truncated: false },
+      { name: 'gold', layer: 'gold', schemas: 1, tables: 1, records: 0, sizeBytes: 0, lastCommitMs: null, truncated: false },
+    ]
+    const { context, page } = await open(browser, {
+      layers: [],
+      metrics: { catalogs, totals: { catalogs: 2, schemas: 2, tables: 2, records: 0, sizeBytes: 0 }, generatedAt: now },
+    })
+    await page.goto('/')
+
+    const badges = page.getByRole('table', { name: 'Catalogs you can see' }).locator('tbody tr td:first-child span.badge')
+    await expect(badges).toHaveText(['bronze', 'gold'])
+    await expect(badges.nth(0)).toHaveClass(/border-border bg-bg-soft text-text-dim/)
+    await expect(badges.nth(1)).toHaveClass(/border-border bg-bg-soft text-text-dim/)
+    await context.close()
+  })
+
   test('hostile_layer_is_text', async ({ browser }) => {
     const evil = '<img src=x onerror="window.__xss=1">'
     const { context, page } = await open(browser, {
@@ -5625,8 +5667,11 @@ test.describe('overview metrics', () => {
     })
     await page.goto('/')
     // The API validates the layer, but a value it would never send is still text: no
-    // element, no script, no widened page.
-    await expect(page.getByText(evil, { exact: true })).toBeVisible()
+    // element, no script, no widened page. It is not a configured layer, so its badge is
+    // the neutral style.
+    const badge = page.getByText(evil, { exact: true })
+    await expect(badge).toBeVisible()
+    await expect(badge).toHaveClass(/border-border bg-bg-soft text-text-dim/)
     const s = await page.evaluate(() => ({
       xss: (window as unknown as { __xss: number }).__xss,
       imgs: document.querySelectorAll('img[src="x"]').length,

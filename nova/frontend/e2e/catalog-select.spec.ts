@@ -87,3 +87,68 @@ test('the switcher groups by the configured layer names in their order', async (
   // `gold` is not in the configured list, so it is grouped under the last `Other`.
   await expect(groups.nth(2)).toContainText('gold')
 })
+
+test('with layers off the switcher is one flat list', async ({ page }) => {
+  await page.route('**/api/**', (r) => {
+    const path = new URL(r.request().url()).pathname
+    if (path === '/api/me') {
+      return json(r, { user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse', is_admin: false, groups: ['analytics'] })
+    }
+    if (path === '/api/catalog/catalogs') {
+      return json(r, {
+        catalogs: [
+          { name: 'warehouse', id: '1', canWrite: false, grants: [] },
+          { name: 'bronze', id: '2', canWrite: false, grants: [], layer: 'bronze' },
+        ],
+        default: 'warehouse',
+        layers: [],
+      })
+    }
+    if (path === '/api/catalog/products') return json(r, { catalog: 'warehouse', products: [] })
+    if (path === '/api/catalog/health') return json(r, { checked: 0, tables: [] })
+    return json(r, {})
+  })
+
+  await page.goto('/products')
+  await page.getByRole('combobox', { name: 'Catalog' }).focus()
+  await page.keyboard.press('Enter')
+  const listbox = page.getByRole('listbox')
+  await expect(listbox).toBeVisible()
+  await expect(page.getByRole('group')).toHaveCount(0)
+  await expect(listbox.locator('[data-slot="select-label"]')).toHaveCount(0)
+  await expect(listbox).toContainText('bronze')
+})
+
+test('duplicate configured layers are folded and Other keeps its own key', async ({ page }) => {
+  await page.route('**/api/**', (r) => {
+    const path = new URL(r.request().url()).pathname
+    if (path === '/api/me') {
+      return json(r, { user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse', is_admin: false, groups: ['analytics'] })
+    }
+    if (path === '/api/catalog/catalogs') {
+      return json(r, {
+        catalogs: [
+          { name: 'raw', id: '1', canWrite: false, grants: [], layer: '10_raw' },
+          { name: 'other-layer', id: '2', canWrite: false, grants: [], layer: 'other' },
+          { name: 'plain', id: '3', canWrite: false, grants: [] },
+        ],
+        default: 'raw',
+        layers: ['other', '10_raw', '10_RAW'],
+      })
+    }
+    if (path === '/api/catalog/products') return json(r, { catalog: 'raw', products: [] })
+    if (path === '/api/catalog/health') return json(r, { checked: 0, tables: [] })
+    return json(r, {})
+  })
+
+  await page.goto('/products')
+  await page.getByRole('combobox', { name: 'Catalog' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('listbox')).toBeVisible()
+  const groups = page.getByRole('group')
+  await expect(groups).toHaveCount(3)
+  await expect(groups.locator('[data-slot="select-label"]')).toHaveText(['other', '10_raw', 'Other'])
+  await expect(groups.nth(0)).toContainText('other-layer')
+  await expect(groups.nth(1)).toContainText('raw')
+  await expect(groups.nth(2)).toContainText('plain')
+})

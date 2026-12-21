@@ -282,15 +282,25 @@ def scan_frontend(fe: Path):
                 path = path.replace("${" + name + "}", "")
             api_paths[m.group(1)] = re.sub(r"\$\{[^}]*\}", "{}", path)
 
-    # Which api functions each page uses: the page file plus the components it imports.
+    # Which api functions each page uses: the page file plus every relative module it imports.
     page_calls = {}
-    comp_dir = src / "components"
-    for page in set(page_of_path.values()):
-        text = (src / "routes" / f"{page}.tsx").read_text(encoding="utf-8")
-        for comp in re.findall(r"from '\.\./components/(\w+)'", text):
-            cf = comp_dir / f"{comp}.tsx"
-            if cf.exists():
-                text += cf.read_text(encoding="utf-8")
+
+    def collect(path: Path, seen: set[Path]) -> str:
+        if path in seen or not path.exists():
+            return ""
+        seen.add(path)
+        text = path.read_text(encoding="utf-8")
+        extra = ""
+        for imp in re.findall(r"from '(\.{1,2}/[^']+)'", text):
+            base = path.parent / imp
+            for cand in (base.with_suffix(".tsx"), base.with_suffix(".ts"), base / "index.tsx", base / "index.ts"):
+                if cand.exists():
+                    extra += collect(cand, seen)
+                    break
+        return text + "\n" + extra
+
+    for page in sorted(set(page_of_path.values())):
+        text = collect(src / "routes" / f"{page}.tsx", set())
         page_calls[page] = sorted(set(re.findall(r"\bapi\.(\w+)\b", text)) & set(api_paths))
     sizes = {p.relative_to(src).as_posix(): p.read_text(encoding="utf-8").count("\n")
              for p in src.rglob("*.ts*")}
