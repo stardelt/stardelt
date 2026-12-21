@@ -13,6 +13,9 @@ fn read_tools() -> Vec<String> {
                 .get("name")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
+            if name == "harness_config" {
+                return false;
+            }
             let class = tool
                 .pointer("/_meta/stardelt.io~1class")
                 .and_then(serde_json::Value::as_str)

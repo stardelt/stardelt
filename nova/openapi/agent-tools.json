@@ -37,6 +37,7 @@
     "evals": [
       "catalog_eval_list"
     ],
+    "harness_config": [],
     "lineage_get": [
       "lineage_graph"
     ],
