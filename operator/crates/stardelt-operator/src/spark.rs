@@ -269,10 +269,9 @@ pub fn batch_driver_role_binding(namespace: &str) -> RoleBinding {
     }
 }
 
-/// The ServiceAccount a `SparkCluster`'s driver runs as (operator#773). Its own, because the
-/// executor's `spark-executor` mounts no token and has no Role; the batch and stream drivers
-/// are separate identities for the same reason (platform#1208, #1210).
-pub const CLUSTER_DRIVER: &str = "spark-cluster-driver";
+pub use stardelt_crds::spark_cluster::{
+    CLUSTER_DRIVER, cluster_driver_for, cluster_driver_name_ok,
+};
 
 pub fn cluster_driver_service_account(namespace: &str) -> ServiceAccount {
     ServiceAccount {
@@ -305,34 +304,6 @@ pub fn cluster_driver_role_binding(namespace: &str) -> RoleBinding {
             name: CLUSTER_DRIVER.into(),
         },
     }
-}
-
-/// The driver identity of a cluster owned by `group` (#493): a group's cluster runs the
-/// group's own code, so its driver has its own ServiceAccount. The shared [`CLUSTER_DRIVER`]
-/// stays for a cluster owned by a person.
-pub fn cluster_driver_for(group: &str) -> String {
-    format!("{CLUSTER_DRIVER}-{group}")
-}
-
-/// Whether `group` can be part of the driver ServiceAccount name
-/// `spark-cluster-driver-<group>` (#1100, #1111). The group schema admits upper case, `_` and a
-/// trailing `.` or `-`; a ServiceAccount name is an RFC 1123 subdomain: lower-case
-/// alphanumerics, `-` and `.`, each dot-separated label starting and ending with an
-/// alphanumeric, at most 253 characters. The API server applies no per-label length limit
-/// (`spark-cluster-driver-` plus a 64-character group is 85 characters and accepted), so this
-/// predicate has none either (#1111 review).
-pub fn cluster_driver_name_ok(group: &str) -> bool {
-    let name = cluster_driver_for(group);
-    !name.is_empty()
-        && name.len() <= 253
-        && name.split('.').all(|label| {
-            !label.is_empty()
-                && label.as_bytes()[0].is_ascii_alphanumeric()
-                && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
 }
 
 pub fn group_cluster_driver_service_account(namespace: &str, group: &str) -> ServiceAccount {

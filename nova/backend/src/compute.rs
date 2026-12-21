@@ -20,9 +20,9 @@ use axum::{
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::ConfigMap;
 use kube::api::{Api, ApiResource, DeleteParams, ListParams, Patch, PatchParams, PostParams};
-use kube::core::GroupVersionKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use stardelt_crds::spark_cluster::SparkCluster as SparkClusterKind;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -571,11 +571,7 @@ fn compute_api(state: &AppState) -> Result<Api<kube::api::DynamicObject>, Fail> 
     Ok(Api::namespaced_with(
         client,
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "SparkCluster",
-        )),
+        &ApiResource::erase::<SparkClusterKind>(&()),
     ))
 }
 
