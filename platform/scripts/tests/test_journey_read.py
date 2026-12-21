@@ -20,9 +20,10 @@ NEW_KEY = "journey/exit_test-0123456789abcdef0123456789abcdef/metadata/00002-new
 OTHER_KEY = "journey/other_table-fedcba9876543210fedcba9876543210/metadata/00003-other.metadata.json"
 NEAR_MISS_ARCHIVE = "journey/exit_test_archive-11111111111111111111111111111111/metadata/00004-archive.metadata.json"
 NEAR_MISS_OTHER_CATALOG = "warehouse/exit_test-22222222222222222222222222222222/metadata/00005-other.metadata.json"
+FOREIGN_TABLE_NEWER_KEY = "journey/exit_test-ffffffffffffffffffffffffffffffff/metadata/00006-newer.metadata.json"
 
 
-def make_modules(pages, metadata_calls, num_rows, list_calls=None):
+def make_modules(pages, metadata_calls, num_rows, list_calls=None, enforce_prefix=True):
     """Install fake boto3, botocore.config and pyiceberg.table into sys.modules."""
 
     class FakeS3:
@@ -34,7 +35,7 @@ def make_modules(pages, metadata_calls, num_rows, list_calls=None):
             index = 0 if token is None else int(token)
             page = pages[index]
             prefix = kwargs.get("Prefix")
-            if not prefix:
+            if not prefix or not enforce_prefix:
                 return page
             # S3 applies Prefix server-side; model that so a key in another Catalog's prefix
             # cannot win even though it matches the needle.
@@ -105,8 +106,8 @@ TWO_PAGES = [
 
 
 class JourneyReadTest(unittest.TestCase):
-    def run_main(self, pages, num_rows, calls, list_calls=None):
-        modules = make_modules(pages, calls, num_rows, list_calls)
+    def run_main(self, pages, num_rows, calls, list_calls=None, prefix="journey/", enforce_prefix=True):
+        modules = make_modules(pages, calls, num_rows, list_calls, enforce_prefix)
         saved = {name: sys.modules.get(name) for name in modules}
         sys.modules.update(modules)
         sys.path.insert(0, str(SCRIPT.parent))
@@ -126,8 +127,11 @@ class JourneyReadTest(unittest.TestCase):
                             "http://127.0.0.1:18333",
                             "--bucket",
                             "lakehouse",
-                            "--prefix",
-                            "journey/",
+                            *(
+                                []
+                                if prefix is None
+                                else ["--prefix", prefix]
+                            ),
                             "--needle",
                             "/exit_test-",
                             "--access-key-file",
@@ -183,6 +187,58 @@ class JourneyReadTest(unittest.TestCase):
         code, line = self.run_main(tied, 3, calls)
         self.assertEqual(code, 0)
         self.assertEqual(calls[0]["location"], "s3://lakehouse/" + NEW_KEY)
+
+    def test_a_key_outside_the_prefix_is_ignored_even_if_the_gateway_returns_it(self):
+        pages = [
+            {
+                "Contents": [
+                    {"Key": NEW_KEY, "LastModified": NEWER},
+                    {"Key": NEAR_MISS_OTHER_CATALOG, "LastModified": NEWEST},
+                    {"Key": OTHER_KEY, "LastModified": NEWEST},
+                ],
+                "IsTruncated": False,
+            }
+        ]
+        calls = []
+        code, line = self.run_main(pages, 3, calls, prefix="journey/", enforce_prefix=False)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0]["location"], "s3://lakehouse/" + NEW_KEY)
+
+    def test_prefix_is_optional(self):
+        pages = [
+            {
+                "Contents": [{"Key": NEW_KEY, "LastModified": NEWER}],
+                "IsTruncated": False,
+            }
+        ]
+        calls = []
+        list_calls = []
+        code, line = self.run_main(pages, 3, calls, list_calls, prefix=None)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0]["location"], "s3://lakehouse/" + NEW_KEY)
+        self.assertNotIn("Prefix", list_calls[0])
+
+    def test_newest_metadata_picks_the_captured_table_prefix_over_a_newer_foreign_table(self):
+        pages = [
+            {
+                "Contents": [
+                    {"Key": NEW_KEY, "LastModified": NEWER},
+                    {"Key": FOREIGN_TABLE_NEWER_KEY, "LastModified": NEWEST},
+                ],
+                "IsTruncated": False,
+            }
+        ]
+        table_prefix = NEW_KEY.split("/metadata/", 1)[0] + "/"
+        for enforce_prefix in (True, False):
+            with self.subTest(enforce_prefix=enforce_prefix):
+                calls = []
+                list_calls = []
+                code, line = self.run_main(
+                    pages, 3, calls, list_calls, prefix=table_prefix, enforce_prefix=enforce_prefix
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(calls[0]["location"], "s3://lakehouse/" + NEW_KEY)
+                self.assertEqual(list_calls[0].get("Prefix"), table_prefix)
 
     def test_no_matching_metadata_reports_the_needle(self):
         pages = [

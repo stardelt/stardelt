@@ -18,7 +18,8 @@
 # J3 write: the run applies `Catalog/journey`, writes three rows through Trino and deletes the
 #   catalog on exit.
 # X1 exit-read: the three rows are read back with plain pyiceberg, straight from the S3 gateway —
-#   no catalog, no stardelt component in the path (#1806 X1).
+#   no catalog, no stardelt component in the path (#1806 X1). J3 captures the exact table location
+#   from Trino and X1 passes it as --prefix.
 # J4 refusal: a second client (`svc-journey-outsider`, no group) is refused
 #   `journey.e2e.exit_test`; it is deleted on exit.
 #
@@ -420,18 +421,35 @@ EOF
   if ! rows="$(trino_sql "$tmp/access-token" 'select count(*) from journey.e2e.exit_test')"; then
     rows=""
   fi
-  if [ "$rows" = 3 ]; then
-    ok write "three rows in journey.e2e.exit_test"
-  else
+  if [ "$rows" != 3 ]; then
     bad write "\"count(*) answered ${rows:-nothing}, not 3\""
+    return 0
+  fi
+  ok write "three rows in journey.e2e.exit_test"
+  local file_path
+  # shellcheck disable=SC2016  # $files is Trino's metadata-table suffix, not a shell variable
+  if ! file_path="$(trino_sql "$tmp/access-token" 'select distinct file_path from journey.e2e."exit_test$files"')"; then
+    bad write '"the table location could not be read from the exit_test files metadata table"'
+    return 0
+  fi
+  if [[ "$file_path" =~ (journey/exit_test-[0-9a-f]{32})/ ]]; then
+    printf '%s/\n' "${BASH_REMATCH[1]}" >"$tmp/exit-read-location"
+  else
+    bad write "\"the table location '${file_path}' does not match journey/exit_test-<32hex>/\""
+    return 0
   fi
 }
 
 # --- X1: the way out ----------------------------------------------------------------------
 phase_exit_read() {
-  local venv
+  local venv location
   if ! command -v kubectl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
     unknown exit-read '"kubectl and python3 are needed"'
+    return 0
+  fi
+  location="$(cat "$tmp/exit-read-location" 2>/dev/null || true)"
+  if [ -z "$location" ]; then
+    unknown exit-read '"no table location captured by the write phase"'
     return 0
   fi
   venv="$tmp/iceberg-venv"
@@ -462,7 +480,7 @@ phase_exit_read() {
   done
   local line
   if ! line="$("$venv/bin/python" "$PLATFORM_DIR/scripts/journey_read.py" \
-    --endpoint http://127.0.0.1:18333 --bucket lakehouse --prefix journey/ --needle /exit_test- \
+    --endpoint http://127.0.0.1:18333 --bucket lakehouse --prefix "$location" --needle /exit_test- \
     --access-key-file "$tmp/s3-access" --secret-key-file "$tmp/s3-secret" --rows 3)"; then
     bad exit-read "\"the table could not be read without stardelt: ${line:-no answer}\""
     return 0
