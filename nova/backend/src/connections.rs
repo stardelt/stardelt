@@ -32,7 +32,7 @@ pub const MAX_SETTING_BYTES: usize = 512;
 /// The kinds of connection and what each needs. The operator's `Connection` resource enforces the
 /// same table at admission (stardelt-operator `crd.rs`); a personal connection has no resource, so
 /// Nova must enforce it itself.
-pub const TYPES: [&str; 11] = [
+pub const TYPES: [&str; 12] = [
     "postgresql",
     "mysql",
     "sqlserver",
@@ -40,6 +40,7 @@ pub const TYPES: [&str; 11] = [
     "rest-api",
     "s3",
     "iceberg-rest",
+    "delta",
     "kafka",
     "sftp",
     "mlflow",
@@ -80,8 +81,9 @@ pub struct NewConnection {
     #[serde(default)]
     pub config: BTreeMap<String, String>,
     /// Render this connection as a read-only catalog in the query engines (`src_<name>`).
-    /// Only a group `postgresql` connection with `config.database`, or a group `iceberg-rest`
-    /// connection with `config.uri` and `config.warehouse`, may set it (stardelt#1895, #71).
+    /// Only a group `postgresql` connection with `config.database`, a group `iceberg-rest`
+    /// connection with `config.uri` and `config.warehouse`, or a group `delta` connection with
+    /// `config.hiveMetastoreUri`, may set it (stardelt#1895, #71, #81).
     #[serde(default, rename = "readableAsCatalog")]
     pub readable_as_catalog: bool,
     /// `secrets.mode: external`: the path of the value in the enterprise store. A request with
@@ -262,10 +264,11 @@ pub const READABLE_ADMIN_SENTENCE: &str =
     "only administrators may mark a connection readable from SQL";
 
 /// `readableAsCatalog` is read-only and needs a source to read: a group postgresql
-/// connection whose `config.database` names it (stardelt#1895), or a group iceberg-rest
-/// connection with `config.uri` and `config.warehouse` (#71). The host, port and database
-/// must be plain names (`source_catalog_settings_ok`); the iceberg-rest settings are checked
-/// by `iceberg_rest_catalog_settings_ok`.
+/// connection whose `config.database` names it (stardelt#1895), a group iceberg-rest
+/// connection with `config.uri` and `config.warehouse` (#71), or a group delta connection with
+/// `config.hiveMetastoreUri` (#81). The host, port and database must be plain names
+/// (`source_catalog_settings_ok`); the iceberg-rest settings are checked by
+/// `iceberg_rest_catalog_settings_ok` and the delta settings by `delta_catalog_settings_ok`.
 fn validate_readable_as_catalog(req: &NewConnection, who: &Identity) -> Result<(), String> {
     if !req.readable_as_catalog {
         return Ok(());
@@ -291,8 +294,11 @@ fn validate_readable_as_catalog(req: &NewConnection, who: &Identity) -> Result<(
                 || req.secret_keys.iter().any(|key| key == "token");
             stardelt_crds::connection::iceberg_rest_catalog_settings_ok(&req.config, token)
         }
+        "delta" if req.scope == Scope::Group && non_empty("hiveMetastoreUri") => {
+            stardelt_crds::connection::delta_catalog_settings_ok(&req.config)
+        }
         _ => Err(
-            "readableAsCatalog needs a group postgresql connection with config.database, or a group iceberg-rest connection with config.uri and config.warehouse"
+            "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri"
                 .into(),
         ),
     }
@@ -395,6 +401,10 @@ fn type_rules(
                 && (has_k("token")
                     || (has_k("clientId") && has_k("clientSecret") && has_c("oauth2ServerUri"))),
             "an iceberg-rest connection needs the settings uri and warehouse and the secret field token, or clientId and clientSecret with the setting oauth2ServerUri",
+        ),
+        "delta" => ok(
+            has_c("hiveMetastoreUri"),
+            "a delta connection needs the setting hiveMetastoreUri",
         ),
         "sftp" => ok(
             has_c("host") && has_k("user") && (has_k("password") || has_k("privateKey")),
@@ -1241,6 +1251,51 @@ mod tests {
             err,
             stardelt_crds::connection::ICEBERG_REST_SETTINGS_SENTENCE
         );
+    }
+
+    #[test]
+    fn a_delta_connection_is_validated_and_can_be_readable() {
+        let base = json!({
+            "name": "delta-hive", "type": "delta", "scope": "group",
+            "ownerGroup": "analytics",
+            "config": { "hiveMetastoreUri": "thrift://hive.example.com:9083" },
+            "secret": {}
+        });
+        let req: NewConnection = serde_json::from_value(base.clone()).unwrap();
+        assert!(validate_new(&req, &member()).is_ok());
+
+        let missing: NewConnection = serde_json::from_value(json!({
+            "name": "delta-hive", "type": "delta", "scope": "group",
+            "ownerGroup": "analytics", "config": {}, "secret": {}
+        }))
+        .unwrap();
+        let err = validate_new(&missing, &member()).unwrap_err();
+        assert!(
+            err.contains("a delta connection needs the setting hiveMetastoreUri"),
+            "{err}"
+        );
+
+        let mut readable = base.clone();
+        readable["readableAsCatalog"] = json!(true);
+        let req: NewConnection = serde_json::from_value(readable.clone()).unwrap();
+        assert!(validate_new(&req, &admin()).is_ok());
+
+        let req: NewConnection = serde_json::from_value(readable).unwrap();
+        let err = validate_new(&req, &member()).unwrap_err();
+        assert_eq!(err, READABLE_ADMIN_SENTENCE);
+
+        let mut unsafe_readable = base.clone();
+        unsafe_readable["readableAsCatalog"] = json!(true);
+        unsafe_readable["config"] = json!({ "hiveMetastoreUri": "http://hive.example.com:9083" });
+        let req: NewConnection = serde_json::from_value(unsafe_readable).unwrap();
+        let err = validate_new(&req, &admin()).unwrap_err();
+        assert_eq!(err, stardelt_crds::connection::DELTA_SETTINGS_SENTENCE);
+
+        let mut plain = base;
+        plain["readableAsCatalog"] = json!(false);
+        plain["config"] = json!({ "hiveMetastoreUri": "http://hive.example.com:9083" });
+        let req: NewConnection = serde_json::from_value(plain).unwrap();
+        assert!(validate_new(&req, &member()).is_ok());
     }
 
     #[test]

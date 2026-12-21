@@ -15,7 +15,7 @@ F-size frontend files over 800 lines: 7
   api-schema.d.ts 21309
   api.ts 2259
   components/ScheduleDialog.tsx 1508
-  components/ConnectionDialogs.tsx 1193
+  components/ConnectionDialogs.tsx 1195
   routes/AdminCatalogs.tsx 1162
   routes/Catalog.tsx 1134
   routes/Query.tsx 1080

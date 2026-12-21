@@ -30,6 +30,13 @@ const ROW_ICEBERG = {
   breakGlass: null, member: true, readableAsCatalog: true,
 }
 
+const ROW_DELTA = {
+  name: 'delta-hive', type: 'delta', scope: 'group', ownerGroup: 'analytics',
+  config: { hiveMetastoreUri: 'thrift://hive.example.com:9083' },
+  secretKeys: [], lastRotated: null, version: 1, sync: null,
+  breakGlass: null, member: true, readableAsCatalog: true,
+}
+
 const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -134,6 +141,55 @@ test('a group member sees no Readable from SQL box for an iceberg-rest connectio
 test('a group member sees no Readable from SQL box (#3440)', async ({ page }) => {
   const dialog = await openGroupPostgresDialog(page, MEMBER)
   await dialog.getByLabel('Database', { exact: true }).fill('analytics')
+
+  await expect(dialog.getByLabel('Readable from SQL', { exact: true })).toHaveCount(0)
+})
+
+async function openGroupDeltaDialog(page: Page, me: unknown) {
+  await page.route('**/api/**', (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/api/me') return json(route, me)
+    if (path === '/api/connections' && request.method() === 'GET') {
+      return json(route, { connections: [], store: true })
+    }
+    if (path === '/api/connections' && request.method() === 'POST') {
+      return json(route, ROW_DELTA, 201)
+    }
+    return json(route, {})
+  })
+
+  await page.goto('/connections')
+  await page.getByRole('button', { name: 'New connection' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('radio', { name: 'Group' }).check()
+  await dialog.getByRole('combobox', { name: 'Type', exact: true }).selectOption('delta')
+  await dialog.getByLabel('Name', { exact: true }).fill('delta-hive')
+  await dialog.getByLabel('Hive metastore URI', { exact: true }).fill('thrift://hive.example.com:9083')
+  return dialog
+}
+
+test('an administrator ticks Readable from SQL for a delta connection (#3799)', async ({ page }) => {
+  const dialog = await openGroupDeltaDialog(page, ADMIN)
+
+  const box = dialog.getByLabel('Readable from SQL', { exact: true })
+  await expect(box).toBeVisible()
+  await box.check()
+
+  const posted = page.waitForRequest(
+    (request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/connections',
+  )
+  await dialog.getByRole('button', { name: 'Create connection' }).click()
+  const body = (await posted).postDataJSON() as Record<string, unknown>
+
+  expect(body.readableAsCatalog).toBe(true)
+  expect(body.type).toBe('delta')
+  expect(body.config).toEqual({ hiveMetastoreUri: 'thrift://hive.example.com:9083' })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('a group member sees no Readable from SQL box for a delta connection (#3799)', async ({ page }) => {
+  const dialog = await openGroupDeltaDialog(page, MEMBER)
 
   await expect(dialog.getByLabel('Readable from SQL', { exact: true })).toHaveCount(0)
 })

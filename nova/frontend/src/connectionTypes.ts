@@ -136,6 +136,18 @@ export const CONNECTION_TYPES: Record<string, TypeSpec> = {
       },
     ],
   },
+  delta: {
+    label: 'Delta Lake',
+    config: [
+      {
+        name: 'hiveMetastoreUri',
+        label: 'Hive metastore URI',
+        required: true,
+        placeholder: 'thrift://hive.example.com:9083',
+      },
+    ],
+    variants: [],
+  },
   kafka: {
     label: 'Kafka',
     config: [
