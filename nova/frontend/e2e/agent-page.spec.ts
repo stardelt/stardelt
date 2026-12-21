@@ -137,6 +137,10 @@ async function stub(page: Page, options: {
   pod?: (route: Route, method: string) => void
   /** The questions asked of the pod (`POST /api/agent-pods/{name}/ask`), in order. */
   podSent?: Array<Record<string, unknown>>
+  /** The jobs started on the pod (`POST /api/agent-pods/{name}/jobs`), in order. */
+  podJobSent?: Array<Record<string, unknown>>
+  /** What `POST /api/agent-pods/{name}/jobs` answers; a running job by default. */
+  podJobs?: (route: Route) => void
   /** What the pod's stream answers with; `{ text }` by default. */
   podAnswer?: unknown
   /** The checked plan the pod's stream carries as one `pending` event, if any. */
@@ -200,6 +204,11 @@ async function stub(page: Page, options: {
         contentType: 'text/event-stream',
         body: podBody,
       })
+    }
+    if (/^\/api\/agent-pods\/[^/]+\/jobs$/.test(pathname)) {
+      options.podJobSent?.push(route.request().postDataJSON() as Record<string, unknown>)
+      if (options.podJobs) return options.podJobs(route)
+      return json(route, { id: 'job-1', state: 'running' }, 202)
     }
     if (pathname === '/api/agent-pods' || /^\/api\/agent-pods\/[^/]+$/.test(pathname)) {
       if (options.pod) return options.pod(route, route.request().method())
@@ -872,6 +881,85 @@ test('/agent in Agent mode shows the pod-proposed plan as an approval card', asy
   expect(podSent).toEqual([{
     question: 'add one customer to bronze.shop.customers', thread: [], mode: 'agent',
   }])
+})
+
+test('/agent continues an inline budget-exhausted answer in the managed pod', async ({ page }) => {
+  const podJobSent: Array<Record<string, unknown>> = []
+  const startedPods: Array<Record<string, unknown>> = []
+  let pod: unknown = null
+  const STEP = {
+    tool: 'sql_read',
+    arguments: { sql: 'SELECT count(*) FROM silver.shop' },
+    summary: 'sql_read: 1 row',
+    rows: null,
+  }
+  const EXHAUSTED = {
+    ...ANSWER,
+    text: 'I stopped after 24 tool calls, so this answer may be incomplete.',
+    budget: {
+      limits: { maxModelCalls: 16, maxToolCalls: 24, maxProposals: 3, maxMinutes: 10 },
+      used: { modelCalls: 16, toolCalls: 24, proposals: 0, elapsedSeconds: 120 },
+    },
+  }
+  await stub(page, {
+    me: { ...ME, agent_pods: true },
+    answers: [EXHAUSTED],
+    podJobSent,
+    pod: (route, method) => {
+      if (method === 'GET') return json(route, pod ? [pod] : [])
+      if (method === 'POST') {
+        startedPods.push(route.request().postDataJSON() as Record<string, unknown>)
+        pod = {
+          name: 'alice-pod', podName: 'agent-alice-pod', phase: 'Running',
+          idleStopMinutes: 60, modelEndpoint: 'lab',
+        }
+        return json(route, pod)
+      }
+      return route.fulfill({ status: 204 })
+    },
+    podJobs: route => json(route, { id: 'job-1', state: 'running' }, 202),
+    attach: route => route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: `event: step\ndata: ${JSON.stringify(STEP)}\n\n`
+        + `event: answer\ndata: ${JSON.stringify({ text: 'The pod finished the task.' })}\n\n`,
+    }),
+  })
+  await page.goto('/agent')
+  await page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true }).click()
+  await ask(page, 'summarize every table in the catalog')
+
+  await expect(page.getByTestId('agent-budget')).toContainText('Model 16/16')
+  const button = page.getByRole('button', { name: 'Continue in my workspace' })
+  await expect(button).toBeVisible()
+  await button.click()
+
+  await expect.poll(() => podJobSent.length).toBe(1)
+  expect(startedPods).toEqual([{ modelEndpoint: 'auto' }])
+  expect(podJobSent).toEqual([{ question: 'summarize every table in the catalog' }])
+  const answers = page.getByTestId('agent-answer')
+  await expect(answers).toHaveCount(2)
+  await expect(answers.last()).toContainText('The pod finished the task.')
+  await expect(answers.last().getByTestId('agent-worked-toggle')).toHaveText('Worked · 1 step')
+})
+
+test('Continue in my workspace is hidden when managed pods are off', async ({ page }) => {
+  const EXHAUSTED = {
+    ...ANSWER,
+    budget: {
+      limits: { maxModelCalls: 1, maxToolCalls: 24, maxProposals: 3, maxMinutes: 10 },
+      used: { modelCalls: 1, toolCalls: 2, proposals: 0, elapsedSeconds: 30 },
+    },
+  }
+  await stub(page, {
+    me: { ...ME, agent_pods: false },
+    answers: [EXHAUSTED],
+  })
+  await page.goto('/agent')
+  await page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true }).click()
+  await ask(page, 'summarize every table in the catalog')
+  await expect(page.getByTestId('agent-answer')).toContainText('silver.shop')
+  await expect(page.getByRole('button', { name: 'Continue in my workspace' })).toHaveCount(0)
 })
 
 test('opening a conversation with a running run attaches and shows its step and answer', async ({ page }) => {

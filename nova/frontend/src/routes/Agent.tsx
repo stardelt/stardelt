@@ -27,6 +27,7 @@ import { AgentComposer, agentRefusal, valuesNote, type AgentMode } from '../comp
 import { AgentHistory, CONVERSATIONS_KEY } from '../components/AgentHistory'
 import { AgentModelPicker, askEndpointsOf, useAgentModel } from '../components/AgentModelPicker'
 import { AgentPodCard } from '../components/AgentPodCard'
+import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
@@ -59,7 +60,7 @@ export default function Agent() {
     retry: false,
     enabled: me.data?.agent_pods !== false,
   })
-  const pod = pods.data?.find(row => row.phase === 'Running')
+  const pod = Array.isArray(pods.data) ? pods.data.find(row => row.phase === 'Running') : undefined
 
   // The conversations in History, and the one the page continues (#2466).
   const history = useQuery({
@@ -87,6 +88,8 @@ export default function Agent() {
   const [mode, setMode] = useState<AgentMode>(start.mode)
   const [question, setQuestion] = useState('')
   const [busy, setBusy] = useState(false)
+  const [continuing, setContinuing] = useState(false)
+  const [continueError, setContinueError] = useState<unknown>(null)
   // The drawer History becomes on a phone (D3).
   const [drawer, setDrawer] = useState(false)
   const abort = useRef<AbortController | null>(null)
@@ -223,6 +226,76 @@ export default function Agent() {
   /** End the running question: the stream stops and the turn says so (D4). */
   function stop() {
     abort.current?.abort()
+  }
+
+  /** Hand the latest inline budget-exhausted question off to the managed pod (#3729). */
+  async function continueInWorkspace(question: string) {
+    const q = question.trim()
+    if (!q || inFlight.current) return
+    inFlight.current = true
+    const index = turns.length
+    const controller = new AbortController()
+    abort.current = controller
+    setBusy(true)
+    setContinuing(true)
+    setContinueError(null)
+    let appended = false
+    try {
+      let name = pod?.name
+      if (!name) {
+        const started = await api.startAgentPod(selected)
+        name = started.name
+      }
+      const run = await api.startPodJob(name, { question: q })
+      setTurns(current => [...current, { question: q, steps: [] }])
+      appended = true
+      let settled: AskAnswer | undefined
+      let refusal: ApiError | undefined
+      let pending: AskPendingAction | undefined
+      await api.attachRun(run.id, {
+        signal: controller.signal,
+        onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
+        onBudget: budget => patchTurn(index, () => ({ budget })),
+        onPending: action => { pending = action },
+        onAnswer: body => {
+          const text = (body as unknown as { text?: string }).text ?? ''
+          settled = {
+            endpoint: 'your managed pod',
+            model: '',
+            tried: [],
+            sql: null,
+            sentence: text,
+            tables: [],
+            explain: 'not_run',
+            error: null,
+            mode: 'agent',
+            text,
+            steps: [],
+            pendingAction: pending ?? null,
+          }
+        },
+        onError: error => { refusal = error },
+      })
+      if (refusal) throw refusal
+      if (!settled) throw new ApiError('The answer stopped before it finished. Try again.', 0)
+      const body = settled
+      patchTurn(index, turn => ({ answer: { ...body, steps: turn.steps } }))
+    } catch (e) {
+      if (controller.signal.aborted) {
+        if (appended) patchTurn(index, () => ({ stopped: true }))
+      } else if (appended) {
+        const budget = e instanceof ApiError && e.status === 429
+        patchTurn(index, () => ({ error: { message: errorMessage(e), budget } }))
+      } else {
+        setContinueError(e)
+      }
+    } finally {
+      if (abort.current === controller) abort.current = null
+      inFlight.current = false
+      setBusy(false)
+      setContinuing(false)
+      void queryClient.invalidateQueries({ queryKey: ['agent-pods'] })
+    }
   }
 
   /** Begin again: no turns, no conversation to continue, and Ask for the next question. */
@@ -395,6 +468,14 @@ export default function Agent() {
               busy={busy}
               variant="page"
               onAskAgain={q => void send(q)}
+              onContinueInWorkspace={
+                me.data?.agent_pods !== false
+                && turns[turns.length - 1]?.answer?.mode === 'agent'
+                && (!busy || continuing)
+                  ? q => void continueInWorkspace(q)
+                  : undefined
+              }
+              continuingInWorkspace={continuing}
               turnRef={(i, el) => { if (el) turnRefs.current.set(i, el); else turnRefs.current.delete(i) }}
             />
           </div>
@@ -402,6 +483,7 @@ export default function Agent() {
 
         <div className="shrink-0 border-t border-border p-3">
           <div className="mx-auto w-full max-w-3xl">
+            {continueError != null && <div className="mb-2"><ErrorBox error={continueError} /></div>}
             <AgentComposer
               value={question}
               onChange={setQuestion}

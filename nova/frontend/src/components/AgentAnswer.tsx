@@ -87,6 +87,26 @@ function useElapsed(active: boolean): number {
   return seconds
 }
 
+/** Whether an answer used up its task budget: model, tool, plan or time limit reached. */
+function budgetExhausted(budget?: AskTaskBudgetStatus | null): boolean {
+  if (!budget) return false
+  const { used, limits } = budget
+  return used.modelCalls >= limits.maxModelCalls
+    || used.toolCalls >= limits.maxToolCalls
+    || used.proposals >= limits.maxProposals
+    || Math.floor(used.elapsedSeconds / 60) >= limits.maxMinutes
+}
+
+/** The task budget line, shared by a running turn and an exhausted answer. */
+function BudgetLine({ budget }: { budget: AskTaskBudgetStatus }) {
+  const left = Math.max(0, budget.limits.maxMinutes - Math.floor(budget.used.elapsedSeconds / 60))
+  return (
+    <p className="text-xs text-text-mute" data-testid="agent-budget">
+      Model {budget.used.modelCalls}/{budget.limits.maxModelCalls} · tools {budget.used.toolCalls}/{budget.limits.maxToolCalls} · plans {budget.used.proposals}/{budget.limits.maxProposals} · {left} min left
+    </p>
+  )
+}
+
 /** One tool call the agent made: the tool in mono, its summary, and its rows, folded. */
 function StepRow({ step }: { step: AskStep }) {
   const rows = Array.isArray(step.rows) ? step.rows : []
@@ -175,7 +195,7 @@ function ResultTable({ rows, columns }: { rows: unknown[]; columns?: string[] | 
 }
 
 /** One answer: the words, the result, the statement, the sources and one action row. */
-export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }: {
+export function AgentAnswer({ answer, question = '', onVote, live, liveBudget, onContinueInWorkspace, continuingInWorkspace }: {
   answer?: AskAnswer
   /** The question that was answered, the default for **Mark as verified**. */
   question?: string
@@ -185,6 +205,10 @@ export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }:
   live?: AskStep[]
   /** The task budget of a running answer, shown live; `undefined` before the first event. */
   liveBudget?: AskTaskBudgetStatus
+  /** Hand an inline budget-exhausted answer off to the managed pod (#3729). */
+  onContinueInWorkspace?: () => void
+  /** A hand-off to the managed pod is starting or streaming. */
+  continuingInWorkspace?: boolean
 }) {
   const navigate = useNavigate()
   const [vote, setVote] = useState<'up' | 'down' | null>(null)
@@ -294,6 +318,19 @@ export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }:
       {answer?.explain === 'passed' && <p className="text-xs text-ok">✓ Checked: EXPLAIN passed as you</p>}
       {answer?.explain === 'failed' && (
         <p className="text-xs text-bad">✕ Not runnable: {answer.error}. The model tried twice.</p>
+      )}
+
+      {answer && onContinueInWorkspace && budgetExhausted(answer.budget) && (
+        <div className="flex flex-wrap items-center gap-2" data-testid="agent-continue">
+          {answer.budget && <BudgetLine budget={answer.budget} />}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={continuingInWorkspace}
+            onClick={onContinueInWorkspace}
+          >Continue in my workspace</Button>
+        </div>
       )}
 
       {answer?.pendingAction && answer.mode !== 'ask' && (
@@ -408,12 +445,7 @@ export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }:
           {(() => {
             const budget = liveBudget ?? answer?.budget
             if (!budget) return null
-            const left = Math.max(0, budget.limits.maxMinutes - Math.floor(budget.used.elapsedSeconds / 60))
-            return (
-              <p className="text-xs text-text-mute" data-testid="agent-budget">
-                Model {budget.used.modelCalls}/{budget.limits.maxModelCalls} · tools {budget.used.toolCalls}/{budget.limits.maxToolCalls} · plans {budget.used.proposals}/{budget.limits.maxProposals} · {left} min left
-              </p>
-            )
+            return <BudgetLine budget={budget} />
           })()}
           <p
             role="status"

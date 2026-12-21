@@ -12,7 +12,7 @@ export type ThreadTurn = Turn & { steps: AskStep[]; budget?: AskTaskBudgetStatus
  * shows its steps live while the last turn runs. The surface keeps its own scroll logic; it
  * reads each turn's element and each answer's element through the two callbacks.
  */
-export function AgentThread({ turns, busy, variant, onAskAgain, turnRef, answerRef }: {
+export function AgentThread({ turns, busy, variant, onAskAgain, onContinueInWorkspace, continuingInWorkspace, turnRef, answerRef }: {
   turns: ThreadTurn[]
   /** A question is running: the last turn without an answer is the live one. */
   busy: boolean
@@ -20,6 +20,10 @@ export function AgentThread({ turns, busy, variant, onAskAgain, turnRef, answerR
   variant: 'panel' | 'page'
   /** Ask this question again, as a new turn of the same conversation. */
   onAskAgain: (question: string) => void
+  /** Continue the latest answer in the managed pod when its inline budget is spent (#3729). */
+  onContinueInWorkspace?: (question: string) => void
+  /** A hand-off to the managed pod is starting or streaming. */
+  continuingInWorkspace?: boolean
   turnRef?: (index: number, el: HTMLElement | null) => void
   answerRef?: (index: number, el: HTMLElement | null) => void
 }) {
@@ -57,6 +61,10 @@ export function AgentThread({ turns, busy, variant, onAskAgain, turnRef, answerR
                   question={turn.question}
                   live={running ? turn.steps : undefined}
                   liveBudget={running ? turn.budget : undefined}
+                  onContinueInWorkspace={i === turns.length - 1 && onContinueInWorkspace
+                    ? () => onContinueInWorkspace(turn.question)
+                    : undefined}
+                  continuingInWorkspace={i === turns.length - 1 ? continuingInWorkspace : undefined}
                 />
               </div>
             )}
