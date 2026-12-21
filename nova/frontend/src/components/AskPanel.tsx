@@ -189,7 +189,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     // while the History menu is open.
     enabled: me.data?.agent_pods !== false && turns.length > 0,
   })
-  const pod = pods.data?.find(row => row.phase === 'Running')
+  const pod = Array.isArray(pods.data) ? pods.data.find(row => row.phase === 'Running') : undefined
 
   const sqlOfLastTurn = turns.length > 0 ? turns[turns.length - 1].answer?.sql ?? null : null
 

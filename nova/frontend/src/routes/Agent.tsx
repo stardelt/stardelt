@@ -60,7 +60,7 @@ export default function Agent() {
     retry: false,
     enabled: me.data?.agent_pods !== false,
   })
-  const pod = pods.data?.find(row => row.phase === 'Running')
+  const pod = Array.isArray(pods.data) ? pods.data.find(row => row.phase === 'Running') : undefined
 
   // The conversations in History, and the one the page continues (#2466).
   const history = useQuery({
