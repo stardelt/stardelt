@@ -37,6 +37,16 @@ to create them yet: each step applies the Cluster **and** immediately
 `helm upgrade`s the app with the slice (a) values, pointing it at the new,
 empty database before the rows have moved.
 
+`helm-values/airflow.yaml`, `helm-values/superset.yaml`,
+`manifests/airflow-group-roles.yaml`, `manifests/superset-group-roles.yaml` and
+`platform/chart/values.yaml` on `main` are post-cutover values (Secret
+`airflow-pg-app` / `superset-pg-app`). Before the migration the live
+Airflow/Superset Deployments and the group-role CronJobs must keep the old
+`airflow-metadata` / Superset Secrets and their old image digests: do not
+`kubectl apply` those manifests, do not run `pin-image.sh` for those apps, and
+treat `verify-pins.sh`'s pre-cutover FAIL rows as expected until `make
+step-airflow` / `make step-superset` run after the migration.
+
 Instead, apply the Clusters and their backup configuration directly. The
 barman-cloud plugin is already installed; this sequence touches neither the old
 StatefulSets nor the running apps:

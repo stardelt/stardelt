@@ -1,3 +1,4 @@
+# Post-cutover (#3275): reads Secret superset-pg-app — do not apply until platform/docs/metadata-db.md has been run.
 # Sync Superset FAB roles for Catalog owner groups (platform#494).
 #
 # Creates (idempotently) role stardelt-group-<group> for each non-admin grant on

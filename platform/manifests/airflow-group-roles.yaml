@@ -1,3 +1,4 @@
+# Post-cutover (#3275): reads Secret airflow-pg-app — do not apply until platform/docs/metadata-db.md has been run.
 # Sync Airflow FAB roles for Pipeline/ServicePrincipal owner groups (platform#477 S1b).
 #
 # Creates (idempotently) role stardelt-group-<ownerGroup> for every non-empty
