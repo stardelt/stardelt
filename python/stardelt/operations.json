@@ -656,6 +656,21 @@
         "exposed": true
       }
     },
+    "delta_sharing_query": {
+      "method": "POST",
+      "path": "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query",
+      "path_params": [
+        "share",
+        "schema",
+        "table"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
     "delta_sharing_schemas": {
       "method": "GET",
       "path": "/api/delta-sharing/shares/{share}/schemas",

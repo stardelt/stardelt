@@ -212,6 +212,7 @@ impl NotebookConfig {
 /// `NOVA_S3_*` variables are unset; every route here then answers 503.
 pub struct NotebookStore {
     http: reqwest::Client,
+    endpoint: url::Url,
     bucket: rusty_s3::Bucket,
     credentials: rusty_s3::Credentials,
     /// Per-person publish times inside the last hour.
@@ -222,6 +223,7 @@ pub struct NotebookStore {
 
 impl NotebookStore {
     pub fn new(http: reqwest::Client, config: NotebookConfig) -> Result<Self, String> {
+        let endpoint = config.endpoint.clone();
         let bucket = rusty_s3::Bucket::new(
             config.endpoint,
             rusty_s3::UrlStyle::Path,
@@ -231,11 +233,59 @@ impl NotebookStore {
         .map_err(|e| format!("the S3 endpoint or bucket is not usable: {e}"))?;
         Ok(Self {
             http,
+            endpoint,
             bucket,
             credentials: rusty_s3::Credentials::new(config.access_key, config.secret_key.expose()),
             publishes: Mutex::new(HashMap::new()),
             uploads: tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS),
         })
+    }
+
+    /// Presign a `GET` for any bucket at this store's endpoint, valid for `ttl`.
+    pub(crate) fn presign_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        ttl: Duration,
+    ) -> Result<String, String> {
+        let bucket = rusty_s3::Bucket::new(
+            self.endpoint.clone(),
+            rusty_s3::UrlStyle::Path,
+            bucket.to_string(),
+            S3_REGION,
+        )
+        .map_err(|e| format!("the S3 endpoint or bucket is not usable: {e}"))?;
+        Ok(bucket
+            .get_object(Some(&self.credentials), key)
+            .sign(ttl)
+            .to_string())
+    }
+
+    /// Read one object from any bucket at this store's endpoint, at most `max` bytes.
+    pub(crate) async fn get_bytes(
+        &self,
+        bucket: &str,
+        key: &str,
+        max: usize,
+    ) -> Result<Vec<u8>, StoreError> {
+        let url = self
+            .presign_get(bucket, key, PRESIGN_TTL)
+            .map_err(|_| StoreError::Malformed)?;
+        let response = self.send(self.http.get(url)).await?;
+        let too_large = response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .is_some_and(|size| size > max as u64);
+        if too_large {
+            return Err(StoreError::TooLarge);
+        }
+        let body = response.bytes().await.map_err(|_| StoreError::Malformed)?;
+        if body.len() > max {
+            return Err(StoreError::TooLarge);
+        }
+        Ok(body.to_vec())
     }
 
     /// Take one publish slot for `sub`, or report that the hour is full.

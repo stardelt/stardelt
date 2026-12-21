@@ -41,6 +41,7 @@ ring.workspace = true
 uuid.workspace = true
 percent-encoding.workspace = true
 tower.workspace = true
+apache-avro.workspace = true
 
 [dev-dependencies]
 # `tokio::time::pause` for the commit-retry tests (no runtime behaviour in the binary).

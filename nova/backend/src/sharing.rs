@@ -39,6 +39,9 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
+
+use apache_avro::types::Value as AvroValue;
 
 use axum::{
     Extension, Json, Router,
@@ -328,6 +331,10 @@ pub(crate) fn public_router() -> Router<Arc<AppState>> {
         .route(
             "/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata",
             get(table_metadata),
+        )
+        .route(
+            "/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query",
+            post(query_table),
         )
         .route_layer(axum::middleware::from_fn(crate::notebooks::no_store))
 }
@@ -977,7 +984,7 @@ async fn loaded_table(
     share: &str,
     schema: &str,
     table: &str,
-) -> Result<serde_json::Value, Response> {
+) -> Result<(serde_json::Value, String), Response> {
     let recipient_name = recipient.metadata.name.clone().unwrap_or_default();
     let Some(client) = state.kube.as_ref() else {
         return Err(protocol_error(
@@ -1057,8 +1064,15 @@ async fn loaded_table(
     )
     .await
     {
-        Ok(body) => match body.get("metadata") {
-            Some(metadata) if metadata.is_object() => Ok(metadata.clone()),
+        Ok(body) => match (
+            body.get("metadata"),
+            body.get("metadata-location")
+                .and_then(serde_json::Value::as_str)
+                .filter(|location| !location.is_empty()),
+        ) {
+            (Some(metadata), Some(location)) if metadata.is_object() => {
+                Ok((metadata.clone(), location.to_string()))
+            }
             _ => Err(protocol_error(
                 StatusCode::BAD_GATEWAY,
                 "CATALOG_UNAVAILABLE",
@@ -1087,10 +1101,11 @@ async fn table_version(
         Ok(recipient) => recipient,
         Err(response) => return response,
     };
-    let metadata = match loaded_table(&state, &recipient, &share, &schema, &table).await {
-        Ok(metadata) => metadata,
-        Err(response) => return response,
-    };
+    let (metadata, _metadata_location) =
+        match loaded_table(&state, &recipient, &share, &schema, &table).await {
+            Ok(loaded) => loaded,
+            Err(response) => return response,
+        };
     let (name, value) = version_header(table_version_of(&metadata));
     let mut response = StatusCode::OK.into_response();
     response.headers_mut().insert(name, value);
@@ -1106,10 +1121,11 @@ async fn table_metadata(
         Ok(recipient) => recipient,
         Err(response) => return response,
     };
-    let metadata = match loaded_table(&state, &recipient, &share, &schema, &table).await {
-        Ok(metadata) => metadata,
-        Err(response) => return response,
-    };
+    let (metadata, _metadata_location) =
+        match loaded_table(&state, &recipient, &share, &schema, &table).await {
+            Ok(loaded) => loaded,
+            Err(response) => return response,
+        };
     let version = table_version_of(&metadata);
     let meta = match metadata_object(&metadata, &table) {
         Ok(meta) => meta,
@@ -1122,6 +1138,369 @@ async fn table_metadata(
         }
     };
     let body = metadata_ndjson(&meta, version);
+    let mut response = (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/x-ndjson"),
+        )],
+        body,
+    )
+        .into_response();
+    let (name, value) = version_header(version);
+    response.headers_mut().insert(name, value);
+    response
+}
+
+/// One data file of the current snapshot as the query route answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SharedFile {
+    path: String,
+    size: i64,
+    record_count: i64,
+    partition_values: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Why the query route could not list the current snapshot's data files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FilesError {
+    DeleteFiles(usize),
+    Unavailable(String),
+}
+
+/// The largest manifest-list or manifest object Nova reads.
+const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
+
+/// Split an Iceberg object path into `<bucket>` and `<key>`. A path without `s3://` is
+/// resolved against the table's location, without its trailing `/`.
+fn s3_parts(path: &str, table_location: &str) -> Result<(String, String), String> {
+    let full = if path.starts_with("s3://") {
+        path.to_string()
+    } else {
+        format!("{}/{}", table_location.trim_end_matches('/'), path)
+    };
+    let Some(rest) = full.strip_prefix("s3://") else {
+        return Err(format!("not an s3 path: {full}"));
+    };
+    let Some((bucket, key)) = rest.split_once('/') else {
+        return Err(format!("not an s3 path: {full}"));
+    };
+    if bucket.is_empty() || key.is_empty() {
+        return Err(format!("not an s3 path: {full}"));
+    }
+    Ok((bucket.to_string(), key.to_string()))
+}
+
+/// The table's location: `metadata.location`, or the directory two levels above
+/// `metadata-location` when the metadata omits it.
+fn table_location(metadata: &serde_json::Value, metadata_location: &str) -> String {
+    if let Some(location) = metadata
+        .get("location")
+        .and_then(serde_json::Value::as_str)
+        .filter(|location| !location.is_empty())
+    {
+        return location.trim_end_matches('/').to_string();
+    }
+    let trimmed = metadata_location.trim_end_matches('/');
+    let without_file = trimmed.rsplit_once('/').map_or(trimmed, |(dir, _)| dir);
+    let without_metadata_dir = without_file
+        .rsplit_once('/')
+        .map_or(without_file, |(dir, _)| dir);
+    without_metadata_dir.to_string()
+}
+
+fn unwrap_avro(value: &AvroValue) -> &AvroValue {
+    match value {
+        AvroValue::Union(_, inner) => unwrap_avro(inner),
+        other => other,
+    }
+}
+
+fn avro_field<'a>(record: &'a AvroValue, name: &str) -> Option<&'a AvroValue> {
+    let AvroValue::Record(fields) = unwrap_avro(record) else {
+        return None;
+    };
+    fields
+        .iter()
+        .find(|(field, _)| field == name)
+        .map(|(_, value)| unwrap_avro(value))
+}
+
+fn avro_i64(value: Option<&AvroValue>) -> Option<i64> {
+    match value? {
+        AvroValue::Int(value) => Some(i64::from(*value)),
+        AvroValue::Long(value) => Some(*value),
+        _ => None,
+    }
+}
+
+fn avro_str(value: Option<&AvroValue>) -> Option<&str> {
+    match value? {
+        AvroValue::String(value) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn avro_partition_value(value: &AvroValue) -> serde_json::Value {
+    match unwrap_avro(value) {
+        AvroValue::Null => serde_json::Value::Null,
+        AvroValue::Boolean(value) => json!(value.to_string()),
+        AvroValue::Int(value) => json!(value.to_string()),
+        AvroValue::Long(value) => json!(value.to_string()),
+        AvroValue::Float(value) => json!(value.to_string()),
+        AvroValue::Double(value) => json!(value.to_string()),
+        AvroValue::String(value) => json!(value),
+        _ => serde_json::Value::Null,
+    }
+}
+
+fn partition_values_of(
+    partition: Option<&AvroValue>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut values = serde_json::Map::new();
+    let Some(AvroValue::Record(fields)) = partition.map(unwrap_avro) else {
+        return values;
+    };
+    for (name, value) in fields {
+        values.insert(name.clone(), avro_partition_value(value));
+    }
+    values
+}
+
+fn read_avro_records(bytes: &[u8]) -> Result<Vec<AvroValue>, String> {
+    let reader = apache_avro::Reader::new(std::io::Cursor::new(bytes))
+        .map_err(|error| format!("the table's manifests could not be read: {error}"))?;
+    let mut records = Vec::new();
+    for record in reader {
+        records.push(
+            record.map_err(|error| format!("the table's manifests could not be read: {error}"))?,
+        );
+    }
+    Ok(records)
+}
+
+/// Read the current snapshot's manifest list and every manifest it names, counting delete
+/// files and collecting data files in manifest order.
+async fn snapshot_files(
+    state: &AppState,
+    metadata: &serde_json::Value,
+    metadata_location: &str,
+) -> Result<Vec<SharedFile>, FilesError> {
+    let location = table_location(metadata, metadata_location);
+    let current_id = metadata
+        .get("current-snapshot-id")
+        .and_then(serde_json::Value::as_i64);
+    let Some(snapshot) = metadata
+        .get("snapshots")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|snapshots| {
+            snapshots.iter().find(|snapshot| {
+                snapshot
+                    .get("snapshot-id")
+                    .and_then(serde_json::Value::as_i64)
+                    == current_id
+            })
+        })
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(manifest_list) = snapshot
+        .get("manifest-list")
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| !path.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(store) = state.notebooks.as_ref() else {
+        return Err(FilesError::Unavailable(
+            "share storage is not configured".to_string(),
+        ));
+    };
+    let read_error = |error: crate::notebooks::StoreError| {
+        FilesError::Unavailable(format!(
+            "the table's manifests could not be read: {error:?}"
+        ))
+    };
+    let (bucket, key) = s3_parts(manifest_list, &location).map_err(FilesError::Unavailable)?;
+    let bytes = store
+        .get_bytes(&bucket, &key, MAX_MANIFEST_BYTES)
+        .await
+        .map_err(read_error)?;
+    let manifests = read_avro_records(&bytes).map_err(FilesError::Unavailable)?;
+    let mut files = Vec::new();
+    let mut delete_files = 0usize;
+    for manifest in &manifests {
+        let Some(manifest_path) = avro_str(avro_field(manifest, "manifest_path")) else {
+            return Err(FilesError::Unavailable(
+                "a manifest list entry has no manifest_path".to_string(),
+            ));
+        };
+        let (bucket, key) = s3_parts(manifest_path, &location).map_err(FilesError::Unavailable)?;
+        let bytes = store
+            .get_bytes(&bucket, &key, MAX_MANIFEST_BYTES)
+            .await
+            .map_err(read_error)?;
+        let entries = read_avro_records(&bytes).map_err(FilesError::Unavailable)?;
+        for entry in &entries {
+            if avro_i64(avro_field(entry, "status")) == Some(2) {
+                continue;
+            }
+            let Some(data_file) = avro_field(entry, "data_file") else {
+                continue;
+            };
+            match avro_i64(avro_field(data_file, "content")).unwrap_or(0) {
+                1 => {
+                    delete_files += 1;
+                    continue;
+                }
+                0 => {}
+                _ => continue,
+            }
+            let Some(path) = avro_str(avro_field(data_file, "file_path")) else {
+                continue;
+            };
+            files.push(SharedFile {
+                path: path.to_string(),
+                size: avro_i64(avro_field(data_file, "file_size_in_bytes")).unwrap_or(0),
+                record_count: avro_i64(avro_field(data_file, "record_count")).unwrap_or(0),
+                partition_values: partition_values_of(avro_field(data_file, "partition")),
+            });
+        }
+    }
+    if delete_files > 0 {
+        return Err(FilesError::DeleteFiles(delete_files));
+    }
+    Ok(files)
+}
+
+fn query_ndjson(meta: &serde_json::Value, version: i64, files: &[serde_json::Value]) -> String {
+    let mut body = metadata_ndjson(meta, version);
+    for action in files {
+        body.push_str(&format!("{}\n", json!({ "file": action })));
+    }
+    body
+}
+
+/// `POST /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query`: the
+/// current snapshot's data files as presigned URLs, or a 409 when the table carries
+/// Iceberg v2 delete files.
+#[utoipa::path(
+    post,
+    operation_id = "delta_sharing_query",
+    path = "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query",
+    tag = "public",
+    params(
+        ("share" = String, Path, description = "Share name"),
+        ("schema" = String, Path, description = "Schema name"),
+        ("table" = String, Path, description = "Table name"),
+    ),
+    description = "Delta Sharing query: answer the current snapshot of one table as `application/x-ndjson`: a `protocol` line, a `metaData` line and one `{\"file\": …}` line per data file, each with a presigned GET URL. A table that carries Iceberg v2 delete files is refused with 409 `DELETE_FILES_UNSUPPORTED` before any URL is minted. Request-body hints are ignored. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+    request_body(content = Option<Object>, description = "Optional Delta Sharing query hints (`predicateHints`, `limitHint`, `version`, …); ignored"),
+    responses(
+        (status = 200, description = "The protocol, metadata and data-file actions as newline-delimited JSON", body = String, content_type = "application/x-ndjson"),
+        (status = 400, description = "The request could not be read", body = DeltaSharingError),
+        (status = 401, description = "Missing or unknown recipient token", body = DeltaSharingError),
+        (status = 403, description = "The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient", body = DeltaSharingError),
+        (status = 404, description = "No such share or table", body = DeltaSharingError),
+        (status = 409, description = "The table has Iceberg v2 delete files and is refused", body = DeltaSharingError),
+        (status = 502, description = "The cluster, catalog or object store did not answer", body = DeltaSharingError),
+        (status = 503, description = "Nova has no cluster connection, state store or share storage", body = DeltaSharingError),
+    )
+)]
+pub(crate) async fn query_table(
+    State(state): State<Arc<AppState>>,
+    Path((share, schema, table)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let recipient = match recipient_from_request(&state, &headers).await {
+        Ok(recipient) => recipient,
+        Err(response) => return response,
+    };
+    let (metadata, metadata_location) =
+        match loaded_table(&state, &recipient, &share, &schema, &table).await {
+            Ok(loaded) => loaded,
+            Err(response) => return response,
+        };
+    let version = table_version_of(&metadata);
+    let files = match snapshot_files(&state, &metadata, &metadata_location).await {
+        Ok(files) => files,
+        Err(FilesError::DeleteFiles(count)) => {
+            return protocol_error(
+                StatusCode::CONFLICT,
+                "DELETE_FILES_UNSUPPORTED",
+                &format!("table {table} has Iceberg v2 delete files ({count}); refusing to share"),
+            );
+        }
+        Err(FilesError::Unavailable(reason)) if reason == "share storage is not configured" => {
+            return protocol_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                &reason,
+            );
+        }
+        Err(FilesError::Unavailable(_)) => {
+            return protocol_error(
+                StatusCode::BAD_GATEWAY,
+                "CATALOG_UNAVAILABLE",
+                "the table's files could not be read",
+            );
+        }
+    };
+    let location = table_location(&metadata, &metadata_location);
+    let mut actions = Vec::with_capacity(files.len());
+    for file in &files {
+        let Some(store) = state.notebooks.as_ref() else {
+            return protocol_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "share storage is not configured",
+            );
+        };
+        let (bucket, key) = match s3_parts(&file.path, &location) {
+            Ok(parts) => parts,
+            Err(_) => {
+                return protocol_error(
+                    StatusCode::BAD_GATEWAY,
+                    "CATALOG_UNAVAILABLE",
+                    "the table's files could not be read",
+                );
+            }
+        };
+        let url = match store.presign_get(&bucket, &key, Duration::from_secs(900)) {
+            Ok(url) => url,
+            Err(_) => {
+                return protocol_error(
+                    StatusCode::BAD_GATEWAY,
+                    "CATALOG_UNAVAILABLE",
+                    "the table's files could not be read",
+                );
+            }
+        };
+        let stats = serde_json::to_string(&json!({
+            "numRecords": file.record_count,
+            "minValues": {},
+            "maxValues": {},
+            "nullCount": {},
+        }))
+        .unwrap_or_default();
+        actions.push(json!({
+            "url": url,
+            "id": file.path,
+            "partitionValues": file.partition_values,
+            "size": file.size,
+            "stats": stats,
+        }));
+    }
+    let meta = match metadata_object(&metadata, &table) {
+        Ok(meta) => meta,
+        Err(_) => {
+            return protocol_error(
+                StatusCode::BAD_GATEWAY,
+                "CATALOG_UNAVAILABLE",
+                "the catalog returned unexpected metadata",
+            );
+        }
+    };
+    let body = query_ndjson(&meta, version, &actions);
     let mut response = (
         [(
             header::CONTENT_TYPE,
@@ -1625,6 +2004,7 @@ mod tests {
     fn load_table_metadata() -> Value {
         json!({
             "table-uuid": "5f8a1c2e-1b2d-4c3a-9f6e-2a7b8c9d0e1f",
+            "location": "s3://warehouse/finance/orders/raw",
             "current-schema-id": 0,
             "schemas": [{
                 "type": "struct",
@@ -1636,7 +2016,12 @@ mod tests {
             }],
             "default-spec-id": 0,
             "partition-specs": [{"spec-id": 0, "fields": []}],
-            "snapshots": [{"snapshot-id": 1, "timestamp-ms": 1}]
+            "current-snapshot-id": 1,
+            "snapshots": [{
+                "snapshot-id": 1,
+                "timestamp-ms": 1,
+                "manifest-list": "s3://warehouse/finance/orders/raw/metadata/snap-1.avro"
+            }]
         })
     }
 
@@ -2871,5 +3256,626 @@ mod tests {
         );
         assert_ne!(rows[0].2, digest_hex(&first), "the old token is gone");
         assert_eq!(rows[0].3, "bob");
+    }
+
+    // --- Delta Sharing query route: Avro manifests and presigned file actions ---------
+
+    use apache_avro::types::Value as AvroTestValue;
+
+    const MANIFEST_LIST_SCHEMA: &str = r#"{"type":"record","name":"manifest_file","fields":[{"name":"manifest_path","type":"string"},{"name":"content","type":"int","default":0}]}"#;
+    const MANIFEST_LIST_NULLABLE_SCHEMA: &str = r#"{"type":"record","name":"manifest_file","fields":[{"name":"manifest_path","type":["null","string"],"default":null},{"name":"content","type":"int","default":0}]}"#;
+    const MANIFEST_SCHEMA: &str = r#"{"type":"record","name":"manifest_entry","fields":[{"name":"status","type":"int"},{"name":"data_file","type":{"type":"record","name":"r102","fields":[{"name":"content","type":"int"},{"name":"file_path","type":"string"},{"name":"file_size_in_bytes","type":"long"},{"name":"record_count","type":"long"},{"name":"partition","type":{"type":"record","name":"r102_partition","fields":[]}}]}}]}"#;
+    const MANIFEST_SCHEMA_NULLABLE: &str = r#"{"type":"record","name":"manifest_entry","fields":[{"name":"status","type":"int"},{"name":"data_file","type":{"type":"record","name":"r102","fields":[{"name":"content","type":"int"},{"name":"file_path","type":"string"},{"name":"file_size_in_bytes","type":"long"},{"name":"record_count","type":"long"},{"name":"partition","type":{"type":"record","name":"r102_partition","fields":[{"name":"dt","type":["null","string"],"default":null}]}}]}}]}"#;
+
+    fn avro_bytes(schema: &str, records: Vec<AvroTestValue>) -> Vec<u8> {
+        let schema = apache_avro::Schema::parse_str(schema).expect("the Avro schema");
+        let mut writer = apache_avro::Writer::new(&schema, Vec::new()).expect("an Avro writer");
+        for record in records {
+            writer.append_value(record).expect("write an Avro record");
+        }
+        writer.into_inner().expect("the Avro bytes")
+    }
+
+    fn manifest_list_record(path: &str, content: i32) -> AvroTestValue {
+        AvroTestValue::Record(vec![
+            (
+                "manifest_path".to_string(),
+                AvroTestValue::String(path.to_string()),
+            ),
+            ("content".to_string(), AvroTestValue::Int(content)),
+        ])
+    }
+
+    fn manifest_list_record_nullable(path: &str, content: i32) -> AvroTestValue {
+        AvroTestValue::Record(vec![
+            (
+                "manifest_path".to_string(),
+                AvroTestValue::Union(1, Box::new(AvroTestValue::String(path.to_string()))),
+            ),
+            ("content".to_string(), AvroTestValue::Int(content)),
+        ])
+    }
+
+    fn manifest_entry(
+        status: i32,
+        content: i32,
+        path: &str,
+        size: i64,
+        record_count: i64,
+    ) -> AvroTestValue {
+        manifest_entry_with_partition(status, content, path, size, record_count, vec![])
+    }
+
+    fn manifest_entry_with_partition(
+        status: i32,
+        content: i32,
+        path: &str,
+        size: i64,
+        record_count: i64,
+        partition: Vec<(String, AvroTestValue)>,
+    ) -> AvroTestValue {
+        AvroTestValue::Record(vec![
+            ("status".to_string(), AvroTestValue::Int(status)),
+            (
+                "data_file".to_string(),
+                AvroTestValue::Record(vec![
+                    ("content".to_string(), AvroTestValue::Int(content)),
+                    (
+                        "file_path".to_string(),
+                        AvroTestValue::String(path.to_string()),
+                    ),
+                    ("file_size_in_bytes".to_string(), AvroTestValue::Long(size)),
+                    (
+                        "record_count".to_string(),
+                        AvroTestValue::Long(record_count),
+                    ),
+                    ("partition".to_string(), AvroTestValue::Record(partition)),
+                ]),
+            ),
+        ])
+    }
+
+    async fn start_fake_s3(objects: Vec<(String, Vec<u8>)>) -> String {
+        async fn get_object(
+            State(objects): State<Arc<HashMap<String, Vec<u8>>>>,
+            uri: axum::http::Uri,
+        ) -> Response {
+            let key = uri.path().trim_start_matches('/').to_string();
+            match objects.get(&key) {
+                Some(bytes) => bytes.clone().into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        let objects: Arc<HashMap<String, Vec<u8>>> = Arc::new(objects.into_iter().collect());
+        let app = Router::new().fallback(get_object).with_state(objects);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    fn notebook_store(s3_url: &str) -> crate::notebooks::NotebookStore {
+        crate::notebooks::NotebookStore::new(
+            reqwest::Client::new(),
+            crate::notebooks::NotebookConfig {
+                endpoint: url::Url::parse(s3_url).expect("fake S3 URL"),
+                access_key: "test-access-key".into(),
+                secret_key: crate::auth::Secret::new("test-secret-key"),
+                bucket: "notebooks".into(),
+            },
+        )
+        .expect("a notebook store")
+    }
+
+    async fn state_with_s3(s3_url: &str) -> Arc<AppState> {
+        let mut state = crate::router_tests::test_state();
+        Arc::get_mut(&mut state).expect("a fresh state").notebooks = Some(notebook_store(s3_url));
+        state
+    }
+
+    fn snapshot_metadata() -> Value {
+        json!({
+            "location": "s3://warehouse/finance/orders/raw",
+            "current-snapshot-id": 1,
+            "snapshots": [{
+                "snapshot-id": 1,
+                "manifest-list": "s3://warehouse/finance/orders/raw/metadata/snap-1.avro"
+            }]
+        })
+    }
+
+    #[test]
+    fn s3_parts_handles_absolute_and_relative_paths() {
+        assert_eq!(
+            s3_parts("s3://bucket/key/a.parquet", "s3://other/table/"),
+            Ok(("bucket".to_string(), "key/a.parquet".to_string()))
+        );
+        assert_eq!(
+            s3_parts("data/a.parquet", "s3://bucket/table/"),
+            Ok(("bucket".to_string(), "table/data/a.parquet".to_string()))
+        );
+        assert!(s3_parts("data/a.parquet", "file:///tmp/table").is_err());
+    }
+
+    #[tokio::test]
+    async fn snapshot_files_reads_data_files_from_every_manifest_in_order() {
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_SCHEMA,
+            vec![
+                manifest_list_record("s3://warehouse/finance/orders/raw/metadata/m1.avro", 0),
+                manifest_list_record("s3://warehouse/finance/orders/raw/metadata/m2.avro", 0),
+            ],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![manifest_entry(
+                0,
+                0,
+                "s3://warehouse/finance/orders/raw/data/a.parquet",
+                100,
+                2,
+            )],
+        );
+        let m2 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![manifest_entry(
+                1,
+                0,
+                "s3://warehouse/finance/orders/raw/data/b.parquet",
+                200,
+                3,
+            )],
+        );
+        let s3_url = start_fake_s3(vec![
+            (
+                "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                manifest_list,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                m1,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m2.avro".to_string(),
+                m2,
+            ),
+        ])
+        .await;
+        let state = state_with_s3(&s3_url).await;
+        let files = snapshot_files(
+            &state,
+            &snapshot_metadata(),
+            "s3://warehouse/finance/orders/raw/metadata/v1",
+        )
+        .await
+        .expect("the snapshot files");
+        assert_eq!(
+            files,
+            vec![
+                SharedFile {
+                    path: "s3://warehouse/finance/orders/raw/data/a.parquet".into(),
+                    size: 100,
+                    record_count: 2,
+                    partition_values: serde_json::Map::new(),
+                },
+                SharedFile {
+                    path: "s3://warehouse/finance/orders/raw/data/b.parquet".into(),
+                    size: 200,
+                    record_count: 3,
+                    partition_values: serde_json::Map::new(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_files_counts_delete_files_and_refuses() {
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_SCHEMA,
+            vec![manifest_list_record(
+                "s3://warehouse/finance/orders/raw/metadata/m1.avro",
+                0,
+            )],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![
+                manifest_entry(
+                    0,
+                    1,
+                    "s3://warehouse/finance/orders/raw/data/deletes.parquet",
+                    50,
+                    1,
+                ),
+                manifest_entry(
+                    0,
+                    0,
+                    "s3://warehouse/finance/orders/raw/data/a.parquet",
+                    100,
+                    2,
+                ),
+            ],
+        );
+        let s3_url = start_fake_s3(vec![
+            (
+                "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                manifest_list,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                m1,
+            ),
+        ])
+        .await;
+        let state = state_with_s3(&s3_url).await;
+        let result = snapshot_files(&state, &snapshot_metadata(), "unused").await;
+        assert_eq!(result, Err(FilesError::DeleteFiles(1)));
+    }
+
+    #[tokio::test]
+    async fn snapshot_files_skips_status_two_entries() {
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_NULLABLE_SCHEMA,
+            vec![manifest_list_record_nullable(
+                "s3://warehouse/finance/orders/raw/metadata/m1.avro",
+                0,
+            )],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![
+                manifest_entry(
+                    0,
+                    0,
+                    "s3://warehouse/finance/orders/raw/data/kept.parquet",
+                    100,
+                    2,
+                ),
+                manifest_entry(
+                    2,
+                    0,
+                    "s3://warehouse/finance/orders/raw/data/deleted.parquet",
+                    999,
+                    9,
+                ),
+            ],
+        );
+        let s3_url = start_fake_s3(vec![
+            (
+                "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                manifest_list,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                m1,
+            ),
+        ])
+        .await;
+        let state = state_with_s3(&s3_url).await;
+        let files = snapshot_files(&state, &snapshot_metadata(), "unused")
+            .await
+            .expect("the snapshot files");
+        assert_eq!(
+            files,
+            vec![SharedFile {
+                path: "s3://warehouse/finance/orders/raw/data/kept.parquet".into(),
+                size: 100,
+                record_count: 2,
+                partition_values: serde_json::Map::new(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_files_reads_nullable_partition_values_and_relative_file_paths() {
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_SCHEMA,
+            vec![manifest_list_record(
+                "s3://warehouse/finance/orders/raw/metadata/m1.avro",
+                0,
+            )],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA_NULLABLE,
+            vec![
+                manifest_entry_with_partition(
+                    0,
+                    0,
+                    "data/with-dt.parquet",
+                    100,
+                    2,
+                    vec![(
+                        "dt".to_string(),
+                        AvroTestValue::Union(
+                            1,
+                            Box::new(AvroTestValue::String("2026-12-21".into())),
+                        ),
+                    )],
+                ),
+                manifest_entry_with_partition(
+                    0,
+                    0,
+                    "data/without-dt.parquet",
+                    200,
+                    3,
+                    vec![(
+                        "dt".to_string(),
+                        AvroTestValue::Union(0, Box::new(AvroTestValue::Null)),
+                    )],
+                ),
+            ],
+        );
+        let s3_url = start_fake_s3(vec![
+            (
+                "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                manifest_list,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                m1,
+            ),
+        ])
+        .await;
+        let state = state_with_s3(&s3_url).await;
+        let files = snapshot_files(&state, &snapshot_metadata(), "unused")
+            .await
+            .expect("the snapshot files");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "data/with-dt.parquet");
+        assert_eq!(files[0].partition_values["dt"], json!("2026-12-21"));
+        assert_eq!(files[1].path, "data/without-dt.parquet");
+        assert_eq!(files[1].partition_values["dt"], Value::Null);
+    }
+
+    async fn post_raw(
+        state: Arc<AppState>,
+        uri: &str,
+        token: Option<&str>,
+        body: &str,
+    ) -> (StatusCode, Vec<u8>, axum::http::HeaderMap) {
+        let app = public_router().with_state(state);
+        let mut builder = Request::builder().method("POST").uri(uri);
+        if let Some(token) = token {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
+        let response = app
+            .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, bytes.to_vec(), headers)
+    }
+
+    async fn query_route_state(
+        pool: &sqlx::PgPool,
+        s3_objects: Vec<(String, Vec<u8>)>,
+    ) -> (Arc<AppState>, String) {
+        let s3_url = start_fake_s3(s3_objects).await;
+        let lakekeeper_url = start_fake_lakekeeper(load_table_metadata()).await;
+        let client = start_fake(
+            vec![share_object(
+                "sales",
+                vec!["finance.orders.raw"],
+                vec!["partner"],
+            )],
+            vec![recipient_object("partner", "2999-01-01T00:00:00Z", vec![])],
+        )
+        .await;
+        let mut state = crate::router_tests::test_state_with_kube(client);
+        {
+            let s = Arc::get_mut(&mut state).expect("a fresh state");
+            s.db = Some(pool.clone());
+            s.lakekeeper_url = lakekeeper_url;
+            s.notebooks = Some(notebook_store(&s3_url));
+        }
+        (state, s3_url)
+    }
+
+    fn data_manifests() -> Vec<(String, Vec<u8>)> {
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_SCHEMA,
+            vec![
+                manifest_list_record("s3://warehouse/finance/orders/raw/metadata/m1.avro", 0),
+                manifest_list_record("s3://warehouse/finance/orders/raw/metadata/m2.avro", 0),
+            ],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![manifest_entry(
+                0,
+                0,
+                "s3://warehouse/finance/orders/raw/data/a.parquet",
+                100,
+                2,
+            )],
+        );
+        let m2 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![manifest_entry(
+                0,
+                0,
+                "s3://warehouse/finance/orders/raw/data/b.parquet",
+                200,
+                3,
+            )],
+        );
+        vec![
+            (
+                "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                manifest_list,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                m1,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m2.avro".to_string(),
+                m2,
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn query_route_answers_presigned_file_actions() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let partner_token = new_token().expect("a token");
+        insert_token_row(&pool, "partner", &partner_token).await;
+        let (state, s3_url) = query_route_state(&pool, data_manifests()).await;
+        let uri = "/delta-sharing/shares/sales/schemas/finance.orders/tables/raw/query";
+
+        let (status, bytes, headers) =
+            post_raw(Arc::clone(&state), uri, Some(&partner_token), "").await;
+        let text = String::from_utf8(bytes.clone()).expect("utf-8");
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(
+            headers.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/x-ndjson")
+        );
+        assert_eq!(
+            headers
+                .get("delta-table-version")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        assert_eq!(
+            headers.get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        let protocol: Value = serde_json::from_str(lines[0]).expect("protocol JSON");
+        assert_eq!(protocol, json!({"protocol": {"minReaderVersion": 1}}));
+        let metadata_line: Value = serde_json::from_str(lines[1]).expect("metaData JSON");
+        assert_eq!(
+            metadata_line["metaData"]["id"],
+            "5f8a1c2e-1b2d-4c3a-9f6e-2a7b8c9d0e1f"
+        );
+        assert_eq!(metadata_line["metaData"]["version"], 1);
+
+        let first: Value = serde_json::from_str(lines[2]).expect("file JSON");
+        let first_file = &first["file"];
+        assert_eq!(
+            first_file["id"],
+            "s3://warehouse/finance/orders/raw/data/a.parquet"
+        );
+        assert_eq!(first_file["size"], 100);
+        assert_eq!(first_file["partitionValues"], json!({}));
+        let first_url = first_file["url"].as_str().expect("a presigned URL");
+        assert!(first_url.starts_with(&s3_url), "{first_url}");
+        assert!(first_url.contains("X-Amz-Signature="), "{first_url}");
+        let first_stats: Value =
+            serde_json::from_str(first_file["stats"].as_str().expect("stats string"))
+                .expect("stats JSON");
+        assert_eq!(
+            first_stats,
+            json!({"numRecords": 2, "minValues": {}, "maxValues": {}, "nullCount": {}})
+        );
+
+        let second: Value = serde_json::from_str(lines[3]).expect("file JSON");
+        let second_file = &second["file"];
+        assert_eq!(
+            second_file["id"],
+            "s3://warehouse/finance/orders/raw/data/b.parquet"
+        );
+        assert_eq!(second_file["size"], 200);
+        let second_url = second_file["url"].as_str().expect("a presigned URL");
+        assert!(second_url.starts_with(&s3_url), "{second_url}");
+        assert!(second_url.contains("X-Amz-Signature="), "{second_url}");
+
+        // The handler reads no request body: an invalid body still answers the same.
+        let (status, bytes, _) =
+            post_raw(Arc::clone(&state), uri, Some(&partner_token), "not json").await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+
+        let (status, bytes, _) = post_raw(
+            Arc::clone(&state),
+            "/delta-sharing/shares/sales/schemas/finance.orders/tables/missing/query",
+            Some(&partner_token),
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["errorCode"], "TABLE_NOT_FOUND", "{body}");
+
+        let (status, bytes, _) = post_raw(Arc::clone(&state), uri, None, "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["errorCode"], "UNAUTHORIZED", "{body}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn query_route_refuses_a_table_with_delete_files() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let partner_token = new_token().expect("a token");
+        insert_token_row(&pool, "partner", &partner_token).await;
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_SCHEMA,
+            vec![manifest_list_record(
+                "s3://warehouse/finance/orders/raw/metadata/m1.avro",
+                0,
+            )],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![
+                manifest_entry(
+                    0,
+                    1,
+                    "s3://warehouse/finance/orders/raw/data/deletes.parquet",
+                    50,
+                    1,
+                ),
+                manifest_entry(
+                    0,
+                    0,
+                    "s3://warehouse/finance/orders/raw/data/a.parquet",
+                    100,
+                    2,
+                ),
+            ],
+        );
+        let (state, _) = query_route_state(
+            &pool,
+            vec![
+                (
+                    "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                    manifest_list,
+                ),
+                (
+                    "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                    m1,
+                ),
+            ],
+        )
+        .await;
+        let (status, bytes, _) = post_raw(
+            Arc::clone(&state),
+            "/delta-sharing/shares/sales/schemas/finance.orders/tables/raw/query",
+            Some(&partner_token),
+            "",
+        )
+        .await;
+        let text = String::from_utf8(bytes).expect("utf-8");
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
+        assert!(!text.contains("X-Amz-Signature"), "{text}");
+        assert!(!text.contains("\"url\""), "{text}");
+        let body: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(body["errorCode"], "DELETE_FILES_UNSUPPORTED", "{body}");
+        assert_eq!(
+            body["message"],
+            "table raw has Iceberg v2 delete files (1); refusing to share"
+        );
     }
 }

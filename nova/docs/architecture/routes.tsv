@@ -162,6 +162,7 @@ POST	/api/connections/group/{group}/{name}/break-glass	connection_routes	main	si
 POST	/api/connections/managed/{name}/break-glass	connection_routes	main	signed-in
 POST	/api/connections/personal/{name}/break-glass	connection_routes	main	signed-in
 POST	/api/dashboards/import	superset	main	signed-in
+POST	/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query	sharing	sharing	public
 POST	/api/deployments	deployments	deployments	signed-in
 POST	/api/deployments/plan	deployments	deployments	signed-in
 POST	/api/deployments/{id}/rollback	deployments	deployments	signed-in

@@ -1507,6 +1507,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query`: the
+         *     current snapshot's data files as presigned URLs, or a 409 when the table carries
+         *     Iceberg v2 delete files.
+         * @description Delta Sharing query: answer the current snapshot of one table as `application/x-ndjson`: a `protocol` line, a `metaData` line and one `{"file": …}` line per data file, each with a presigned GET URL. A table that carries Iceberg v2 delete files is refused with 409 `DELETE_FILES_UNSUPPORTED` before any URL is minted. Request-body hints are ignored. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).
+         */
+        post: operations["delta_sharing_query"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/deployments": {
         parameters: {
             query?: never;
@@ -13466,6 +13488,101 @@ export interface operations {
                 };
             };
             /** @description Nova has no cluster connection or state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+        };
+    };
+    delta_sharing_query: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Share name */
+                share: string;
+                /** @description Schema name */
+                schema: string;
+                /** @description Table name */
+                table: string;
+            };
+            cookie?: never;
+        };
+        /** @description Optional Delta Sharing query hints (`predicateHints`, `limitHint`, `version`, …); ignored */
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never> | null;
+            };
+        };
+        responses: {
+            /** @description The protocol, metadata and data-file actions as newline-delimited JSON */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            /** @description The request could not be read */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description Missing or unknown recipient token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description No such share or table */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description The table has Iceberg v2 delete files and is refused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description The cluster, catalog or object store did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description Nova has no cluster connection, state store or share storage */
             503: {
                 headers: {
                     [name: string]: unknown;

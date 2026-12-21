@@ -51,7 +51,7 @@ pub struct ErrorResponse {
 #[openapi(
     info(
         title = "Nova API",
-        description = "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the eight routes that answer without a credential (the document itself, health, the sign-in config, the two presigned-link routes, whose HMAC token is the authorization, and the three Delta Sharing protocol routes, whose recipient bearer token is the authorization) carry an empty `security`."
+        description = "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the nine routes that answer without a credential (the document itself, health, the sign-in config, the two presigned-link routes, whose HMAC token is the authorization, and the four Delta Sharing protocol routes, whose recipient bearer token is the authorization) carry an empty `security`."
     ),
     paths(
         crate::me,
@@ -243,6 +243,7 @@ pub struct ErrorResponse {
         crate::sharing::list_shares,
         crate::sharing::list_schemas,
         crate::sharing::list_tables,
+        crate::sharing::query_table,
         crate::superset::export_dashboard,
         crate::superset::import_dashboard,
         crate::superset::delete_dashboard,
@@ -551,10 +552,10 @@ pub fn document() -> utoipa::openapi::OpenApi {
         SecurityRequirement::new("bearer", Vec::<String>::new()),
         SecurityRequirement::new("session", Vec::<String>::new()),
     ]);
-    // Eight routes deliberately answer without a session or token (see their annotations).
+    // Nine routes deliberately answer without a session or token (see their annotations).
     // OpenAPI's empty list overrides the document's global requirement, so a generated client
     // does not attach a credential to them. The two presigned-link routes carry their
-    // authorization in the HMAC token instead, and the three Delta Sharing protocol routes
+    // authorization in the HMAC token instead, and the four Delta Sharing protocol routes
     // answer to the recipient bearer token.
     for id in [
         "openapi_document",
@@ -565,9 +566,13 @@ pub fn document() -> utoipa::openapi::OpenApi {
         "delta_sharing_shares",
         "delta_sharing_schemas",
         "delta_sharing_tables",
+        "delta_sharing_query",
     ] {
         for item in doc.paths.paths.values_mut() {
-            for op in [&mut item.get, &mut item.put].into_iter().flatten() {
+            for op in [&mut item.get, &mut item.put, &mut item.post]
+                .into_iter()
+                .flatten()
+            {
                 if op.operation_id.as_deref() == Some(id) {
                     op.security = Some(Vec::new());
                 }
@@ -1243,7 +1248,7 @@ mod tests {
     /// handle. Every one names a body: `ErrorResponse`, except
     /// `post /api/migrations/apply` `409`, which answers an `ApplyAnswer` with
     /// the `errors` list of a changed or reordered migration file (the CLI
-    /// reads it, `stardelt migrations apply`), and the three Delta Sharing
+    /// reads it, `stardelt migrations apply`), and the four Delta Sharing
     /// protocol routes, which answer the protocol's `DeltaSharingError`.
     #[test]
     fn every_error_response_names_a_body() {
@@ -1255,6 +1260,10 @@ mod tests {
             (
                 "/api/delta-sharing/shares/{share}/schemas/{schema}/tables",
                 "get",
+            ),
+            (
+                "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query",
+                "post",
             ),
         ];
         let value = serde_json::to_value(document()).expect("the document is JSON");
@@ -1328,7 +1337,7 @@ mod tests {
     /// The document's `security` is global, so a route that answers without a
     /// credential says so with the empty list. Those are the document itself,
     /// the readiness probe, the sign-in configuration, the two presigned-link
-    /// routes (whose HMAC token is the authorization) and the three Delta Sharing
+    /// routes (whose HMAC token is the authorization) and the four Delta Sharing
     /// protocol routes (whose recipient bearer token is the authorization); `me`
     /// inherits the global bearer-or-session requirement and must not carry an
     /// empty one.
@@ -1352,6 +1361,7 @@ mod tests {
             "delta_sharing_shares",
             "delta_sharing_schemas",
             "delta_sharing_tables",
+            "delta_sharing_query",
         ] {
             let op = ops.get(id).unwrap_or_else(|| panic!("{id} is documented"));
             assert_eq!(

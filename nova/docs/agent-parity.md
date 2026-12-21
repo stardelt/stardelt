@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 23 |
 | excluded | 29 |
-| not exposed | 66 |
+| not exposed | 67 |
 | tool | 94 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -82,6 +82,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `dashboards_export` | `GET /api/dashboards/{id}/export` | read | yes | — | dashboard_read | yes | tool | — |
 | `dashboards_import` | `POST /api/dashboards/import` | data | yes | — | — | yes | cli | — |
 | `dashboards_list` | `GET /api/dashboards` | read | yes | — | dashboards_list | yes | tool | — |
+| `delta_sharing_query` | `POST /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query` | read | no | — | — | yes | not exposed | — |
 | `delta_sharing_schemas` | `GET /api/delta-sharing/shares/{share}/schemas` | read | no | — | — | yes | not exposed | — |
 | `delta_sharing_shares` | `GET /api/delta-sharing/shares` | read | no | — | — | yes | not exposed | — |
 | `delta_sharing_tables` | `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables` | read | no | — | — | yes | not exposed | — |

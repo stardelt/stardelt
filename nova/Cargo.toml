@@ -71,3 +71,5 @@ ring = "0.17"
 # No `default` features: no sqlite/mysql drivers, no native-tls; rustls with `ring`
 # (the provider reqwest already uses) and the bundled WebPKI roots.
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "json"] }
+# Iceberg manifests in the Delta Sharing query route (stardelt/stardelt#49): Apache-2.0, rust-version 1.89.
+apache-avro = { version = "0.23", default-features = false }
