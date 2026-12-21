@@ -76,7 +76,9 @@ def _parser():
         "--max-steps", type=int, default=None, help="model calls per question (default: the harness_config inline budget)"
     )
     agent_commands = assistant.add_subparsers(dest="agent_command")
-    served = agent_commands.add_parser("serve", help="serve the agent over HTTP for the managed pod (no terminal)")
+    served = agent_commands.add_parser(
+        "serve", help="serve /v1/ask and /v1/jobs over HTTP for the managed pod (no terminal)"
+    )
     served.add_argument("--port", type=int, default=8080, help="the port to listen on (default 8080)")
     served.add_argument(
         "--bind", default="127.0.0.1", help="the address to bind (the pod passes 0.0.0.0; default 127.0.0.1)"

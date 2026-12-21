@@ -55,7 +55,7 @@
       "commands": [
         {
           "name": "serve",
-          "help": "serve the agent over HTTP for the managed pod (no terminal)",
+          "help": "serve /v1/ask and /v1/jobs over HTTP for the managed pod (no terminal)",
           "arguments": [],
           "options": [
             {

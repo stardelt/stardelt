@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
-    Extension,
+    Extension, Json,
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -38,7 +38,7 @@ use crate::pipelines::{ResourceError, answer, resource_fail};
 
 /// The resource name a person's pod has: the first 16 hex characters of `sha256(sub)`. A DNS
 /// label, stable across sessions, and it repeats no identity-provider value.
-fn name_for(sub: &str) -> String {
+pub(crate) fn name_for(sub: &str) -> String {
     let digest = Sha256::digest(sub.as_bytes());
     digest[..8]
         .iter()
@@ -791,62 +791,23 @@ fn proposal_principal(
     }
 }
 
-/// `POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.
-#[utoipa::path(
-    post,
-    operation_id = "agent_pods_ask",
-    path = "/api/agent-pods/{name}/ask",
-    tag = "internal",
-    description = "Ask the caller's own managed agent pod and relay its harness's `text/event-stream`: one `step` event per tool call as it returns, then — in Agent mode only — one `pending` event with the checked plan (`PendingAction`), then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. Any other event from the pod is dropped; only Nova writes `pending`. A `proposal` event from the harness in `ask` mode becomes `event: error` with `{\"error\":\"the pod proposed a change in Ask mode; switch to Agent to let it\",\"status\":409}`; in `agent` mode it is checked as the caller and becomes `event: pending`, or `event: error` with `status: 422` when it is not plannable. The body is the question, the conversation so far, and the mode (`ask` by default, or `agent`), as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
-    params(
-        ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
-    ),
-    request_body = AgentPodAskRequest,
-    responses(
-        (status = 200, description = "`step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
-        (status = 400, description = "The question is empty, too long, or the thread is too long", body = crate::openapi::ErrorResponse),
-        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
-        (status = 404, description = "No such pod, or it is not the caller's", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "The pod is not running", body = crate::openapi::ErrorResponse),
-        (status = 429, description = "Another question is already running in the pod", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Managed agent pods are not configured, the door cannot be reached, or there is no cluster connection", body = crate::openapi::ErrorResponse),
-    )
-)]
-pub(crate) async fn ask(
-    State(state): State<Arc<AppState>>,
-    principal: Option<Extension<Principal>>,
-    Path(name): Path<String>,
-    body: ApiJson<AgentPodAskRequest>,
-) -> Response {
-    match ask_pod(state, principal, &name, body.0).await {
-        Ok(response) => response,
-        Err(fail) => fail.into_response(),
-    }
+/// The caller's own running pod and its door credential, after every gate of a pod request.
+struct PodDoor {
+    who: crate::auth::Identity,
+    token: String,
+    endpoint: String,
 }
 
-async fn ask_pod(
-    state: Arc<AppState>,
-    principal: Option<Extension<Principal>>,
+/// Every gate an ask or a job on the caller's own pod checks: the image, the pod's ownership
+/// by the caller's subject, Agent mode, the pod's endpoint and `agentWrites`, the `Running`
+/// phase and the door credential on its annotation.
+async fn pod_door(
+    state: &AppState,
+    principal: &Option<Extension<Principal>>,
     name: &str,
-    body: AgentPodAskRequest,
-) -> Result<Response, Fail> {
-    agent_image(&state)?;
-    if body.question.trim().is_empty() || body.question.chars().count() > 2000 {
-        return Err(Fail::new(
-            StatusCode::BAD_REQUEST,
-            "question must be 1 to 2000 characters",
-        ));
-    }
-    if let Some(sentence) = crate::ask::thread_refusal(&body.thread) {
-        return Err(Fail::new(StatusCode::BAD_REQUEST, sentence));
-    }
-    let mode = body.mode.as_deref().unwrap_or("ask");
-    if mode != "ask" && mode != "agent" {
-        return Err(Fail::new(StatusCode::BAD_REQUEST, "mode is ask or agent"));
-    }
-    let mode = mode.to_string();
-    let api = agent_pods_api(&state)?;
-    let who = actor(principal.clone(), &state);
+) -> Result<PodDoor, Fail> {
+    let api = agent_pods_api(state)?;
+    let who = actor(principal.clone(), state);
     if name != name_for(&who.sub) {
         return Err(not_found());
     }
@@ -930,6 +891,68 @@ async fn ask_pod(
             )
         })?
         .to_string();
+    Ok(PodDoor {
+        who,
+        token,
+        endpoint: endpoint_name,
+    })
+}
+
+/// `POST /api/agent-pods/{name}/ask`: ask the caller's own managed pod and stream its steps.
+#[utoipa::path(
+    post,
+    operation_id = "agent_pods_ask",
+    path = "/api/agent-pods/{name}/ask",
+    tag = "internal",
+    description = "Ask the caller's own managed agent pod and relay its harness's `text/event-stream`: one `step` event per tool call as it returns, then — in Agent mode only — one `pending` event with the checked plan (`PendingAction`), then one `answer` event with `{\"text\": \"...\"}`, or one `error` event with `{\"error\": \"...\", \"status\": <code>}`. Any other event from the pod is dropped; only Nova writes `pending`. A `proposal` event from the harness in `ask` mode becomes `event: error` with `{\"error\":\"the pod proposed a change in Ask mode; switch to Agent to let it\",\"status\":409}`; in `agent` mode it is checked as the caller and becomes `event: pending`, or `event: error` with `status: 422` when it is not plannable. The body is the question, the conversation so far, and the mode (`ask` by default, or `agent`), as `/api/ask` takes them; the model endpoint is the pod's own. The request carries the pod's own door credential (`Authorization: Bearer`), written on the `AgentPod` when Nova created it. A name that is not the caller's answers `404`; a pod that is not `Running` answers `409`; a pod without a door credential answers `503`; a door that cannot be reached answers `503` with a generic sentence, the detail going to the log; a door that says another question is already running answers `429`. The request carries a five-minute deadline that covers the body read, so an answer that stops mid-stream ends instead of holding the connection for ever. `status.lastUsedAt` is written before the stream starts and refreshed while it runs, so the idle stop does not cut a long answer.",
+    params(
+        ("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)"),
+    ),
+    request_body = AgentPodAskRequest,
+    responses(
+        (status = 200, description = "`step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
+        (status = 400, description = "The question is empty, too long, or the thread is too long", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such pod, or it is not the caller's", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "The pod is not running", body = crate::openapi::ErrorResponse),
+        (status = 429, description = "Another question is already running in the pod", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Managed agent pods are not configured, the door cannot be reached, or there is no cluster connection", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn ask(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path(name): Path<String>,
+    body: ApiJson<AgentPodAskRequest>,
+) -> Response {
+    match ask_pod(state, principal, &name, body.0).await {
+        Ok(response) => response,
+        Err(fail) => fail.into_response(),
+    }
+}
+
+async fn ask_pod(
+    state: Arc<AppState>,
+    principal: Option<Extension<Principal>>,
+    name: &str,
+    body: AgentPodAskRequest,
+) -> Result<Response, Fail> {
+    agent_image(&state)?;
+    if body.question.trim().is_empty() || body.question.chars().count() > 2000 {
+        return Err(Fail::new(
+            StatusCode::BAD_REQUEST,
+            "question must be 1 to 2000 characters",
+        ));
+    }
+    if let Some(sentence) = crate::ask::thread_refusal(&body.thread) {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, sentence));
+    }
+    let mode = body.mode.as_deref().unwrap_or("ask");
+    if mode != "ask" && mode != "agent" {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, "mode is ask or agent"));
+    }
+    let mode = mode.to_string();
+    let PodDoor { who, token, .. } = pod_door(&state, &principal, name).await?;
     heartbeat_pod(&state, principal.clone(), name).await?;
     let mut messages = Vec::new();
     for turn in &body.thread {
@@ -1015,6 +1038,277 @@ async fn ask_pod(
         stopped,
     ));
     Ok(response)
+}
+
+/// One running pod job's refusal when the person already has one.
+const POD_JOB_RUNNING: &str = "you already have a pod job running; wait for it or cancel it";
+/// The generic failure a pod job records when its door does not finish the stream.
+const POD_JOB_FAILED_ERROR: &str = "your managed pod did not answer; try again";
+/// How long the door may stay silent between frames of a pod job.
+const POD_JOB_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// `POST /api/agent-pods/{name}/jobs` body: the task to run on the caller's pod.
+#[derive(Deserialize, ToSchema)]
+pub struct AgentPodJobRequest {
+    /// The task, 1 to 2000 characters.
+    pub question: String,
+}
+
+/// The pod job `POST /api/agent-pods/{name}/jobs` started.
+#[derive(Serialize, ToSchema)]
+pub struct AgentPodJobStarted {
+    /// The job's id: `GET /api/ask/runs/{id}/events` replays it and `/cancel` cancels it.
+    pub id: String,
+    /// Always `running`.
+    pub state: String,
+}
+
+/// `POST /api/agent-pods/{name}/jobs`: start one durable Agent job on the caller's own pod.
+#[utoipa::path(
+    post,
+    operation_id = "agent_pods_job_start",
+    path = "/api/agent-pods/{name}/jobs",
+    tag = "public",
+    description = "Starts one durable Agent job on the caller's own managed pod and answers `202` `{\"id\": \"<job id>\", \"state\": \"running\"}`. Nova dispatches the job to the pod's `POST /v1/jobs` with the door credential and stores the stream's `step`, `budget`, `answer` and `error` events in the job, which `GET /api/ask/runs/{id}/events` replays and `POST /api/ask/runs/{id}/cancel` cancels. A person may have one running pod job at a time: a second start is a `409` `you already have a pod job running; wait for it or cancel it`. The question is 1 to 2000 characters. The pod must be the caller's own, `Running`, and name a model endpoint with `agentWrites`; a pod that is not `Running` is a `409`. A stream that ends without a terminal event, a non-200 door answer or a connection failure marks the job `failed` with a generic sentence.",
+    params(("name" = String, Path, description = "The pod's name (`name_for` the caller's subject)")),
+    request_body = AgentPodJobRequest,
+    responses(
+        (status = 202, description = "The pod job started", body = AgentPodJobStarted),
+        (status = 400, description = "The question is empty or too long", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller may not use Agent mode, or the pod's endpoint does not allow agent writes", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such pod, or it is not the caller's", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "The pod is not running, or the caller already has a pod job running", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Managed agent pods are not configured, there is no database or cluster connection, or the pod has no door credential", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The pod job was not started", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn start_job(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<Principal>>,
+    Path(name): Path<String>,
+    body: ApiJson<AgentPodJobRequest>,
+) -> Response {
+    match start_pod_job(state, principal, &name, body.0).await {
+        Ok(started) => (
+            StatusCode::ACCEPTED,
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(started),
+        )
+            .into_response(),
+        Err(fail) => fail.into_response(),
+    }
+}
+
+async fn start_pod_job(
+    state: Arc<AppState>,
+    principal: Option<Extension<Principal>>,
+    name: &str,
+    body: AgentPodJobRequest,
+) -> Result<AgentPodJobStarted, Fail> {
+    agent_image(&state)?;
+    let question = body.question.trim().to_string();
+    if question.is_empty() || question.chars().count() > 2000 {
+        return Err(Fail::new(
+            StatusCode::BAD_REQUEST,
+            "question must be 1 to 2000 characters",
+        ));
+    }
+    let Some(pool) = state.db.as_ref() else {
+        return Err(Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Ask needs Nova's database, and this installation has none",
+        ));
+    };
+    let door = pod_door(&state, &principal, name).await?;
+    heartbeat_pod(&state, principal.clone(), name).await?;
+    let job = match crate::agent_jobs::register_pod_job(
+        pool,
+        &door.who.sub,
+        &question,
+        &door.endpoint,
+        name,
+    )
+    .await
+    {
+        Ok(job) => job,
+        Err(crate::agent_jobs::PodJobError::Running) => {
+            return Err(Fail::new(StatusCode::CONFLICT, POD_JOB_RUNNING));
+        }
+        Err(crate::agent_jobs::PodJobError::Db(error)) => {
+            tracing::warn!(error = %error, "agent pods: the pod job was not registered");
+            return Err(Fail::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the pod job was not started",
+            ));
+        }
+    };
+    let job_id = job.id.clone();
+    let task_id = job_id.clone();
+    let pool = pool.clone();
+    let task_state = Arc::clone(&state);
+    let pod_name = name.to_string();
+    let token = door.token;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    crate::agent_jobs::spawn_tracked(&job_id, None, async move {
+        let _guard = crate::agent_jobs::LiveGuard::new(pool.clone(), task_id.clone());
+        let keep = tokio::spawn(keep_alive(
+            Arc::clone(&task_state),
+            principal,
+            pod_name.clone(),
+            ASK_HEARTBEAT_EVERY,
+            stop_rx,
+        ));
+        relay_pod_job(&task_state, &pool, &task_id, &pod_name, &token, &question).await;
+        drop(stop_tx);
+        keep.abort();
+    });
+    Ok(AgentPodJobStarted {
+        id: job_id,
+        state: "running".to_string(),
+    })
+}
+
+/// Marks a pod job failed with the generic sentence; a job that already ended is untouched.
+async fn fail_pod_job(pool: &sqlx::PgPool, job_id: &str) {
+    let payload = json!({"error": POD_JOB_FAILED_ERROR, "status": 503});
+    if let Err(error) = crate::agent_jobs::complete_failed(pool, job_id, payload).await {
+        tracing::warn!(error = %error, "agent pod job: the failure was not stored");
+    }
+}
+
+/// Calls the pod's `/v1/jobs` and writes its SSE stream into the stored job.
+async fn relay_pod_job(
+    state: &Arc<AppState>,
+    pool: &sqlx::PgPool,
+    job_id: &str,
+    name: &str,
+    token: &str,
+    question: &str,
+) {
+    use futures::StreamExt;
+
+    let url = format!("{}/v1/jobs", door_url(state, name));
+    let minutes = crate::ask_agent::TaskBudget::pod().max_minutes as u64;
+    let total = std::time::Duration::from_secs((minutes + 5) * 60);
+    let deadline = tokio::time::Instant::now() + total;
+    let response = state
+        .http
+        .post(&url)
+        .timeout(total)
+        .bearer_auth(token)
+        .json(&json!({
+            "jobId": job_id,
+            "messages": [{"role": "user", "content": question}],
+            "mode": "agent",
+        }))
+        .send()
+        .await;
+    let upstream = match response {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) => {
+            tracing::warn!(
+                agent_pod = %name,
+                status = response.status().as_u16(),
+                "the agent pod's job door refused the job"
+            );
+            fail_pod_job(pool, job_id).await;
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(agent_pod = %name, %error, "the agent pod's job door did not answer");
+            fail_pod_job(pool, job_id).await;
+            return;
+        }
+    };
+    let mut bytes = upstream.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut terminal = false;
+    loop {
+        while let Some(frame) = take_frame(&mut buf) {
+            let event = frame.event.as_str();
+            if !matches!(event, "step" | "budget" | "answer" | "error") {
+                tracing::warn!(
+                    agent_pod = %name,
+                    event = %event,
+                    "agent pod job: an event the relay does not pass was dropped"
+                );
+                continue;
+            }
+            let data: Value = serde_json::from_str(&frame.data).unwrap_or(Value::Null);
+            match event {
+                "step" => match crate::agent_jobs::record_step(pool, job_id, data).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        terminal = true;
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %error, "agent pod job: the step was not stored");
+                    }
+                },
+                "budget" => match crate::agent_jobs::record_budget(pool, job_id, data).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        terminal = true;
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %error, "agent pod job: the budget was not stored");
+                    }
+                },
+                "answer" => {
+                    if let Err(error) =
+                        crate::agent_jobs::complete_answered(pool, job_id, None, data).await
+                    {
+                        tracing::warn!(error = %error, "agent pod job: the answer was not stored");
+                    }
+                    terminal = true;
+                    break;
+                }
+                "error" => {
+                    if let Err(error) = crate::agent_jobs::complete_failed(pool, job_id, data).await
+                    {
+                        tracing::warn!(error = %error, "agent pod job: the failure was not stored");
+                    }
+                    terminal = true;
+                    break;
+                }
+                _ => unreachable!(),
+            }
+        }
+        if terminal {
+            break;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            tracing::warn!(agent_pod = %name, "the agent pod job ran past its deadline");
+            fail_pod_job(pool, job_id).await;
+            return;
+        }
+        let wait = POD_JOB_IDLE_TIMEOUT.min(deadline - now);
+        match tokio::time::timeout(wait, bytes.next()).await {
+            Err(_) => {
+                tracing::warn!(agent_pod = %name, "the agent pod job stopped sending events");
+                fail_pod_job(pool, job_id).await;
+                return;
+            }
+            Ok(None) => {
+                tracing::warn!(agent_pod = %name, "the agent pod job ended without a terminal event");
+                fail_pod_job(pool, job_id).await;
+                return;
+            }
+            Ok(Some(Err(error))) => {
+                tracing::warn!(agent_pod = %name, %error, "the agent pod job stream failed");
+                fail_pod_job(pool, job_id).await;
+                return;
+            }
+            Ok(Some(Ok(chunk))) => {
+                buf.extend_from_slice(&chunk);
+                normalise_line_ends(&mut buf);
+            }
+        }
+    }
 }
 
 /// Refresh `status.lastUsedAt` every `every` while an answer streams (#2944): a long answer is
@@ -1349,6 +1643,10 @@ mod tests {
                 axum::routing::post(super::heartbeat),
             )
             .route("/agent-pods/{name}/ask", axum::routing::post(super::ask))
+            .route(
+                "/agent-pods/{name}/jobs",
+                axum::routing::post(super::start_job),
+            )
             .with_state(state)
             .layer(axum::Extension(crate::auth::Principal {
                 identity,
@@ -1524,6 +1822,43 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         format!("http://{addr}/{{name}}")
+    }
+
+    /// A door that answers the pod job route with the given SSE stream and records the
+    /// `Authorization` header and JSON body of each request.
+    async fn fake_job_door(
+        stream: &'static str,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    ) {
+        use axum::{Router, routing::post};
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>> = Default::default();
+        let recorder = seen.clone();
+        let app = Router::new().route(
+            "/{name}/v1/jobs",
+            post(
+                move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
+                    let recorder = recorder.clone();
+                    async move {
+                        let authorization = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        recorder.lock().expect("seen").push((authorization, body));
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}/{{name}}"), seen)
     }
 
     #[test]
@@ -2566,5 +2901,162 @@ mod tests {
             seen.lock().unwrap().is_empty(),
             "the door is never reached with an unvalidated thread"
         );
+    }
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn a_pod_job_start_relays_step_budget_and_answer_into_the_job() {
+        use crate::db::test_support::migrated_pool;
+        let pool = migrated_pool().await;
+        let stream = "event: step\ndata: {\"text\":\"· sql_read {}\"}\n\n\
+event: budget\ndata: {\"kind\":\"toolCalls\",\"limit\":120,\"spent\":1}\n\n\
+event: answer\ndata: {\"text\":\"two\"}\n\n";
+        let (door, seen) = fake_job_door(stream).await;
+        let (client, shared) = fake_kube::start(vec![alice_pod("Running", "default")]).await;
+        let mut state = crate::router_tests::test_state_with_agent_door(client, &door);
+        Arc::get_mut(&mut state).expect("a fresh state").db = Some(pool.clone());
+        let (status, body) = call(
+            router_for(Arc::clone(&state)),
+            "POST",
+            &format!("/agent-pods/{}/jobs", name_for(SUB)),
+            Some(json!({"question": "how many?"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let job_id = body["id"].as_str().expect("job id").to_string();
+        assert_eq!(body["state"], json!("running"));
+
+        let mut state_now = String::new();
+        for _ in 0..200 {
+            state_now = sqlx::query_scalar("SELECT state FROM agent_job WHERE id = $1::uuid")
+                .bind(&job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if state_now != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(state_now, "answered");
+        let events: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT event, data FROM agent_job_event WHERE job_id = $1::uuid ORDER BY seq",
+        )
+        .bind(&job_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["step", "budget", "answer"]
+        );
+        assert_eq!(events[0].1, json!({"text": "· sql_read {}"}));
+        assert_eq!(
+            events[1].1,
+            json!({"kind": "toolCalls", "limit": 120, "spent": 1})
+        );
+        assert_eq!(events[2].1, json!({"text": "two"}));
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one request to the door's job route");
+        assert_eq!(seen[0].0, format!("Bearer {DOOR_TOKEN}"));
+        assert_eq!(
+            seen[0].1,
+            json!({
+                "jobId": job_id,
+                "messages": [{"role": "user", "content": "how many?"}],
+                "mode": "agent",
+            })
+        );
+        drop(seen);
+        let state = shared.lock().unwrap();
+        assert!(
+            state
+                .patches
+                .iter()
+                .any(|patch| patch.pointer("/status/lastUsedAt").is_some()),
+            "the pod heartbeat is refreshed: {:?}",
+            state.patches
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn a_pod_job_stream_without_a_terminal_event_is_marked_failed() {
+        use crate::db::test_support::migrated_pool;
+        let pool = migrated_pool().await;
+        let (door, _seen) =
+            fake_job_door("event: step\ndata: {\"text\":\"still working\"}\n\n").await;
+        let (client, _shared) = fake_kube::start(vec![alice_pod("Running", "default")]).await;
+        let mut state = crate::router_tests::test_state_with_agent_door(client, &door);
+        Arc::get_mut(&mut state).expect("a fresh state").db = Some(pool.clone());
+        let (status, body) = call(
+            router_for(Arc::clone(&state)),
+            "POST",
+            &format!("/agent-pods/{}/jobs", name_for(SUB)),
+            Some(json!({"question": "how many?"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let job_id = body["id"].as_str().expect("job id").to_string();
+
+        let mut state_now = String::new();
+        for _ in 0..200 {
+            state_now = sqlx::query_scalar("SELECT state FROM agent_job WHERE id = $1::uuid")
+                .bind(&job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if state_now != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(state_now, "failed");
+        let events: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT event, data FROM agent_job_event WHERE job_id = $1::uuid ORDER BY seq",
+        )
+        .bind(&job_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["step", "error"]
+        );
+        assert_eq!(
+            events[1].1,
+            json!({"error": POD_JOB_FAILED_ERROR, "status": 503})
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn a_second_running_pod_job_is_refused_409() {
+        use crate::db::test_support::migrated_pool;
+        let pool = migrated_pool().await;
+        crate::agent_jobs::register_pod_job(&pool, SUB, "first", "default", &name_for(SUB))
+            .await
+            .expect("the first pod job registers");
+        let (door, seen) = fake_job_door("event: answer\ndata: {\"text\":\"never\"}\n\n").await;
+        let (client, _shared) = fake_kube::start(vec![alice_pod("Running", "default")]).await;
+        let state = crate::router_tests::test_state_with_agent_door(client, &door);
+        let mut state = state;
+        Arc::get_mut(&mut state).expect("a fresh state").db = Some(pool.clone());
+        let (status, body) = call(
+            router_for(state),
+            "POST",
+            &format!("/agent-pods/{}/jobs", name_for(SUB)),
+            Some(json!({"question": "second"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"], json!(POD_JOB_RUNNING));
+        assert!(seen.lock().unwrap().is_empty(), "the door is never called");
     }
 }

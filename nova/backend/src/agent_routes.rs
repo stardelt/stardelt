@@ -13,10 +13,16 @@ use std::sync::OnceLock;
 
 use axum::http::Method;
 
-/// The three non-read operations the harness needs to work: the model through Nova's proxy, and
-/// its guarded SQL. `python/stardelt/guarded_sql.py` calls `statements_submit`, `statements_get`
-/// and `statements_cancel`; the get is a read and needs no entry here.
-const HARNESS: &[&str] = &["model_proxy_chat", "statements_submit", "statements_cancel"];
+/// The non-read operations the harness needs to work: the model through Nova's proxy, its
+/// guarded SQL and proposing the checked plan of its own pod job. `python/stardelt/guarded_sql.py`
+/// calls `statements_submit`, `statements_get` and `statements_cancel`; the get is a read and
+/// needs no entry here, and `agent_job_proposal` is a read too.
+const HARNESS: &[&str] = &[
+    "agent_job_propose",
+    "model_proxy_chat",
+    "statements_submit",
+    "statements_cancel",
+];
 
 /// A pod never manages pods and never decides a proposal, whatever its operation's class.
 const NEVER_PREFIX: &[&str] = &["agent_pods_", "ask_action_"];
@@ -163,6 +169,8 @@ mod tests {
             (Method::POST, "/api/statements"),
             (Method::GET, "/api/statements/s1"),
             (Method::DELETE, "/api/statements/s1"),
+            (Method::POST, "/api/agent-jobs/j1/propose"),
+            (Method::GET, "/api/agent-jobs/j1/proposal/a1"),
         ] {
             assert!(
                 agent_may_call(&method, path).is_ok(),
@@ -187,6 +195,11 @@ mod tests {
             ),
             (Method::DELETE, "/api/agent-pods/p", "agent_pods_stop"),
             (Method::POST, "/api/agent-pods", "agent_pods_create"),
+            (
+                Method::POST,
+                "/api/agent-pods/p/jobs",
+                "agent_pods_job_start",
+            ),
             (Method::GET, "/api/admin/mcp-audit", "admin_mcp_audit"),
             (Method::POST, "/api/pipelines", "pipelines_create"),
         ] {

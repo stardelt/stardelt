@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 23 |
 | excluded | 29 |
-| not exposed | 67 |
+| not exposed | 70 |
 | tool | 94 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -27,9 +27,12 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `admin_teams_create` | `POST /api/admin/teams` | admin | no | createTeam | — | no | not exposed | — |
 | `agent_calls` | `GET /api/agent-calls` | read | yes | — | — | yes | cli | — |
 | `agent_evals_list` | `GET /api/agent-evals` | read | no | agentEvals | — | no | not exposed | — |
+| `agent_job_proposal` | `GET /api/agent-jobs/{id}/proposal/{actionId}` | read | no | — | — | yes | not exposed | — |
+| `agent_job_propose` | `POST /api/agent-jobs/{id}/propose` | metadata | no | — | — | yes | not exposed | — |
 | `agent_pods_ask` | `POST /api/agent-pods/{name}/ask` | execute | no | — | — | no | not exposed | — |
 | `agent_pods_create` | `POST /api/agent-pods` | execute | no | startAgentPod | — | no | not exposed | — |
 | `agent_pods_heartbeat` | `POST /api/agent-pods/{name}/heartbeat` | metadata | no | — | — | no | not exposed | — |
+| `agent_pods_job_start` | `POST /api/agent-pods/{name}/jobs` | execute | no | — | — | yes | not exposed | — |
 | `agent_pods_list` | `GET /api/agent-pods` | read | yes | agentPods | platform_read | no | tool | — |
 | `agent_pods_stop` | `DELETE /api/agent-pods/{name}` | execute | no | stopAgentPod | — | no | not exposed | — |
 | `apps_detail` | `GET /api/apps/{id}` | read | yes | app | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |

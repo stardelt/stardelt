@@ -941,6 +941,16 @@ fn api_router() -> Router<Arc<AppState>> {
         // The person asks their own running pod (#2384 slice 4b-ii-b-2) and Nova passes the
         // harness's `text/event-stream` through; somebody else's name is a 404.
         .route("/agent-pods/{name}/ask", post(agent_pods::ask))
+        // A durable pod job (#3729 slice 3): Nova dispatches it to the pod's `/v1/jobs`
+        // and records its events; one running pod job per person.
+        .route("/agent-pods/{name}/jobs", post(agent_pods::start_job))
+        // A pod job's model proposes a checked plan and polls the person's decision
+        // (#3729 slice 3); only the job's own pod or person may reach them.
+        .route("/agent-jobs/{id}/propose", post(agent_actions::job_propose))
+        .route(
+            "/agent-jobs/{id}/proposal/{actionId}",
+            get(agent_actions::job_proposal),
+        )
         // A person's own agent trail (stardelt/stardelt#2471, D6): the tool calls the Agent
         // made as them, newest first. Scoped to the caller's `sub`, no administrator needed.
         .route("/agent-calls", get(mcp_audit::mine))

@@ -57,6 +57,14 @@
       "class": "read",
       "exposed": false
     },
+    "agent_job_propose": {
+      "class": "metadata",
+      "exposed": false
+    },
+    "agent_job_proposal": {
+      "class": "read",
+      "exposed": false
+    },
     "agent_pods_create": {
       "class": "execute",
       "exposed": false
@@ -67,6 +75,10 @@
     },
     "agent_pods_heartbeat": {
       "class": "metadata",
+      "exposed": false
+    },
+    "agent_pods_job_start": {
+      "class": "execute",
       "exposed": false
     },
     "agent_pods_list": {
