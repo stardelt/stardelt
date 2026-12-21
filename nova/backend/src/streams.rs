@@ -13,11 +13,12 @@ use axum::{
     routing::{get, patch as patch_route, post},
 };
 use kube::api::{Api, ApiResource, Patch, PatchParams};
-use kube::core::GroupVersionKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
+
+use stardelt_crds::stream_app::StreamApp as StreamAppKind;
 
 use crate::AppState;
 use crate::api_json::ApiJson;
@@ -484,11 +485,7 @@ fn stream_api(state: &AppState) -> Result<Api<kube::api::DynamicObject>, Fail> {
     Ok(Api::namespaced_with(
         client,
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk(
-            "stardelt.io",
-            "v1alpha1",
-            "StreamApp",
-        )),
+        &ApiResource::erase::<StreamAppKind>(&()),
     ))
 }
 
