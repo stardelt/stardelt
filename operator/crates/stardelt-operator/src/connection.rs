@@ -698,6 +698,51 @@ mod tests {
     }
 
     #[test]
+    fn an_delta_connection_is_validated_and_readable() {
+        let valid = spec(json!({
+            "type": "delta", "readableAsCatalog": true,
+            "config": { "hiveMetastoreUri": "thrift://hive.example.com:9083" }
+        }));
+        assert!(valid.validate("delta-hive").is_ok());
+
+        let missing = spec(json!({
+            "type": "delta",
+            "config": {}
+        }));
+        let err = missing.validate("delta-hive").unwrap_err();
+        assert!(err.contains("hiveMetastoreUri"), "{err}");
+
+        let wrong_type = spec(json!({
+            "type": "mysql", "readableAsCatalog": true,
+            "config": { "host": "h" },
+            "secret": { "keys": ["user", "password"] }
+        }));
+        let err = wrong_type.validate("delta-hive").unwrap_err();
+        assert!(err.contains("group postgresql"), "{err}");
+
+        let sentence = stardelt_crds::connection::DELTA_SETTINGS_SENTENCE;
+        for uri in [
+            "http://hive.example.com:9083",
+            "thrift://",
+            "thrift://hive.example.com",
+            "thrift://hive.example.com:9083/a b",
+        ] {
+            let bad = spec(json!({
+                "type": "delta", "readableAsCatalog": true,
+                "config": { "hiveMetastoreUri": uri }
+            }));
+            let err = bad.validate("delta-hive").unwrap_err();
+            assert!(err.contains(sentence), "{uri}: {err}");
+        }
+
+        let plain = spec(json!({
+            "type": "delta",
+            "config": { "hiveMetastoreUri": "thrift://hive.example.com:9083/a b" }
+        }));
+        assert!(plain.validate("delta-hive").is_ok());
+    }
+
+    #[test]
     fn the_sync_state_follows_the_ready_condition() {
         let ready = json!({ "status": {
             "refreshTime": "2026-10-19T17:00:00Z",

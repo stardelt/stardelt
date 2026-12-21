@@ -38,6 +38,7 @@ pub enum ConnectionType {
     RestApi,
     S3,
     IcebergRest,
+    Delta,
     Kafka,
     Sftp,
     Mlflow,
@@ -117,6 +118,10 @@ pub struct ConnectionSecret {
         "message": "an iceberg-rest connection needs config.uri, config.warehouse and the secret keys token, or clientId and clientSecret with config.oauth2ServerUri"
     },
     {
+        "rule": "self.type != 'delta' || (has(self.config) && 'hiveMetastoreUri' in self.config)",
+        "message": "a delta connection needs config.hiveMetastoreUri"
+    },
+    {
         "rule": "self.type != 'sftp' || (has(self.config) && 'host' in self.config && has(self.secret) && 'user' in self.secret.keys && ('password' in self.secret.keys || 'privateKey' in self.secret.keys))",
         "message": "an sftp connection needs config.host and the secret keys user and password or privateKey"
     },
@@ -129,8 +134,8 @@ pub struct ConnectionSecret {
         "message": "an mlflow connection needs the setting trackingUrl"
     },
     {
-        "rule": "!self.readableAsCatalog || (self.scope == 'group' && ((self.type == 'postgresql' && has(self.config) && 'database' in self.config) || (self.type == 'iceberg-rest' && has(self.config) && 'uri' in self.config && 'warehouse' in self.config)))",
-        "message": "readableAsCatalog needs a group postgresql connection with config.database, or a group iceberg-rest connection with config.uri and config.warehouse"
+        "rule": "!self.readableAsCatalog || (self.scope == 'group' && ((self.type == 'postgresql' && has(self.config) && 'database' in self.config) || (self.type == 'iceberg-rest' && has(self.config) && 'uri' in self.config && 'warehouse' in self.config) || (self.type == 'delta' && has(self.config) && 'hiveMetastoreUri' in self.config)))",
+        "message": "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri"
     }
 ]))]
 pub struct ConnectionSpec {
@@ -307,6 +312,10 @@ impl ConnectionSpec {
                             && has_config("oauth2ServerUri"))),
                 "an iceberg-rest connection needs config.uri, config.warehouse and the secret keys token, or clientId and clientSecret with config.oauth2ServerUri",
             )?,
+            ConnectionType::Delta => needs(
+                has_config("hiveMetastoreUri"),
+                "a delta connection needs config.hiveMetastoreUri",
+            )?,
             ConnectionType::Sftp => needs(
                 has_config("host")
                     && has_key("user")
@@ -331,9 +340,12 @@ impl ConnectionSpec {
                 (ConnectionScope::Group, ConnectionType::IcebergRest) => {
                     iceberg_rest_catalog_settings_ok(&self.config, has_key("token"))?;
                 }
+                (ConnectionScope::Group, ConnectionType::Delta) => {
+                    delta_catalog_settings_ok(&self.config)?;
+                }
                 _ => {
                     return Err(
-                        "readableAsCatalog needs a group postgresql connection with config.database, or a group iceberg-rest connection with config.uri and config.warehouse"
+                        "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri"
                             .to_string(),
                     );
                 }
@@ -474,6 +486,54 @@ pub fn iceberg_rest_catalog_settings_ok(
         Ok(())
     } else {
         Err(ICEBERG_REST_SETTINGS_SENTENCE.to_string())
+    }
+}
+
+/// The sentence for a delta catalog whose settings are not plain names (#81).
+pub const DELTA_SETTINGS_SENTENCE: &str = "readableAsCatalog needs config.hiveMetastoreUri as a thrift://host:port URL without spaces, quotes, $, backslash or control characters";
+
+/// Check the settings of a readable `delta` connection (#81): Trino's Delta Lake connector
+/// reads `hive.metastore.uri` from its catalog properties file, so the URI must be a plain
+/// `thrift://host:port` URL.
+pub fn delta_catalog_settings_ok(config: &BTreeMap<String, String>) -> Result<(), String> {
+    let uri_ok = config.get("hiveMetastoreUri").is_some_and(|uri| {
+        !uri.is_empty()
+            && uri.len() <= 512
+            && uri.starts_with("thrift://")
+            && {
+                let rest = &uri["thrift://".len()..];
+                let authority = rest.split('/').next().unwrap_or("");
+                !authority.is_empty() && authority.contains(':')
+            }
+            && uri.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'.' | b'_'
+                            | b'~'
+                            | b':'
+                            | b'/'
+                            | b'?'
+                            | b'#'
+                            | b'@'
+                            | b'!'
+                            | b'&'
+                            | b'('
+                            | b')'
+                            | b'*'
+                            | b'+'
+                            | b','
+                            | b';'
+                            | b'='
+                            | b'%'
+                            | b'-'
+                    )
+            })
+    });
+    if uri_ok {
+        Ok(())
+    } else {
+        Err(DELTA_SETTINGS_SENTENCE.to_string())
     }
 }
 

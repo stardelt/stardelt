@@ -330,15 +330,17 @@ export function NewConnectionDialog({
     if (scope === 'group' && !ownerGroup && groups.length > 0) setOwnerGroup(groups[0])
   }, [scope, ownerGroup, groups])
 
-  // The readable-catalog box shows only for a group PostgreSQL connection with a database or a
-  // group iceberg-rest connection with a URI and warehouse, and only to an administrator;
-  // leaving that shape unticks it so a hidden box sends nothing.
+  // The readable-catalog box shows only for a group PostgreSQL connection with a database, a
+  // group iceberg-rest connection with a URI and warehouse, or a group delta connection with a
+  // Hive metastore URI, and only to an administrator; leaving that shape unticks it so a hidden
+  // box sends nothing.
   const showReadable =
     scope === 'group' && admin && (
       (type === 'postgresql' && (config.database ?? '').trim() !== '')
       || (type === 'iceberg-rest'
         && (config.uri ?? '').trim() !== ''
         && (config.warehouse ?? '').trim() !== '')
+      || (type === 'delta' && (config.hiveMetastoreUri ?? '').trim() !== '')
     )
   useEffect(() => {
     if (!showReadable) setReadable(false)
@@ -394,7 +396,7 @@ export function NewConnectionDialog({
 
   const fixedSettingsIncomplete = !generic && (
     !spec
-    || !variant
+    || (spec.variants.length > 0 && !variant)
     || spec.config.some((field) => field.required && !config[field.name]?.trim())
   )
 
