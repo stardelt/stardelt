@@ -97,3 +97,38 @@ def install(environ, host=None, spark_host=None, cluster=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(spec, indent=2) + "\n")
     return path
+
+
+def mcp_config_path(environ, workspace=None):
+    """The VS Code `mcp.json`: the workspace's `.vscode/mcp.json`, else VS Code's user config."""
+    if workspace:
+        return Path(workspace) / ".vscode" / "mcp.json"
+    if environ.get("VSCODE_USER_DIR"):
+        return Path(environ["VSCODE_USER_DIR"]) / "mcp.json"
+    config = environ.get("XDG_CONFIG_HOME") or Path(environ["HOME"]) / ".config"
+    return Path(config) / "Code" / "User" / "mcp.json"
+
+
+def install_mcp(environ, host=None, workspace=None, mcp_url=False):
+    """Write VS Code's `mcp.json` entry for stardelt and return its path; no secret is written."""
+    nova = nova_host(environ, host)
+    if mcp_url:
+        entry = {"type": "http", "url": f"{nova}/api/mcp"}
+    else:
+        entry = {
+            "type": "stdio",
+            "command": sys.executable,
+            "args": ["-m", "stardelt", "mcp"],
+            "env": {"STARDELT_NOVA_URL": nova},
+        }
+    path = mcp_config_path(environ, workspace)
+    data = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text())
+        except ValueError as err:
+            raise ValueError(f"{path} is not valid JSON: {err}") from err
+    data.setdefault("servers", {})["stardelt"] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    return path

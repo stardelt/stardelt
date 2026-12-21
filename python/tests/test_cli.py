@@ -323,7 +323,7 @@ def test_version_prints_the_package_version_and_calls_nothing():
 def test_setup_vscode_prints_the_kernelspec_path(tmp_path):
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(
-        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io", "--cluster", "analytics"],
+        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io", "--cluster", "analytics", "--no-mcp"],
         environ={"JUPYTER_DATA_DIR": str(tmp_path)},
         stdout=out,
         stderr=err,
@@ -336,7 +336,7 @@ def test_setup_vscode_prints_the_kernelspec_path(tmp_path):
 def test_setup_vscode_takes_the_host_before_the_command(tmp_path):
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(
-        ["--host", "https://partner.example.com", "setup", "vscode", "--cluster", "analytics"],
+        ["--host", "https://partner.example.com", "setup", "vscode", "--cluster", "analytics", "--no-mcp"],
         environ={"JUPYTER_DATA_DIR": str(tmp_path)},
         stdout=out,
         stderr=err,
@@ -359,7 +359,7 @@ def test_setup_vscode_defaults_to_the_persons_own_cluster(tmp_path):
         )
     )
     code = cli.main(
-        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io"],
+        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io", "--no-mcp"],
         environ={**ENV, "JUPYTER_DATA_DIR": str(tmp_path)},
         stdout=out,
         stderr=err,
@@ -404,7 +404,7 @@ def test_setup_vscode_without_a_sign_in_asks_for_login_or_a_flag(tmp_path):
 def test_setup_vscode_cluster_uses_the_per_cluster_front(tmp_path):
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(
-        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io", "--cluster", "analytics"],
+        ["setup", "vscode", "--host", "https://alpha.dev.stardelt.io", "--cluster", "analytics", "--no-mcp"],
         environ={"JUPYTER_DATA_DIR": str(tmp_path)},
         stdout=out,
         stderr=err,

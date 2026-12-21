@@ -78,3 +78,49 @@ def test_the_extra_declares_ipykernel():
     project = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(project.read_text())
     assert "ipykernel" in data["project"]["optional-dependencies"]["jupyter"]
+
+
+def test_install_mcp_defaults_to_the_stdio_bridge_and_writes_no_secret(tmp_path):
+    user = tmp_path / "user"
+    environ = {"VSCODE_USER_DIR": str(user), "STARDELT_TOKEN": "stardelt-secret-token"}
+    path = vscode_setup.install_mcp(environ, host=NOVA)
+    assert path == user / "mcp.json"
+    data = json.loads(path.read_text())
+    assert data["servers"]["stardelt"] == {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": ["-m", "stardelt", "mcp"],
+        "env": {"STARDELT_NOVA_URL": NOVA},
+    }
+    text = path.read_text()
+    assert "stardelt-secret-token" not in text
+    assert "access_token" not in text and "Bearer" not in text
+
+
+def test_install_mcp_in_a_workspace_preserves_other_servers(tmp_path):
+    config = tmp_path / ".vscode" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"servers": {"other": {"type": "stdio", "command": "other"}}}))
+    path = vscode_setup.install_mcp(env(tmp_path), host=NOVA, workspace=tmp_path)
+    assert path == config
+    data = json.loads(path.read_text())
+    assert data["servers"]["other"] == {"type": "stdio", "command": "other"}
+    assert data["servers"]["stardelt"]["type"] == "stdio"
+
+
+def test_install_mcp_url_uses_direct_http(tmp_path):
+    environ = env(tmp_path, XDG_CONFIG_HOME=str(tmp_path / "config"))
+    path = vscode_setup.install_mcp(environ, host=NOVA, mcp_url=True)
+    assert path == tmp_path / "config" / "Code" / "User" / "mcp.json"
+    data = json.loads(path.read_text())
+    assert data["servers"]["stardelt"] == {"type": "http", "url": f"{NOVA}/api/mcp"}
+
+
+def test_install_mcp_refuses_invalid_existing_json(tmp_path):
+    config = tmp_path / ".vscode" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{not json")
+    with pytest.raises(ValueError) as caught:
+        vscode_setup.install_mcp(env(tmp_path), host=NOVA, workspace=tmp_path)
+    assert "not valid JSON" in str(caught.value)
+    assert config.read_text() == "{not json"
