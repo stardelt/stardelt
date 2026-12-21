@@ -188,6 +188,7 @@ export default function Agent() {
           {
             signal: controller.signal,
             onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
+            onBudget: budget => patchTurn(index, () => ({ budget })),
             onAnswer: body => { settled = body },
             onError: error => { refusal = error },
           },
@@ -278,6 +279,7 @@ export default function Agent() {
         await api.attachRun(run.id, {
           signal: controller.signal,
           onStep: step => { if (active) patchTurn(index, turn => ({ steps: [...turn.steps, step] })) },
+          onBudget: budget => { if (active) patchTurn(index, () => ({ budget })) },
           onPending: action => { pending = action },
           onAnswer: body => { answer = body },
           onError: error => { refusal = error },

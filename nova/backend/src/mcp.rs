@@ -1742,35 +1742,41 @@ pub(crate) async fn call_tool(
         }
         "platform_read" => platform_read(state, principal, &arguments).await,
         "operation_schema" => operation_schema(&arguments),
-        "harness_config" => (
-            StatusCode::OK,
-            json!({
-                "systemPrompt": crate::agent_prompt::agent_prompt(),
-                "capabilityCard": crate::agent_prompt::capability_card(),
-                "workedExamples": crate::agent_prompt::worked_examples(),
-                "budgets": {
-                    "inline": {
-                        "maxModelCalls": crate::ask_agent::MAX_MODEL_CALLS,
-                        "maxToolCalls": crate::ask_agent::MAX_TOOL_CALLS,
-                        "maxProposals": crate::ask_agent::MAX_PROPOSALS,
-                        "maxToolResultChars": crate::ask_agent::MAX_TOOL_RESULT_CHARS,
+        "harness_config" => {
+            let inline = crate::ask_agent::TaskBudget::inline();
+            let pod = crate::ask_agent::TaskBudget::pod();
+            (
+                StatusCode::OK,
+                json!({
+                    "systemPrompt": crate::agent_prompt::agent_prompt(),
+                    "capabilityCard": crate::agent_prompt::capability_card(),
+                    "workedExamples": crate::agent_prompt::worked_examples(),
+                    "budgets": {
+                        "inline": {
+                            "maxModelCalls": inline.max_model_calls,
+                            "maxToolCalls": inline.max_tool_calls,
+                            "maxProposals": inline.max_proposals,
+                            "maxMinutes": inline.max_minutes,
+                            "maxToolResultChars": crate::ask_agent::MAX_TOOL_RESULT_CHARS,
+                        },
+                        "pod": {
+                            "maxModelCalls": pod.max_model_calls,
+                            "maxToolCalls": pod.max_tool_calls,
+                            "maxProposals": pod.max_proposals,
+                            "maxMinutes": pod.max_minutes,
+                            "maxToolResultChars": crate::ask_agent::MAX_TOOL_RESULT_CHARS,
+                        },
                     },
-                    "pod": {
-                        "maxModelCalls": crate::ask_agent::POD_MAX_MODEL_CALLS,
-                        "maxToolCalls": crate::ask_agent::POD_MAX_TOOL_CALLS,
-                        "maxProposals": crate::ask_agent::POD_MAX_PROPOSALS,
-                        "maxToolResultChars": crate::ask_agent::MAX_TOOL_RESULT_CHARS,
+                    "recoveryHints": {
+                        "permissionDenied": crate::ask_agent::PERMISSION_HINT,
+                        "notFound": crate::ask_agent::NOT_FOUND_HINT,
+                        "notPlannable": crate::ask_agent::NOT_PLANNABLE_HINT,
+                        "budgetSpent": crate::ask_agent::BUDGET_HINT,
                     },
-                },
-                "recoveryHints": {
-                    "permissionDenied": crate::ask_agent::PERMISSION_HINT,
-                    "notFound": crate::ask_agent::NOT_FOUND_HINT,
-                    "notPlannable": crate::ask_agent::NOT_PLANNABLE_HINT,
-                    "budgetSpent": crate::ask_agent::BUDGET_HINT,
-                },
-                "tools": crate::ask_agent::openai_tools(&tools(), true, true),
-            }),
-        ),
+                    "tools": crate::ask_agent::openai_tools(&tools(), true, true),
+                }),
+            )
+        }
         "destinations_list" => {
             let response = crate::destinations::list(
                 State(state.clone()),
@@ -4955,6 +4961,14 @@ mod tests {
         assert_eq!(
             config["budgets"]["inline"]["maxProposals"],
             json!(crate::ask_agent::MAX_PROPOSALS)
+        );
+        assert_eq!(
+            config["budgets"]["inline"]["maxMinutes"],
+            json!(crate::ask_agent::MAX_TASK_MINUTES)
+        );
+        assert_eq!(
+            config["budgets"]["pod"]["maxMinutes"],
+            json!(crate::ask_agent::POD_MAX_TASK_MINUTES)
         );
         assert_eq!(
             config["recoveryHints"]["permissionDenied"],

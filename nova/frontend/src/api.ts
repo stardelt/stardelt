@@ -410,6 +410,9 @@ export type AskStep = {
   columns?: string[] | null
 }
 
+/** One task budget snapshot: its limits and usage so far (`TaskBudgetStatus`). */
+export type AskTaskBudgetStatus = Schema<'TaskBudgetStatus'>
+
 /** The answer of `POST /api/ask` (design #891 slice a). No rows ever, and the SQL is not run. */
 export type AskAnswer = {
   endpoint: string
@@ -456,6 +459,11 @@ export type AskAnswer = {
    * answered. Absent while the proposal waits, and on a live answer.
    */
   actionOutcome?: AskActionResult | null
+  /**
+   * The task budget's limits and usage so far (stardelt/stardelt#3820); present on `ask` and
+   * `agent` answers and absent on the `sql` path.
+   */
+  budget?: AskTaskBudgetStatus | null
   /**
    * The conversation this answer belongs to (stardelt/stardelt#2466); `null` when the answer
    * was not stored. The next question sends it back as `conversation`.
@@ -533,6 +541,8 @@ export type AskStreamBody = {
 export type AskStreamHandlers = {
   /** One tool call, the moment its tool returned. */
   onStep?: (step: AskStep) => void
+  /** One task budget snapshot, as the task starts and after every call or proposal. */
+  onBudget?: (budget: AskTaskBudgetStatus) => void
   /** The checked plan, before the answer, for a pod answer in Agent mode. */
   onPending?: (action: AskPendingAction) => void
   /** The answer, exactly what `POST /api/ask` would answer. */
@@ -1713,7 +1723,7 @@ function queryUsageUrl(p: { scope: 'mine' | 'team' | 'all'; by: UsagePage['by'];
 /** One answer of `PUT /api/settings/{key}`: the value as the store now holds it. */
 export type SettingAnswer = { key: string; value: unknown }
 
-/** Read one `text/event-stream` answer: `step`, then `pending` (a pod in Agent mode), then `answer` or `error`. */
+/** Read one `text/event-stream` answer: `step` and `budget`, then `pending` (a pod in Agent mode), then `answer` or `error`. */
 async function readAnswerStream(path: string, init: RequestInit, handlers: AskStreamHandlers = {}): Promise<void> {
   const r = await send(path, init)
   checkAuth(path, r)
@@ -1742,6 +1752,8 @@ async function readAnswerStream(path: string, init: RequestInit, handlers: AskSt
       }
       if (event.event === 'step') {
         handlers.onStep?.(payload as AskStep)
+      } else if (event.event === 'budget') {
+        handlers.onBudget?.(payload as AskTaskBudgetStatus)
       } else if (event.event === 'pending') {
         handlers.onPending?.(payload as AskPendingAction)
       } else if (event.event === 'answer') {

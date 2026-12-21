@@ -13,6 +13,7 @@
  */
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   ApiError,
@@ -24,6 +25,7 @@ import {
   type AskPlanStep,
   type AskStep,
   type AskStepOutcome,
+  type AskTaskBudgetStatus,
 } from '../api'
 import { cellText } from '../agentThread'
 import { tokenizeSql } from '../sqlHighlight'
@@ -172,7 +174,7 @@ function ResultTable({ rows, columns }: { rows: unknown[]; columns?: string[] | 
 }
 
 /** One answer: the words, the result, the statement, the sources and one action row. */
-export function AgentAnswer({ answer, question = '', onVote, live }: {
+export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }: {
   answer?: AskAnswer
   /** The question that was answered, the default for **Mark as verified**. */
   question?: string
@@ -180,6 +182,8 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
   onVote?: (vote: 'up' | 'down') => void
   /** The steps of a running answer, shown as they stream in (D4); `undefined` when not running. */
   live?: AskStep[]
+  /** The task budget of a running answer, shown live; `undefined` before the first event. */
+  liveBudget?: AskTaskBudgetStatus
 }) {
   const navigate = useNavigate()
   const [vote, setVote] = useState<'up' | 'down' | null>(null)
@@ -400,6 +404,16 @@ export function AgentAnswer({ answer, question = '', onVote, live }: {
               {live.map((step, index) => <StepRow key={index} step={step} />)}
             </ol>
           )}
+          {(() => {
+            const budget = liveBudget ?? answer?.budget
+            if (!budget) return null
+            const left = Math.max(0, budget.limits.maxMinutes - Math.floor(budget.used.elapsedSeconds / 60))
+            return (
+              <p className="text-xs text-text-mute" data-testid="agent-budget">
+                Model {budget.used.modelCalls}/{budget.limits.maxModelCalls} · tools {budget.used.toolCalls}/{budget.limits.maxToolCalls} · plans {budget.used.proposals}/{budget.limits.maxProposals} · {left} min left
+              </p>
+            )
+          })()}
           <p
             role="status"
             className="flex items-center gap-2 text-xs text-text-mute"
@@ -488,6 +502,7 @@ const HEADER: Record<'pending' | 'approved' | 'rejected' | 'failed' | 'expired',
  * whether they may. After a decision the card keeps each step's outcome.
  */
 export function PendingCard({ action, initial }: { action: AskPendingAction; initial?: AskActionResult | null }) {
+  const queryClient = useQueryClient()
   // Restored from History, the card opens on the decision already taken (#2511, D3).
   const [result, setResult] = useState<AskActionResult | null>(initial ?? null)
   const [error, setError] = useState<string | null>(null)
@@ -522,6 +537,9 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
       setError(errorMessage(e))
       if (e instanceof ApiError && [404, 409, 410].includes(e.status)) setClosed(true)
     } finally {
+      // An approved plan may have started a continuation run: the panel or page reattaches
+      // to it and shows the read-back answer (#3820).
+      void queryClient.invalidateQueries({ queryKey: ['ask-runs'] })
       setBusy(false)
     }
   }

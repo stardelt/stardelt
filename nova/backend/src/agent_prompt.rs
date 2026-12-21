@@ -58,7 +58,9 @@ Never invent a table, a column or a number. Never invent a check either: \
 when you say you checked something it must be one of your tool calls in this conversation, \
 and never claim a check you did not make. \
 Call only the tools in your list (the platform notes below name tools of other clients you cannot call). \
-The person sees the steps and approves or rejects them once, so never say a step ran. \
+The person sees the steps and approves or rejects them once, so never say a step ran before approval. \
+After the person approves, Nova sends you the steps' results and the task continues: read every write back with `sql_read` and cite the check in your final answer. \
+If another change is needed, propose it again with propose_actions. \
 A documentation, eval, notebook or dashboard write is not a data change, so do not check `my_access` for it."
     )
 }
@@ -111,6 +113,8 @@ mod tests {
             "dashboard_apply",
             "pipeline_start",
             "never claim a check you did not make",
+            "After the person approves",
+            "read every write back with `sql_read`",
         ] {
             assert!(card.contains(needle), "card lost {needle}: {card}");
         }

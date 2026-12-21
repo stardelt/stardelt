@@ -49,8 +49,8 @@
           "flags": [
             "--max-steps"
           ],
-          "help": "model calls per question (default 8)",
-          "default": "8"
+          "help": "model calls per question (default 16)",
+          "default": "16"
         }
       ],
       "commands": [

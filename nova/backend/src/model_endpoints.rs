@@ -42,8 +42,14 @@ pub struct ModelEndpointRow {
     pub send_logs: bool,
     /// May this model act in Agent mode; off by default.
     pub agent_writes: bool,
-    /// At most this many tool calls per question; the endpoint's cap (#3113).
+    /// At most this many model calls per task; the endpoint's cap.
+    pub max_model_calls: u32,
+    /// At most this many tool calls per task; the endpoint's cap (#3113).
     pub max_tool_calls: u32,
+    /// At most this many plan proposals per task; the endpoint's cap.
+    pub max_proposals: u32,
+    /// At most this many minutes one task may run; the endpoint's cap.
+    pub max_minutes: u32,
     pub reachable: Option<bool>,
     pub tool_calling: Option<bool>,
     pub json_output: Option<bool>,
@@ -97,8 +103,11 @@ pub(crate) fn row(object: &ModelEndpoint) -> ModelEndpointRow {
         send_aggregates: object.spec.send_aggregates,
         send_logs: object.spec.send_logs,
         agent_writes: object.spec.agent_writes,
-        // An object stored before the CRD's 1-to-20 bound keeps its value; the row clamps it.
-        max_tool_calls: object.spec.max_tool_calls.clamp(1, 20),
+        // An object stored before the CRD's bound keeps its value; the row clamps it.
+        max_model_calls: object.spec.max_model_calls.clamp(1, 16),
+        max_tool_calls: object.spec.max_tool_calls.clamp(1, 24),
+        max_proposals: object.spec.max_proposals.clamp(1, 3),
+        max_minutes: object.spec.max_minutes.clamp(1, 10),
         reachable: status.and_then(|status| status.reachable),
         tool_calling: status.and_then(|status| status.tool_calling),
         json_output: status.and_then(|status| status.json_output),
@@ -123,7 +132,7 @@ fn rows(objects: &[ModelEndpoint]) -> Vec<ModelEndpointRow> {
     operation_id = "model_endpoints_list",
     path = "/api/model-endpoints",
     tag = "public",
-    description = "Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `[\"ask\",\"agents\"]`), `sendRows` (may query results be sent to this model; off by default), `sendAggregates` (may a one-row, one-column result be sent to this model while `sendRows` is off; off by default), `sendLogs` (may pipeline task logs be sent to this model; on by default), `agentWrites` (may this model act in Agent mode; off by default), `maxToolCalls` (at most this many tool calls per question; default 6), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as \"no model\". Answers `Cache-Control: no-store`.",
+    description = "Every `ModelEndpoint` of the platform namespace, name order: `name`, `model`, `location` (`on-premise` | `cloud`, default `on-premise`), `purposes` (default `[\"ask\",\"agents\"]`), `sendRows` (may query results be sent to this model; off by default), `sendAggregates` (may a one-row, one-column result be sent to this model while `sendRows` is off; off by default), `sendLogs` (may pipeline task logs be sent to this model; on by default), `agentWrites` (may this model act in Agent mode; off by default), `maxModelCalls`, `maxToolCalls` (default 24), `maxProposals` and `maxMinutes` (all four per task), the quota of `spec.quota` — `perGroupMonthlyTokens` and `perPersonDailyTokens`, each `null` for no limit — and the probe's last answer — `reachable`, `toolCalling`, `jsonOutput`, `contextTokens`, `checkedAt`, `message`, each `null` until the probe has run. The endpoint's `url` and its `keyRef` are absent on purpose: the shape says that a model exists, what it is, where prompts go and whether it works, never the internal hostname or the name of the Connection holding the key. Without a cluster connection (a local run) the answer is an empty list: no endpoint means no AI feature. A cluster that refuses or fails is a 502, never an empty list that would read as \"no model\". Answers `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "One row per endpoint, name order; empty when none is connected", body = [ModelEndpointRow]),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -281,10 +290,10 @@ mod tests {
             !a.agent_writes,
             "a model may not act until an administrator says so"
         );
-        assert_eq!(
-            a.max_tool_calls, 6,
-            "the tool cap defaults to today's bound (#3113)"
-        );
+        assert_eq!(a.max_model_calls, 16, "the model-call cap defaults to 16");
+        assert_eq!(a.max_tool_calls, 24, "the tool cap defaults to 24");
+        assert_eq!(a.max_proposals, 3, "the proposal cap defaults to 3");
+        assert_eq!(a.max_minutes, 10, "the time cap defaults to 10 minutes");
         assert_eq!(a.reachable, None);
         assert_eq!(a.tool_calling, None);
         assert_eq!(a.json_output, None);
@@ -301,21 +310,48 @@ mod tests {
         assert!(b.send_aggregates);
         assert!(!b.send_logs);
         assert!(!b.agent_writes, "agentWrites defaults to false");
+        assert_eq!(b.max_model_calls, 16, "unset model cap takes the default");
         assert_eq!(b.max_tool_calls, 3, "a set cap round-trips (#3113)");
+        assert_eq!(b.max_proposals, 3, "unset proposal cap takes the default");
+        assert_eq!(b.max_minutes, 10, "unset minutes cap takes the default");
         let mut stored_zero = objects[1].clone();
         stored_zero.spec.max_tool_calls = 0;
         assert_eq!(
             row(&stored_zero).max_tool_calls,
             1,
-            "a value stored before the 1-to-20 bound clamps to 1 (#3429)"
+            "a value stored before the 1-to-24 bound clamps to 1 (#3429)"
         );
         let mut stored_huge = objects[1].clone();
         stored_huge.spec.max_tool_calls = 4000000000u32;
         assert_eq!(
             row(&stored_huge).max_tool_calls,
-            20,
-            "a value stored before the 1-to-20 bound clamps to 20 (#3429)"
+            24,
+            "a value stored before the 1-to-24 bound clamps to 24 (#3429)"
         );
+        let mut stored_limits = objects[1].clone();
+        stored_limits.spec.max_model_calls = 4000000000u32;
+        stored_limits.spec.max_proposals = 4000000000u32;
+        stored_limits.spec.max_minutes = 4000000000u32;
+        let clamped = row(&stored_limits);
+        assert_eq!(clamped.max_model_calls, 16);
+        assert_eq!(clamped.max_proposals, 3);
+        assert_eq!(clamped.max_minutes, 10);
+        let mut stored_round_trip = objects[1].clone();
+        stored_round_trip.spec.max_model_calls = 9;
+        stored_round_trip.spec.max_proposals = 2;
+        stored_round_trip.spec.max_minutes = 7;
+        let round_trip = row(&stored_round_trip);
+        assert_eq!(round_trip.max_model_calls, 9);
+        assert_eq!(round_trip.max_proposals, 2);
+        assert_eq!(round_trip.max_minutes, 7);
+        let mut stored_zero_new = objects[1].clone();
+        stored_zero_new.spec.max_model_calls = 0;
+        stored_zero_new.spec.max_proposals = 0;
+        stored_zero_new.spec.max_minutes = 0;
+        let floored = row(&stored_zero_new);
+        assert_eq!(floored.max_model_calls, 1);
+        assert_eq!(floored.max_proposals, 1);
+        assert_eq!(floored.max_minutes, 1);
         assert_eq!(b.reachable, Some(true));
         assert_eq!(b.tool_calling, Some(false));
         assert_eq!(b.json_output, Some(true));
