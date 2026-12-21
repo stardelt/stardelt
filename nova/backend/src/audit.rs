@@ -735,10 +735,10 @@ pub fn agent_data_change_event(sub: &str, action_id: &str, status: &str, stateme
     );
 }
 
-/// One catalog-permission change: who, which catalog, the owner before and after, and the
-/// added and removed `(group, verb)` pairs with the number that stayed the same. Group names
-/// and verbs are permissions, not secrets; there is deliberately no field for the request
-/// body, a description or a storage credential (stardelt-nova#253).
+/// One catalog-permission change: who, which catalog, the owner and tags before and after,
+/// and the added and removed `(group, verb)` pairs with the number that stayed the same.
+/// Group names, verbs and tags are not secrets; there is deliberately no field for the
+/// request body, a description or a storage credential (stardelt-nova#253).
 #[allow(clippy::too_many_arguments)]
 pub fn catalog_access_changed(
     who: &crate::auth::Identity,

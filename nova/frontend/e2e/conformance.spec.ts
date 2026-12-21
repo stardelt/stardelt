@@ -5254,6 +5254,36 @@ test.describe('admin catalogs', () => {
     await context.close()
   })
 
+  test('tag_typed_before_save_is_sent', async ({ browser }) => {
+    const { context, page, writes } = await openEditable(browser, {
+      onPut: (route) => json(route, editedFinance({ tags: ['domain=finance', 'owner-team=ops'] })),
+    })
+    const dialog = await openEdit(page)
+
+    await dialog.getByLabel('Tags').fill('owner-team=ops')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    await expect.poll(() => writes.length).toBe(1)
+    expect(JSON.parse(writes[0].body ?? 'null').tags).toEqual(['domain=finance', 'owner-team=ops'])
+    await expect(dialog).toBeHidden()
+    await context.close()
+  })
+
+  test('invalid_tag_shows_the_rule_and_blocks_save', async ({ browser }) => {
+    const { context, page, writes } = await openEditable(browser, {
+      onPut: (route) => json(route, editedFinance()),
+    })
+    const dialog = await openEdit(page)
+
+    await dialog.getByLabel('Tags').fill('Domain=finance')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog.getByRole('alert')).toHaveText(
+      'Tags are key or key=value: each part lower-case letters, digits, dash and underscore, up to 32 characters',
+    )
+    expect(writes).toHaveLength(0)
+    await context.close()
+  })
+
   test('conflict_409_message', async ({ browser }) => {
     const { context, page, writes } = await openEditable(browser, {
       onPut: (route) =>

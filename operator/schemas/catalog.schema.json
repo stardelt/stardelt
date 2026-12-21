@@ -229,7 +229,7 @@
         },
         {
           "message": "spec.tags names each tag once",
-          "rule": "self.tags.all(t, self.tags.exists_one(u, u == t))"
+          "rule": "!has(self.tags) || self.tags.all(t, self.tags.exists_one(u, u == t))"
         }
       ]
     },

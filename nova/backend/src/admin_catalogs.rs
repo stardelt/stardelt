@@ -792,8 +792,8 @@ fn take_slot(
     true
 }
 
-/// The audit line for one change: who, which catalog, the owner before and after, and the
-/// added and removed `(group, verb)` pairs. Group names and verbs are permissions, not
+/// The audit line for one change: who, which catalog, the owner and tags before and after,
+/// and the added and removed `(group, verb)` pairs. Group names, verbs and tags are not
 /// secrets; no body, description or credential can reach the record.
 #[allow(clippy::too_many_arguments)]
 fn audit_change(
@@ -1753,12 +1753,33 @@ mod tests {
         )
         .await;
         let state = crate::router_tests::test_state_with_kube(client);
-        let too_many: Vec<String> = (0..21).map(|index| format!("tag{index}")).collect();
-        for tags in [
-            vec!["Domain=finance".to_string()],
-            vec!["pii".to_string(), "pii".to_string()],
-            too_many,
-        ] {
+        let cases = vec![
+            (
+                vec!["Domain=finance".to_string()],
+                "tags must be key or key=value: each part 1 to 32 lower-case letters, digits, dashes or underscores, starting with a letter or digit",
+            ),
+            (
+                vec!["domain=".to_string()],
+                "tags must be key or key=value: each part 1 to 32 lower-case letters, digits, dashes or underscores, starting with a letter or digit",
+            ),
+            (
+                vec!["=finance".to_string()],
+                "tags must be key or key=value: each part 1 to 32 lower-case letters, digits, dashes or underscores, starting with a letter or digit",
+            ),
+            (
+                vec!["a=b=c".to_string()],
+                "tags must be key or key=value: each part 1 to 32 lower-case letters, digits, dashes or underscores, starting with a letter or digit",
+            ),
+            (
+                vec!["pii".to_string(), "pii".to_string()],
+                "tags must be unique",
+            ),
+            (
+                (0..21).map(|index| format!("tag{index}")).collect(),
+                "at most 20 tags",
+            ),
+        ];
+        for (tags, expected) in cases {
             let mut update = wanted_update();
             update.tags = tags;
             let response = update_access(
@@ -1769,6 +1790,9 @@ mod tests {
             )
             .await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(body.contains(expected), "{body}");
         }
         assert!(
             fake.lock().unwrap().patches.is_empty(),

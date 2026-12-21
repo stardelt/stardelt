@@ -25,8 +25,8 @@ import {
 } from '@/components/ui/dialog'
 
 // Administrator view of every catalog and its grants (stardelt-nova#251), and the one
-// write (stardelt-nova#253): an administrator changes the owner, managed access and
-// grants in the Edit dialog, which sends a merge patch on the Catalog resource. The
+// write (stardelt-nova#253): an administrator changes the owner, managed access, grants and
+// tags in the Edit dialog, which sends a merge patch on the Catalog resource. The
 // resource stays the source of truth; the access-sync job applies the new spec to
 // Lakekeeper within about two minutes, and the page polls until it reports back.
 //
@@ -548,8 +548,8 @@ function validGroup(group: string): boolean {
 /**
  * The Edit dialog (stardelt-nova#253). The generated dialog traps focus, makes the page
  * behind inert, closes on Escape, ignores a press on the backdrop and returns focus to the
- * button that opened it. The body is exactly the PUT body: the owner, managed access, and one
- * row per group with five checkboxes. The validation sentences are the API's own, so the
+ * button that opened it. The body is exactly the PUT body: the owner, managed access, tags,
+ * and one row per group with five checkboxes. The validation sentences are the API's own, so the
  * request cannot be refused for something the form did not say first.
  *
  * Two changes are destructive enough to need a second click (`Confirm`): removing every
@@ -611,7 +611,7 @@ function EditCatalogDialog({
       setTagError(`At most ${MAX_TAGS} tags`)
       return
     }
-    setTags([...tags, tag].sort())
+    setTags((current) => [...current, tag].sort())
     setTagDraft('')
     setTagError(null)
   }
@@ -665,7 +665,7 @@ function EditCatalogDialog({
     })
   }
 
-  async function save() {
+  async function save(finalTags: string[]) {
     setSaving(true)
     setError(null)
     try {
@@ -674,7 +674,7 @@ function EditCatalogDialog({
         owner: ownerValue,
         managedAccess,
         grants,
-        tags,
+        tags: finalTags,
       })
       onSaved(row)
     } catch (e) {
@@ -689,17 +689,19 @@ function EditCatalogDialog({
     if (saving) return
     if (uniqueProblems.length > 0) return
     const draftTag = tagDraft.trim()
+    let finalTags = tags
     if (draftTag !== '') {
       if (!TAG_RE.test(draftTag)) {
         setTagError(TAG_RULE)
         return
       }
-      if (!tags.includes(draftTag)) {
-        if (tags.length >= MAX_TAGS) {
+      if (!finalTags.includes(draftTag)) {
+        if (finalTags.length >= MAX_TAGS) {
           setTagError(`At most ${MAX_TAGS} tags`)
           return
         }
-        setTags([...tags, draftTag].sort())
+        finalTags = [...finalTags, draftTag].sort()
+        setTags(finalTags)
       }
       setTagDraft('')
       setTagError(null)
@@ -708,7 +710,7 @@ function EditCatalogDialog({
       setConfirming(true)
       return
     }
-    void save()
+    void save(finalTags)
   }
 
   return (
@@ -775,7 +777,7 @@ function EditCatalogDialog({
                         type="button"
                         aria-label={`Remove tag ${tag}`}
                         className="text-text-mute hover:text-text"
-                        onClick={() => setTags(tags.filter((value) => value !== tag))}
+                        onClick={() => setTags((current) => current.filter((value) => value !== tag))}
                       >
                         ×
                       </button>

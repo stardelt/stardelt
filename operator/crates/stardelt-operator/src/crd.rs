@@ -1874,7 +1874,7 @@ impl Default for RemoveOrphanFilesSpec {
         "message": "storage.keyPrefix must not contain .. or //"
     },
     {
-        "rule": "self.tags.all(t, self.tags.exists_one(u, u == t))",
+        "rule": "!has(self.tags) || self.tags.all(t, self.tags.exists_one(u, u == t))",
         "message": "spec.tags names each tag once"
     }
 ]))]
@@ -5728,6 +5728,12 @@ spec:
         let many: Vec<String> = (0..21).map(|i| format!("tag{i}")).collect();
         let too_many = catalog(finance(serde_json::json!({ "tags": many })));
         assert!(too_many.spec.validate("finance").is_err());
+
+        let yaml = serde_yaml::to_string(&Catalog::crd()).unwrap();
+        assert!(
+            yaml.contains("!has(self.tags) || self.tags.all(t, self.tags.exists_one(u, u == t))"),
+            "the CRD rule must admit a Catalog without spec.tags"
+        );
     }
 
     #[test]
