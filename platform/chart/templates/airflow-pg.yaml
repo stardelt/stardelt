@@ -1,4 +1,7 @@
-{{- if and .Values.airflow.enabled .Values.airflow.database.enabled }}
+{{- if .Values.airflow.enabled }}
+{{- if not .Values.airflow.database.enabled }}
+{{- fail "airflow.enabled=true with airflow.database.enabled=false leaves Airflow without a metadata database: Airflow uses the CNPG Cluster airflow-pg (platform#3275) and no longer ships the bundled Bitnami PostgreSQL; keep airflow.database.enabled=true." }}
+{{- end }}
 # CloudNative-PG Cluster for Airflow's metadata database (platform#3275 slice a).
 # Equivalent to manifests/airflow-pg.yaml. CNPG generates Secret
 # `airflow-pg-app` (random password; nothing in git or in values holds one).

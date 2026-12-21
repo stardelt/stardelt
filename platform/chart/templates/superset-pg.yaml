@@ -1,4 +1,7 @@
-{{- if and .Values.superset.enabled .Values.superset.database.enabled }}
+{{- if .Values.superset.enabled }}
+{{- if not .Values.superset.database.enabled }}
+{{- fail "superset.enabled=true with superset.database.enabled=false leaves Superset without a metadata database: Superset uses the CNPG Cluster superset-pg (platform#3275) and no longer ships the bundled Bitnami PostgreSQL; keep superset.database.enabled=true." }}
+{{- end }}
 # CloudNative-PG Cluster for Superset's metadata database (platform#3275 slice a).
 # Equivalent to manifests/superset-pg.yaml. CNPG generates Secret
 # `superset-pg-app` (random password; nothing in git or in values holds one).

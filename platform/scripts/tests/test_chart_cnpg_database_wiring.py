@@ -148,6 +148,29 @@ class ChartCnpgDatabaseWiringTest(unittest.TestCase):
                         f"{name}/{container.get('name')}/{var}",
                     )
 
+    def test_enabled_superset_with_database_disabled_fails_clearly(self):
+        out = render("--set", "superset.enabled=true",
+                     "--set", "superset.database.enabled=false")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("kind: Cluster", out.stdout)
+        self.assertIn("superset.database.enabled", out.stderr)
+        self.assertIn("superset-pg", out.stderr)
+
+    def test_enabled_airflow_with_database_disabled_fails_clearly(self):
+        out = render("--set", "airflow.enabled=true",
+                     "--set", "airflow.database.enabled=false")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertNotIn("kind: Cluster", out.stdout)
+        self.assertIn("airflow.database.enabled", out.stderr)
+        self.assertIn("airflow-pg", out.stderr)
+
+    def test_disabled_app_with_database_disabled_still_renders(self):
+        out = render("--set", "superset.enabled=false",
+                     "--set", "superset.database.enabled=false")
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        docs = documents(out.stdout)
+        self.assertEqual(named(docs, "Cluster", "superset-pg"), [])
+
     def test_superset_and_airflow_still_collide_on_enabled(self):
         out = render("--set", "superset.enabled=true", "--set", "airflow.enabled=true")
         self.assertEqual(out.returncode, 1)
