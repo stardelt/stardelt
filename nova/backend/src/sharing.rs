@@ -1170,24 +1170,54 @@ enum FilesError {
 /// The largest manifest-list or manifest object Nova reads.
 const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 
-/// Split an Iceberg object path into `<bucket>` and `<key>`. A path without `s3://` is
-/// resolved against the table's location, without its trailing `/`.
+/// Split an Iceberg object path into `<bucket>` and `<key>` and require it to stay inside
+/// the table's location: same bucket, and a key under `<table-prefix>/`. A path without
+/// `s3://` is resolved against the table's location.
 fn s3_parts(path: &str, table_location: &str) -> Result<(String, String), String> {
-    let full = if path.starts_with("s3://") {
-        path.to_string()
+    fn has_forbidden_chars(value: &str) -> bool {
+        value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '?' | '#' | '\\'))
+    }
+    fn has_parent_segment(value: &str) -> bool {
+        value.split('/').any(|segment| segment == "..")
+    }
+    if has_forbidden_chars(table_location) || has_parent_segment(table_location) {
+        return Err(format!("invalid table location: {table_location}"));
+    }
+    let Some(rest) = table_location.strip_prefix("s3://") else {
+        return Err(format!("not an s3 table location: {table_location}"));
+    };
+    let Some((expected_bucket, expected_prefix)) = rest.split_once('/') else {
+        return Err(format!("not an s3 table location: {table_location}"));
+    };
+    let expected_prefix = expected_prefix.trim_end_matches('/');
+    if expected_bucket.is_empty() || expected_prefix.is_empty() {
+        return Err(format!("not an s3 table location: {table_location}"));
+    }
+    if has_forbidden_chars(path) || has_parent_segment(path) {
+        return Err(format!("invalid s3 path: {path}"));
+    }
+    let (bucket, key) = if let Some(rest) = path.strip_prefix("s3://") {
+        let Some((bucket, key)) = rest.split_once('/') else {
+            return Err(format!("not an s3 path: {path}"));
+        };
+        (bucket.to_string(), key.to_string())
     } else {
-        format!("{}/{}", table_location.trim_end_matches('/'), path)
-    };
-    let Some(rest) = full.strip_prefix("s3://") else {
-        return Err(format!("not an s3 path: {full}"));
-    };
-    let Some((bucket, key)) = rest.split_once('/') else {
-        return Err(format!("not an s3 path: {full}"));
+        (
+            expected_bucket.to_string(),
+            format!("{expected_prefix}/{path}"),
+        )
     };
     if bucket.is_empty() || key.is_empty() {
-        return Err(format!("not an s3 path: {full}"));
+        return Err(format!("not an s3 path: {path}"));
     }
-    Ok((bucket.to_string(), key.to_string()))
+    if bucket != expected_bucket || !key.starts_with(&format!("{expected_prefix}/")) {
+        return Err(format!(
+            "s3 path {path} is outside table location {table_location}"
+        ));
+    }
+    Ok((bucket, key))
 }
 
 /// The table's location: `metadata.location`, or the directory two levels above
@@ -1348,12 +1378,16 @@ async fn snapshot_files(
                 continue;
             };
             match avro_i64(avro_field(data_file, "content")).unwrap_or(0) {
-                1 => {
+                0 => {}
+                1 | 2 => {
                     delete_files += 1;
                     continue;
                 }
-                0 => {}
-                _ => continue,
+                other => {
+                    return Err(FilesError::Unavailable(format!(
+                        "unsupported Iceberg data_file content type: {other}"
+                    )));
+                }
             }
             let Some(path) = avro_str(avro_field(data_file, "file_path")) else {
                 continue;
@@ -3387,15 +3421,35 @@ mod tests {
     }
 
     #[test]
-    fn s3_parts_handles_absolute_and_relative_paths() {
+    fn s3_parts_accepts_in_table_paths() {
+        let location = "s3://warehouse/finance/orders/raw";
         assert_eq!(
-            s3_parts("s3://bucket/key/a.parquet", "s3://other/table/"),
-            Ok(("bucket".to_string(), "key/a.parquet".to_string()))
+            s3_parts("s3://warehouse/finance/orders/raw/data/a.parquet", location),
+            Ok((
+                "warehouse".to_string(),
+                "finance/orders/raw/data/a.parquet".to_string()
+            ))
         );
         assert_eq!(
-            s3_parts("data/a.parquet", "s3://bucket/table/"),
-            Ok(("bucket".to_string(), "table/data/a.parquet".to_string()))
+            s3_parts("data/a.parquet", "s3://warehouse/finance/orders/raw/"),
+            Ok((
+                "warehouse".to_string(),
+                "finance/orders/raw/data/a.parquet".to_string()
+            ))
         );
+    }
+
+    #[test]
+    fn s3_parts_rejects_paths_outside_the_table() {
+        let location = "s3://warehouse/finance/orders/raw";
+        for path in [
+            "s3://other-bucket/finance/orders/raw/data/a.parquet",
+            "s3://warehouse/finance/orders/raw2/data/a.parquet",
+            "../other/a.parquet",
+            "s3://warehouse/finance/orders/raw/../other/a.parquet",
+        ] {
+            assert!(s3_parts(path, location).is_err(), "{path} must be refused");
+        }
         assert!(s3_parts("data/a.parquet", "file:///tmp/table").is_err());
     }
 
@@ -3512,6 +3566,90 @@ mod tests {
         let state = state_with_s3(&s3_url).await;
         let result = snapshot_files(&state, &snapshot_metadata(), "unused").await;
         assert_eq!(result, Err(FilesError::DeleteFiles(1)));
+    }
+
+    #[tokio::test]
+    async fn snapshot_files_counts_equality_delete_files_and_refuses() {
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_SCHEMA,
+            vec![manifest_list_record(
+                "s3://warehouse/finance/orders/raw/metadata/m1.avro",
+                0,
+            )],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![
+                manifest_entry(
+                    0,
+                    2,
+                    "s3://warehouse/finance/orders/raw/data/equality-deletes.parquet",
+                    50,
+                    1,
+                ),
+                manifest_entry(
+                    0,
+                    0,
+                    "s3://warehouse/finance/orders/raw/data/a.parquet",
+                    100,
+                    2,
+                ),
+            ],
+        );
+        let s3_url = start_fake_s3(vec![
+            (
+                "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                manifest_list,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                m1,
+            ),
+        ])
+        .await;
+        let state = state_with_s3(&s3_url).await;
+        let result = snapshot_files(&state, &snapshot_metadata(), "unused").await;
+        assert_eq!(result, Err(FilesError::DeleteFiles(1)));
+    }
+
+    #[tokio::test]
+    async fn snapshot_files_refuses_unknown_data_file_content_type() {
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_SCHEMA,
+            vec![manifest_list_record(
+                "s3://warehouse/finance/orders/raw/metadata/m1.avro",
+                0,
+            )],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![manifest_entry(
+                0,
+                3,
+                "s3://warehouse/finance/orders/raw/data/unknown.parquet",
+                50,
+                1,
+            )],
+        );
+        let s3_url = start_fake_s3(vec![
+            (
+                "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                manifest_list,
+            ),
+            (
+                "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                m1,
+            ),
+        ])
+        .await;
+        let state = state_with_s3(&s3_url).await;
+        let result = snapshot_files(&state, &snapshot_metadata(), "unused").await;
+        assert_eq!(
+            result,
+            Err(FilesError::Unavailable(
+                "unsupported Iceberg data_file content type: 3".to_string()
+            ))
+        );
     }
 
     #[tokio::test]
@@ -3834,6 +3972,71 @@ mod tests {
                     0,
                     1,
                     "s3://warehouse/finance/orders/raw/data/deletes.parquet",
+                    50,
+                    1,
+                ),
+                manifest_entry(
+                    0,
+                    0,
+                    "s3://warehouse/finance/orders/raw/data/a.parquet",
+                    100,
+                    2,
+                ),
+            ],
+        );
+        let (state, _) = query_route_state(
+            &pool,
+            vec![
+                (
+                    "warehouse/finance/orders/raw/metadata/snap-1.avro".to_string(),
+                    manifest_list,
+                ),
+                (
+                    "warehouse/finance/orders/raw/metadata/m1.avro".to_string(),
+                    m1,
+                ),
+            ],
+        )
+        .await;
+        let (status, bytes, _) = post_raw(
+            Arc::clone(&state),
+            "/delta-sharing/shares/sales/schemas/finance.orders/tables/raw/query",
+            Some(&partner_token),
+            "",
+        )
+        .await;
+        let text = String::from_utf8(bytes).expect("utf-8");
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
+        assert!(!text.contains("X-Amz-Signature"), "{text}");
+        assert!(!text.contains("\"url\""), "{text}");
+        let body: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(body["errorCode"], "DELETE_FILES_UNSUPPORTED", "{body}");
+        assert_eq!(
+            body["message"],
+            "table raw has Iceberg v2 delete files (1); refusing to share"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn query_route_refuses_a_table_with_equality_delete_files() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let partner_token = new_token().expect("a token");
+        insert_token_row(&pool, "partner", &partner_token).await;
+        let manifest_list = avro_bytes(
+            MANIFEST_LIST_SCHEMA,
+            vec![manifest_list_record(
+                "s3://warehouse/finance/orders/raw/metadata/m1.avro",
+                0,
+            )],
+        );
+        let m1 = avro_bytes(
+            MANIFEST_SCHEMA,
+            vec![
+                manifest_entry(
+                    0,
+                    2,
+                    "s3://warehouse/finance/orders/raw/data/equality-deletes.parquet",
                     50,
                     1,
                 ),
