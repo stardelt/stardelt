@@ -108,6 +108,85 @@ pub(crate) struct RecipientView {
     pub phase: String,
 }
 
+/// One share name as the Delta Sharing discovery protocol answers it.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct DeltaSharingShare {
+    /// `metadata.name` of a Share granted to the calling recipient.
+    pub name: String,
+}
+
+/// `GET /api/delta-sharing/shares`: the shares granted to the calling recipient.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct DeltaSharingShares {
+    /// The share names, sorted.
+    pub items: Vec<DeltaSharingShare>,
+}
+
+/// One schema as the Delta Sharing discovery protocol answers it.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct DeltaSharingSchema {
+    /// `<catalog>.<schema>` of a schema in the share.
+    pub name: String,
+    /// The share that holds the schema.
+    pub share: String,
+}
+
+/// `GET /api/delta-sharing/shares/{share}/schemas`: the schemas of a share.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct DeltaSharingSchemas {
+    /// The schemas, sorted by name.
+    pub items: Vec<DeltaSharingSchema>,
+}
+
+/// One table as the Delta Sharing discovery protocol answers it.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct DeltaSharingTable {
+    /// The table name.
+    pub name: String,
+    /// The share that holds the table.
+    pub share: String,
+    /// The `<catalog>.<schema>` that holds the table.
+    pub schema: String,
+}
+
+/// `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables`: the tables of a
+/// schema.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct DeltaSharingTables {
+    /// The tables, sorted by name.
+    pub items: Vec<DeltaSharingTable>,
+}
+
+/// The Delta Sharing protocol error envelope.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeltaSharingError {
+    /// A protocol error code such as `UNAUTHORIZED` or `SHARE_NOT_FOUND`.
+    pub error_code: String,
+    /// Human-readable sentence; never contains a token value.
+    pub message: String,
+}
+
+/// The Delta Sharing profile `POST /api/shares/recipients/{name}/token` answers: the
+/// client-read `shareCredentialsVersion` and `expirationTime` keys plus Nova's
+/// `recipient`, `endpoint`, `bearerToken` and `expiresAt`.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShareRecipientToken {
+    /// The Recipient's `metadata.name`.
+    pub recipient: String,
+    /// `<NOVA_PUBLIC_URL>/api/delta-sharing`.
+    pub endpoint: String,
+    /// The issued `stsh_…` bearer token; shown only in this answer.
+    pub bearer_token: String,
+    /// `spec.expiresAt`, an RFC 3339 timestamp.
+    pub expires_at: String,
+    /// The Delta Sharing profile version the client reads (`1`).
+    pub share_credentials_version: u32,
+    /// The Delta Sharing profile expiration, equal to `expiresAt`.
+    pub expiration_time: String,
+}
+
 /// An administrator sees every resource; anyone else sees only the resources of their
 /// own groups.
 fn visible_to(owner_group: &str, who: &Identity) -> bool {
@@ -257,19 +336,37 @@ pub(crate) fn public_router() -> Router<Arc<AppState>> {
 /// client-read `shareCredentialsVersion` and `expirationTime` keys plus Nova's
 /// `recipient`, `endpoint`, `bearerToken` and `expiresAt`.
 fn token_profile(recipient: &Recipient, endpoint: &str, bearer_token: &str) -> serde_json::Value {
-    json!({
-        "recipient": recipient.metadata.name.clone().unwrap_or_default(),
-        "endpoint": endpoint,
-        "bearerToken": bearer_token,
-        "expiresAt": recipient.spec.expires_at,
-        "shareCredentialsVersion": 1,
-        "expirationTime": recipient.spec.expires_at,
+    serde_json::to_value(ShareRecipientToken {
+        recipient: recipient.metadata.name.clone().unwrap_or_default(),
+        endpoint: endpoint.to_string(),
+        bearer_token: bearer_token.to_string(),
+        expires_at: recipient.spec.expires_at.clone(),
+        share_credentials_version: 1,
+        expiration_time: recipient.spec.expires_at.clone(),
     })
+    .expect("the token profile serializes")
 }
 
 /// `POST /api/shares/recipients/{name}/token`: issue (or replace) one recipient's bearer
 /// token and answer the Delta Sharing profile that carries it, once.
-async fn issue_token(
+#[utoipa::path(
+    post,
+    operation_id = "share_recipient_token_issue",
+    path = "/api/shares/recipients/{name}/token",
+    tag = "internal",
+    params(("name" = String, Path, description = "Recipient name")),
+    description = "Issue (or replace) the bearer token for one Recipient and answer its Delta Sharing profile once. An administrator or a member of the Recipient's `spec.ownerGroup` may call this; issuing again replaces the previous token, which stops working at once. The answer carries the token only here and is sent with `Cache-Control: no-store`.",
+    responses(
+        (status = 200, description = "The one-time Delta Sharing profile", body = ShareRecipientToken),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The Recipient belongs to another group", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such Recipient", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "Could not generate a token", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The cluster or state store did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Nova has no cluster connection, state store or public URL", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn issue_token(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     principal: Option<Extension<Principal>>,
@@ -509,11 +606,11 @@ fn token_shape_ok(token: &str) -> bool {
 }
 
 fn protocol_error_response(status: StatusCode, code: &str, message: &str) -> Response {
-    let mut response = (
-        status,
-        Json(json!({ "errorCode": code, "message": message })),
-    )
-        .into_response();
+    let body = DeltaSharingError {
+        error_code: code.to_string(),
+        message: message.to_string(),
+    };
+    let mut response = (status, Json(body)).into_response();
     if status == StatusCode::UNAUTHORIZED {
         response
             .headers_mut()
@@ -680,7 +777,25 @@ fn parse_table(entry: &str) -> Option<(String, &str)> {
     Some((format!("{catalog}.{schema}"), table))
 }
 
-async fn list_shares(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+/// `GET /api/delta-sharing/shares`: list the shares granted to the calling recipient.
+#[utoipa::path(
+    get,
+    operation_id = "delta_sharing_shares",
+    path = "/api/delta-sharing/shares",
+    tag = "public",
+    description = "Delta Sharing discovery: list the names of the shares granted to the calling recipient, sorted by name. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+    responses(
+        (status = 200, description = "The shares granted to the recipient", body = DeltaSharingShares),
+        (status = 401, description = "Missing or unknown recipient token", body = DeltaSharingError),
+        (status = 403, description = "The recipient is expired or the caller's address is not allowed", body = DeltaSharingError),
+        (status = 502, description = "The cluster or state store did not answer", body = DeltaSharingError),
+        (status = 503, description = "Nova has no cluster connection or state store", body = DeltaSharingError),
+    )
+)]
+pub(crate) async fn list_shares(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     let recipient = match recipient_from_request(&state, &headers).await {
         Ok(recipient) => recipient,
         Err(response) => return response,
@@ -703,14 +818,31 @@ async fn list_shares(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         .filter(|share| share.spec.recipients.contains(&recipient_name))
         .filter_map(|share| share.metadata.name)
         .collect();
-    let items: Vec<_> = names
+    let items: Vec<DeltaSharingShare> = names
         .into_iter()
-        .map(|name| json!({ "name": name }))
+        .map(|name| DeltaSharingShare { name })
         .collect();
-    Json(json!({ "items": items })).into_response()
+    Json(DeltaSharingShares { items }).into_response()
 }
 
-async fn list_schemas(
+/// `GET /api/delta-sharing/shares/{share}/schemas`: list the schemas of one share.
+#[utoipa::path(
+    get,
+    operation_id = "delta_sharing_schemas",
+    path = "/api/delta-sharing/shares/{share}/schemas",
+    tag = "public",
+    params(("share" = String, Path, description = "Share name")),
+    description = "Delta Sharing discovery: list the `<catalog>.<schema>` names in one share, sorted by name, each echoing the share name. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+    responses(
+        (status = 200, description = "The schemas of the share", body = DeltaSharingSchemas),
+        (status = 401, description = "Missing or unknown recipient token", body = DeltaSharingError),
+        (status = 403, description = "The recipient is expired or the caller's address is not allowed", body = DeltaSharingError),
+        (status = 404, description = "No such share or it is not granted to the recipient", body = DeltaSharingError),
+        (status = 502, description = "The cluster or state store did not answer", body = DeltaSharingError),
+        (status = 503, description = "Nova has no cluster connection or state store", body = DeltaSharingError),
+    )
+)]
+pub(crate) async fn list_schemas(
     State(state): State<Arc<AppState>>,
     Path(share_name): Path<String>,
     headers: HeaderMap,
@@ -744,14 +876,38 @@ async fn list_schemas(
         .iter()
         .filter_map(|entry| parse_table(entry).map(|(schema, _)| schema))
         .collect();
-    let items: Vec<_> = names
+    let items: Vec<DeltaSharingSchema> = names
         .into_iter()
-        .map(|name| json!({ "name": name, "share": share_name }))
+        .map(|name| DeltaSharingSchema {
+            name,
+            share: share_name.clone(),
+        })
         .collect();
-    Json(json!({ "items": items })).into_response()
+    Json(DeltaSharingSchemas { items }).into_response()
 }
 
-async fn list_tables(
+/// `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables`: list the tables of
+/// one schema.
+#[utoipa::path(
+    get,
+    operation_id = "delta_sharing_tables",
+    path = "/api/delta-sharing/shares/{share}/schemas/{schema}/tables",
+    tag = "public",
+    params(
+        ("share" = String, Path, description = "Share name"),
+        ("schema" = String, Path, description = "Schema name"),
+    ),
+    description = "Delta Sharing discovery: list the table names in one schema of a share, sorted by name, each echoing the share and schema names. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+    responses(
+        (status = 200, description = "The tables of the schema", body = DeltaSharingTables),
+        (status = 401, description = "Missing or unknown recipient token", body = DeltaSharingError),
+        (status = 403, description = "The recipient is expired or the caller's address is not allowed", body = DeltaSharingError),
+        (status = 404, description = "No such share or schema", body = DeltaSharingError),
+        (status = 502, description = "The cluster or state store did not answer", body = DeltaSharingError),
+        (status = 503, description = "Nova has no cluster connection or state store", body = DeltaSharingError),
+    )
+)]
+pub(crate) async fn list_tables(
     State(state): State<Arc<AppState>>,
     Path((share_name, schema_name)): Path<(String, String)>,
     headers: HeaderMap,
@@ -796,11 +952,15 @@ async fn list_tables(
                 .and_then(|(schema, table)| (schema == schema_name).then(|| table.to_string()))
         })
         .collect();
-    let items: Vec<_> = names
+    let items: Vec<DeltaSharingTable> = names
         .into_iter()
-        .map(|name| json!({ "name": name, "share": share_name, "schema": schema_name }))
+        .map(|name| DeltaSharingTable {
+            name,
+            share: share_name.clone(),
+            schema: schema_name.clone(),
+        })
         .collect();
-    Json(json!({ "items": items })).into_response()
+    Json(DeltaSharingTables { items }).into_response()
 }
 
 fn version_header(version: i64) -> (HeaderName, HeaderValue) {

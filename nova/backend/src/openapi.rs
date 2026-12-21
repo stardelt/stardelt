@@ -51,7 +51,7 @@ pub struct ErrorResponse {
 #[openapi(
     info(
         title = "Nova API",
-        description = "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the five routes that answer without a credential (the document itself, health, the sign-in config, and the two presigned-link routes, whose HMAC token is the authorization) carry an empty `security`."
+        description = "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the eight routes that answer without a credential (the document itself, health, the sign-in config, the two presigned-link routes, whose HMAC token is the authorization, and the three Delta Sharing protocol routes, whose recipient bearer token is the authorization) carry an empty `security`."
     ),
     paths(
         crate::me,
@@ -237,6 +237,10 @@ pub struct ErrorResponse {
         crate::admin_catalogs::list,
         crate::sharing::shares_list,
         crate::sharing::recipients_list,
+        crate::sharing::issue_token,
+        crate::sharing::list_shares,
+        crate::sharing::list_schemas,
+        crate::sharing::list_tables,
         crate::superset::export_dashboard,
         crate::superset::import_dashboard,
         crate::superset::delete_dashboard,
@@ -476,6 +480,14 @@ pub struct ErrorResponse {
         crate::admin_catalogs::NewTeamResponse,
         crate::sharing::ShareView,
         crate::sharing::RecipientView,
+        crate::sharing::ShareRecipientToken,
+        crate::sharing::DeltaSharingShare,
+        crate::sharing::DeltaSharingShares,
+        crate::sharing::DeltaSharingSchema,
+        crate::sharing::DeltaSharingSchemas,
+        crate::sharing::DeltaSharingTable,
+        crate::sharing::DeltaSharingTables,
+        crate::sharing::DeltaSharingError,
         crate::mcp_audit::McpCall,
         crate::mcp_audit::McpCalls,
         crate::model_usage::ModelUsage,
@@ -534,16 +546,20 @@ pub fn document() -> utoipa::openapi::OpenApi {
         SecurityRequirement::new("bearer", Vec::<String>::new()),
         SecurityRequirement::new("session", Vec::<String>::new()),
     ]);
-    // Five routes deliberately answer without a session or token (see their annotations).
+    // Eight routes deliberately answer without a session or token (see their annotations).
     // OpenAPI's empty list overrides the document's global requirement, so a generated client
     // does not attach a credential to them. The two presigned-link routes carry their
-    // authorization in the HMAC token instead.
+    // authorization in the HMAC token instead, and the three Delta Sharing protocol routes
+    // answer to the recipient bearer token.
     for id in [
         "openapi_document",
         "health",
         "auth_config",
         "volume_files_presigned_download",
         "volume_files_presigned_upload",
+        "delta_sharing_shares",
+        "delta_sharing_schemas",
+        "delta_sharing_tables",
     ] {
         for item in doc.paths.paths.values_mut() {
             for op in [&mut item.get, &mut item.put].into_iter().flatten() {
@@ -750,13 +766,6 @@ mod tests {
         "/mcp",
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-protected-resource/mcp",
-        // Delta Sharing (#49 slices 2–3): protocol routes use the recipient bearer token
-        // and the issuance profile is documented with the clients slice. Temporary:
-        // document them and delete these lines in stardelt/stardelt#3731.
-        "/api/shares/recipients/{name}/token",
-        "/api/delta-sharing/shares",
-        "/api/delta-sharing/shares/{share}/schemas",
-        "/api/delta-sharing/shares/{share}/schemas/{schema}/tables",
         "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version",
         "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata",
     ];
@@ -831,9 +840,8 @@ mod tests {
             "pub fn dev_router",
             "/api/auth",
         ));
-        // Delta Sharing: the bearer-token protocol routes and the token issuance route land
-        // in the OpenAPI document with their client slice (#49); the scan still accounts
-        // for them here (stardelt/stardelt#3713).
+        // Delta Sharing: the token issuance route and the discovery protocol routes are now
+        // documented; the scan still accounts for them here.
         served.extend(routes_in(include_str!("sharing.rs"), "fn router()", "/api"));
         served.extend(routes_in(
             include_str!("sharing.rs"),
@@ -1223,11 +1231,20 @@ mod tests {
     /// handle. Every one names a body: `ErrorResponse`, except
     /// `post /api/migrations/apply` `409`, which answers an `ApplyAnswer` with
     /// the `errors` list of a changed or reordered migration file (the CLI
-    /// reads it, `stardelt migrations apply`).
+    /// reads it, `stardelt migrations apply`), and the three Delta Sharing
+    /// protocol routes, which answer the protocol's `DeltaSharingError`.
     #[test]
     fn every_error_response_names_a_body() {
         const METHODS: &[&str] = &["get", "put", "post", "delete", "patch", "head", "options"];
         const APPLY_409: (&str, &str) = ("/api/migrations/apply", "post");
+        const DELTA_SHARING: &[(&str, &str)] = &[
+            ("/api/delta-sharing/shares", "get"),
+            ("/api/delta-sharing/shares/{share}/schemas", "get"),
+            (
+                "/api/delta-sharing/shares/{share}/schemas/{schema}/tables",
+                "get",
+            ),
+        ];
         let value = serde_json::to_value(document()).expect("the document is JSON");
         let mut bad = Vec::new();
         for (path, item) in value["paths"].as_object().expect("paths is an object") {
@@ -1242,6 +1259,8 @@ mod tests {
                     let schema = &response["content"]["application/json"]["schema"]["$ref"];
                     let expected = if (path.as_str(), *method) == APPLY_409 && code == "409" {
                         "#/components/schemas/ApplyAnswer"
+                    } else if DELTA_SHARING.contains(&(path.as_str(), *method)) {
+                        "#/components/schemas/DeltaSharingError"
                     } else {
                         "#/components/schemas/ErrorResponse"
                     };
@@ -1296,9 +1315,11 @@ mod tests {
 
     /// The document's `security` is global, so a route that answers without a
     /// credential says so with the empty list. Those are the document itself,
-    /// the readiness probe, the sign-in configuration, and the two presigned-link
-    /// routes (whose HMAC token is the authorization); `me` inherits the
-    /// global bearer-or-session requirement and must not carry an empty one.
+    /// the readiness probe, the sign-in configuration, the two presigned-link
+    /// routes (whose HMAC token is the authorization) and the three Delta Sharing
+    /// protocol routes (whose recipient bearer token is the authorization); `me`
+    /// inherits the global bearer-or-session requirement and must not carry an
+    /// empty one.
     #[test]
     fn the_credential_free_routes_say_so() {
         let value = serde_json::to_value(document()).expect("the document is JSON");
@@ -1316,6 +1337,9 @@ mod tests {
             "auth_config",
             "volume_files_presigned_download",
             "volume_files_presigned_upload",
+            "delta_sharing_shares",
+            "delta_sharing_schemas",
+            "delta_sharing_tables",
         ] {
             let op = ops.get(id).unwrap_or_else(|| panic!("{id} is documented"));
             assert_eq!(

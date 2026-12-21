@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Nova API",
-    "description": "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the five routes that answer without a credential (the document itself, health, the sign-in config, and the two presigned-link routes, whose HMAC token is the authorization) carry an empty `security`.",
+    "description": "The stardelt Nova gateway: catalog browse, queries and jobs over one identity. In `dev` mode (the default) every route answers without sign-in; in `oidc` mode every described route below requires a session or bearer token except this document itself. Only routes tagged `public` are promised stable. Every non-2xx answer is `{\"error\": \"<one sentence>\"}` (`ErrorResponse`), unless the operation documents another body: `POST /api/migrations/apply` answers 409 with `ApplyAnswer` and the refused migration file. A missing or invalid credential is 401 with an `ErrorResponse` on every operation the global `security` covers; the eight routes that answer without a credential (the document itself, health, the sign-in config, the two presigned-link routes, whose HMAC token is the authorization, and the three Delta Sharing protocol routes, whose recipient bearer token is the authorization) carry an empty `security`.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -6902,6 +6902,246 @@
             }
           }
         }
+      }
+    },
+    "/api/delta-sharing/shares": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/delta-sharing/shares`: list the shares granted to the calling recipient.",
+        "description": "Delta Sharing discovery: list the names of the shares granted to the calling recipient, sorted by name. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+        "operationId": "delta_sharing_shares",
+        "responses": {
+          "200": {
+            "description": "The shares granted to the recipient",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingShares"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or unknown recipient token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The recipient is expired or the caller's address is not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster or state store did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection or state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/delta-sharing/shares/{share}/schemas": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/delta-sharing/shares/{share}/schemas`: list the schemas of one share.",
+        "description": "Delta Sharing discovery: list the `<catalog>.<schema>` names in one share, sorted by name, each echoing the share name. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+        "operationId": "delta_sharing_schemas",
+        "parameters": [
+          {
+            "name": "share",
+            "in": "path",
+            "description": "Share name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The schemas of the share",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingSchemas"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or unknown recipient token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The recipient is expired or the caller's address is not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such share or it is not granted to the recipient",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster or state store did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection or state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/delta-sharing/shares/{share}/schemas/{schema}/tables": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables`: list the tables of\none schema.",
+        "description": "Delta Sharing discovery: list the table names in one schema of a share, sorted by name, each echoing the share and schema names. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+        "operationId": "delta_sharing_tables",
+        "parameters": [
+          {
+            "name": "share",
+            "in": "path",
+            "description": "Share name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schema",
+            "in": "path",
+            "description": "Schema name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tables of the schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingTables"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or unknown recipient token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The recipient is expired or the caller's address is not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such share or schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster or state store did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection or state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          }
+        },
+        "security": []
       }
     },
     "/api/deployments": {
@@ -14209,6 +14449,99 @@
         }
       }
     },
+    "/api/shares/recipients/{name}/token": {
+      "post": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "`POST /api/shares/recipients/{name}/token`: issue (or replace) one recipient's bearer\ntoken and answer the Delta Sharing profile that carries it, once.",
+        "description": "Issue (or replace) the bearer token for one Recipient and answer its Delta Sharing profile once. An administrator or a member of the Recipient's `spec.ownerGroup` may call this; issuing again replaces the previous token, which stops working at once. The answer carries the token only here and is sent with `Cache-Control: no-store`.",
+        "operationId": "share_recipient_token_issue",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Recipient name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The one-time Delta Sharing profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareRecipientToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The Recipient belongs to another group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such Recipient",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Could not generate a token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster or state store did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection, state store or public URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/stages/compare": {
       "get": {
         "tags": [
@@ -20241,6 +20574,126 @@
           }
         }
       },
+      "DeltaSharingError": {
+        "type": "object",
+        "description": "The Delta Sharing protocol error envelope.",
+        "required": [
+          "errorCode",
+          "message"
+        ],
+        "properties": {
+          "errorCode": {
+            "type": "string",
+            "description": "A protocol error code such as `UNAUTHORIZED` or `SHARE_NOT_FOUND`."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable sentence; never contains a token value."
+          }
+        }
+      },
+      "DeltaSharingSchema": {
+        "type": "object",
+        "description": "One schema as the Delta Sharing discovery protocol answers it.",
+        "required": [
+          "name",
+          "share"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`<catalog>.<schema>` of a schema in the share."
+          },
+          "share": {
+            "type": "string",
+            "description": "The share that holds the schema."
+          }
+        }
+      },
+      "DeltaSharingSchemas": {
+        "type": "object",
+        "description": "`GET /api/delta-sharing/shares/{share}/schemas`: the schemas of a share.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeltaSharingSchema"
+            },
+            "description": "The schemas, sorted by name."
+          }
+        }
+      },
+      "DeltaSharingShare": {
+        "type": "object",
+        "description": "One share name as the Delta Sharing discovery protocol answers it.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`metadata.name` of a Share granted to the calling recipient."
+          }
+        }
+      },
+      "DeltaSharingShares": {
+        "type": "object",
+        "description": "`GET /api/delta-sharing/shares`: the shares granted to the calling recipient.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeltaSharingShare"
+            },
+            "description": "The share names, sorted."
+          }
+        }
+      },
+      "DeltaSharingTable": {
+        "type": "object",
+        "description": "One table as the Delta Sharing discovery protocol answers it.",
+        "required": [
+          "name",
+          "share",
+          "schema"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The table name."
+          },
+          "schema": {
+            "type": "string",
+            "description": "The `<catalog>.<schema>` that holds the table."
+          },
+          "share": {
+            "type": "string",
+            "description": "The share that holds the table."
+          }
+        }
+      },
+      "DeltaSharingTables": {
+        "type": "object",
+        "description": "`GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables`: the tables of a\nschema.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeltaSharingTable"
+            },
+            "description": "The tables, sorted by name."
+          }
+        }
+      },
       "Deployment": {
         "type": "object",
         "description": "A row as the API returns it. `created_at` is RFC 3339 in UTC.",
@@ -25500,6 +25953,46 @@
             "items": {
               "$ref": "#/components/schemas/ServicePrincipalView"
             }
+          }
+        }
+      },
+      "ShareRecipientToken": {
+        "type": "object",
+        "description": "The Delta Sharing profile `POST /api/shares/recipients/{name}/token` answers: the\nclient-read `shareCredentialsVersion` and `expirationTime` keys plus Nova's\n`recipient`, `endpoint`, `bearerToken` and `expiresAt`.",
+        "required": [
+          "recipient",
+          "endpoint",
+          "bearerToken",
+          "expiresAt",
+          "shareCredentialsVersion",
+          "expirationTime"
+        ],
+        "properties": {
+          "bearerToken": {
+            "type": "string",
+            "description": "The issued `stsh_…` bearer token; shown only in this answer."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "`<NOVA_PUBLIC_URL>/api/delta-sharing`."
+          },
+          "expirationTime": {
+            "type": "string",
+            "description": "The Delta Sharing profile expiration, equal to `expiresAt`."
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "`spec.expiresAt`, an RFC 3339 timestamp."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "The Recipient's `metadata.name`."
+          },
+          "shareCredentialsVersion": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The Delta Sharing profile version the client reads (`1`).",
+            "minimum": 0
           }
         }
       },
