@@ -33,6 +33,17 @@ NAMESPACE="${NAMESPACE:-stardelt}"
 command -v kubectl >/dev/null || { echo "verify-pins: UNVERIFIED (kubectl not found)" >&2; exit 3; }
 command -v python3 >/dev/null || { echo "verify-pins: UNVERIFIED (python3 not found)" >&2; exit 3; }
 
+# #3275 cutover state: until the CNPG clusters exist the live Airflow/Superset pins are the old
+# pre-cutover ones, and the post-cutover hints below would break the cluster.
+airflow_cutover=0
+if kubectl -n "$NAMESPACE" get clusters.postgresql.cnpg.io airflow-pg >/dev/null 2>&1; then
+  airflow_cutover=1
+fi
+superset_cutover=0
+if kubectl -n "$NAMESPACE" get clusters.postgresql.cnpg.io superset-pg >/dev/null 2>&1; then
+  superset_cutover=1
+fi
+
 # The rows read the pin files from this working tree. A checkout behind origin/main compares the
 # cluster with old pins and prints a confident FAIL (2026-11-09: the main checkout was three days
 # behind). Name the two revisions, like pin-image.sh does for the operator checkout; do not fail.
@@ -182,6 +193,10 @@ for row in sys.argv[1:]:
 PY
 )"
 
+if [ "$airflow_cutover" = 0 ] || [ "$superset_cutover" = 0 ]; then
+  echo '! pre-cutover (#3275): live Airflow/Superset rows keep the pre-CNPG values until platform/docs/metadata-db.md is run — do not run step-airflow/step-superset or apply their manifests yet' >&2
+fi
+
 status=0
 while IFS=$'\t' read -r app deploy path digest kind row_hint; do
   if [ -n "${ROWS:-}" ] && [[ ",$ROWS," != *",$app,"* ]]; then continue; fi
@@ -238,7 +253,15 @@ while IFS=$'\t' read -r app deploy path digest kind row_hint; do
   if [[ "$live" == *"@$digest" ]]; then
     printf '✓ %-18s %s\n' "$app" "${digest:0:19}… matches $path"
   else
-    if [[ "$app" == superset* ]]; then
+    hint=""
+    if [ "$airflow_cutover" = 0 ] && { [ "$app" = airflow ] || [ "$app" = notebook-task ] || [ "$app" = group-roles ]; }; then
+      hint="pre-cutover: see platform/docs/metadata-db.md"
+    elif [ "$superset_cutover" = 0 ] && [[ "$app" == superset* ]]; then
+      hint="pre-cutover: see platform/docs/metadata-db.md"
+    fi
+    if [ -n "$hint" ]; then
+      :
+    elif [[ "$app" == superset* ]]; then
       hint="run make step-superset"
     else
       case "$kind" in

@@ -121,6 +121,16 @@ while [ "$#" -gt 0 ]; do
     *) args+=("$1"); shift ;;
   esac
 done
+if [ "${args[0]-}" = get ] && { [ "${args[1]-}" = clusters.postgresql.cnpg.io ] || [ "${args[1]-}" = cluster ]; }; then
+  name="$(printf '%s' "${args[2]-}" | tr '-' '_' | tr '[:lower:]' '[:upper:]')"
+  var="FAKE_CLUSTER_${name}"
+  value="${!var-}"
+  if [ -z "$value" ]; then
+    exit 1
+  fi
+  printf '%s\\n' "$value"
+  exit 0
+fi
 if [ "${args[0]-}" = get ] && [ "${args[1]-}" = cronjob ]; then
   name="$(printf '%s' "${args[2]-}" | tr '-' '_' | tr '[:lower:]' '[:upper:]')"
   var="FAKE_IMAGES_${name}"
@@ -203,6 +213,7 @@ class VerifyPins(unittest.TestCase):
         daemonsets=None,
         pods=None,
         deploys_json: str | None = None,
+        clusters: list[str] | None = None,
     ):
         """images maps CronJob name -> list of image strings the cluster reports.
 
@@ -232,6 +243,8 @@ class VerifyPins(unittest.TestCase):
             env["FAKE_POD_" + name.upper().replace("-", "_")] = value
         if deploys_json is not None:
             env["FAKE_DEPLOY_JSON"] = deploys_json
+        for name in clusters or []:
+            env["FAKE_CLUSTER_" + name.upper().replace("-", "_")] = "cluster"
         return subprocess.run(
             ["bash", str(SCRIPT)], cwd=REPO, env=env, capture_output=True, text=True, timeout=60
         )
@@ -456,11 +469,46 @@ class VerifyPins(unittest.TestCase):
         failing row must name `make step-airflow`, not a pin-image.sh app that does not exist."""
         deploys = self._core_deploys()
         deploys["airflow_statsd"] = STATSD
-        done = self.run_script({}, deploys=deploys, rows=CORE_ROWS)
+        done = self.run_script({}, deploys=deploys, rows=CORE_ROWS, clusters=["airflow-pg"])
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("FAIL", done.stdout + done.stderr)
         self.assertIn("make step-airflow", done.stdout)
         self.assert_read_only()
+
+    def test_pre_cutover_airflow_rows_point_at_the_runbook(self):
+        """Before #3275 the group-roles manifest and the Airflow pin are post-cutover: the
+        hints must point at the runbook, never at step-airflow or pin-image.sh."""
+        old = "ghcr.io/stardelt/airflow:demo@sha256:" + "0" * 64
+        done = self.run_script(
+            {"airflow-group-roles": [old]},
+            deploys={"airflow-api-server": old, "airflow-dag-processor": old},
+            rows="airflow,notebook-task,group-roles",
+        )
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        combined = done.stdout + done.stderr
+        self.assertIn("pre-cutover (#3275)", combined)
+        self.assertEqual(
+            done.stdout.count("pre-cutover: see platform/docs/metadata-db.md"), 3, done.stdout
+        )
+        self.assertIn("✗ airflow ", done.stdout)
+        self.assertIn("✗ notebook-task ", done.stdout)
+        self.assertIn("✗ group-roles ", done.stdout)
+        self.assertNotIn("make step-airflow", combined)
+        self.assertNotIn("pin-image.sh airflow", combined)
+        self.assert_read_only()
+
+    def test_post_cutover_airflow_hints_are_unchanged(self):
+        old = "ghcr.io/stardelt/airflow:demo@sha256:" + "0" * 64
+        done = self.run_script(
+            {"airflow-group-roles": [old]},
+            deploys={"airflow-api-server": old, "airflow-dag-processor": old},
+            rows="airflow,notebook-task,group-roles",
+            clusters=["airflow-pg"],
+        )
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("make step-airflow", done.stdout)
+        self.assertIn("./scripts/pin-image.sh airflow", done.stdout)
+        self.assertNotIn("pre-cutover: see platform/docs/metadata-db.md", done.stdout)
 
     def test_chart_images_pass(self):
         """#1604 and #1605 pinned the chart-default images by digest: three StatefulSets, the
