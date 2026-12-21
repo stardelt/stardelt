@@ -549,6 +549,12 @@ export type AskStreamHandlers = {
   signal?: AbortSignal
 }
 
+/** One of the caller's Agent runs (`GET /api/ask/runs`, stardelt/stardelt#3723). */
+export type AskRunSummary = Schema<'AskRunSummary'>
+
+/** `GET /api/ask/runs`: the caller's running and recently finished runs, newest first. */
+export type AskRunsResponse = Schema<'AskRunsResponse'>
+
 /** One conversation from the person's Ask History (`GET /api/ask/history`, design #891 slice c). */
 export type AskConversation = {
   id: number
@@ -1714,13 +1720,8 @@ function queryUsageUrl(p: { scope: 'mine' | 'team' | 'all'; by: UsagePage['by'];
 export type SettingAnswer = { key: string; value: unknown }
 
 /** Read one `text/event-stream` answer: `step`, then `pending` (a pod in Agent mode), then `answer` or `error`. */
-async function streamAnswer(path: string, body: unknown, handlers: AskStreamHandlers = {}): Promise<void> {
-  const r = await send(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-    body: JSON.stringify(body),
-    signal: handlers.signal,
-  })
+async function readAnswerStream(path: string, init: RequestInit, handlers: AskStreamHandlers = {}): Promise<void> {
+  const r = await send(path, init)
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
@@ -1763,6 +1764,37 @@ async function streamAnswer(path: string, body: unknown, handlers: AskStreamHand
     }
   }
   if (!settled) throw new ApiError('The answer stopped before it finished. Try again.', 0)
+}
+
+async function streamAnswer(path: string, body: unknown, handlers: AskStreamHandlers = {}): Promise<void> {
+  await readAnswerStream(
+    path,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify(body),
+      signal: handlers.signal,
+    },
+    handlers,
+  )
+}
+
+/**
+ * Attach to one of the caller's Agent runs (`GET /api/ask/runs/{id}/events`, #3723): the
+ * events it recorded already, then live ones until the terminal event. Aborting the signal
+ * stops reading only; the run on the server continues.
+ */
+async function attachRun(id: string, handlers: AskStreamHandlers = {}): Promise<void> {
+  await readAnswerStream(
+    `/api/ask/runs/${seg(id)}/events`,
+    {
+      method: 'GET',
+      headers: { accept: 'text/event-stream' },
+      credentials: 'same-origin',
+      signal: handlers.signal,
+    },
+    handlers,
+  )
 }
 
 /**
@@ -2101,6 +2133,10 @@ export const api = {
    */
   askStream,
   agentPodAskStream,
+  /** Reattach to one of the caller's running Agent runs, reading its events as SSE (#3723). */
+  attachRun,
+  /** The caller's running and recently finished Agent runs (`GET /api/ask/runs`, #3723). */
+  askRuns: () => jget<AskRunsResponse>('/api/ask/runs'),
   /** The caller's own last 20 Ask conversations, newest first. The body is a bare array. */
   askHistory:   ()                                => jget<AskConversation[]>('/api/ask/history'),
   /** Keep one of the caller's own conversations for good, or let it fall off; the row back. */

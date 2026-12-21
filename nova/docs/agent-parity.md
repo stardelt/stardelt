@@ -49,7 +49,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `ask_history_delete` | `DELETE /api/ask/history/{id}` | metadata | no | askHistoryDelete | — | yes | not exposed | — |
 | `ask_history_pin` | `PUT /api/ask/history/{id}/pin` | metadata | no | askHistoryPin | — | yes | not exposed | — |
 | `ask_run_events` | `GET /api/ask/runs/{id}/events` | read | no | — | — | yes | not exposed | — |
-| `ask_runs_list` | `GET /api/ask/runs` | read | no | — | — | yes | not exposed | — |
+| `ask_runs_list` | `GET /api/ask/runs` | read | no | askRuns | — | yes | not exposed | — |
 | `ask_stream` | `POST /api/ask/stream` | execute | no | — | — | yes | not exposed | — |
 | `auth_config` | `GET /api/auth/config` | read | no | — | — | yes | not exposed | — |
 | `catalog_eval_create` | `POST /api/catalog/evals` | metadata | yes | createEval | eval_create | yes | tool | — |

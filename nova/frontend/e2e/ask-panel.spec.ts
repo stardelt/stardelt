@@ -143,6 +143,10 @@ type Options = {
   conversations?: (route: Route) => void
   /** What `GET /api/ask/conversations/{id}` answers; two turns, by default. */
   opened?: (route: Route) => void
+  /** What `GET /api/ask/runs` answers; no running runs, by default. */
+  runs?: (route: Route) => void
+  /** What `GET /api/ask/runs/{id}/events` streams; a 404 by default. */
+  attach?: (route: Route) => void
   /** What `PUT /api/ask/conversations/{id}/pin` answers; the conversation, pinned, by default. */
   pin?: (route: Route) => void
   /** What `DELETE /api/ask/conversations/{id}` answers; a 204 by default. */
@@ -186,6 +190,14 @@ async function stub(page: Page, options: Options = {}) {
       // The panel reads the streaming route (#2418); the JSON route stays for the CLI.
       if (pathname === '/api/ask') return json(route, options.ask ?? PASSED)
       return sse(route, options.ask ?? PASSED)
+    }
+    if (pathname === '/api/ask/runs') {
+      return options.runs ? options.runs(route) : json(route, { runs: [] })
+    }
+    if (/^\/api\/ask\/runs\/[^/]+\/events$/.test(pathname)) {
+      return options.attach
+        ? options.attach(route)
+        : json(route, { error: 'no such Agent run' }, 404)
     }
     if (pathname === '/api/ask/conversations') {
       return options.conversations ? options.conversations(route) : json(route, CONVERSATIONS)
@@ -1405,6 +1417,53 @@ test('only a reading statement gets Run', async ({ page }) => {
   await expect(blocks.nth(2).getByTestId('sql-run')).toHaveCount(0)
   await expect(blocks.nth(3).getByTestId('sql-run')).toHaveCount(0)
   await expect(blocks.nth(4).getByTestId('sql-run')).toHaveCount(0)
+})
+
+test('opening a conversation with a running run attaches and shows its step and answer', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  let attached = false
+  const STEP = {
+    tool: 'sql_read',
+    arguments: { sql: 'SELECT count(*) FROM lakehouse.staging.orders' },
+    summary: 'sql_read: 1 row',
+    rows: null,
+  }
+  const ATTACHED = {
+    ...AGENT,
+    sql: null,
+    text: '**Marta Ruiz** bought the most: 12 orders.',
+    steps: [STEP],
+    conversationId: 2,
+  }
+  await stub(page, {
+    sent,
+    opened: (route) => json(route, { ...CONVERSATION, turns: CONVERSATION.turns.slice(0, 1) }),
+    runs: (route) => json(route, {
+      runs: attached ? [] : [{
+        id: 'run-1', conversation: 2, question: 'Which customer bought the most?',
+        state: 'running', startedAt: '2026-12-17T10:00:00Z', endedAt: null, stepCount: 1,
+      }],
+    }),
+    attach: (route) => {
+      attached = true
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `event: step\ndata: ${JSON.stringify(STEP)}\n\n`
+          + `event: answer\ndata: ${JSON.stringify(ATTACHED)}\n\n`,
+      })
+    },
+  })
+  await page.keyboard.press('Control+J')
+  const panel = page.locator('#ask-panel')
+  await panel.getByRole('button', { name: 'History' }).click()
+  await panel.locator('#ask-history [data-testid=history-open]').first().click()
+
+  // The running turn is attached without asking again: its step and answer arrive.
+  await expect(panel.getByText('Which customer bought the most?')).toBeVisible()
+  await expect(panel.locator('strong', { hasText: 'Marta Ruiz' })).toHaveText('Marta Ruiz')
+  await expect(panel.getByTestId('agent-worked-toggle')).toHaveText('Worked · 1 step')
+  expect(sent).toHaveLength(0)
 })
 
 test('the answer\'s SQL disclosure runs a read in place too', async ({ page }) => {
