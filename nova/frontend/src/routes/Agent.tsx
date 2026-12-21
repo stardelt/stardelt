@@ -344,7 +344,7 @@ export default function Agent() {
         data-testid="agent-history"
       >
         <div className="flex h-12 shrink-0 items-center border-b border-border px-3">
-          <Button type="button" className="px-2 py-1 text-xs" onClick={newConversation}>
+          <Button type="button" size="xs" onClick={newConversation}>
             New conversation
           </Button>
         </div>
@@ -374,7 +374,8 @@ export default function Agent() {
           <Button
             type="button"
             variant="raised"
-            className={cn('px-2 py-1 text-xs md:hidden', turns.length > 0 || conversation !== null ? '' : 'ml-auto')}
+            size="xs"
+            className={cn('md:hidden', turns.length > 0 || conversation !== null ? '' : 'ml-auto')}
             aria-expanded={drawer}
             aria-controls="agent-history-drawer"
             onClick={() => setDrawer(value => !value)}
@@ -436,10 +437,10 @@ export default function Agent() {
           >
             <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
               <span className="mr-auto text-sm font-medium">Conversations</span>
-              <Button type="button" variant="raised" className="px-2.5 py-2" aria-label="Close history" onClick={() => setDrawer(false)}>✕</Button>
+              <Button type="button" variant="raised" aria-label="Close history" onClick={() => setDrawer(false)}>✕</Button>
             </div>
             <div className="shrink-0 px-3 py-2">
-              <Button type="button" className="w-full px-2 py-1 text-xs" onClick={newConversation}>
+              <Button type="button" size="xs" className="w-full" onClick={newConversation}>
                 New conversation
               </Button>
             </div>

@@ -504,7 +504,7 @@ function TableRow({
             aria-expanded={open}
             aria-label={`Show the columns of ${ns}.${id.name}`}
             onClick={() => setOpen((o) => !o)}
-            className="shrink-0 rounded-[6px] px-1 text-xs text-text-mute hover:text-text"
+            className="shrink-0 rounded-md px-1 text-xs text-text-mute hover:text-text"
           >
             <span aria-hidden="true">{open ? '▾' : '▸'}</span>
           </button>
