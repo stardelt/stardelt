@@ -25,14 +25,14 @@ const MAX_DESCRIPTION = 4000
 const MAX_GUIDE = 16000
 const MAX_TAGS = 20
 const TAG_RULE =
-  'Tags are lower-case letters, digits, dash and underscore, up to 32 characters'
+  'Tags are key or key=value: each part lower-case letters, digits, dash and underscore, up to 32 characters'
 const OWNER_RULE =
   'Owner must be a group name: letters, digits, dots, dashes or underscores, up to 64 characters'
 const DOMAIN_RULE =
   'Domain must be lower-case letters, digits, dash and underscore, up to 40 characters'
 
-/** The API's tag rule, `^[a-z0-9][a-z0-9_-]{0,31}$`. */
-const TAG_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+/** The API's tag rule, `^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$`. */
+const TAG_RE = /^[a-z0-9][a-z0-9_-]{0,31}(=[a-z0-9][a-z0-9_-]{0,31})?$/
 /** The API's domain rule, `^[a-z0-9][a-z0-9_-]{0,39}$`. */
 const DOMAIN_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/
 /** The API's group rule: a letter or digit first, then letters, digits, dots, dashes, underscores. */
@@ -398,7 +398,7 @@ export default function TableAbout({
                 }}
                 onKeyDown={onTagKeyDown}
                 onBlur={addTag}
-                placeholder={tags.length === 0 ? 'Add a tag…' : undefined}
+                placeholder={tags.length === 0 ? 'Add a tag or key=value…' : undefined}
               />
             </div>
             {tagError && <p role="alert" className="mt-1 text-xs text-bad break-words">{tagError}</p>}

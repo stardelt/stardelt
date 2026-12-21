@@ -1287,7 +1287,7 @@ test.describe('break-glass', () => {
 
 test.describe('table documentation', () => {
   const EVIL = '<img src=x onerror="window.__xss=1">'
-  const TAG_RULE = 'Tags are lower-case letters, digits, dash and underscore, up to 32 characters'
+  const TAG_RULE = 'Tags are key or key=value: each part lower-case letters, digits, dash and underscore, up to 32 characters'
   const ADMIN = {
     user: 'alice', auth_mode: 'oidc', demo: false, warehouse: 'warehouse',
     is_admin: true, groups: ['admins'],
@@ -1495,14 +1495,16 @@ test.describe('table documentation', () => {
     let bodies = puts(requests).map((request) => JSON.parse(request.body ?? '{}'))
     expect(bodies).toEqual([{ description: 'Settled orders from the shop.' }])
 
-    // One tag added: the body carries the whole list.
+    // One tag and one key=value tag added: the body carries the whole list.
     await page.getByRole('button', { name: 'Edit about this table' }).click()
     await page.getByLabel('Tags').fill('urgent')
+    await page.getByLabel('Tags').press('Enter')
+    await page.getByLabel('Tags').fill('domain=finance')
     await page.getByLabel('Tags').press('Enter')
     await save().click()
     await expect(page.getByRole('status')).toHaveText('Saved.')
     bodies = puts(requests).map((request) => JSON.parse(request.body ?? '{}'))
-    expect(bodies[1]).toEqual({ tags: ['finance', 'pii', 'urgent'] })
+    expect(bodies[1]).toEqual({ tags: ['domain=finance', 'finance', 'pii', 'urgent'] })
 
     // A cleared description is sent as null.
     await page.getByRole('button', { name: 'Edit about this table' }).click()

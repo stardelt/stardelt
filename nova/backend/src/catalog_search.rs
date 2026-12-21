@@ -44,7 +44,9 @@ pub struct SearchParams {
     pub catalog: Option<String>,
     /// Most matches to return, 1 to 100; 20 when omitted.
     pub limit: Option<usize>,
-    /// Only tables carrying this tag (exact, lowercase).
+    /// Only tables carrying this tag: `key` matches the plain tag `key` and any `key=…`,
+    /// `key=value` matches exactly, and `key:value` is the same exact match as `key=value`
+    /// (lowercase).
     pub tag: Option<String>,
     /// Only tables whose owner is this group.
     pub owner: Option<String>,
@@ -75,7 +77,7 @@ fn sentence(status: StatusCode, message: &str) -> Response {
 }
 
 /// The longest filter value (`tag`, `owner`, `domain`).
-const MAX_FILTER_CHARS: usize = 64;
+const MAX_FILTER_CHARS: usize = 65;
 
 /// One optional filter, trimmed, or the 400 the handler returns.
 // The `Err` is the ready-made refusal the handler returns, as in `get_json`.
@@ -170,11 +172,11 @@ fn match_score(namespace: &str, table: &str, words: &[String]) -> usize {
     operation_id = "catalog_search",
     path = "/api/catalog/search",
     tag = "public",
-    description = "Find tables in one catalog. `q` is one or more words, and may be left out when `tag`, `owner` or `domain` is given (then every documented table that passes the filters matches); a table matches when its `namespace.table` contains every word, in any case, or when one of its documented fields (the description, a tag, the owner, the domain) contains every word — a table found both ways appears once. `tag`, `owner` and `domain` narrow the answer to documented tables: a table without a documentation row has no tag, owner or domain, so it is not shown. Those three filters need the state store and answer 503 without it. The catalog's namespaces and tables are listed the way `namespaces_list` and `tables_list` list them, so the answer shows only what the caller may browse; only single-level namespaces are searched. `?catalog=` picks the catalog; omitted, the default one is used. At most 100 namespaces are read per request: `truncated` says when the answer is a prefix.",
+    description = "Find tables in one catalog. `q` is one or more words, and may be left out when `tag`, `owner` or `domain` is given (then every documented table that passes the filters matches); a table matches when its `namespace.table` contains every word, in any case, or when one of its documented fields (the description, a tag, the owner, the domain) contains every word — a table found both ways appears once. A `key=value` tag is also indexed as `key:value`, so a `q` word `key:value` matches it. `tag` accepts `key` (the plain tag `key` and any `key=…` tag), `key=value` (exact) or `key:value` (the same exact match, normalised to `key=value`). `tag`, `owner` and `domain` narrow the answer to documented tables: a table without a documentation row has no tag, owner or domain, so it is not shown. Those three filters need the state store and answer 503 without it. The catalog's namespaces and tables are listed the way `namespaces_list` and `tables_list` list them, so the answer shows only what the caller may browse; only single-level namespaces are searched. `?catalog=` picks the catalog; omitted, the default one is used. At most 100 namespaces are read per request: `truncated` says when the answer is a prefix.",
     params(SearchParams),
     responses(
         (status = 200, description = "The matching tables", body = SearchResult),
-        (status = 400, description = "`q` is missing with no filter, or longer than 100 characters, a filter is blank or longer than 64 characters, or the catalog name is invalid", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "`q` is missing with no filter, or longer than 100 characters, a filter is blank or longer than 65 characters, or the catalog name is invalid", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The caller may not browse that catalog", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such catalog", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The catalog or the engine is not reachable", body = crate::openapi::ErrorResponse),
@@ -648,9 +650,9 @@ mod tests {
         ] {
             let (status, body) = call(&app, uri).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
-            assert_eq!(body["error"], format!("{name} must be 1 to 64 characters"));
+            assert_eq!(body["error"], format!("{name} must be 1 to 65 characters"));
         }
-        let long = "x".repeat(65);
+        let long = "x".repeat(66);
         assert_eq!(
             call(&app, &format!("/api/catalog/search?q=trip&tag={long}"))
                 .await
@@ -795,7 +797,12 @@ mod tests {
             "warehouse",
             "demo",
             "quarterly",
-            &documentation("Daily revenue per shop", &["finance"], "analytics", "sales"),
+            &documentation(
+                "Daily revenue per shop",
+                &["finance", "domain=sales"],
+                "analytics",
+                "sales",
+            ),
         )
         .await;
         let mut state = crate::router_tests::test_state_with_db(Some(pool));
@@ -844,5 +851,16 @@ mod tests {
         assert_eq!(other_owner["matches"], json!([]));
         let (_, domain) = call(&app, "/api/catalog/search?q=revenue&domain=sales").await;
         assert_eq!(tables(&domain), ["demo.quarterly"]);
+
+        let (_, colon) = call(&app, "/api/catalog/search?q=domain:sales").await;
+        assert_eq!(tables(&colon), ["demo.quarterly"]);
+        let (_, exact) = call(&app, "/api/catalog/search?q=revenue&tag=domain=sales").await;
+        assert_eq!(tables(&exact), ["demo.quarterly"]);
+        let (_, alias) = call(&app, "/api/catalog/search?q=revenue&tag=domain:sales").await;
+        assert_eq!(tables(&alias), ["demo.quarterly"]);
+        let (_, by_key) = call(&app, "/api/catalog/search?q=revenue&tag=domain").await;
+        assert_eq!(tables(&by_key), ["demo.quarterly"]);
+        let (_, other) = call(&app, "/api/catalog/search?q=revenue&tag=domain=ops").await;
+        assert_eq!(other["matches"], json!([]));
     }
 }
