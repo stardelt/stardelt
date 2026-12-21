@@ -9,9 +9,9 @@ The agent runs on the person's own device and holds no key of its own:
   the cluster;
 - its identity is the sign-in ``stardelt login`` already stored.
 
-The loop is bounded: a question costs at most ``max_steps`` model calls and ``max_tools`` tool calls, then
+The loop is bounded: a task costs at most ``max_steps`` model calls and ``max_tools`` tool calls, then
 the model is asked once more without tools to answer in words. The tool cap is the endpoint's
-``maxToolCalls`` (default 6).
+``maxToolCalls`` (1..24, default 24).
 
 The loop withholds ``sql_read``'s rows unless the endpoint's ``sendRows`` is on, and the model then gets
 the columns and the row count.

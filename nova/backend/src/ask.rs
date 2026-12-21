@@ -243,8 +243,6 @@ pub(crate) struct PendingContinuation {
     pub(crate) send_rows: bool,
     pub(crate) send_aggregates: bool,
     pub(crate) send_logs: bool,
-    /// The caller's principal, so the continuation's tool calls run as the same person.
-    pub(crate) principal: Option<crate::auth::Principal>,
 }
 
 /// One conversation from a person's History.
@@ -689,14 +687,14 @@ async fn record_conversation(
     Some(conversation)
 }
 
-/// Updates the conversation row of the approved plan with the continuation's answer; `None`
-/// when no row matched (the caller falls back to inserting a new row).
+/// Updates the conversation row of the approved plan with the continuation's answer;
+/// `Ok(None)` when no row matched (the caller falls back to inserting a new row).
 async fn update_continuation_turn(
     pool: &sqlx::PgPool,
     sub: &str,
     approved_action_id: &str,
     body: &AskAnswer,
-) -> Option<i64> {
+) -> Result<Option<i64>, sqlx::Error> {
     let tables = serde_json::to_value(&body.tables).unwrap_or_else(|_| json!([]));
     let steps = steps_without_rows(&body.steps);
     let pending_id = body
@@ -728,11 +726,11 @@ async fn update_continuation_turn(
     .fetch_optional(pool)
     .await;
     match result {
-        Ok(Some(Some(conversation))) => Some(conversation),
-        Ok(_) => None,
+        Ok(Some(Some(conversation))) => Ok(Some(conversation)),
+        Ok(_) => Ok(None),
         Err(e) => {
             tracing::warn!(error = %e, "ask: the continuation turn was not updated");
-            None
+            Err(e)
         }
     }
 }
@@ -1535,7 +1533,6 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         send_rows: answered.send_rows,
         send_aggregates: answered.send_aggregates,
         send_logs: answered.send_logs,
-        principal: plan.principal.cloned(),
     });
     let mut body = AskAnswer {
         endpoint: answered.endpoint,
@@ -2516,6 +2513,7 @@ async fn answer_question(
 pub(crate) fn spawn_continuation(
     state: &Arc<AppState>,
     continuation: PendingContinuation,
+    principal: Option<crate::auth::Principal>,
     action: crate::agent_actions::PendingAction,
     action_answer: crate::agent_actions::ActionAnswer,
     observation: String,
@@ -2543,6 +2541,15 @@ pub(crate) fn spawn_continuation(
                 "status": 503,
             })
         };
+        if continuation.mode == AskMode::Agent
+            && !state.may_use_agent(principal.as_ref().map(|caller| &caller.identity))
+        {
+            entry.complete_failed(json!({
+                "error": AGENT_GROUPS_REFUSAL,
+                "status": 403,
+            }));
+            return;
+        }
         let Some(pool) = state.db.as_ref() else {
             entry.complete_failed(json!({
                 "error": "Ask needs Nova's database, and this installation has none",
@@ -2570,13 +2577,33 @@ pub(crate) fn spawn_continuation(
         };
         let Some(object) = object.filter(|object| {
             let row = crate::model_endpoints::row(object);
-            row.reachable == Some(true) && row.tool_calling == Some(true)
+            row.purposes.iter().any(|purpose| purpose == "ask")
+                && row.reachable == Some(true)
+                && row.json_output == Some(true)
+                && row.tool_calling == Some(true)
         }) else {
             entry.complete_failed(not_ready());
             return;
         };
+        if continuation.mode == AskMode::Agent && !object.spec.agent_writes {
+            entry.complete_failed(json!({
+                "error": AGENT_WRITES_REFUSAL,
+                "status": 403,
+            }));
+            return;
+        }
         if state.mcp.is_none() {
             entry.complete_failed(not_ready());
+            return;
+        }
+        let deadline = std::time::Duration::from_secs(continuation.budget.max_minutes as u64 * 60);
+        if continuation.usage.model_calls >= continuation.budget.max_model_calls
+            || continuation.started_at.elapsed() >= deadline
+        {
+            entry.complete_failed(json!({
+                "error": "the task budget is spent; the approved plan ran, but Nova could not read it back",
+                "status": 429,
+            }));
             return;
         }
         let mcp_tools = crate::mcp::tools();
@@ -2602,7 +2629,7 @@ pub(crate) fn spawn_continuation(
         let on_budget: BudgetSink<'_> = &budget_sink;
         let asking = AgentCall {
             state: &state,
-            principal: continuation.principal.as_ref(),
+            principal: principal.as_ref(),
             pool,
             client: &client,
             sub: &continuation.sub,
@@ -2685,11 +2712,12 @@ pub(crate) fn spawn_continuation(
         };
         let updated = update_continuation_turn(pool, &continuation.sub, &action.id, &body).await;
         body.conversation_id = match updated {
-            Some(id) => Some(id),
-            None => {
+            Ok(Some(id)) => Some(id),
+            Ok(None) => {
                 record_conversation(pool, &continuation.sub, &continuation.question, None, &body)
                     .await
             }
+            Err(_) => None,
         };
         if let Some(pending) = new_pending {
             let key = pending.id.clone();
@@ -2711,7 +2739,6 @@ pub(crate) fn spawn_continuation(
                 send_rows: continuation.send_rows,
                 send_aggregates: continuation.send_aggregates,
                 send_logs: continuation.send_logs,
-                principal: continuation.principal.clone(),
             };
             state.ask_runs.remember_continuation(&key, next);
         }
@@ -5884,7 +5911,8 @@ mod tests {
         });
         let updated = update_continuation_turn(&pool, &sub, approved, &second)
             .await
-            .expect("the same row is updated");
+            .expect("the same row is updated")
+            .expect("one row matched");
         assert_eq!(updated, conversation);
         let row: (i64, Option<String>, String, Option<String>) = sqlx::query_as(
             "SELECT count(*) OVER (), text, sentence, action_id::text FROM ask_conversation \
@@ -5923,6 +5951,7 @@ mod tests {
         assert!(
             update_continuation_turn(&pool, &sub, approved, &body)
                 .await
+                .expect("the query ran")
                 .is_none(),
             "no row matched the approved action"
         );

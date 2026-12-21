@@ -55,7 +55,7 @@ flowchart LR
     be_notebooks_compute["<b>Notebooks & compute</b><br/><small>notebooks 2697 ⚠<br/>compute 1326<br/>workspace 380</small>"]
     be_connections["<b>Connections</b><br/><small>connection_routes 1954 ⚠<br/>connections 707<br/>secret_store 699</small>"]
     be_lineage["<b>Lineage</b><br/><small>lineage_api 1242<br/>lineage_store 179<br/>lineage_event 170</small>"]
-    be_ai_ask_mcp_models["<b>AI (Ask, MCP, models)</b><br/><small>ask 3521 ⚠<br/>mcp 2963 ⚠<br/>agent_evals 1982 ⚠<br/>agent_actions 1351<br/>agent_pods 1066<br/>ask_agent 867<br/>ask_runs 703<br/>model_probe 599<br/>sql_class 424<br/>model_proxy 390<br/>model_usage 315<br/>mcp_audit 282<br/>model_calls 282<br/>model_endpoints 233<br/>model_chat 190<br/>agent_routes 152<br/>agent_prompt 86</small>"]
+    be_ai_ask_mcp_models["<b>AI (Ask, MCP, models)</b><br/><small>ask 3548 ⚠<br/>mcp 2963 ⚠<br/>agent_evals 1982 ⚠<br/>agent_actions 1368<br/>agent_pods 1066<br/>ask_agent 882<br/>ask_runs 734<br/>model_probe 599<br/>sql_class 424<br/>model_proxy 390<br/>model_usage 315<br/>mcp_audit 282<br/>model_calls 282<br/>model_endpoints 233<br/>model_chat 190<br/>agent_routes 152<br/>agent_prompt 86</small>"]
     be_platform_view["<b>Platform view</b><br/><small>apps 953<br/>cluster 234</small>"]
   end
   subgraph EXT["external systems"]

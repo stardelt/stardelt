@@ -736,7 +736,8 @@ where
             text = (!words.is_empty()).then(|| words.to_string());
             break;
         }
-        for call in calls {
+        let mut calls = calls.into_iter();
+        while let Some(call) = calls.next() {
             if usage.tool_calls >= budget.max_tool_calls {
                 break;
             }
@@ -788,6 +789,20 @@ where
                             )
                             .to_string(),
                         }));
+                        // Parallel calls in the same assistant message still need one tool
+                        // reply each, or the continuation's next model call is refused.
+                        for rest in calls {
+                            let rest_id = rest.get("id").cloned().unwrap_or(Value::Null);
+                            messages.push(json!({
+                                "role": "tool",
+                                "tool_call_id": rest_id,
+                                "content": cut(
+                                    json!({"error": "the task paused for approval; this call did not run"}),
+                                    MAX_TOOL_RESULT_CHARS,
+                                )
+                                .to_string(),
+                            }));
+                        }
                         pending = Some(action);
                         on_budget(&snapshot(&budget, &usage, started_at));
                         break 'turn;
@@ -2472,6 +2487,100 @@ mod tests {
             "INSERT INTO bronze.shop.customers VALUES (1)"
         );
         assert_eq!(pending.id, "5c1f1a2e-0000-4000-8000-000000000001");
+        let last = outcome.messages.last().expect("the synthetic tool message");
+        assert_eq!(last["role"], json!("tool"));
+        assert_eq!(last["tool_call_id"], json!("call-1"));
+        assert!(
+            last["content"]
+                .as_str()
+                .expect("a string")
+                .contains("\"ok\":true"),
+            "{last}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_parallel_proposal_answers_every_tool_call() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let answer = Answer {
+            content: String::new(),
+            message: json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "propose_actions",
+                            "arguments": json!({"steps": [{"sql": "INSERT INTO bronze.shop.customers VALUES (1)"}], "reason": "one more"}).to_string(),
+                        },
+                    },
+                    {
+                        "id": "call-2",
+                        "type": "function",
+                        "function": {
+                            "name": "catalog_search",
+                            "arguments": json!({"query": "customers"}).to_string(),
+                        },
+                    },
+                ],
+            }),
+            usage: None,
+            finish_reason: None,
+            thinking: None,
+            latency_ms: 1,
+        };
+        let mut answers = vec![answer].into_iter();
+        let model = move |_messages: Value, _with_tools: bool| {
+            let answer = answers.next().expect("one prepared answer");
+            async move { Ok(answer) }
+        };
+        let ran: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+        let tool = {
+            let ran = Arc::clone(&ran);
+            move |_name: String, _arguments: Value| {
+                *ran.lock().expect("the log") += 1;
+                async { json!({"started": true}) }
+            }
+        };
+        let propose = |_steps: Value, _reason: String| async {
+            Ok(stored_action(
+                "INSERT INTO bronze.shop.customers VALUES (1)",
+            ))
+        };
+        let outcome = outcome_of(
+            run_inline(
+                model,
+                tool,
+                propose,
+                json!([{"role": "user", "content": "insert one customer"}]),
+                &offered,
+                true,
+                true,
+                false,
+                MAX_TOOL_CALLS,
+                |_| {},
+            )
+            .await,
+        );
+        assert_eq!(*ran.lock().expect("the log"), 0, "no tool ran");
+        let tools: Vec<&Value> = outcome
+            .messages
+            .iter()
+            .filter(|message| message["role"] == json!("tool"))
+            .collect();
+        assert_eq!(tools.len(), 2, "{:?}", outcome.messages);
+        assert_eq!(tools[0]["tool_call_id"], json!("call-1"));
+        assert_eq!(tools[1]["tool_call_id"], json!("call-2"));
+        assert!(
+            tools[1]["content"]
+                .as_str()
+                .expect("a string")
+                .contains("paused for approval"),
+            "{}",
+            tools[1]
+        );
     }
 
     #[tokio::test]

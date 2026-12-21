@@ -805,7 +805,12 @@ pub(crate) async fn approve(
         expires_at,
     } = match pending_row(pool, id, &sub).await {
         Ok(Ok(row)) => row,
-        Ok(Err(refusal)) => return fail(refusal.status, refusal.message),
+        Ok(Err(refusal)) => {
+            if matches!(refusal.status, StatusCode::GONE | StatusCode::CONFLICT) {
+                state.ask_runs.forget_continuation(&id.to_string());
+            }
+            return fail(refusal.status, refusal.message);
+        }
         Err(e) => return store_failed(e),
     };
     if steps.is_empty() {
@@ -822,7 +827,10 @@ pub(crate) async fn approve(
     .await;
     match claimed {
         Ok(done) if done.rows_affected() == 1 => {}
-        Ok(_) => return fail(StatusCode::CONFLICT, DECIDED),
+        Ok(_) => {
+            state.ask_runs.forget_continuation(&id.to_string());
+            return fail(StatusCode::CONFLICT, DECIDED);
+        }
         Err(e) => return store_failed(e),
     }
     let principal = caller.as_ref().map(|c| c.0.clone());
@@ -902,7 +910,7 @@ pub(crate) async fn approve(
         expires_at,
         steps: steps.clone(),
     };
-    if let Some(continuation) = state.ask_runs.take_continuation(&id.to_string()) {
+    if let Some(continuation) = state.ask_runs.take_continuation(&id.to_string(), &sub) {
         let observation = continuation_observation(
             &approved,
             &action_answer,
@@ -912,6 +920,7 @@ pub(crate) async fn approve(
         crate::ask::spawn_continuation(
             &state,
             continuation,
+            principal,
             approved,
             action_answer.clone(),
             observation,
@@ -1164,7 +1173,12 @@ pub(crate) async fn reject(
     let sub = sub_of(caller.as_ref().map(|c| &c.0), &state.dev_user);
     let PendingRow { statement, .. } = match pending_row(pool, id, &sub).await {
         Ok(Ok(row)) => row,
-        Ok(Err(refusal)) => return fail(refusal.status, refusal.message),
+        Ok(Err(refusal)) => {
+            if matches!(refusal.status, StatusCode::GONE | StatusCode::CONFLICT) {
+                state.ask_runs.forget_continuation(&id.to_string());
+            }
+            return fail(refusal.status, refusal.message);
+        }
         Err(e) => return store_failed(e),
     };
     let stored = sqlx::query(
@@ -1177,7 +1191,10 @@ pub(crate) async fn reject(
     .await;
     match stored {
         Ok(done) if done.rows_affected() == 1 => {}
-        Ok(_) => return fail(StatusCode::CONFLICT, DECIDED),
+        Ok(_) => {
+            state.ask_runs.forget_continuation(&id.to_string());
+            return fail(StatusCode::CONFLICT, DECIDED);
+        }
         Err(e) => return store_failed(e),
     }
     crate::audit::agent_data_change_event(

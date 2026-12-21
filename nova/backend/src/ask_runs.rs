@@ -423,6 +423,10 @@ impl AskRuns {
         endpoint: Option<String>,
         conversation: Option<i64>,
     ) -> Result<Arc<RunEntry>, RegisterError> {
+        {
+            let mut continuations = self.continuations();
+            Self::sweep_continuations_locked(&mut continuations, now());
+        }
         let mut entries = self.lock();
         let now = now();
         Self::sweep_locked(&mut entries, now);
@@ -453,22 +457,45 @@ impl AskRuns {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn continuation_expired(
+        continuation: &crate::ask::PendingContinuation,
+        now: DateTime<Utc>,
+    ) -> bool {
+        DateTime::parse_from_rfc3339(&continuation.pending.expires_at)
+            .map(|expires| expires.with_timezone(&Utc) <= now)
+            .unwrap_or(true)
+    }
+
+    fn sweep_continuations_locked(
+        continuations: &mut HashMap<String, crate::ask::PendingContinuation>,
+        now: DateTime<Utc>,
+    ) {
+        continuations.retain(|_, continuation| !Self::continuation_expired(continuation, now));
+    }
+
     /// Remembers the task continuation a pending plan can resume from.
     pub(crate) fn remember_continuation(
         &self,
         action_id: &str,
         continuation: crate::ask::PendingContinuation,
     ) {
-        self.continuations()
-            .insert(action_id.to_string(), continuation);
+        let mut continuations = self.continuations();
+        Self::sweep_continuations_locked(&mut continuations, now());
+        continuations.insert(action_id.to_string(), continuation);
     }
 
-    /// Takes the continuation for `action_id`; an approval resumes it once.
+    /// Takes the caller's continuation for `action_id`; an approval resumes it once.
     pub(crate) fn take_continuation(
         &self,
         action_id: &str,
+        sub: &str,
     ) -> Option<crate::ask::PendingContinuation> {
-        self.continuations().remove(action_id)
+        let mut continuations = self.continuations();
+        Self::sweep_continuations_locked(&mut continuations, now());
+        match continuations.remove(action_id) {
+            Some(continuation) if continuation.sub == sub => Some(continuation),
+            _ => None,
+        }
     }
 
     /// Drops the continuation for `action_id`; a rejection ends the task.
@@ -478,6 +505,10 @@ impl AskRuns {
 
     /// The caller's running runs and those ended in the last ten minutes, newest start first.
     pub(crate) fn list(&self, sub: &str) -> Vec<AskRunSummary> {
+        {
+            let mut continuations = self.continuations();
+            Self::sweep_continuations_locked(&mut continuations, now());
+        }
         let mut entries = self.lock();
         let now = now();
         Self::sweep_locked(&mut entries, now);
@@ -1284,7 +1315,7 @@ mod tests {
     #[test]
     fn continuation_store_remembers_takes_once_and_forgets() {
         let runs = AskRuns::new();
-        let make = |action_id: &str| crate::ask::PendingContinuation {
+        let make = |action_id: &str, expires_at: &str| crate::ask::PendingContinuation {
             sub: "alice".to_string(),
             group: None,
             question: "create the table".to_string(),
@@ -1302,25 +1333,53 @@ mod tests {
                 id: action_id.to_string(),
                 statement: String::new(),
                 reason: "why".to_string(),
-                expires_at: "2026-12-21T12:00:00Z".to_string(),
+                expires_at: expires_at.to_string(),
                 steps: Vec::new(),
             },
             send_rows: false,
             send_aggregates: false,
             send_logs: true,
-            principal: None,
         };
-        runs.remember_continuation("action-a", make("action-a"));
-        assert!(runs.take_continuation("action-a").is_some());
+        let future = "2099-01-01T00:00:00Z";
+        runs.remember_continuation("action-a", make("action-a", future));
         assert!(
-            runs.take_continuation("action-a").is_none(),
+            runs.take_continuation("action-a", "bob").is_none(),
+            "another person cannot take the continuation"
+        );
+        runs.remember_continuation("action-a", make("action-a", future));
+        assert!(runs.take_continuation("action-a", "alice").is_some());
+        assert!(
+            runs.take_continuation("action-a", "alice").is_none(),
             "a continuation is taken once"
         );
-        runs.remember_continuation("action-b", make("action-b"));
+        runs.remember_continuation("action-b", make("action-b", future));
         runs.forget_continuation("action-b");
         assert!(
-            runs.take_continuation("action-b").is_none(),
+            runs.take_continuation("action-b", "alice").is_none(),
             "reject forgets the continuation"
+        );
+        runs.remember_continuation("action-c", make("action-c", "2000-01-01T00:00:00Z"));
+        assert!(
+            runs.take_continuation("action-c", "alice").is_none(),
+            "an expired continuation is swept"
+        );
+    }
+
+    #[test]
+    fn continuation_registration_bypasses_the_running_limit() {
+        let runs = AskRuns::new();
+        for _ in 0..MAX_RUNNING {
+            runs.try_register("alice", "question", None, None, None)
+                .expect("under the limit");
+        }
+        assert!(matches!(
+            runs.try_register("alice", "question", None, None, None),
+            Err(RegisterError::LimitReached)
+        ));
+        assert!(
+            runs.register_continuation("alice", "question", None, None, None)
+                .is_ok(),
+            "a continuation is registered despite the running limit"
         );
     }
 
