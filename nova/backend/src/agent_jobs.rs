@@ -741,34 +741,29 @@ pub(crate) struct PodJobInfo {
     pub(crate) pod: Option<String>,
     pub(crate) state: String,
     pub(crate) endpoint: Option<String>,
-    pub(crate) has_pending_action: bool,
 }
 
-/// Reads one job's owner, pod, state, endpoint and whether a plan is already waiting.
+/// Reads one job's owner, pod, state and endpoint.
 pub(crate) async fn pod_job(pool: &PgPool, id: &str) -> Result<Option<PodJobInfo>, sqlx::Error> {
     if Uuid::parse_str(id).is_err() {
         return Ok(None);
     }
-    type PodJobRow = (String, Option<String>, String, Option<String>, bool);
-    let row: Option<PodJobRow> = sqlx::query_as(
-        "SELECT sub, pod, state, endpoint, pending_action IS NOT NULL \
-         FROM agent_job WHERE id = $1::uuid",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(
-        |(sub, pod, state, endpoint, has_pending_action)| PodJobInfo {
-            sub,
-            pod,
-            state,
-            endpoint,
-            has_pending_action,
-        },
-    ))
+    type PodJobRow = (String, Option<String>, String, Option<String>);
+    let row: Option<PodJobRow> =
+        sqlx::query_as("SELECT sub, pod, state, endpoint FROM agent_job WHERE id = $1::uuid")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(sub, pod, state, endpoint)| PodJobInfo {
+        sub,
+        pod,
+        state,
+        endpoint,
+    }))
 }
 
 /// The number of plans a job has stored as `pending` events.
+#[cfg(test)]
 pub(crate) async fn pending_event_count(pool: &PgPool, job_id: &str) -> Result<i64, sqlx::Error> {
     if Uuid::parse_str(job_id).is_err() {
         return Ok(0);
@@ -777,6 +772,95 @@ pub(crate) async fn pending_event_count(pool: &PgPool, job_id: &str) -> Result<i
         "SELECT count(*) FROM agent_job_event WHERE job_id = $1::uuid AND event = 'pending'",
     )
     .bind(job_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Why a pod job cannot take another proposal now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProposalSlot {
+    Ready,
+    NotFound,
+    NotRunning,
+    NotPod,
+    PendingPlan,
+    Limit,
+}
+
+/// Locks the job row and checks whether it may take a new proposal: running, a pod job, no
+/// plan waiting and under `POD_MAX_PROPOSALS`.
+pub(crate) async fn reserve_proposal_slot(
+    pool: &PgPool,
+    job_id: &str,
+) -> Result<ProposalSlot, sqlx::Error> {
+    if Uuid::parse_str(job_id).is_err() {
+        return Ok(ProposalSlot::NotFound);
+    }
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, Option<String>, bool, i64)> = sqlx::query_as(
+        "SELECT state, pod, pending_action IS NOT NULL, \
+                (SELECT count(*) FROM agent_job_event \
+                 WHERE job_id = $1::uuid AND event = 'pending') \
+         FROM agent_job WHERE id = $1::uuid FOR UPDATE",
+    )
+    .bind(job_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let slot = match row {
+        None => ProposalSlot::NotFound,
+        Some((state, pod, has_pending, count)) => {
+            if state != RunState::Running.as_str() {
+                ProposalSlot::NotRunning
+            } else if pod.is_none() {
+                ProposalSlot::NotPod
+            } else if has_pending {
+                ProposalSlot::PendingPlan
+            } else if count >= crate::ask_agent::POD_MAX_PROPOSALS as i64 {
+                ProposalSlot::Limit
+            } else {
+                ProposalSlot::Ready
+            }
+        }
+    };
+    if slot == ProposalSlot::Ready {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(slot)
+}
+
+/// Whether the job is waiting on a person's decision for a plan.
+pub(crate) async fn has_pending_action(pool: &PgPool, job_id: &str) -> Result<bool, sqlx::Error> {
+    if Uuid::parse_str(job_id).is_err() {
+        return Ok(false);
+    }
+    sqlx::query_scalar("SELECT pending_action IS NOT NULL FROM agent_job WHERE id = $1::uuid")
+        .bind(job_id)
+        .fetch_optional(pool)
+        .await
+        .map(|value| value.unwrap_or(false))
+}
+
+/// Whether `action_id` belongs to `job_id`: it is the job's waiting plan or an event names it.
+pub(crate) async fn action_belongs_to_job(
+    pool: &PgPool,
+    job_id: &str,
+    action_id: &str,
+) -> Result<bool, sqlx::Error> {
+    if Uuid::parse_str(job_id).is_err() || Uuid::parse_str(action_id).is_err() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agent_job \
+                        WHERE id = $1::uuid AND pending_action = $2::uuid) \
+             OR EXISTS (SELECT 1 FROM agent_job_event \
+                        WHERE job_id = $1::uuid \
+                          AND (data->>'actionId' = $3 OR data->>'id' = $3))",
+    )
+    .bind(job_id)
+    .bind(action_id)
+    .bind(action_id)
     .fetch_one(pool)
     .await
 }
@@ -2707,6 +2791,79 @@ mod tests {
                 .await
                 .unwrap(),
             "one decision per plan"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn reserve_proposal_slot_checks_pending_limit_pod_and_binding() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let job = crate::agent_jobs::register_pod_job(
+            &pool,
+            "alice",
+            "do the work",
+            "default",
+            "alice-pod",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reserve_proposal_slot(&pool, &job.id).await.unwrap(),
+            ProposalSlot::Ready
+        );
+        let action = new_id();
+        assert!(
+            record_pending(&pool, &job.id, &action, &json!({"id": action}))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            reserve_proposal_slot(&pool, &job.id).await.unwrap(),
+            ProposalSlot::PendingPlan
+        );
+        assert!(
+            action_belongs_to_job(&pool, &job.id, &action)
+                .await
+                .unwrap(),
+            "the pending event binds the action to its job"
+        );
+
+        assert!(
+            finish_proposal_for_action(&pool, &action, false, "decided")
+                .await
+                .unwrap()
+        );
+        for seq in 1..=10i64 {
+            insert_event(
+                &pool,
+                &job.id,
+                seq + 10,
+                "pending",
+                json!({"id": format!("old-{seq}")}),
+            )
+            .await;
+        }
+        assert_eq!(
+            reserve_proposal_slot(&pool, &job.id).await.unwrap(),
+            ProposalSlot::Limit
+        );
+
+        let inline = register(&pool, "bob", "inline", None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            reserve_proposal_slot(&pool, &inline.id).await.unwrap(),
+            ProposalSlot::NotPod
+        );
+        assert_eq!(
+            reserve_proposal_slot(&pool, "not-a-uuid").await.unwrap(),
+            ProposalSlot::NotFound
+        );
+        assert!(
+            !action_belongs_to_job(&pool, &inline.id, &action)
+                .await
+                .unwrap(),
+            "another job's action does not bind"
         );
     }
 }

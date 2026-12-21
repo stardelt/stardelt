@@ -98,6 +98,8 @@ fn plan_operation(operation: &str) -> Option<(&'static str, &'static str)> {
 pub(crate) const TTL_MINUTES: i64 = 15;
 /// What the person reads when the proposal waited too long (D4).
 pub(crate) const EXPIRED: &str = "this proposal has expired; ask again";
+/// What a pod job records and reads when its plan expired without a decision.
+const EXPIRED_OBSERVATION: &str = "the plan expired before the person approved it";
 /// What the person reads when it was already decided.
 const DECIDED: &str = "this proposal was already decided";
 /// What the person reads for somebody else's id, or one that does not exist.
@@ -834,7 +836,11 @@ async fn pod_job_for_caller(
     }
     if caller.map(|caller| caller.0.via) == Some("agent") {
         let pod = crate::agent_pods::name_for(&sub);
-        if info.pod.as_deref() != Some(pod.as_str()) {
+        // A pod job must name this person's own pod; an inline job (no pod) reaches the
+        // route's own `409 this job is not a pod job`.
+        if let Some(job_pod) = info.pod.as_deref()
+            && job_pod != pod
+        {
             return Err(not_found());
         }
     }
@@ -873,20 +879,32 @@ pub(crate) async fn job_propose(
         Ok(info) => info,
         Err(failure) => return failure.into_response(),
     };
-    if info.state != "running" {
-        return fail(StatusCode::CONFLICT, "the job is not running");
-    }
-    if info.pod.is_none() {
-        return fail(StatusCode::CONFLICT, "this job is not a pod job");
-    }
-    if info.has_pending_action {
-        return fail(
-            StatusCode::CONFLICT,
-            "a plan is already waiting for the person in this job",
-        );
-    }
-    let proposed = match crate::agent_jobs::pending_event_count(pool, &id).await {
-        Ok(count) => count,
+    match crate::agent_jobs::reserve_proposal_slot(pool, &id).await {
+        Ok(crate::agent_jobs::ProposalSlot::Ready) => {}
+        Ok(crate::agent_jobs::ProposalSlot::NotFound) => {
+            return fail(StatusCode::NOT_FOUND, NOT_FOUND);
+        }
+        Ok(crate::agent_jobs::ProposalSlot::NotRunning) => {
+            return fail(StatusCode::CONFLICT, "the job is not running");
+        }
+        Ok(crate::agent_jobs::ProposalSlot::NotPod) => {
+            return fail(StatusCode::CONFLICT, "this job is not a pod job");
+        }
+        Ok(crate::agent_jobs::ProposalSlot::PendingPlan) => {
+            return fail(
+                StatusCode::CONFLICT,
+                "a plan is already waiting for the person in this job",
+            );
+        }
+        Ok(crate::agent_jobs::ProposalSlot::Limit) => {
+            return fail(
+                StatusCode::CONFLICT,
+                format!(
+                    "this job has proposed {} plans, its limit",
+                    crate::ask_agent::POD_MAX_PROPOSALS
+                ),
+            );
+        }
         Err(e) => {
             tracing::warn!(error = %e, "agent job: the proposed plans were not counted");
             return fail(
@@ -894,15 +912,6 @@ pub(crate) async fn job_propose(
                 "the plan was not stored; try again",
             );
         }
-    };
-    if proposed >= crate::ask_agent::POD_MAX_PROPOSALS as i64 {
-        return fail(
-            StatusCode::CONFLICT,
-            format!(
-                "this job has proposed {} plans, its limit",
-                crate::ask_agent::POD_MAX_PROPOSALS
-            ),
-        );
     }
     let who = crate::auth::caller_identity(&state.dev_user, caller.as_ref().map(|c| &c.0));
     let principal = match caller.as_ref() {
@@ -939,14 +948,29 @@ pub(crate) async fn job_propose(
     };
     match crate::agent_jobs::record_pending(pool, &id, &plan.id, &data).await {
         Ok(true) => no_store((StatusCode::OK, Json(plan)).into_response()),
-        Ok(false) => fail(StatusCode::CONFLICT, "the job is no longer running"),
+        Ok(false) => {
+            discard_plan(pool, &plan.id).await;
+            fail(StatusCode::CONFLICT, "the job is no longer running")
+        }
         Err(e) => {
+            discard_plan(pool, &plan.id).await;
             tracing::warn!(error = %e, "agent job: the pending plan was not stored");
             fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the plan could not be stored; try again",
             )
         }
+    }
+}
+
+/// Deletes a newly stored plan whose job would not take it, so no orphan row stays behind.
+async fn discard_plan(pool: &sqlx::PgPool, action_id: &str) {
+    if let Err(e) = sqlx::query("DELETE FROM agent_action WHERE id = $1::uuid")
+        .bind(action_id)
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(error = %e, "agent action: the unused proposal was not deleted");
     }
 }
 
@@ -985,6 +1009,17 @@ pub(crate) async fn job_proposal(
         return not_found();
     };
     let action_id = action_uuid.to_string();
+    match crate::agent_jobs::action_belongs_to_job(pool, &id, &action_id).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(),
+        Err(e) => {
+            tracing::warn!(error = %e, "agent job: the proposal binding was not read");
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the proposal was not read",
+            );
+        }
+    }
     type ActionRow = (
         Option<String>,
         Option<Value>,
@@ -1034,6 +1069,19 @@ pub(crate) async fn job_proposal(
     if info.state == "failed" || info.state == "interrupted" {
         return answer_state("failed", None);
     }
+    if status == "pending" && expired {
+        if let Err(e) = crate::agent_jobs::finish_proposal_for_action(
+            pool,
+            &action_id,
+            false,
+            EXPIRED_OBSERVATION,
+        )
+        .await
+        {
+            tracing::warn!(error = %e, "agent job: the expired proposal was not recorded");
+        }
+        return answer_state("expired", Some(EXPIRED_OBSERVATION.to_string()));
+    }
     match crate::agent_jobs::observation_for_action(pool, &id, &action_id).await {
         Ok(Some(observation)) => {
             return answer_state(
@@ -1055,12 +1103,6 @@ pub(crate) async fn job_proposal(
         }
     }
     if status == "pending" {
-        if expired {
-            return answer_state(
-                "expired",
-                Some("the plan expired before the person approved it".to_string()),
-            );
-        }
         return answer_state("pending", None);
     }
     if status == "rejected" {
@@ -3446,5 +3488,167 @@ mod tests {
             answer,
             json!({"state": "rejected", "observation": "the person rejected the plan"})
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn expired_pod_plan_clears_pending_action_and_the_job_can_propose_again() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let job_id = register_pod_job(&pool, "alice").await;
+        let alice = pod_job_app(Arc::clone(&state), principal("alice"));
+        let body = json!({"steps": [job_metadata_step()], "reason": "document the table"});
+        let (status, plan) = pod_job_propose_call(&alice, &job_id, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        let action_id = plan["id"].as_str().unwrap().to_string();
+
+        sqlx::query(
+            "UPDATE agent_action SET expires_at = now() - interval '1 minute' WHERE id = $1::uuid",
+        )
+        .bind(&action_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (status, answer) = pod_job_proposal_call(&alice, &job_id, &action_id).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer,
+            json!({
+                "state": "expired",
+                "observation": "the plan expired before the person approved it",
+            })
+        );
+        let pending: Option<String> =
+            sqlx::query_scalar("SELECT pending_action::text FROM agent_job WHERE id = $1::uuid")
+                .bind(&job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(pending.is_none(), "expiry clears the job's waiting plan");
+        let (event, data): (String, Value) = sqlx::query_as(
+            "SELECT event, data FROM agent_job_event \
+             WHERE job_id = $1::uuid AND event = 'observation' ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(&job_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(event, "observation");
+        assert_eq!(data["actionId"], json!(action_id));
+        assert_eq!(data["approved"], json!(false));
+
+        let (status, plan) = pod_job_propose_call(&alice, &job_id, body).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(plan["reason"], json!("document the table"));
+        let pending: Option<String> =
+            sqlx::query_scalar("SELECT pending_action::text FROM agent_job WHERE id = $1::uuid")
+                .bind(&job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            pending.is_some(),
+            "the job waits on its new plan: {pending:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn job_proposal_answers_404_for_an_action_of_another_job() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let first_job = register_pod_job(&pool, "alice").await;
+        let alice = pod_job_app(Arc::clone(&state), principal("alice"));
+        let body = json!({"steps": [job_metadata_step()], "reason": "document the table"});
+        let (status, plan) = pod_job_propose_call(&alice, &first_job, body).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        let action_id = plan["id"].as_str().unwrap().to_string();
+
+        crate::agent_jobs::cancel_job(&pool, &first_job, "alice")
+            .await
+            .expect("cancelled");
+        let second_job = register_pod_job(&pool, "alice").await;
+        let (status, answer) = pod_job_proposal_call(&alice, &second_job, &action_id).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "an action of another job of the same user is not found: {answer}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn agent_principal_reaches_only_its_own_pods_job() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let body = json!({"steps": [job_metadata_step()], "reason": "document the table"});
+
+        // Own pod's job is reachable through `via: "agent"`.
+        let alice_pod = crate::agent_pods::name_for("alice");
+        let own_job = crate::agent_jobs::register_pod_job(
+            &pool,
+            "alice",
+            "do the work",
+            "default",
+            &alice_pod,
+        )
+        .await
+        .unwrap()
+        .id;
+        let agent_alice = pod_job_app(Arc::clone(&state), foreign_principal("alice", "agent"));
+        let (status, plan) = pod_job_propose_call(&agent_alice, &own_job, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        let action_id = plan["id"].as_str().unwrap().to_string();
+        let (status, answer) = pod_job_proposal_call(&agent_alice, &own_job, &action_id).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer, json!({"state": "pending"}));
+
+        // Another person's job is a 404.
+        let bob_job = crate::agent_jobs::register_pod_job(
+            &pool,
+            "bob",
+            "bob's work",
+            "default",
+            &crate::agent_pods::name_for("bob"),
+        )
+        .await
+        .unwrap()
+        .id;
+        let (status, answer) = pod_job_propose_call(&agent_alice, &bob_job, body.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+        let (status, answer) = pod_job_proposal_call(&agent_alice, &bob_job, &action_id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+
+        // A job naming a different pod than the caller's own is a 404.
+        let carol_job = crate::agent_jobs::register_pod_job(
+            &pool,
+            "carol",
+            "do the work",
+            "default",
+            "some-other-pod",
+        )
+        .await
+        .unwrap()
+        .id;
+        let agent_carol = pod_job_app(Arc::clone(&state), foreign_principal("carol", "agent"));
+        let (status, answer) = pod_job_propose_call(&agent_carol, &carol_job, body.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+
+        // An inline job is reached and refused with 409 on propose.
+        let inline_job = crate::agent_jobs::register(&pool, "dave", "inline", None, None, None)
+            .await
+            .unwrap()
+            .id;
+        let agent_dave = pod_job_app(Arc::clone(&state), foreign_principal("dave", "agent"));
+        let (status, answer) = pod_job_propose_call(&agent_dave, &inline_job, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(answer["error"], json!("this job is not a pod job"));
     }
 }

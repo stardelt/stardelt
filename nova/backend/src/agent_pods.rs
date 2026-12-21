@@ -1289,6 +1289,17 @@ async fn relay_pod_job(
         let wait = POD_JOB_IDLE_TIMEOUT.min(deadline - now);
         match tokio::time::timeout(wait, bytes.next()).await {
             Err(_) => {
+                match crate::agent_jobs::has_pending_action(pool, job_id).await {
+                    Ok(true) => {
+                        // The job is waiting for the person's decision: approval can take up to
+                        // `TTL_MINUTES`, longer than the idle timeout.
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(error = %error, "agent pod job: the pending plan was not read");
+                    }
+                }
                 tracing::warn!(agent_pod = %name, "the agent pod job stopped sending events");
                 fail_pod_job(pool, job_id).await;
                 return;
