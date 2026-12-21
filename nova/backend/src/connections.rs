@@ -83,7 +83,7 @@ pub struct NewConnection {
     /// Render this connection as a read-only catalog in the query engines (`src_<name>`).
     /// Only a group `postgresql` connection with `config.database`, a group `iceberg-rest`
     /// connection with `config.uri` and `config.warehouse`, or a group `delta` connection with
-    /// `config.hiveMetastoreUri`, may set it (stardelt#1895, #71, #81).
+    /// `config.hiveMetastoreUri` and its own S3 settings, may set it (stardelt#1895, #71, #81).
     #[serde(default, rename = "readableAsCatalog")]
     pub readable_as_catalog: bool,
     /// `secrets.mode: external`: the path of the value in the enterprise store. A request with
@@ -266,9 +266,10 @@ pub const READABLE_ADMIN_SENTENCE: &str =
 /// `readableAsCatalog` is read-only and needs a source to read: a group postgresql
 /// connection whose `config.database` names it (stardelt#1895), a group iceberg-rest
 /// connection with `config.uri` and `config.warehouse` (#71), or a group delta connection with
-/// `config.hiveMetastoreUri` (#81). The host, port and database must be plain names
-/// (`source_catalog_settings_ok`); the iceberg-rest settings are checked by
-/// `iceberg_rest_catalog_settings_ok` and the delta settings by `delta_catalog_settings_ok`.
+/// `config.hiveMetastoreUri` and `config.s3Endpoint` plus its own S3 secret keys (#81, #3901). The
+/// host, port and database must be plain names (`source_catalog_settings_ok`); the iceberg-rest
+/// settings are checked by `iceberg_rest_catalog_settings_ok` and the delta settings by
+/// `delta_catalog_settings_ok`.
 fn validate_readable_as_catalog(req: &NewConnection, who: &Identity) -> Result<(), String> {
     if !req.readable_as_catalog {
         return Ok(());
@@ -295,10 +296,17 @@ fn validate_readable_as_catalog(req: &NewConnection, who: &Identity) -> Result<(
             stardelt_crds::connection::iceberg_rest_catalog_settings_ok(&req.config, token)
         }
         "delta" if req.scope == Scope::Group && non_empty("hiveMetastoreUri") => {
-            stardelt_crds::connection::delta_catalog_settings_ok(&req.config)
+            let has_key = |key: &str| {
+                req.secret.contains_key(key) || req.secret_keys.iter().any(|k| k == key)
+            };
+            stardelt_crds::connection::delta_catalog_settings_ok(
+                &req.config,
+                has_key("accessKey"),
+                has_key("secretKey"),
+            )
         }
         _ => Err(
-            "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri"
+            "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri, config.s3Endpoint and the secret keys accessKey and secretKey"
                 .into(),
         ),
     }
@@ -1277,12 +1285,27 @@ mod tests {
 
         let mut readable = base.clone();
         readable["readableAsCatalog"] = json!(true);
+        readable["config"] = json!({
+            "hiveMetastoreUri": "thrift://hive.example.com:9083",
+            "s3Endpoint": "https://s3.example.com"
+        });
+        readable["secret"] = json!({ "accessKey": "key", "secretKey": "secret" });
         let req: NewConnection = serde_json::from_value(readable.clone()).unwrap();
         assert!(validate_new(&req, &admin()).is_ok());
 
         let req: NewConnection = serde_json::from_value(readable).unwrap();
         let err = validate_new(&req, &member()).unwrap_err();
         assert_eq!(err, READABLE_ADMIN_SENTENCE);
+
+        let mut missing_keys = base.clone();
+        missing_keys["readableAsCatalog"] = json!(true);
+        missing_keys["config"] = json!({
+            "hiveMetastoreUri": "thrift://hive.example.com:9083",
+            "s3Endpoint": "https://s3.example.com"
+        });
+        let req: NewConnection = serde_json::from_value(missing_keys).unwrap();
+        let err = validate_new(&req, &admin()).unwrap_err();
+        assert_eq!(err, stardelt_crds::connection::DELTA_SETTINGS_SENTENCE);
 
         let mut unsafe_readable = base.clone();
         unsafe_readable["readableAsCatalog"] = json!(true);

@@ -172,8 +172,8 @@
           "rule": "self.type != 'mlflow' || (has(self.config) && 'trackingUrl' in self.config)"
         },
         {
-          "message": "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri",
-          "rule": "!self.readableAsCatalog || (self.scope == 'group' && ((self.type == 'postgresql' && has(self.config) && 'database' in self.config) || (self.type == 'iceberg-rest' && has(self.config) && 'uri' in self.config && 'warehouse' in self.config) || (self.type == 'delta' && has(self.config) && 'hiveMetastoreUri' in self.config)))"
+          "message": "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri, config.s3Endpoint and the secret keys accessKey and secretKey",
+          "rule": "!self.readableAsCatalog || (self.scope == 'group' && ((self.type == 'postgresql' && has(self.config) && 'database' in self.config) || (self.type == 'iceberg-rest' && has(self.config) && 'uri' in self.config && 'warehouse' in self.config) || (self.type == 'delta' && has(self.config) && 'hiveMetastoreUri' in self.config && 's3Endpoint' in self.config && has(self.secret) && 'accessKey' in self.secret.keys && 'secretKey' in self.secret.keys)))"
         }
       ]
     },

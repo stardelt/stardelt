@@ -134,8 +134,8 @@ pub struct ConnectionSecret {
         "message": "an mlflow connection needs the setting trackingUrl"
     },
     {
-        "rule": "!self.readableAsCatalog || (self.scope == 'group' && ((self.type == 'postgresql' && has(self.config) && 'database' in self.config) || (self.type == 'iceberg-rest' && has(self.config) && 'uri' in self.config && 'warehouse' in self.config) || (self.type == 'delta' && has(self.config) && 'hiveMetastoreUri' in self.config)))",
-        "message": "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri"
+        "rule": "!self.readableAsCatalog || (self.scope == 'group' && ((self.type == 'postgresql' && has(self.config) && 'database' in self.config) || (self.type == 'iceberg-rest' && has(self.config) && 'uri' in self.config && 'warehouse' in self.config) || (self.type == 'delta' && has(self.config) && 'hiveMetastoreUri' in self.config && 's3Endpoint' in self.config && has(self.secret) && 'accessKey' in self.secret.keys && 'secretKey' in self.secret.keys)))",
+        "message": "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri, config.s3Endpoint and the secret keys accessKey and secretKey"
     }
 ]))]
 pub struct ConnectionSpec {
@@ -341,11 +341,15 @@ impl ConnectionSpec {
                     iceberg_rest_catalog_settings_ok(&self.config, has_key("token"))?;
                 }
                 (ConnectionScope::Group, ConnectionType::Delta) => {
-                    delta_catalog_settings_ok(&self.config)?;
+                    delta_catalog_settings_ok(
+                        &self.config,
+                        has_key("accessKey"),
+                        has_key("secretKey"),
+                    )?;
                 }
                 _ => {
                     return Err(
-                        "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri"
+                        "readableAsCatalog needs a group postgresql connection with config.database, a group iceberg-rest connection with config.uri and config.warehouse, or a group delta connection with config.hiveMetastoreUri, config.s3Endpoint and the secret keys accessKey and secretKey"
                             .to_string(),
                     );
                 }
@@ -489,13 +493,52 @@ pub fn iceberg_rest_catalog_settings_ok(
     }
 }
 
-/// The sentence for a delta catalog whose settings are not plain names (#81).
-pub const DELTA_SETTINGS_SENTENCE: &str = "readableAsCatalog needs config.hiveMetastoreUri as a thrift://host:port URL without spaces, quotes, $, backslash or control characters";
+/// The sentence for a delta catalog whose settings are not plain names (#81, #3901).
+pub const DELTA_SETTINGS_SENTENCE: &str = "readableAsCatalog needs config.hiveMetastoreUri as a thrift://host:port URL, config.s3Endpoint as an http:// or https:// URL, config.s3Region, when set, of 1 to 63 lower-case letters, digits and -, and the secret keys accessKey and secretKey; URLs have no spaces, quotes, $, backslash or control characters";
 
-/// Check the settings of a readable `delta` connection (#81): Trino's Delta Lake connector
-/// reads `hive.metastore.uri` from its catalog properties file, so the URI must be a plain
-/// `thrift://host:port` URL.
-pub fn delta_catalog_settings_ok(config: &BTreeMap<String, String>) -> Result<(), String> {
+/// Check the settings of a readable `delta` connection (#81, #3901): Trino's Delta Lake connector
+/// reads `hive.metastore.uri`, `s3.endpoint` and `s3.region` from its catalog properties file, so
+/// the metastore URI and the endpoint must be plain URLs and the region a plain name. The S3
+/// credentials must be the connection's own secret keys, never the warehouse's.
+pub fn delta_catalog_settings_ok(
+    config: &BTreeMap<String, String>,
+    access_key: bool,
+    secret_key: bool,
+) -> Result<(), String> {
+    let plain_url = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 512
+            && (value.starts_with("http://") || value.starts_with("https://"))
+            && {
+                let rest = &value[value.find("://").map_or(0, |i| i + 3)..];
+                let authority = rest.split('/').next().unwrap_or("");
+                !authority.is_empty()
+            }
+            && value.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'.' | b'_'
+                            | b'~'
+                            | b':'
+                            | b'/'
+                            | b'?'
+                            | b'#'
+                            | b'@'
+                            | b'!'
+                            | b'&'
+                            | b'('
+                            | b')'
+                            | b'*'
+                            | b'+'
+                            | b','
+                            | b';'
+                            | b'='
+                            | b'%'
+                            | b'-'
+                    )
+            })
+    };
     let uri_ok = config.get("hiveMetastoreUri").is_some_and(|uri| {
         !uri.is_empty()
             && uri.len() <= 512
@@ -530,7 +573,17 @@ pub fn delta_catalog_settings_ok(config: &BTreeMap<String, String>) -> Result<()
                     )
             })
     });
-    if uri_ok {
+    let endpoint_ok = config
+        .get("s3Endpoint")
+        .is_some_and(|endpoint| plain_url(endpoint));
+    let region_ok = config.get("s3Region").is_none_or(|region| {
+        !region.is_empty()
+            && region.len() <= 63
+            && region
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    });
+    if uri_ok && endpoint_ok && region_ok && access_key && secret_key {
         Ok(())
     } else {
         Err(DELTA_SETTINGS_SENTENCE.to_string())
