@@ -23,9 +23,10 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, ListParams};
+use kube::api::{Api, ApiResource, DynamicObject, ListParams};
 use serde::Serialize;
 use serde_json::{Value, json};
+use stardelt_crds::volume::Volume as VolumeKind;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -174,11 +175,10 @@ pub(crate) async fn list(
         )
             .into_response();
     };
-    // `Volume` is not in stardelt-crds yet (#1628 S4); this is the only copy of the name.
     let api: Api<DynamicObject> = Api::namespaced_with(
         client.clone(),
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk("stardelt.io", "v1alpha1", "Volume")),
+        &ApiResource::erase::<VolumeKind>(&()),
     );
     match api.list(&ListParams::default()).await {
         Ok(list) => {

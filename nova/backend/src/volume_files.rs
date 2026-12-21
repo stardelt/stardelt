@@ -18,10 +18,11 @@ use axum::{
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind};
+use kube::api::{Api, ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use stardelt_crds::volume::Volume as VolumeKind;
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -241,7 +242,7 @@ pub(crate) async fn lookup(state: &AppState, name: &str) -> Result<Target, Respo
     let volume_api: Api<DynamicObject> = Api::namespaced_with(
         client.clone(),
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk("stardelt.io", "v1alpha1", "Volume")),
+        &ApiResource::erase::<VolumeKind>(&()),
     );
     let volume = match volume_api.get_opt(name).await {
         Ok(Some(obj)) => obj,
@@ -348,7 +349,7 @@ pub(crate) async fn authorize(
     let volume_api: Api<DynamicObject> = Api::namespaced_with(
         client.clone(),
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk("stardelt.io", "v1alpha1", "Volume")),
+        &ApiResource::erase::<VolumeKind>(&()),
     );
     let volume = match volume_api.get_opt(&target.name).await {
         Ok(Some(obj)) => obj,
