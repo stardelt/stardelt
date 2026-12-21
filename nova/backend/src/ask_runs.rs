@@ -63,7 +63,7 @@ impl RunState {
     }
 }
 
-/// One SSE event a run recorded: its name (`step`, `answer` or `error`) and its JSON payload.
+/// One SSE event a run recorded: its name (`step`, `budget`, `answer` or `error`) and its JSON payload.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StoredEvent {
     pub(crate) event: &'static str,
@@ -236,6 +236,12 @@ impl RunEntry {
         push_event(&self.sender, &mut inner.events, "step", step)
     }
 
+    /// Records and broadcasts one non-terminal `budget` event.
+    pub(crate) fn record_budget(&self, budget: Value) -> StoredEvent {
+        let mut inner = self.lock();
+        push_event(&self.sender, &mut inner.events, "budget", budget)
+    }
+
     /// The guard's terminal event: only an entry still running is interrupted.
     fn mark_interrupted(&self) {
         let mut inner = self.lock();
@@ -343,6 +349,8 @@ pub(crate) enum RegisterError {
 #[derive(Default)]
 pub(crate) struct AskRuns {
     entries: Mutex<HashMap<String, Arc<RunEntry>>>,
+    /// Task continuations keyed by the pending action id (kept in memory only).
+    continuations: Mutex<HashMap<String, crate::ask::PendingContinuation>>,
 }
 
 impl AskRuns {
@@ -404,6 +412,68 @@ impl AskRuns {
         ));
         entries.insert(entry.id.clone(), Arc::clone(&entry));
         Ok(entry)
+    }
+
+    /// Registers a continuation run without the three-running limit: approval continues the task.
+    pub(crate) fn register_continuation(
+        &self,
+        sub: &str,
+        question: &str,
+        mode: Option<String>,
+        endpoint: Option<String>,
+        conversation: Option<i64>,
+    ) -> Result<Arc<RunEntry>, RegisterError> {
+        let mut entries = self.lock();
+        let now = now();
+        Self::sweep_locked(&mut entries, now);
+        let id = loop {
+            let id = new_run_id().map_err(|_| RegisterError::NoRandomness)?;
+            if !entries.contains_key(&id) {
+                break id;
+            }
+        };
+        let entry = Arc::new(RunEntry::new(
+            id,
+            sub.to_string(),
+            question.to_string(),
+            mode,
+            endpoint,
+            now,
+            conversation,
+        ));
+        entries.insert(entry.id.clone(), Arc::clone(&entry));
+        Ok(entry)
+    }
+
+    fn continuations(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, crate::ask::PendingContinuation>> {
+        self.continuations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Remembers the task continuation a pending plan can resume from.
+    pub(crate) fn remember_continuation(
+        &self,
+        action_id: &str,
+        continuation: crate::ask::PendingContinuation,
+    ) {
+        self.continuations()
+            .insert(action_id.to_string(), continuation);
+    }
+
+    /// Takes the continuation for `action_id`; an approval resumes it once.
+    pub(crate) fn take_continuation(
+        &self,
+        action_id: &str,
+    ) -> Option<crate::ask::PendingContinuation> {
+        self.continuations().remove(action_id)
+    }
+
+    /// Drops the continuation for `action_id`; a rejection ends the task.
+    pub(crate) fn forget_continuation(&self, action_id: &str) {
+        self.continuations().remove(action_id);
     }
 
     /// The caller's running runs and those ended in the last ten minutes, newest start first.
@@ -544,7 +614,7 @@ pub(crate) async fn list(
     operation_id = "ask_run_events",
     path = "/api/ask/runs/{id}/events",
     tag = "public",
-    description = "Reattaches to one of the caller's own Agent runs as a `text/event-stream`: it first emits every event the run has recorded in order — `step` with one `AskStep`, then the terminal `answer` with the `AskAnswer` or `error` with `{\"error\": ..., \"status\": ...}` — then live events until the terminal one, and closes. A finished run replays its recorded events and closes; there is no `run` event on reattach. A missing id, an expired run (kept 10 minutes after it ended) and another person's run all answer `404` `{\"error\":\"no such Agent run\"}`. A keep-alive comment goes out every 15 seconds and every answer carries `Cache-Control: no-store`.",
+    description = "Reattaches to one of the caller's own Agent runs as a `text/event-stream`: it first emits every event the run has recorded in order — `step` with one `AskStep`, `budget` with one `TaskBudgetStatus`, then the terminal `answer` with the `AskAnswer` or `error` with `{\"error\": ..., \"status\": ...}` — then live events until the terminal one, and closes. A finished run replays its recorded events and closes; there is no `run` event on reattach. A missing id, an expired run (kept 10 minutes after it ended) and another person's run all answer `404` `{\"error\":\"no such Agent run\"}`. A keep-alive comment goes out every 15 seconds and every answer carries `Cache-Control: no-store`.",
     params(("id" = String, Path, description = "The run id, from POST /api/ask/stream's first `run` event or GET /api/ask/runs")),
     responses(
         (status = 200, description = "The recorded events in order, then live events, ending after the terminal event", body = String, content_type = "text/event-stream"),
@@ -725,6 +795,8 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            budget: None,
+            action_outcome: None,
             conversation_id,
         }
     }
@@ -1207,5 +1279,92 @@ mod tests {
         assert_eq!(entry.conversation(), Some(77));
         assert_eq!(entry.state(), RunState::Answered);
         assert!(entry.ended_at().is_some());
+    }
+
+    #[test]
+    fn continuation_store_remembers_takes_once_and_forgets() {
+        let runs = AskRuns::new();
+        let make = |action_id: &str| crate::ask::PendingContinuation {
+            sub: "alice".to_string(),
+            group: None,
+            question: "create the table".to_string(),
+            conversation: Some(7),
+            mode: crate::ask::AskMode::Agent,
+            endpoint: "default".to_string(),
+            messages: vec![json!({"role": "user", "content": "create the table"})],
+            steps: Vec::new(),
+            tables: Vec::new(),
+            last_sql: None,
+            usage: crate::ask_agent::TaskUsage::default(),
+            budget: crate::ask_agent::TaskBudget::inline(),
+            started_at: std::time::Instant::now(),
+            pending: crate::agent_actions::PendingAction {
+                id: action_id.to_string(),
+                statement: String::new(),
+                reason: "why".to_string(),
+                expires_at: "2026-12-21T12:00:00Z".to_string(),
+                steps: Vec::new(),
+            },
+            send_rows: false,
+            send_aggregates: false,
+            send_logs: true,
+            principal: None,
+        };
+        runs.remember_continuation("action-a", make("action-a"));
+        assert!(runs.take_continuation("action-a").is_some());
+        assert!(
+            runs.take_continuation("action-a").is_none(),
+            "a continuation is taken once"
+        );
+        runs.remember_continuation("action-b", make("action-b"));
+        runs.forget_continuation("action-b");
+        assert!(
+            runs.take_continuation("action-b").is_none(),
+            "reject forgets the continuation"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_budget_event_is_replayed_and_is_not_terminal() {
+        let state = crate::router_tests::test_state();
+        let budget = StoredEvent {
+            event: "budget",
+            data: json!({
+                "limits": {"maxModelCalls": 16, "maxToolCalls": 24, "maxProposals": 3, "maxMinutes": 10},
+                "used": {"modelCalls": 1, "toolCalls": 0, "proposals": 0, "elapsedSeconds": 0},
+            }),
+        };
+        assert!(!budget.is_terminal(), "a budget event is not terminal");
+        state.ask_runs.insert_for_test(
+            "run-budget",
+            "alice",
+            RunState::Answered,
+            Some(7),
+            "budgeted question",
+            ago(20),
+            Some(ago(5)),
+            vec![
+                budget.clone(),
+                step("one"),
+                StoredEvent {
+                    event: "answer",
+                    data: json!({"conversationId": 7}),
+                },
+            ],
+        );
+        let response = runs_app(Arc::clone(&state), "alice")
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ask/runs/run-budget/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let events = sse_events(&body_text(response).await);
+        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["budget", "step", "answer"]);
+        assert_eq!(events[0].1, budget.data);
+        assert_eq!(events[0].1["used"]["modelCalls"], json!(1));
     }
 }

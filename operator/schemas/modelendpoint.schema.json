@@ -44,11 +44,35 @@
           ],
           "type": "string"
         },
-        "maxToolCalls": {
-          "default": 6,
-          "description": "At most this many tool calls per question in Ask and Agent mode, 1 to 20. Default 6.",
+        "maxMinutes": {
+          "default": 10,
+          "description": "At most this many minutes one task may run in Ask and Agent mode, 1 to 10. Default 10.",
           "format": "uint32",
-          "maximum": 20.0,
+          "maximum": 10.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "maxModelCalls": {
+          "default": 16,
+          "description": "At most this many model calls per task in Ask and Agent mode, 1 to 16. Default 16.",
+          "format": "uint32",
+          "maximum": 16.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "maxProposals": {
+          "default": 3,
+          "description": "At most this many plan proposals per task in Agent mode, 1 to 3. Default 3.",
+          "format": "uint32",
+          "maximum": 3.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "maxToolCalls": {
+          "default": 24,
+          "description": "At most this many tool calls per task in Ask and Agent mode, 1 to 24. Default 24.",
+          "format": "uint32",
+          "maximum": 24.0,
           "minimum": 1.0,
           "type": "integer"
         },

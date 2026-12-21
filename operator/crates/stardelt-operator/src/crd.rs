@@ -2524,12 +2524,35 @@ mod tests {
             spec.send_logs,
             "task logs reach the model unless an administrator turns them off (#3100)"
         );
-        assert_eq!(spec.max_tool_calls, 6, "the tool cap defaults to 6 (#3113)");
+        assert_eq!(
+            spec.max_model_calls, 16,
+            "the model-call cap defaults to 16 per task"
+        );
+        assert_eq!(
+            spec.max_tool_calls, 24,
+            "the tool cap defaults to 24 per task (#3113, #3728)"
+        );
+        assert_eq!(
+            spec.max_proposals, 3,
+            "the proposal cap defaults to 3 per task"
+        );
+        assert_eq!(
+            spec.max_minutes, 10,
+            "the time cap defaults to 10 minutes per task"
+        );
         let crd = serde_json::to_value(ModelEndpoint::crd()).expect("crd");
-        let field = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
-            ["properties"]["maxToolCalls"];
-        assert_eq!(field["minimum"], serde_json::json!(1.0), "{field}");
-        assert_eq!(field["maximum"], serde_json::json!(20.0), "{field}");
+        let properties = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+            ["properties"];
+        for (name, max) in [
+            ("maxModelCalls", 16.0),
+            ("maxToolCalls", 24.0),
+            ("maxProposals", 3.0),
+            ("maxMinutes", 10.0),
+        ] {
+            let field = &properties[name];
+            assert_eq!(field["minimum"], serde_json::json!(1.0), "{name}: {field}");
+            assert_eq!(field["maximum"], serde_json::json!(max), "{name}: {field}");
+        }
         assert!(spec.key_ref.is_none());
     }
 

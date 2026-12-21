@@ -599,6 +599,128 @@ const proposal = () => ({
   pendingAction: { ...pendingAction, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
 })
 
+test('a running task shows its budget live, and the line is gone after the answer', async ({ page }) => {
+  // A controllable stream so the live block can be read before the answer arrives: budget
+  // and step first, then the answer (#3820).
+  await page.addInitScript(() => {
+    type Control = { push: (chunk: string) => void; end: () => void }
+    const w = window as unknown as { __askStream?: Control }
+    const encoder = new TextEncoder()
+    let controller: ReadableStreamDefaultController<Uint8Array> | null = null
+    w.__askStream = {
+      push: (chunk) => controller?.enqueue(encoder.encode(chunk)),
+      end: () => controller?.close(),
+    }
+    const original = window.fetch.bind(window)
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (url.startsWith('/api/ask/stream')) {
+        const body = new ReadableStream<Uint8Array>({ start(c) { controller = c } })
+        return Promise.resolve(new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }))
+      }
+      return original(input, init)
+    }
+  })
+  await stub(page)
+  await view(page, 'dark', 1440, 900)
+  const panel = page.locator('#ask-panel')
+  await ask(page, 'How many customer rows did the shop read yesterday?')
+  await expect(panel.getByTestId('agent-live')).toBeVisible()
+
+  const push = (text: string) => page.evaluate((chunk) => {
+    (window as unknown as { __askStream: { push: (c: string) => void } }).__askStream.push(chunk)
+  }, text)
+  await push(
+    `event: budget\ndata: ${JSON.stringify({
+      limits: { maxModelCalls: 16, maxToolCalls: 24, maxProposals: 3, maxMinutes: 10 },
+      used: { modelCalls: 1, toolCalls: 1, proposals: 0, elapsedSeconds: 0 },
+    })}\n\n`
+    + `event: step\ndata: ${JSON.stringify({
+      tool: 'sql_read', arguments: { sql: SQL }, summary: 'sql_read: 2 rows', rows: null,
+    })}\n\n`,
+  )
+  await expect(panel.getByTestId('agent-budget')).toHaveText(
+    'Model 1/16 · tools 1/24 · plans 0/3 · 10 min left',
+  )
+  await expect(panel.getByTestId('agent-live')).toContainText('sql_read')
+
+  await push(`event: answer\ndata: ${JSON.stringify(PASSED)}\n\n`)
+  await page.evaluate(() => {
+    (window as unknown as { __askStream: { end: () => void } }).__askStream.end()
+  })
+  await expect(panel.getByTestId('agent-answer')).toContainText('How many customer rows the shop read yesterday.')
+  await expect(panel.getByTestId('agent-budget')).toHaveCount(0)
+  await expect(panel.getByTestId('agent-live')).toHaveCount(0)
+})
+
+test('approving a plan attaches to the continuation and shows its read-back in the same turn', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  let approved = false
+  let attached = false
+  const approvedAction = {
+    ...pendingAction,
+    expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+  }
+  const READ_BACK = {
+    tool: 'sql_read',
+    arguments: { sql: 'SELECT count(*) AS n FROM bronze.shop.customers WHERE id >= 1001' },
+    summary: 'sql_read: 1 row',
+    rows: [['n'], [2]],
+  }
+  const outcome = {
+    status: 'approved',
+    result: { steps: [{ status: 'ran', detail: { row_count: 1 } }] },
+  }
+  const continued = {
+    ...AGENT,
+    sql: null,
+    steps: [READ_BACK],
+    text: 'The two customers are inserted; the read-back counted 2 rows.',
+    pendingAction: approvedAction,
+    actionOutcome: outcome,
+    conversationId: 2,
+  }
+  await stub(page, {
+    sent,
+    ask: { ...proposal(), conversationId: 2 },
+    action: (route) => {
+      approved = true
+      return json(route, outcome)
+    },
+    runs: (route) => json(route, {
+      runs: approved && !attached ? [{
+        id: 'run-cont', conversation: 2, question: 'insert two new customers into bronze.shop.customers',
+        state: 'running', startedAt: '2026-12-21T10:00:00Z', endedAt: null, stepCount: 1,
+      }] : [],
+    }),
+    attach: (route) => {
+      attached = true
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `event: step\ndata: ${JSON.stringify(READ_BACK)}\n\n`
+          + `event: answer\ndata: ${JSON.stringify(continued)}\n\n`,
+      })
+    },
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'insert two new customers into bronze.shop.customers')
+  const panel = page.locator('#ask-panel')
+  await panel.getByTestId('ask-proposal-approve').click()
+
+  await expect(panel.getByText('The two customers are inserted; the read-back counted 2 rows.')).toBeVisible()
+  await expect(panel.getByTestId('ask-proposal')).toHaveAttribute('data-state', 'approved')
+  await expect(panel.getByTestId('ask-proposal').getByText('Ran as you', { exact: true })).toBeVisible()
+  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Approved')
+  await expect(panel.getByTestId('agent-worked-toggle')).toHaveText('Worked · 1 step')
+  await expect(panel.getByTestId('agent-live')).toHaveCount(0)
+  expect(sent).toHaveLength(1)
+  await expect(panel.getByText('insert two new customers into bronze.shop.customers')).toHaveCount(1)
+})
+
 test('an Ask answer never shows Approve', async ({ page }) => {
   await stub(page, { ask: { ...proposal(), mode: 'ask' } })
   await view(page, 'dark', 1440, 900)

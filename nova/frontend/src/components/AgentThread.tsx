@@ -1,10 +1,10 @@
-import type { AskStep } from '../api'
+import type { AskStep, AskTaskBudgetStatus } from '../api'
 import type { Turn } from '../agentThread'
 import { AgentAnswer } from './AgentAnswer'
 import { Button } from '@/components/ui/button'
 
-/** One question in the Agent: the shared turn, plus the steps its answer is taking. */
-export type ThreadTurn = Turn & { steps: AskStep[] }
+/** One question in the Agent: the shared turn, plus the steps and budget its answer is taking. */
+export type ThreadTurn = Turn & { steps: AskStep[]; budget?: AskTaskBudgetStatus }
 
 /**
  * The Agent's turn list, drawn the same way in the panel and on the page (#3111 A1): your
@@ -52,7 +52,12 @@ export function AgentThread({ turns, busy, variant, onAskAgain, turnRef, answerR
             )}
             {(turn.answer || running) && (
               <div ref={el => answerRef?.(i, el)}>
-                <AgentAnswer answer={turn.answer} question={turn.question} live={running ? turn.steps : undefined} />
+                <AgentAnswer
+                  answer={turn.answer}
+                  question={turn.question}
+                  live={running ? turn.steps : undefined}
+                  liveBudget={running ? turn.budget : undefined}
+                />
               </div>
             )}
           </div>

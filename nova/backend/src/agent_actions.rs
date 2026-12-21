@@ -599,7 +599,7 @@ pub(crate) fn size_refusal(statement: &str, reason: &str) -> Option<String> {
 
 /// What `approve` and `reject` answer: how the proposal ended, and the engine's result when
 /// it ran.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActionAnswer {
     /// `approved`, `failed` or `rejected`.
@@ -638,22 +638,32 @@ struct Refusal {
     message: &'static str,
 }
 
+/// The row a decision names, when it is the caller's and still `pending` (D4).
+struct PendingRow {
+    statement: Option<String>,
+    steps: Vec<PlanStep>,
+    reason: String,
+    expires_at: String,
+}
+
 /// The row a decision names, when it is the caller's and still `pending` (D4): the statement
-/// (possibly `NULL` for a multi-step plan) and the steps as stored.
+/// (possibly `NULL` for a multi-step plan), the steps as stored, the reason and the expiry.
 async fn pending_row(
     pool: &sqlx::PgPool,
     id: Uuid,
     sub: &str,
-) -> Result<Result<(Option<String>, Vec<PlanStep>), Refusal>, sqlx::Error> {
-    let row: Option<(Option<String>, Option<Value>, String, bool)> = sqlx::query_as(
-        "SELECT statement, steps, status, (expires_at <= now()) AS expired \
+) -> Result<Result<PendingRow, Refusal>, sqlx::Error> {
+    type PendingRowQuery = (Option<String>, Option<Value>, String, bool, String, i64);
+    let row: Option<PendingRowQuery> = sqlx::query_as(
+        "SELECT statement, steps, status, (expires_at <= now()) AS expired, reason, \
+                extract(epoch FROM expires_at)::bigint \
          FROM agent_action WHERE id = $1::uuid AND sub = $2",
     )
     .bind(id.to_string())
     .bind(sub)
     .fetch_optional(pool)
     .await?;
-    let Some((statement, steps_json, status, expired)) = row else {
+    let Some((statement, steps_json, status, expired, reason, expires_epoch)) = row else {
         // Another person's id is the same answer as a missing one: the API never confirms it.
         return Ok(Err(Refusal {
             status: StatusCode::NOT_FOUND,
@@ -673,12 +683,81 @@ async fn pending_row(
         }));
     }
     let steps: Vec<PlanStep> = plan_steps_of(statement.as_deref(), steps_json);
-    Ok(Ok((statement, steps)))
+    Ok(Ok(PendingRow {
+        statement,
+        steps,
+        reason,
+        expires_at: crate::rfc3339::format_rfc3339(expires_epoch),
+    }))
 }
 
 /// Whether the decision caller may decide: a browser session, or dev mode with no principal.
 fn session_only(caller: Option<&Principal>) -> bool {
     matches!(caller.map(|p| p.via), None | Some("session"))
+}
+
+/// The user message sent to the model after approval: the observation JSON (row-bearing
+/// details follow the endpoint's `sendRows`/`sendAggregates` policy), cut at 8,000 characters.
+pub(crate) fn continuation_observation(
+    action: &PendingAction,
+    answer: &ActionAnswer,
+    send_rows: bool,
+    send_aggregates: bool,
+) -> String {
+    let outcomes = answer
+        .result
+        .as_ref()
+        .and_then(|result| result.get("steps"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let steps: Vec<Value> = action
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let outcome = outcomes
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| json!({"status": "not_run", "detail": Value::Null}));
+            let status = outcome
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("not_run")
+                .to_string();
+            let detail = outcome.get("detail").cloned().unwrap_or(Value::Null);
+            let row_bearing = detail.get("rows").is_some()
+                || detail.get("row_count").is_some()
+                || detail.get("rowCount").is_some();
+            let detail = if row_bearing {
+                crate::ask_agent::with_rows_policy(detail, send_rows, send_aggregates)
+            } else {
+                detail
+            };
+            json!({
+                "index": index + 1,
+                "kind": step.kind,
+                "class": step.class,
+                "target": step.target,
+                "status": status,
+                "detail": detail,
+            })
+        })
+        .collect();
+    let observation = json!({
+        "status": answer.status,
+        "steps": steps,
+    });
+    let observation = crate::ask_agent::cut(observation, crate::ask_agent::MAX_TOOL_RESULT_CHARS);
+    let rendered = serde_json::to_string(&observation).unwrap_or_else(|_| "{}".to_string());
+    let outcome = if answer.status == "approved" {
+        "All steps ran."
+    } else {
+        "One or more steps failed."
+    };
+    format!(
+        "The person approved the plan. {outcome} The observation is:\n{rendered}\nContinue the task: read every write back with sql_read and cite the check in your final answer. If another change is needed, propose it again with propose_actions. If a step failed, explain the failure and do not silently retry it."
+    )
 }
 
 /// `POST /api/ask/actions/{id}/approve` (D4): run the plan's steps in order as the caller,
@@ -719,7 +798,12 @@ pub(crate) async fn approve(
         return not_found();
     };
     let sub = sub_of(caller.as_ref().map(|c| &c.0), &state.dev_user);
-    let (statement, steps) = match pending_row(pool, id, &sub).await {
+    let PendingRow {
+        statement,
+        steps,
+        reason,
+        expires_at,
+    } = match pending_row(pool, id, &sub).await {
         Ok(Ok(row)) => row,
         Ok(Err(refusal)) => return fail(refusal.status, refusal.message),
         Err(e) => return store_failed(e),
@@ -807,16 +891,33 @@ pub(crate) async fn approve(
         .or_else(|| steps.first().and_then(|s| s.sql.as_deref()))
         .unwrap_or("");
     crate::audit::agent_data_change_event(&sub, &id.to_string(), outcome, first);
-    no_store(
-        (
-            StatusCode::OK,
-            Json(ActionAnswer {
-                status: outcome.to_string(),
-                result: Some(result),
-            }),
-        )
-            .into_response(),
-    )
+    let action_answer = ActionAnswer {
+        status: outcome.to_string(),
+        result: Some(result),
+    };
+    let approved = PendingAction {
+        id: id.to_string(),
+        statement: statement.clone().unwrap_or_default(),
+        reason,
+        expires_at,
+        steps: steps.clone(),
+    };
+    if let Some(continuation) = state.ask_runs.take_continuation(&id.to_string()) {
+        let observation = continuation_observation(
+            &approved,
+            &action_answer,
+            continuation.send_rows,
+            continuation.send_aggregates,
+        );
+        crate::ask::spawn_continuation(
+            &state,
+            continuation,
+            approved,
+            action_answer.clone(),
+            observation,
+        );
+    }
+    no_store((StatusCode::OK, Json(action_answer)).into_response())
 }
 
 /// Re-check one stored step as the approving principal (#3227): a grant revoked between
@@ -1061,7 +1162,7 @@ pub(crate) async fn reject(
         return not_found();
     };
     let sub = sub_of(caller.as_ref().map(|c| &c.0), &state.dev_user);
-    let (statement, _) = match pending_row(pool, id, &sub).await {
+    let PendingRow { statement, .. } = match pending_row(pool, id, &sub).await {
         Ok(Ok(row)) => row,
         Ok(Err(refusal)) => return fail(refusal.status, refusal.message),
         Err(e) => return store_failed(e),
@@ -1085,6 +1186,7 @@ pub(crate) async fn reject(
         "rejected",
         statement.as_deref().unwrap_or(""),
     );
+    state.ask_runs.forget_continuation(&id.to_string());
     no_store(
         (
             StatusCode::OK,
@@ -1457,6 +1559,80 @@ mod tests {
         assert!(size_refusal("INSERT INTO t VALUES (1)", "   ").is_some());
         assert!(size_refusal("INSERT INTO t VALUES (1)", &"x".repeat(501)).is_some());
         assert!(size_refusal(&"x".repeat(20_001), "why").is_some());
+    }
+
+    #[test]
+    fn the_observation_strips_rows_without_send_rows_and_keeps_one_aggregate() {
+        let action = PendingAction {
+            id: "5c1f1a2e-0000-4000-8000-000000000001".to_string(),
+            statement: String::new(),
+            reason: "shape the table".to_string(),
+            expires_at: "2026-12-21T12:00:00Z".to_string(),
+            steps: vec![
+                PlanStep {
+                    kind: "sql".to_string(),
+                    sql: Some("CREATE TABLE bronze.shop.t AS SELECT 1 AS id".to_string()),
+                    tool: None,
+                    arguments: None,
+                    class: "change".to_string(),
+                    target: Some("bronze".to_string()),
+                    arguments_sha256: "abc".to_string(),
+                },
+                PlanStep {
+                    kind: "sql".to_string(),
+                    sql: Some("SELECT count(*) AS n FROM bronze.shop.t".to_string()),
+                    tool: None,
+                    arguments: None,
+                    class: "change".to_string(),
+                    target: Some("bronze".to_string()),
+                    arguments_sha256: "def".to_string(),
+                },
+            ],
+        };
+        let two_rows = json!({
+            "columns": [{"name": "id", "type": "bigint"}],
+            "rows": [[1], [2]],
+            "row_count": 2,
+        });
+        let one_value = json!({
+            "columns": [{"name": "n", "type": "bigint"}],
+            "rows": [[2]],
+            "row_count": 1,
+        });
+        let answer = ActionAnswer {
+            status: "approved".to_string(),
+            result: Some(json!({
+                "steps": [
+                    {"status": "ran", "detail": two_rows},
+                    {"status": "ran", "detail": one_value},
+                ]
+            })),
+        };
+        let message = continuation_observation(&action, &answer, false, false);
+        assert!(
+            message.contains("The person approved the plan."),
+            "{message}"
+        );
+        assert!(message.contains("All steps ran."), "{message}");
+        assert!(message.contains("sql_read"), "{message}");
+        assert!(message.contains("\"rowCount\":2"), "{message}");
+        assert!(!message.contains("[1]"), "rows leaked: {message}");
+        assert!(message.contains("\"index\":1"), "{message}");
+        assert!(message.contains("\"kind\":\"sql\""), "{message}");
+        assert!(message.contains("\"class\":\"change\""), "{message}");
+        assert!(message.contains("\"target\":\"bronze\""), "{message}");
+        let aggregate = continuation_observation(&action, &answer, false, true);
+        let last = aggregate.rsplit("\n").next().unwrap_or(&aggregate);
+        assert!(
+            aggregate.contains("[[2]]") || last.contains("[[2]]"),
+            "a one-row one-column detail stays whole with sendAggregates: {aggregate}"
+        );
+        let failed = ActionAnswer {
+            status: "failed".to_string(),
+            result: answer.result.clone(),
+        };
+        let message = continuation_observation(&action, &failed, true, false);
+        assert!(message.contains("One or more steps failed."), "{message}");
     }
 
     // --- the two routes, against a real database ---------------------------------------

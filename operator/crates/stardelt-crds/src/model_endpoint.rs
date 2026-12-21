@@ -94,10 +94,22 @@ pub struct ModelEndpointSpec {
     /// May this model act in Agent mode (propose changes the person approves)? Off by default; Ask always works.
     #[serde(default, rename = "agentWrites")]
     pub agent_writes: bool,
-    /// At most this many tool calls per question in Ask and Agent mode, 1 to 20. Default 6.
+    /// At most this many model calls per task in Ask and Agent mode, 1 to 16. Default 16.
+    #[serde(default = "default_max_model_calls", rename = "maxModelCalls")]
+    #[schemars(range(min = 1, max = 16))]
+    pub max_model_calls: u32,
+    /// At most this many tool calls per task in Ask and Agent mode, 1 to 24. Default 24.
     #[serde(default = "default_max_tool_calls", rename = "maxToolCalls")]
-    #[schemars(range(min = 1, max = 20))]
+    #[schemars(range(min = 1, max = 24))]
     pub max_tool_calls: u32,
+    /// At most this many plan proposals per task in Agent mode, 1 to 3. Default 3.
+    #[serde(default = "default_max_proposals", rename = "maxProposals")]
+    #[schemars(range(min = 1, max = 3))]
+    pub max_proposals: u32,
+    /// At most this many minutes one task may run in Ask and Agent mode, 1 to 10. Default 10.
+    #[serde(default = "default_max_minutes", rename = "maxMinutes")]
+    #[schemars(range(min = 1, max = 10))]
+    pub max_minutes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<ModelQuota>,
 }
@@ -106,8 +118,20 @@ pub fn default_model_purposes() -> Vec<ModelPurpose> {
     vec![ModelPurpose::Ask, ModelPurpose::Agents]
 }
 
+pub fn default_max_model_calls() -> u32 {
+    16
+}
+
 pub fn default_max_tool_calls() -> u32 {
-    6
+    24
+}
+
+pub fn default_max_proposals() -> u32 {
+    3
+}
+
+pub fn default_max_minutes() -> u32 {
+    10
 }
 
 pub fn default_send_logs() -> bool {

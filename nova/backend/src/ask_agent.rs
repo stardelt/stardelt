@@ -17,9 +17,10 @@
 //!   here only decides *which* call is allowed, never as whom it runs.
 //! - **A write is visible.** A write call's step list line reads `wrote: <tool> <target>`, so
 //!   the person sees what changed and where.
-//! - **Bounded.** At most [`MAX_MODEL_CALLS`] model calls per question and the endpoint's
-//!   `maxToolCalls` tool calls ([`MAX_TOOL_CALLS`] by default), and every tool result
-//!   is cut to [`MAX_TOOL_RESULT_CHARS`] characters before it goes back to the model.
+//! - **Bounded.** At most [`MAX_MODEL_CALLS`] model calls per task, the endpoint's
+//!   `maxToolCalls` tool calls ([`MAX_TOOL_CALLS`] by default), [`MAX_PROPOSALS`]
+//!   proposals and [`MAX_TASK_MINUTES`] minutes, and every tool result is cut to
+//!   [`MAX_TOOL_RESULT_CHARS`] characters before it goes back to the model.
 //! - **Rows follow the endpoint.** When the endpoint's `sendRows` is off, a `sql_read`
 //!   result reaches the model as its columns and row count only ([`without_rows`]), and when
 //!   the endpoint's `sendLogs` is off, a `pipeline_task_log` result as its line count only
@@ -30,32 +31,36 @@
 //! need no network and no cluster.
 
 use std::future::Future;
+use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent_actions::{PROPOSE_TOOL, PendingAction};
 use crate::model_chat::{Answer, ChatError};
 
-/// How many model calls one question may make (D3).
-pub(crate) const MAX_MODEL_CALLS: usize = 8;
-/// How many tool calls one question may make when the endpoint names no cap (D3).
-#[allow(dead_code)] // Production passes the endpoint's cap; only tests pass the constant directly.
-pub(crate) const MAX_TOOL_CALLS: usize = 6;
+/// How many model calls one task may make (D3).
+pub(crate) const MAX_MODEL_CALLS: usize = 16;
+/// How many tool calls one task may make when the endpoint names no cap (D3).
+pub(crate) const MAX_TOOL_CALLS: usize = 24;
+/// How many minutes one task may run.
+pub(crate) const MAX_TASK_MINUTES: usize = 10;
 /// The longest tool result that goes back to the model (D3).
 pub(crate) const MAX_TOOL_RESULT_CHARS: usize = 8_000;
 /// How many rows of a `sql_read` the answer keeps for the panel (D5).
 const STEP_ROWS: usize = 50;
 /// The last message the model gets when the tool cap is reached (D3).
-pub(crate) const ANSWER_NOW: &str = "You have used every tool call this question allows. Answer now in words with what you have. Name only checks you made with the tool calls above, and say plainly what you could not check.";
-/// How many times one question may reach `propose`: one proposal and two re-proposals.
+pub(crate) const ANSWER_NOW: &str = "You have used every tool call this task allows. Answer now in words with what you have. Name only checks you made with the tool calls above, and say plainly what you could not check.";
+/// How many times one task may reach `propose`: one proposal and two re-proposals.
 pub(crate) const MAX_PROPOSALS: usize = 3;
-/// How many model calls one managed-pod question may make.
+/// How many model calls one managed-pod task may make.
 pub(crate) const POD_MAX_MODEL_CALLS: usize = 60;
-/// How many tool calls one managed-pod question may make.
+/// How many tool calls one managed-pod task may make.
 pub(crate) const POD_MAX_TOOL_CALLS: usize = 120;
-/// How many times one managed-pod question may reach `propose`.
+/// How many times one managed-pod task may reach `propose`.
 pub(crate) const POD_MAX_PROPOSALS: usize = 10;
+/// How many minutes one managed-pod task may run.
+pub(crate) const POD_MAX_TASK_MINUTES: usize = 120;
 /// The message the model gets after the third refused proposal.
 pub(crate) const PROPOSALS_SPENT: &str =
     "You have proposed three plans and each was refused. Answer now in words with what you have.";
@@ -64,7 +69,7 @@ pub(crate) const WRITE_INTENT_NUDGE: &str =
     "You can propose this yourself with propose_actions; do it now.";
 /// The error the model hears when it calls `propose_actions` past the proposal limit.
 const USED_ALL_PROPOSALS: &str =
-    "you have used all 3 plan attempts this question; answer in words with what you have";
+    "you have used all 3 plan attempts this task; answer in words with what you have";
 /// What the model hears beside a permission refusal.
 pub(crate) const PERMISSION_HINT: &str = "Permission denied: call my_access to see which catalogs and namespaces the person may write, then propose the step in one of them; when none is writable, say which groups may write it.";
 /// What the model hears beside a missing table, column or name.
@@ -151,7 +156,7 @@ pub(crate) fn recovery_hint(error: &str) -> Option<&'static str> {
     ]) {
         return Some(NOT_PLANNABLE_HINT);
     }
-    if has(&["budget", "spent", "every tool call this question allows"]) {
+    if has(&["budget", "spent", "every tool call this task allows"]) {
         return Some(BUDGET_HINT);
     }
     None
@@ -216,7 +221,7 @@ fn propose_description() -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {{\"sql\": \"…\"}}, tool steps as {{\"tool\": \"<tool>\", \"arguments\": {{…}}}} with a tool from [{tools}] and that tool's arguments, and the person's own buttons as {{\"operation\": \"<operationId>\", \"path\": {{…}}}} from [{operations}]. A button that takes a JSON body carries it as `body`: one of [{body_operations}]; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person. You may call this at most 3 times per question; a refusal explains why and what to do next."
+        "Propose a plan of 1 to 5 steps: SQL data changes (INSERT, UPDATE, DELETE, MERGE or CREATE TABLE … AS) as {{\"sql\": \"…\"}}, tool steps as {{\"tool\": \"<tool>\", \"arguments\": {{…}}}} with a tool from [{tools}] and that tool's arguments, and the person's own buttons as {{\"operation\": \"<operationId>\", \"path\": {{…}}}} from [{operations}]. A button that takes a JSON body carries it as `body`: one of [{body_operations}]; call operation_schema with the operation for the body's shape first. Nothing runs: the person sees the steps and approves or rejects them once, and approval runs them in order, as the person. You may call this at most 3 times per task; a refusal explains why and what to do next."
     )
 }
 /// The parameters of `propose_actions`.
@@ -318,6 +323,70 @@ pub(crate) struct AskStep {
     pub columns: Option<Value>,
 }
 
+/// The task budget's limits: model calls, tool calls, proposals and minutes one task may use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TaskBudget {
+    /// At most this many model calls per task.
+    pub max_model_calls: usize,
+    /// At most this many tool calls per task.
+    pub max_tool_calls: usize,
+    /// At most this many plan proposals per task.
+    pub max_proposals: usize,
+    /// At most this many minutes one task may run.
+    pub max_minutes: usize,
+}
+
+impl TaskBudget {
+    /// The inline Agent loop's budget: 16 model calls, 24 tool calls, 3 proposals, 10 minutes.
+    pub(crate) fn inline() -> Self {
+        Self {
+            max_model_calls: MAX_MODEL_CALLS,
+            max_tool_calls: MAX_TOOL_CALLS,
+            max_proposals: MAX_PROPOSALS,
+            max_minutes: MAX_TASK_MINUTES,
+        }
+    }
+
+    /// The managed-pod harness budget: 60 model calls, 120 tool calls, 10 proposals, 120 minutes.
+    pub(crate) fn pod() -> Self {
+        Self {
+            max_model_calls: POD_MAX_MODEL_CALLS,
+            max_tool_calls: POD_MAX_TOOL_CALLS,
+            max_proposals: POD_MAX_PROPOSALS,
+            max_minutes: POD_MAX_TASK_MINUTES,
+        }
+    }
+}
+
+/// What a task has used so far.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TaskUsage {
+    pub model_calls: usize,
+    pub tool_calls: usize,
+    pub proposals: usize,
+    /// Whole seconds since the task started.
+    pub elapsed_seconds: u64,
+}
+
+/// One task budget snapshot: its limits and the usage so far.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TaskBudgetStatus {
+    pub limits: TaskBudget,
+    pub used: TaskUsage,
+}
+
+fn snapshot(budget: &TaskBudget, usage: &TaskUsage, started_at: Instant) -> TaskBudgetStatus {
+    let mut used = usage.clone();
+    used.elapsed_seconds = started_at.elapsed().as_secs();
+    TaskBudgetStatus {
+        limits: budget.clone(),
+        used,
+    }
+}
+
 /// What the loop ended with.
 pub(crate) struct AgentOutcome {
     /// The model's answer in words; `None` when it never answered without a tool call.
@@ -329,6 +398,10 @@ pub(crate) struct AgentOutcome {
     /// The data change the model proposed and the person has not decided on (D3 of #2417);
     /// the turn ended there and nothing ran.
     pub pending: Option<PendingAction>,
+    /// The task budget snapshot at the end of the turn.
+    pub budget: TaskBudgetStatus,
+    /// The conversation messages after the loop, ready to continue the task.
+    pub messages: Vec<Value>,
 }
 
 /// The MCP tool list as an OpenAI `tools` array: the tools whose class (`_meta`) is `read`
@@ -444,6 +517,15 @@ pub(crate) fn without_rows(result: &Value) -> Value {
         "truncated": result.get("truncated").cloned().unwrap_or(Value::Null),
         "note": "rows are not sent to this model (sendRows is off); rowCount is the number of rows the query returned",
     })
+}
+
+/// Apply the endpoint's `sendRows`/`sendAggregates` policy to a `sql_read`-shaped result.
+pub(crate) fn with_rows_policy(result: Value, send_rows: bool, send_aggregates: bool) -> Value {
+    if send_rows || (send_aggregates && one_value(&result)) {
+        result
+    } else {
+        without_rows(&result)
+    }
 }
 
 /// A `sql_read` result that holds one value: one column and one row of one cell, no error
@@ -593,7 +675,10 @@ pub(crate) async fn run<M, T, P, MF, TF, PF>(
     send_rows: bool,
     send_logs: bool,
     send_aggregates: bool,
-    max_tool_calls: usize,
+    budget: TaskBudget,
+    mut usage: TaskUsage,
+    started_at: Instant,
+    mut on_budget: impl FnMut(&TaskBudgetStatus),
     mut on_step: impl FnMut(&AskStep),
 ) -> Result<AgentOutcome, ChatError>
 where
@@ -608,17 +693,23 @@ where
     let mut steps: Vec<AskStep> = Vec::new();
     let mut last_sql: Option<String> = None;
     let mut pending: Option<PendingAction> = None;
-    let mut tool_calls = 0usize;
-    let mut proposals = 0usize;
-    let mut model_calls = 0usize;
     let mut asked_final = false;
     let mut nudged = false;
     let mut text: Option<String> = None;
+    let deadline = Duration::from_secs(budget.max_minutes as u64 * 60);
+    on_budget(&snapshot(&budget, &usage, started_at));
 
-    'turn: while model_calls < MAX_MODEL_CALLS {
-        let with_tools = tool_calls < max_tool_calls;
+    'turn: loop {
+        if usage.model_calls >= budget.max_model_calls {
+            break;
+        }
+        if started_at.elapsed() >= deadline {
+            break;
+        }
+        let with_tools = usage.tool_calls < budget.max_tool_calls;
         let answer = model(Value::Array(messages.clone()), with_tools).await?;
-        model_calls += 1;
+        usage.model_calls += 1;
+        on_budget(&snapshot(&budget, &usage, started_at));
         messages.push(answer.message.clone());
         let calls: Vec<Value> = answer
             .message
@@ -633,10 +724,10 @@ where
             if calls.is_empty()
                 && with_tools
                 && !nudged
-                && proposals == 0
+                && usage.proposals == 0
                 && allowed(PROPOSE_TOOL, offered)
                 && write_intent(words)
-                && model_calls < MAX_MODEL_CALLS
+                && usage.model_calls < budget.max_model_calls
             {
                 nudged = true;
                 messages.push(json!({"role": "user", "content": WRITE_INTENT_NUDGE}));
@@ -646,7 +737,7 @@ where
             break;
         }
         for call in calls {
-            if tool_calls >= max_tool_calls {
+            if usage.tool_calls >= budget.max_tool_calls {
                 break;
             }
             let name = call
@@ -663,7 +754,7 @@ where
             // A proposal never goes through a tool: Ask checks and stores the plan and
             // ends the turn, and nothing runs (#2877).
             if name == PROPOSE_TOOL && allowed(&name, offered) {
-                if proposals >= MAX_PROPOSALS {
+                if usage.proposals >= budget.max_proposals {
                     let heard = json!({ "error": USED_ALL_PROPOSALS, "hint": BUDGET_HINT });
                     messages.push(json!({
                         "role": "tool",
@@ -672,7 +763,7 @@ where
                     }));
                     continue;
                 }
-                proposals += 1;
+                usage.proposals += 1;
                 let reason = arguments
                     .get("reason")
                     .and_then(Value::as_str)
@@ -684,7 +775,21 @@ where
                     Ok(action) => {
                         let words = answer.content.trim();
                         text = (!words.is_empty()).then(|| words.to_string());
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": id,
+                            "content": cut(
+                                json!({
+                                    "ok": true,
+                                    "id": &action.id,
+                                    "expiresAt": &action.expires_at,
+                                }),
+                                MAX_TOOL_RESULT_CHARS,
+                            )
+                            .to_string(),
+                        }));
                         pending = Some(action);
+                        on_budget(&snapshot(&budget, &usage, started_at));
                         break 'turn;
                     }
                     Err(sentence) => {
@@ -694,17 +799,18 @@ where
                             "tool_call_id": id,
                             "content": cut(heard, MAX_TOOL_RESULT_CHARS).to_string(),
                         }));
-                        if proposals >= MAX_PROPOSALS {
+                        if usage.proposals >= budget.max_proposals {
                             messages.push(json!({ "role": "user", "content": PROPOSALS_SPENT }));
                         }
+                        on_budget(&snapshot(&budget, &usage, started_at));
                         continue;
                     }
                 }
             }
-            let result = with_hint(if name.is_empty() || !allowed(&name, offered) {
-                json!({ "error": not_available(&name) })
+            let result = if name.is_empty() || !allowed(&name, offered) {
+                with_hint(json!({ "error": not_available(&name) }))
             } else {
-                tool_calls += 1;
+                usage.tool_calls += 1;
                 let raw = tool(name.clone(), arguments.clone()).await;
                 if name == "sql_read" {
                     last_sql = arguments
@@ -723,36 +829,39 @@ where
                 };
                 steps.push(step.clone());
                 on_step(&step);
-                match name.as_str() {
-                    "sql_read" if !send_rows && !(send_aggregates && one_value(&raw)) => {
-                        without_rows(&raw)
-                    }
+                let result = with_hint(match name.as_str() {
+                    "sql_read" => with_rows_policy(raw, send_rows, send_aggregates),
                     "pipeline_task_log" if !send_logs => without_log_text(&raw),
                     "evals" => without_expected(&raw),
                     "verified_queries" if !send_rows => without_expected(&raw),
                     _ => raw,
-                }
-            });
+                });
+                on_budget(&snapshot(&budget, &usage, started_at));
+                result
+            };
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": id,
                 "content": cut(result, MAX_TOOL_RESULT_CHARS).to_string(),
             }));
         }
-        if tool_calls >= max_tool_calls && !asked_final {
+        if usage.tool_calls >= budget.max_tool_calls && !asked_final {
             asked_final = true;
             messages.push(json!({ "role": "user", "content": ANSWER_NOW }));
         }
     }
-    // The cap cut the question short: say so after the model's words (#3113).
+    // The cap cut the task short: say so after the model's words (#3113).
     if asked_final {
-        text = text.map(|words| format!("{words}\n\n{}", stopped_at_cap(max_tool_calls)));
+        text = text.map(|words| format!("{words}\n\n{}", stopped_at_cap(budget.max_tool_calls)));
     }
+    let final_budget = snapshot(&budget, &usage, started_at);
     Ok(AgentOutcome {
         text,
         steps,
         last_sql,
         pending,
+        budget: final_budget,
+        messages,
     })
 }
 
@@ -857,6 +966,50 @@ mod tests {
         move |_steps: Value, _reason: String| {
             std::future::ready(Err("a proposal was not expected here".to_string()))
         }
+    }
+
+    /// Run the loop with the inline budget defaults, empty usage, a fresh start and no budget callback.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_inline<M, T, P, MF, TF, PF>(
+        model: M,
+        tool: T,
+        propose: P,
+        messages: Value,
+        offered: &Value,
+        send_rows: bool,
+        send_logs: bool,
+        send_aggregates: bool,
+        max_tool_calls: usize,
+        on_step: impl FnMut(&AskStep),
+    ) -> Result<AgentOutcome, ChatError>
+    where
+        M: FnMut(Value, bool) -> MF,
+        MF: Future<Output = Result<Answer, ChatError>>,
+        T: FnMut(String, Value) -> TF,
+        TF: Future<Output = Value>,
+        P: FnMut(Value, String) -> PF,
+        PF: Future<Output = Result<PendingAction, String>>,
+    {
+        let budget = TaskBudget {
+            max_tool_calls,
+            ..TaskBudget::inline()
+        };
+        run(
+            model,
+            tool,
+            propose,
+            messages,
+            offered,
+            send_rows,
+            send_logs,
+            send_aggregates,
+            budget,
+            TaskUsage::default(),
+            Instant::now(),
+            |_| {},
+            on_step,
+        )
+        .await
     }
 
     #[test]
@@ -1147,7 +1300,7 @@ mod tests {
                 }
             }
         };
-        let outcome = run(
+        let outcome = run_inline(
             model,
             tool,
             refuse_proposals(),
@@ -1211,7 +1364,7 @@ mod tests {
         let heard: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -1269,7 +1422,7 @@ mod tests {
             })
         };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -1323,7 +1476,7 @@ mod tests {
                 async { json!({"started": true}) }
             }
         };
-        let outcome = run(
+        let outcome = run_inline(
             model,
             tool,
             refuse_proposals(),
@@ -1400,7 +1553,7 @@ mod tests {
             }
         };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -1449,7 +1602,7 @@ mod tests {
             }
         };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -1492,7 +1645,7 @@ mod tests {
             }
         };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -1556,7 +1709,7 @@ mod tests {
                 async { json!({"matches": []}) }
             }
         };
-        let outcome = run(
+        let outcome = run_inline(
             model,
             tool,
             refuse_proposals(),
@@ -1571,8 +1724,8 @@ mod tests {
         .await;
         let outcome = outcome_of(outcome);
 
-        assert_eq!(*ran.lock().expect("the log"), MAX_TOOL_CALLS);
-        assert_eq!(outcome.steps.len(), MAX_TOOL_CALLS);
+        assert_eq!(*ran.lock().expect("the log"), 6);
+        assert_eq!(outcome.steps.len(), 6);
         assert_eq!(
             outcome.text,
             Some(format!("That is all I found.\n\n{}", stopped_at_cap(6)))
@@ -1589,8 +1742,95 @@ mod tests {
         assert_eq!(last["role"], json!("user"));
         assert_eq!(last["content"], json!(ANSWER_NOW));
         // Six tool calls, then the call that answers: seven model calls, within the cap.
-        assert_eq!(log.len(), MAX_TOOL_CALLS + 1);
+        assert_eq!(log.len(), 7);
         assert!(log.len() <= MAX_MODEL_CALLS);
+    }
+
+    #[tokio::test]
+    async fn on_budget_hears_the_start_and_each_step() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let mut answers = vec![
+            tool_call("catalog_search", json!({"query": "trips"})),
+            words("Two tables hold trips."),
+        ]
+        .into_iter();
+        let model = move |_messages: Value, _with_tools: bool| {
+            let answer = answers.next().expect("two prepared answers");
+            async move { Ok(answer) }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({"matches": []}) };
+        let seen: Arc<Mutex<Vec<(usize, usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "what is in trips?"}]),
+                &offered,
+                true,
+                true,
+                false,
+                TaskBudget::inline(),
+                TaskUsage::default(),
+                Instant::now(),
+                |status: &TaskBudgetStatus| {
+                    log.lock().expect("the log").push((
+                        status.used.model_calls,
+                        status.used.tool_calls,
+                        status.used.proposals,
+                    ));
+                },
+                |_| {},
+            )
+            .await,
+        );
+        let heard = seen.lock().expect("the log");
+        assert_eq!(
+            *heard,
+            vec![(0, 0, 0), (1, 0, 0), (1, 1, 0), (2, 1, 0)],
+            "start, model call, tool call, final model call: {heard:?}"
+        );
+        assert_eq!(outcome.budget.used.model_calls, 2);
+        assert_eq!(outcome.budget.used.tool_calls, 1);
+        assert_eq!(outcome.budget.limits, TaskBudget::inline());
+    }
+
+    #[tokio::test]
+    async fn an_old_started_at_stops_before_any_model_call() {
+        let offered = openai_tools(&mcp_tools(), false, true);
+        let called = Arc::new(Mutex::new(0usize));
+        let log = Arc::clone(&called);
+        let model = move |_messages: Value, _with_tools: bool| {
+            *log.lock().expect("the log") += 1;
+            async { Ok(words("should not be called")) }
+        };
+        let tool = |_name: String, _arguments: Value| async { json!({}) };
+        let started_at = Instant::now()
+            .checked_sub(Duration::from_secs(MAX_TASK_MINUTES as u64 * 60 + 5))
+            .expect("an older instant");
+        let outcome = outcome_of(
+            run(
+                model,
+                tool,
+                refuse_proposals(),
+                json!([{"role": "user", "content": "too late"}]),
+                &offered,
+                true,
+                true,
+                false,
+                TaskBudget::inline(),
+                TaskUsage::default(),
+                started_at,
+                |_| {},
+                |_| {},
+            )
+            .await,
+        );
+        assert_eq!(*called.lock().expect("the log"), 0);
+        assert!(outcome.text.is_none());
+        assert_eq!(outcome.budget.used.model_calls, 0);
+        assert!(outcome.budget.used.elapsed_seconds >= MAX_TASK_MINUTES as u64 * 60);
     }
 
     #[test]
@@ -1633,7 +1873,7 @@ mod tests {
                 async { json!({"matches": []}) }
             }
         };
-        let outcome = run(
+        let outcome = run_inline(
             model,
             tool,
             refuse_proposals(),
@@ -1693,7 +1933,7 @@ mod tests {
                 async move { Ok(answer) }
             }
         };
-        let outcome = run(
+        let outcome = run_inline(
             model,
             tool(),
             refuse_proposals(),
@@ -1743,7 +1983,7 @@ mod tests {
             }
         };
         outcome_of(
-            run(
+            run_inline(
                 model,
                 tool(),
                 refuse_proposals(),
@@ -1824,7 +2064,7 @@ mod tests {
                 async move { raw }
             };
             outcome_of(
-                run(
+                run_inline(
                     model,
                     tool,
                     refuse_proposals(),
@@ -1939,7 +2179,7 @@ mod tests {
                 json!([{"id": 7, "question": "how many orders?", "expected": [["CANARY-1284"]]}])
             };
             outcome_of(
-                run(
+                run_inline(
                     model,
                     tool,
                     refuse_proposals(),
@@ -2015,7 +2255,7 @@ mod tests {
                 async move { raw }
             };
             outcome_of(
-                run(
+                run_inline(
                     model,
                     tool,
                     refuse_proposals(),
@@ -2087,7 +2327,7 @@ mod tests {
             })
         };
         outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -2197,7 +2437,7 @@ mod tests {
             }
         };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 propose,
@@ -2262,7 +2502,7 @@ mod tests {
             )
         };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 propose,
@@ -2373,7 +2613,7 @@ mod tests {
         let sentence = "you may not write gold: none of your groups holds write or create on it; call my_access to see which groups may";
         let propose = |_steps: Value, _reason: String| async move { Err(sentence.to_string()) };
         outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 propose,
@@ -2427,7 +2667,7 @@ mod tests {
             json!({"error": "Table 'gold.shop.orders' does not exist"})
         };
         outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -2490,7 +2730,7 @@ mod tests {
             }
         };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 propose,
@@ -2546,7 +2786,7 @@ mod tests {
             }
         };
         outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 propose,
@@ -2606,7 +2846,7 @@ mod tests {
         };
         let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -2645,7 +2885,7 @@ mod tests {
         };
         let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -2688,7 +2928,7 @@ mod tests {
         };
         let tool = |_name: String, _arguments: Value| async { json!({"started": true}) };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 refuse_proposals(),
@@ -2740,7 +2980,7 @@ mod tests {
             }
         };
         let outcome = outcome_of(
-            run(
+            run_inline(
                 model,
                 tool,
                 propose,

@@ -27,8 +27,8 @@ SYSTEM_PROMPT = (
 NO_ENDPOINT = "no model endpoint is offered to agents; an administrator adds the agents purpose to one"
 ROWS_WITHHELD = "rows are not sent to this model (sendRows is off)"
 SHOWN_ARGUMENTS = 120
-MAX_STEPS = 8
-MAX_TOOLS = 6
+MAX_STEPS = 16
+MAX_TOOLS = 24
 ANSWER_NOW = "Answer now with what you have, in words."
 
 PROPOSE_TOOL = "propose_actions"
@@ -153,10 +153,10 @@ def one_value(text):
 
 
 def endpoint_max_tools(rows, name):
-    """This endpoint's tool-call cap (D5), 1 to 20 as the resource allows; the default when its row names none."""
+    """This endpoint's tool-call cap (D5), 1 to 24 as the resource allows; the default when its row names none."""
     for row in rows or []:
         if row.get("name") == name and isinstance(row.get("maxToolCalls"), int):
-            return min(20, max(1, row["maxToolCalls"]))
+            return min(24, max(1, row["maxToolCalls"]))
     return MAX_TOOLS
 
 
@@ -182,7 +182,7 @@ def without_rows(text):
     )
 
 
-def ask(nova, server, endpoint, messages, *, max_steps=8, max_tools=6, send_rows=False, send_aggregates=False, say=lambda line: None, propose=None):
+def ask(nova, server, endpoint, messages, *, max_steps=MAX_STEPS, max_tools=MAX_TOOLS, send_rows=False, send_aggregates=False, say=lambda line: None, propose=None):
     """Run the loop for the last user message in `messages`; return the answer text.
 
     `messages` is extended in place, so a REPL keeps the thread. When `propose` is a

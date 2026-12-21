@@ -211,9 +211,40 @@ pub(crate) struct AskAnswer {
     /// and when it stops being approvable. Absent when the answer carries none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_action: Option<crate::agent_actions::PendingAction>,
+    /// The task budget's limits and the usage so far; present on `ask` and `agent` answers
+    /// and absent on the `sql` path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::ask_agent::TaskBudgetStatus>,
+    /// The outcome of the plan the person approved when this continuation proposed no new plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_outcome: Option<crate::agent_actions::ActionAnswer>,
     /// The conversation this answer belongs to, as `GET /api/ask/conversations` names it;
     /// `null` when the answer was not stored (D2).
     pub conversation_id: Option<i64>,
+}
+
+/// The in-memory state an approved plan resumes: the conversation messages, steps, budget and
+/// start time of the task so far, keyed by the pending action id until approval or rejection.
+pub(crate) struct PendingContinuation {
+    pub(crate) sub: String,
+    pub(crate) group: Option<String>,
+    pub(crate) question: String,
+    pub(crate) conversation: Option<i64>,
+    pub(crate) mode: AskMode,
+    pub(crate) endpoint: String,
+    pub(crate) messages: Vec<Value>,
+    pub(crate) steps: Vec<crate::ask_agent::AskStep>,
+    pub(crate) tables: Vec<AskTable>,
+    pub(crate) last_sql: Option<String>,
+    pub(crate) usage: crate::ask_agent::TaskUsage,
+    pub(crate) budget: crate::ask_agent::TaskBudget,
+    pub(crate) started_at: std::time::Instant,
+    pub(crate) pending: crate::agent_actions::PendingAction,
+    pub(crate) send_rows: bool,
+    pub(crate) send_aggregates: bool,
+    pub(crate) send_logs: bool,
+    /// The caller's principal, so the continuation's tool calls run as the same person.
+    pub(crate) principal: Option<crate::auth::Principal>,
 }
 
 /// One conversation from a person's History.
@@ -539,6 +570,9 @@ fn refused(status: StatusCode, message: impl Into<String>) -> Result<AskAnswer, 
 /// shared while it asks the endpoints.
 type StepSink<'a> =
     &'a std::sync::Mutex<Box<dyn FnMut(&crate::ask_agent::AskStep) + Send + 'static>>;
+/// Where a running answer reports each task budget snapshot.
+type BudgetSink<'a> =
+    &'a std::sync::Mutex<Box<dyn FnMut(&crate::ask_agent::TaskBudgetStatus) + Send + 'static>>;
 
 /// How many unpinned conversations one person keeps; older ones are pruned (D4).
 const KEPT_CONVERSATIONS: i64 = 20;
@@ -655,6 +689,54 @@ async fn record_conversation(
     Some(conversation)
 }
 
+/// Updates the conversation row of the approved plan with the continuation's answer; `None`
+/// when no row matched (the caller falls back to inserting a new row).
+async fn update_continuation_turn(
+    pool: &sqlx::PgPool,
+    sub: &str,
+    approved_action_id: &str,
+    body: &AskAnswer,
+) -> Option<i64> {
+    let tables = serde_json::to_value(&body.tables).unwrap_or_else(|_| json!([]));
+    let steps = steps_without_rows(&body.steps);
+    let pending_id = body
+        .pending_action
+        .as_ref()
+        .and_then(|action| uuid::Uuid::parse_str(&action.id).ok())
+        .map(|id| id.to_string());
+    let result = sqlx::query_scalar::<_, Option<i64>>(
+        "UPDATE ask_conversation SET endpoint = $3, model = $4, call_id = $5, sql = $6, \
+         sentence = $7, tables = $8, explain = $9, error = $10, text = $11, steps = $12, \
+         draft_sql = $13, mode = $14, action_id = $15::uuid \
+         WHERE sub = $1 AND action_id = $2::uuid RETURNING conversation_id",
+    )
+    .bind(sub)
+    .bind(approved_action_id)
+    .bind(&body.endpoint)
+    .bind(&body.model)
+    .bind(body.call_id)
+    .bind(&body.sql)
+    .bind(&body.sentence)
+    .bind(tables)
+    .bind(&body.explain)
+    .bind(&body.error)
+    .bind(&body.text)
+    .bind(steps)
+    .bind(&body.draft_sql)
+    .bind(&body.mode)
+    .bind(pending_id)
+    .fetch_optional(pool)
+    .await;
+    match result {
+        Ok(Some(Some(conversation))) => Some(conversation),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the continuation turn was not updated");
+            None
+        }
+    }
+}
+
 /// A handler's `Response` as its status and JSON body (an unreadable body is `null`).
 async fn body_of(response: Response) -> (StatusCode, Value) {
     let status = response.status();
@@ -723,6 +805,23 @@ struct Answered {
     /// The data change the agent proposed, undecided; `None` on the `sql` path and when the
     /// turn proposed nothing (D3 of #2417).
     pending: Option<crate::agent_actions::PendingAction>,
+    /// The task budget snapshot at the end of the turn.
+    budget: crate::ask_agent::TaskBudgetStatus,
+    /// The conversation messages after the loop, ready to continue the task.
+    messages: Vec<Value>,
+    /// When the task started, for a continuation.
+    started_at: std::time::Instant,
+    send_rows: bool,
+    send_aggregates: bool,
+    send_logs: bool,
+}
+
+/// The budget snapshot an `sql` answer carries internally (it is not exposed on `AskAnswer`).
+fn default_budget_status() -> crate::ask_agent::TaskBudgetStatus {
+    crate::ask_agent::TaskBudgetStatus {
+        limits: crate::ask_agent::TaskBudget::inline(),
+        used: crate::ask_agent::TaskUsage::default(),
+    }
 }
 
 /// True when an upstream refusal is a `5xx` or a `429` — the case another endpoint may
@@ -1072,6 +1171,8 @@ struct AgentAsk<'a> {
     conversation: Option<i64>,
     /// Where each tool call is reported as it returns (D2 of #2418); `/api/ask` is a no-op.
     on_step: StepSink<'a>,
+    /// Where each budget snapshot is reported; `/api/ask` is a no-op.
+    on_budget: BudgetSink<'a>,
 }
 
 /// Everything one agent question needs that does not change between its endpoints.
@@ -1093,13 +1194,21 @@ struct AgentCall<'a> {
     prompt: &'a str,
     /// Where each tool call is reported as it returns (D2 of #2418).
     on_step: StepSink<'a>,
+    /// Where each budget snapshot is reported.
+    on_budget: BudgetSink<'a>,
 }
 
 impl AgentCall<'_> {
-    /// The answer one endpoint gives in agent mode, or the refusal another one may answer.
-    // The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
+    /// Runs one task against one endpoint with the carried budget, usage and start time.
     #[allow(clippy::result_large_err)]
-    async fn one(&self, name: &str, object: &ModelEndpoint) -> Result<Answered, CallFailure> {
+    async fn execute(
+        &self,
+        name: &str,
+        object: &ModelEndpoint,
+        budget: crate::ask_agent::TaskBudget,
+        usage: crate::ask_agent::TaskUsage,
+        started_at: std::time::Instant,
+    ) -> Result<(crate::ask_agent::AgentOutcome, Option<i64>, Option<String>), CallFailure> {
         let model = endpoint_model(object);
         let url = object.spec.url.trim().to_string();
         if url.is_empty() || model.is_empty() {
@@ -1182,10 +1291,10 @@ impl AgentCall<'_> {
                 tool_value(&name, &body)
             }
         };
-        let send_rows = crate::model_endpoints::row(object).send_rows;
-        let send_aggregates = crate::model_endpoints::row(object).send_aggregates;
-        let send_logs = crate::model_endpoints::row(object).send_logs;
-        let max_tool_calls = crate::model_endpoints::row(object).max_tool_calls;
+        let endpoint_row = crate::model_endpoints::row(object);
+        let send_rows = endpoint_row.send_rows;
+        let send_aggregates = endpoint_row.send_aggregates;
+        let send_logs = endpoint_row.send_logs;
         // #2877: a plan is checked step by step and stored; a refusal goes back to the model
         // as its tool result, so it can fix the steps.
         let proposing_state = Arc::clone(self.state);
@@ -1217,9 +1326,15 @@ impl AgentCall<'_> {
         // model is asked again. The sink is a `Mutex`, since the endpoint loop borrows
         // itself shared; the guard never lives across an await.
         let on_step = self.on_step;
-        let report = |step: &crate::ask_agent::AskStep| {
+        let report_step = |step: &crate::ask_agent::AskStep| {
             if let Ok(mut sink) = on_step.lock() {
                 sink(step);
+            }
+        };
+        let on_budget = self.on_budget;
+        let report_budget = |status: &crate::ask_agent::TaskBudgetStatus| {
+            if let Ok(mut sink) = on_budget.lock() {
+                sink(status);
             }
         };
         let outcome = match crate::ask_agent::run(
@@ -1231,8 +1346,11 @@ impl AgentCall<'_> {
             send_rows,
             send_logs,
             send_aggregates,
-            max_tool_calls as usize,
-            report,
+            budget,
+            usage,
+            started_at,
+            report_budget,
+            report_step,
         )
         .await
         {
@@ -1272,6 +1390,31 @@ impl AgentCall<'_> {
             .map(|state| state.thinking.join("\n\n"))
             .filter(|text| !text.is_empty())
             .map(|text| crate::model_chat::cut_thinking(&text));
+        Ok((outcome, call_id, thinking))
+    }
+
+    /// The answer one endpoint gives in agent mode, or the refusal another one may answer.
+    // The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
+    #[allow(clippy::result_large_err)]
+    async fn one(&self, name: &str, object: &ModelEndpoint) -> Result<Answered, CallFailure> {
+        let model = endpoint_model(object);
+        let row = crate::model_endpoints::row(object);
+        let budget = crate::ask_agent::TaskBudget {
+            max_model_calls: row.max_model_calls as usize,
+            max_tool_calls: row.max_tool_calls as usize,
+            max_proposals: row.max_proposals as usize,
+            max_minutes: row.max_minutes as usize,
+        };
+        let started_at = std::time::Instant::now();
+        let (outcome, call_id, thinking) = self
+            .execute(
+                name,
+                object,
+                budget,
+                crate::ask_agent::TaskUsage::default(),
+                started_at,
+            )
+            .await?;
         let text = outcome.text;
         let sentence = text
             .as_deref()
@@ -1291,6 +1434,12 @@ impl AgentCall<'_> {
             thinking,
             steps: outcome.steps,
             pending: outcome.pending,
+            budget: outcome.budget,
+            messages: outcome.messages,
+            started_at,
+            send_rows: row.send_rows,
+            send_aggregates: row.send_aggregates,
+            send_logs: row.send_logs,
         })
     }
 }
@@ -1350,6 +1499,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         mode: plan.mode,
         prompt: plan.question,
         on_step: plan.on_step,
+        on_budget: plan.on_budget,
     };
     let (answered, tried) = match ask_ranked(&endpoints, |index| {
         let (name, object) = &endpoints[index];
@@ -1365,6 +1515,28 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     let draft_sql = answered.text.as_deref().and_then(draft_sql_of);
     // D3 of #2417: a proposal the person has not decided on yet.
     let pending_action = answered.pending.clone();
+    let budget_snapshot = answered.budget;
+    let messages_after = answered.messages;
+    let continuation = pending_action.as_ref().map(|pending| PendingContinuation {
+        sub: plan.sub.to_string(),
+        group: plan.group.map(str::to_string),
+        question: plan.question.to_string(),
+        conversation: None,
+        mode: plan.mode,
+        endpoint: answered.endpoint.clone(),
+        messages: messages_after,
+        steps: answered.steps.clone(),
+        tables: Vec::new(),
+        last_sql: answered.sql.clone(),
+        usage: budget_snapshot.used.clone(),
+        budget: budget_snapshot.limits.clone(),
+        started_at: answered.started_at,
+        pending: pending.clone(),
+        send_rows: answered.send_rows,
+        send_aggregates: answered.send_aggregates,
+        send_logs: answered.send_logs,
+        principal: plan.principal.cloned(),
+    });
     let mut body = AskAnswer {
         endpoint: answered.endpoint,
         model: answered.model,
@@ -1383,10 +1555,19 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         steps: answered.steps,
         draft_sql,
         pending_action,
+        budget: Some(budget_snapshot),
+        action_outcome: None,
         conversation_id: None,
     };
     body.conversation_id =
         record_conversation(plan.pool, plan.sub, plan.question, plan.conversation, &body).await;
+    if let Some(mut continuation) = continuation {
+        continuation.conversation = body.conversation_id;
+        let key = continuation.pending.id.clone();
+        plan.state
+            .ask_runs
+            .remember_continuation(&key, continuation);
+    }
     Ok(body)
 }
 
@@ -1450,6 +1631,12 @@ impl Asking<'_> {
                 thinking: first.thinking,
                 steps: Vec::new(),
                 pending: None,
+                budget: default_budget_status(),
+                messages: Vec::new(),
+                started_at: std::time::Instant::now(),
+                send_rows: false,
+                send_aggregates: false,
+                send_logs: false,
             });
         };
 
@@ -1479,6 +1666,12 @@ impl Asking<'_> {
                     thinking: second.thinking,
                     steps: Vec::new(),
                     pending: None,
+                    budget: default_budget_status(),
+                    messages: Vec::new(),
+                    started_at: std::time::Instant::now(),
+                    send_rows: false,
+                    send_aggregates: false,
+                    send_logs: false,
                 },
                 Err(second_error) => Answered {
                     endpoint: name.to_string(),
@@ -1493,6 +1686,12 @@ impl Asking<'_> {
                     thinking: second.thinking,
                     steps: Vec::new(),
                     pending: None,
+                    budget: default_budget_status(),
+                    messages: Vec::new(),
+                    started_at: std::time::Instant::now(),
+                    send_rows: false,
+                    send_aggregates: false,
+                    send_logs: false,
                 },
             },
         )
@@ -1894,6 +2093,8 @@ fn no_table_answer(endpoint: String, model: String, tried: Vec<String>) -> AskAn
         steps: Vec::new(),
         draft_sql: None,
         pending_action: None,
+        budget: None,
+        action_outcome: None,
         conversation_id: None,
     }
 }
@@ -1942,7 +2143,7 @@ fn draft_sql_of(text: &str) -> Option<String> {
     operation_id = "ask_answer",
     path = "/api/ask",
     tag = "public",
-    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In `ask` and `agent` mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in either tool mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (the configured layer order, NOVA_CATALOG_LAYERS, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which in `ask` and `sql` mode asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and in `agent` mode ranks by the newest Agent eval day (`agent_eval_run`: pass share over the six tasks, ties and unscored endpoints in name order), and, when the first fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In `ask` mode the model gets the read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In `agent` mode it may also propose a plan (`propose_actions`: 1 to 5 SQL data changes and `pipeline_start` runs) whose steps may also write documentation, evals and notebooks outside production. In both tool modes, at most 8 model calls and 6 tool calls per question, every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` result reaches the model whole or without its rows, while the endpoint's `sendLogs` decides whether a `pipeline_task_log` result reaches the model whole or without its log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. The proposal is available in `agent` mode, in every stage: a plan of 1 to 5 steps (each an `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS` SQL change, or a `pipeline_start` run), which runs nothing — every step is checked as the caller before it is stored (SQL through `EXPLAIN` and the catalog write check, a pipeline through the caller's pipeline view), stored for 15 minutes and answered as `pendingAction` (`id`, `statement` filled for a one-step SQL plan, `steps`, `reason`, `expiresAt`), for that person to approve or reject once in their own browser session with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. Approval runs the steps in order as the caller and stops at the first failure. An explicit `ask` or `agent` on a model that cannot use tools is a `400`; so is an explicit `ask` or `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In `ask` and `agent` mode a `sql_read` result reaches the model with its rows only when an administrator set `sendRows` on that endpoint (off by default), and a `pipeline_task_log` result with its text only when `sendLogs` is on for that endpoint (on by default); otherwise the model gets the columns and the row count, or the log's line count. An eval's expected answer never reaches the model, and a verified query's expected rows only when `sendRows` is on. With `sendAggregates` on, a `sql_read` result of one row and one column reaches the model whole even when `sendRows` is off. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). Every answer carries `Cache-Control: no-store`.",
+    description = "A question in words, one Trino statement out. A follow-up may name the answered turn it refines in `previous` — that turn's question, statement and tables — so a second message like \"only org domains\" changes the first statement instead of starting over: the previous turn's tables are tried first and each is re-read as the caller, which drops the ones the caller may not read. In `ask` and `agent` mode, `thread` (at most 10 turns, each its question and the answer in words) is the conversation so far and is sent to the model as earlier messages; with a `thread`, `previous` is not used in either tool mode. Nova searches as the caller for at most five tables — a table the question names in full (`catalog.namespace.table`) first, then, in every catalog the caller may browse (the configured layer order, NOVA_CATALOG_LAYERS, then the rest alphabetically, at most ten; the one `catalog` names, when given), the tables whose name contains every word of the question, or, when none does, the tables sharing the most words with it — sends the question and **the documentation of those tables** — description, tags, owner, domain, column names and their descriptions, and the tables' metric definitions (name, description, expression, time column, dimensions) — **and up to five of their verified queries** (question and statement only, never the expected rows) to one `ModelEndpoint` whose purpose list contains `ask` and whose probe found it reachable with JSON output, and answers the statement the model writes. `endpoint` names the one that answers; absent or `auto` is auto mode, which in `ask` and `sql` mode asks the ready endpoint whose eval runs on this catalog passed most often in the last 30 days (three runs at least; ties and endpoints with fewer runs in name order) and in `agent` mode ranks by the newest Agent eval day (`agent_eval_run`: pass share over the six tasks, ties and unscored endpoints in name order), and, when the first fails with no answer, an upstream 5xx or 429, or an answer that is not the JSON shape, once more to the next one — at most two endpoints per question, and a named endpoint never falls back. `tried` names the endpoints asked, in order. `mode` is `ask`, `agent` or `sql`. Absent is `ask` when the endpoint that answers can use tools (its probe found tool calling, and Nova's MCP endpoint is on) and `sql` otherwise. In `ask` mode the model gets the read-only tools and the `stardelt:read` scope only, and it cannot propose a change. In `agent` mode it may also propose a plan (`propose_actions`: 1 to 5 SQL data changes and `pipeline_start` runs) whose steps may also write documentation, evals and notebooks outside production. In both tool modes, per task at most 16 model calls, 24 tool calls, 3 plans and 10 minutes (the endpoint's `maxModelCalls`, `maxToolCalls`, `maxProposals` and `maxMinutes` may lower them), every tool result cut at 8 000 characters, and the endpoint's `sendRows` decides whether a `sql_read` result reaches the model whole or without its rows, while the endpoint's `sendLogs` decides whether a `pipeline_task_log` result reaches the model whole or without its log text. The answer then carries `text` (the answer in words) and `steps` (the tool calls, with at most 50 rows of a `sql_read` for the panel); `sql` is the last statement it ran, and nothing is `EXPLAIN`-checked because the tools themselves are read-only. The proposal is available in `agent` mode, in every stage: a plan of 1 to 5 steps (each an `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `CREATE TABLE … AS` SQL change, or a `pipeline_start` run), which runs nothing — every step is checked as the caller before it is stored (SQL through `EXPLAIN` and the catalog write check, a pipeline through the caller's pipeline view), stored for 15 minutes and answered as `pendingAction` (`id`, `statement` filled for a one-step SQL plan, `steps`, `reason`, `expiresAt`), for that person to approve or reject once in their own browser session with `/api/ask/actions/{id}/approve` and `/api/ask/actions/{id}/reject`; the turn then ends. Approval runs the steps in order as the caller and stops at the first failure; when the continuation is held in memory, approving sends the steps' results back to the model as an observation and continues the same task with a read-back, updating the same conversation row with a combined answer and `actionOutcome` for the approved plan, while rejecting forgets the continuation and calls no model. An explicit `ask` or `agent` on a model that cannot use tools is a `400`; so is an explicit `ask` or `agent` while Nova's MCP endpoint is off; the answer names `mcpEnabled`. In `sql` mode the model receives table documentation only, never a row or a query result. In `ask` and `agent` mode a `sql_read` result reaches the model with its rows only when an administrator set `sendRows` on that endpoint (off by default), and a `pipeline_task_log` result with its text only when `sendLogs` is on for that endpoint (on by default); otherwise the model gets the columns and the row count, or the log's line count. An eval's expected answer never reaches the model, and a verified query's expected rows only when `sendRows` is on. With `sendAggregates` on, a `sql_read` result of one row and one column reaches the model whole even when `sendRows` is off. The endpoint's URL and key are never sent. The statement is **checked with `EXPLAIN` as the caller and is not run**: `explain` is `passed` or `failed`, and a failed check keeps the SQL in the answer with the engine's sentence in `error` (one correction is asked of the model first). No matching table is a `200` with `sql: null` and a sentence saying so; a model endpoint that is refused, unreachable or does not answer in the JSON shape is a `502`. A spent budget is the `429` the model budget answers (see `/api/admin/model-usage`). The answer carries `budget` (the task limits and usage) on `ask` and `agent` answers, and `actionOutcome` when a continuation kept the approved plan's result. Every answer carries `Cache-Control: no-store`.",
     params(("catalog" = Option<String>, Query, description = "The catalog to search for tables; omitted, every catalog the caller may browse")),
     request_body = AskRequest,
     responses(
@@ -1961,7 +2162,7 @@ pub(crate) async fn ask(
     Json(request): Json<AskRequest>,
 ) -> Response {
     // One JSON answer at the end, as the CLI and the tests read it (D1 of #2418).
-    match answer_question(state, caller, params, request, |_| {}).await {
+    match answer_question(state, caller, params, request, |_| {}, |_| {}).await {
         Ok(body) => answer(body),
         Err(response) => response,
     }
@@ -1978,14 +2179,19 @@ async fn answer_question(
     params: AskQuery,
     request: AskRequest,
     on_step: impl FnMut(&crate::ask_agent::AskStep) + Send + 'static,
+    on_budget: impl FnMut(&crate::ask_agent::TaskBudgetStatus) + Send + 'static,
 ) -> Result<AskAnswer, Response> {
-    // The sink is shared because the agent path holds itself shared while it asks the
+    // The sinks are shared because the agent path holds itself shared while it asks the
     // endpoints, and boxed because a question has one callback whatever it reports. The
-    // guard never lives across an await.
-    let sink = std::sync::Mutex::new(
+    // guards never live across an await.
+    let step_sink = std::sync::Mutex::new(
         Box::new(on_step) as Box<dyn FnMut(&crate::ask_agent::AskStep) + Send>
     );
-    let on_step: StepSink<'_> = &sink;
+    let budget_sink = std::sync::Mutex::new(
+        Box::new(on_budget) as Box<dyn FnMut(&crate::ask_agent::TaskBudgetStatus) + Send>
+    );
+    let on_step: StepSink<'_> = &step_sink;
+    let on_budget: BudgetSink<'_> = &budget_sink;
     let question = request.question.trim().to_string();
     if question.is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
         return refused(
@@ -2129,6 +2335,7 @@ async fn answer_question(
             group: group.as_deref(),
             conversation: request.conversation,
             on_step,
+            on_budget,
         })
         .await;
     }
@@ -2294,11 +2501,223 @@ async fn answer_question(
         steps: answered.steps,
         draft_sql: None,
         pending_action: None,
+        budget: None,
+        action_outcome: None,
         conversation_id: None,
     };
     body.conversation_id =
         record_conversation(pool, &sub, &question, request.conversation, &body).await;
     Ok(body)
+}
+
+/// Spawns the continuation of an approved task: a normal Agent run that carries the task's
+/// budget, usage, messages, steps and tables, sends the observation to the model, and updates
+/// the approved plan's conversation row with the follow-up answer.
+pub(crate) fn spawn_continuation(
+    state: &Arc<AppState>,
+    continuation: PendingContinuation,
+    action: crate::agent_actions::PendingAction,
+    action_answer: crate::agent_actions::ActionAnswer,
+    observation: String,
+) {
+    let entry = match state.ask_runs.register_continuation(
+        &continuation.sub,
+        &continuation.question,
+        Some(continuation.mode.as_str().to_string()),
+        Some(continuation.endpoint.clone()),
+        continuation.conversation,
+    ) {
+        Ok(entry) => entry,
+        Err(_) => {
+            tracing::warn!("ask: the continuation run was not started");
+            return;
+        }
+    };
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let _guard = crate::ask_runs::RunGuard::new(Arc::clone(&entry));
+        let endpoint_name = continuation.endpoint.clone();
+        let not_ready = || {
+            json!({
+                "error": format!("the model endpoint {endpoint_name} is not ready to continue the task"),
+                "status": 503,
+            })
+        };
+        let Some(pool) = state.db.as_ref() else {
+            entry.complete_failed(json!({
+                "error": "Ask needs Nova's database, and this installation has none",
+                "status": 503,
+            }));
+            return;
+        };
+        let Some(client) = crate::model_probe::http_client() else {
+            entry.complete_failed(not_ready());
+            return;
+        };
+        let object = match state.kube.clone() {
+            Some(kube) => match crate::model_endpoints::endpoints_api(kube)
+                .get(&endpoint_name)
+                .await
+            {
+                Ok(object) => Some(object),
+                Err(kube::Error::Api(e)) if e.code == 404 => None,
+                Err(e) => {
+                    tracing::warn!(error = %e, "ask: the continuation endpoint was not read");
+                    None
+                }
+            },
+            None => None,
+        };
+        let Some(object) = object.filter(|object| {
+            let row = crate::model_endpoints::row(object);
+            row.reachable == Some(true) && row.tool_calling == Some(true)
+        }) else {
+            entry.complete_failed(not_ready());
+            return;
+        };
+        if state.mcp.is_none() {
+            entry.complete_failed(not_ready());
+            return;
+        }
+        let mcp_tools = crate::mcp::tools();
+        let (offered, writes) = capabilities(continuation.mode, state.stage_kind, &mcp_tools);
+        let mut messages = continuation.messages.clone();
+        messages.push(json!({"role": "user", "content": observation}));
+        let messages_value = Value::Array(messages);
+        let step_entry = Arc::clone(&entry);
+        let step_sink = std::sync::Mutex::new(Box::new(move |step: &crate::ask_agent::AskStep| {
+            let data = serde_json::to_value(step).unwrap_or(Value::Null);
+            step_entry.record_step(data);
+        })
+            as Box<dyn FnMut(&crate::ask_agent::AskStep) + Send + 'static>);
+        let budget_entry = Arc::clone(&entry);
+        let budget_sink = std::sync::Mutex::new(Box::new(
+            move |status: &crate::ask_agent::TaskBudgetStatus| {
+                let data = serde_json::to_value(status).unwrap_or(Value::Null);
+                budget_entry.record_budget(data);
+            },
+        )
+            as Box<dyn FnMut(&crate::ask_agent::TaskBudgetStatus) + Send + 'static>);
+        let on_step: StepSink<'_> = &step_sink;
+        let on_budget: BudgetSink<'_> = &budget_sink;
+        let asking = AgentCall {
+            state: &state,
+            principal: continuation.principal.as_ref(),
+            pool,
+            client: &client,
+            sub: &continuation.sub,
+            group: continuation.group.as_deref(),
+            messages: &messages_value,
+            offered: &offered,
+            writes,
+            mode: continuation.mode,
+            prompt: &continuation.question,
+            on_step,
+            on_budget,
+        };
+        let result = asking
+            .execute(
+                &endpoint_name,
+                &object,
+                continuation.budget.clone(),
+                continuation.usage.clone(),
+                continuation.started_at,
+            )
+            .await;
+        let (outcome, call_id, thinking) = match result {
+            Ok(value) => value,
+            Err(call) => {
+                let (status, body) = body_of(call.response).await;
+                let sentence = body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the continuation did not answer")
+                    .to_string();
+                entry.complete_failed(json!({
+                    "error": sentence,
+                    "status": status.as_u16(),
+                }));
+                return;
+            }
+        };
+        let crate::ask_agent::AgentOutcome {
+            text,
+            steps: new_steps,
+            last_sql: new_last_sql,
+            pending: new_pending,
+            budget: final_budget,
+            messages: outcome_messages,
+        } = outcome;
+        let sentence = text
+            .as_deref()
+            .and_then(|text| text.lines().find(|line| !line.trim().is_empty()))
+            .map(|line| line.trim().to_string())
+            .unwrap_or_else(|| "the model answered without words".to_string());
+        let draft_sql = text.as_deref().and_then(draft_sql_of);
+        let mut steps = continuation.steps.clone();
+        steps.extend(new_steps);
+        let sql = new_last_sql.or(continuation.last_sql.clone());
+        let pending_action = new_pending.clone().or_else(|| Some(action.clone()));
+        let action_outcome = if new_pending.is_some() {
+            None
+        } else {
+            Some(action_answer.clone())
+        };
+        let mut body = AskAnswer {
+            endpoint: continuation.endpoint.clone(),
+            model: endpoint_model(&object),
+            tried: vec![continuation.endpoint.clone()],
+            call_id,
+            sql,
+            sentence,
+            tables: continuation.tables.clone(),
+            explain: "not_run".to_string(),
+            error: None,
+            mode: continuation.mode.as_str().to_string(),
+            text,
+            thinking,
+            steps,
+            draft_sql,
+            pending_action,
+            budget: Some(final_budget.clone()),
+            action_outcome,
+            conversation_id: None,
+        };
+        let updated = update_continuation_turn(pool, &continuation.sub, &action.id, &body).await;
+        body.conversation_id = match updated {
+            Some(id) => Some(id),
+            None => {
+                record_conversation(pool, &continuation.sub, &continuation.question, None, &body)
+                    .await
+            }
+        };
+        if let Some(pending) = new_pending {
+            let key = pending.id.clone();
+            let next = PendingContinuation {
+                sub: continuation.sub.clone(),
+                group: continuation.group.clone(),
+                question: continuation.question.clone(),
+                conversation: body.conversation_id,
+                mode: continuation.mode,
+                endpoint: continuation.endpoint.clone(),
+                messages: outcome_messages,
+                steps: body.steps.clone(),
+                tables: body.tables.clone(),
+                last_sql: body.sql.clone(),
+                usage: final_budget.used.clone(),
+                budget: final_budget.limits.clone(),
+                started_at: continuation.started_at,
+                pending,
+                send_rows: continuation.send_rows,
+                send_aggregates: continuation.send_aggregates,
+                send_logs: continuation.send_logs,
+                principal: continuation.principal.clone(),
+            };
+            state.ask_runs.remember_continuation(&key, next);
+        }
+        let payload = serde_json::to_value(&body).unwrap_or(Value::Null);
+        entry.complete_answered(body.conversation_id, payload);
+    });
 }
 
 /// The same question as `/api/ask`, answered as it happens (D1 of stardelt/stardelt#2418):
@@ -2317,7 +2736,7 @@ async fn answer_question(
     operation_id = "ask_stream",
     path = "/api/ask/stream",
     tag = "public",
-    description = "The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{\"error\": \"<sentence>\", \"status\": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). The first event is `run`, `{\"id\": \"...\", \"conversation\": <request.conversation or null>, \"startedAt\": \"<RFC3339 UTC seconds>\"}`. A person may have at most three running Agent questions at once: a fourth answers `429` `{\"error\":\"three Agent questions are already running; wait for one to finish\"}` without opening a stream. A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.",
+    description = "The same question as `/api/ask`, with the same body and the same answer, as a `text/event-stream`: one `step` event — one `AskStep`, exactly as the answer's `steps` carries it — the moment a tool call of an agent answer returned; `budget` events carrying one `TaskBudgetStatus` as the task starts and after every model call, tool call and proposal (the task budget is 16 model calls, 24 tool calls, 3 plans and 10 minutes — the endpoint's `maxModelCalls`, `maxToolCalls`, `maxProposals` and `maxMinutes` lower them; approval continues the same task with a read-back and the same budget); then one `answer` event with the `AskAnswer` that `/api/ask` would answer; or one `error` event, `{\"error\": \"<sentence>\", \"status\": <code>}`, in place of the `answer` when the question is refused or the model does not answer (the status is the one `/api/ask` would answer with). The first event is `run`, `{\"id\": \"...\", \"conversation\": <request.conversation or null>, \"startedAt\": \"<RFC3339 UTC seconds>\"}`. A person may have at most three running Agent questions at once: a fourth answers `429` `{\"error\":\"three Agent questions are already running; wait for one to finish\"}` without opening a stream. A keep-alive comment every 15 s. Every answer carries `Cache-Control: no-store`, and the rules of `/api/ask` — metadata only, the endpoint's URL and key never leaving the call — hold unchanged.",
     params(("catalog" = Option<String>, Query, description = "The catalog to search for tables; omitted, every catalog the caller may browse")),
     request_body = AskRequest,
     responses(
@@ -2355,12 +2774,18 @@ pub(crate) async fn ask_stream(
         }
     };
     stream_run(entry, move |report| -> AnswerFuture {
-        Box::pin(async move { answer_question(state, caller, params, request, report).await })
+        let RunReporter { on_step, on_budget } = report;
+        Box::pin(async move {
+            answer_question(state, caller, params, request, on_step, on_budget).await
+        })
     })
 }
 
-/// The reporter `stream_run` hands to the answering path.
-pub(crate) type StepReporter = Box<dyn FnMut(&crate::ask_agent::AskStep) + Send + 'static>;
+/// The reporters `stream_run` hands to the answering path.
+pub(crate) struct RunReporter {
+    pub(crate) on_step: Box<dyn FnMut(&crate::ask_agent::AskStep) + Send + 'static>,
+    pub(crate) on_budget: Box<dyn FnMut(&crate::ask_agent::TaskBudgetStatus) + Send + 'static>,
+}
 /// The answering future `stream_run` drives.
 pub(crate) type AnswerFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<AskAnswer, Response>> + Send>>;
@@ -2370,26 +2795,38 @@ pub(crate) type AnswerFuture =
 /// task drops while it is still running.
 pub(crate) fn stream_run<F>(entry: Arc<crate::ask_runs::RunEntry>, answer: F) -> Response
 where
-    F: FnOnce(StepReporter) -> AnswerFuture + Send + 'static,
+    F: FnOnce(RunReporter) -> AnswerFuture + Send + 'static,
 {
-    // The channel is what makes the steps live: the answering task sends, the response body
-    // reads. A question reports at most six tool calls, so 32 slots are never full before
-    // the answer unless the reader has gone.
-    let (tx, rx) = tokio::sync::mpsc::channel::<Event>(32);
+    // The channel is what makes the steps and budgets live: the answering task sends, the
+    // response body reads.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Event>(128);
     let _ = tx.try_send(entry.run_event());
     let steps = tx.clone();
     let guard = crate::ask_runs::RunGuard::new(Arc::clone(&entry));
     tokio::spawn(async move {
         let _guard = guard;
         let report_entry = Arc::clone(&entry);
-        let report = move |step: &crate::ask_agent::AskStep| {
+        let report_step = move |step: &crate::ask_agent::AskStep| {
             let data = serde_json::to_value(step).unwrap_or(Value::Null);
             let stored = report_entry.record_step(data);
             if let Ok(event) = stored.to_sse() {
                 let _ = steps.try_send(event);
             }
         };
-        let event = match answer(Box::new(report)).await {
+        let budgets = tx.clone();
+        let budget_entry = Arc::clone(&entry);
+        let report_budget = move |status: &crate::ask_agent::TaskBudgetStatus| {
+            let data = serde_json::to_value(status).unwrap_or(Value::Null);
+            let stored = budget_entry.record_budget(data);
+            if let Ok(event) = stored.to_sse() {
+                let _ = budgets.try_send(event);
+            }
+        };
+        let reporter = RunReporter {
+            on_step: Box::new(report_step),
+            on_budget: Box::new(report_budget),
+        };
+        let event = match answer(reporter).await {
             Ok(body) => {
                 let payload = serde_json::to_value(&body).unwrap_or(Value::Null);
                 match entry.complete_answered(body.conversation_id, payload.clone()) {
@@ -3380,6 +3817,12 @@ mod tests {
             thinking: None,
             steps: Vec::new(),
             pending: None,
+            budget: default_budget_status(),
+            messages: Vec::new(),
+            started_at: std::time::Instant::now(),
+            send_rows: false,
+            send_aggregates: false,
+            send_logs: false,
         }
     }
 
@@ -3732,6 +4175,8 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            budget: None,
+            action_outcome: None,
             conversation_id: None,
         };
         let value = serde_json::to_value(&answer).unwrap();
@@ -3767,6 +4212,8 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            budget: None,
+            action_outcome: None,
             conversation_id: None,
         };
         let value = serde_json::to_value(&answer).unwrap();
@@ -4445,6 +4892,8 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            budget: None,
+            action_outcome: None,
             conversation_id: None,
         };
         // Twenty-one of alice's, then one of bob's.
@@ -4512,6 +4961,8 @@ mod tests {
             steps: Vec::new(),
             draft_sql: None,
             pending_action: None,
+            budget: None,
+            action_outcome: None,
             conversation_id: None,
         }
     }
@@ -5353,5 +5804,140 @@ mod tests {
         );
         let body = json!({"result": {"content": [{"type": "text", "text": "{\"a\":1}"}]}});
         assert_eq!(tool_value("notebook_read", &body), json!({"a": 1}));
+    }
+
+    fn test_sub(tag: &str) -> String {
+        format!(
+            "ask-cont-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        )
+    }
+
+    /// One answer for `update_continuation_turn` tests, carrying the pending action id.
+    fn continuation_body(pending_id: &str, text: &str) -> AskAnswer {
+        AskAnswer {
+            endpoint: "default".into(),
+            model: "qwen3-4b".into(),
+            tried: vec!["default".into()],
+            call_id: None,
+            sql: Some("SELECT 1".into()),
+            sentence: text.into(),
+            tables: Vec::new(),
+            explain: "not_run".into(),
+            error: None,
+            mode: "agent".into(),
+            text: Some(text.into()),
+            thinking: None,
+            steps: vec![crate::ask_agent::AskStep {
+                tool: "sql_read".into(),
+                arguments: json!({"sql": "SELECT 1"}),
+                summary: "sql_read: 1 rows".into(),
+                rows: None,
+                columns: None,
+            }],
+            draft_sql: None,
+            pending_action: Some(crate::agent_actions::PendingAction {
+                id: pending_id.into(),
+                statement: String::new(),
+                reason: "why".into(),
+                expires_at: "2026-12-21T12:00:00Z".into(),
+                steps: vec![],
+            }),
+            budget: Some(crate::ask_agent::TaskBudgetStatus {
+                limits: crate::ask_agent::TaskBudget::inline(),
+                used: crate::ask_agent::TaskUsage {
+                    model_calls: 2,
+                    tool_calls: 1,
+                    proposals: 1,
+                    elapsed_seconds: 3,
+                },
+            }),
+            action_outcome: Some(crate::agent_actions::ActionAnswer {
+                status: "approved".into(),
+                result: Some(json!({"steps": []})),
+            }),
+            conversation_id: None,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn update_continuation_turn_updates_the_same_row() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let sub = test_sub("update");
+        let approved = "5c1f1a2e-0000-4000-8000-000000000011";
+        let next = "5c1f1a2e-0000-4000-8000-000000000012";
+        let first = continuation_body(approved, "proposed");
+        let conversation = record_conversation(&pool, &sub, "create the table", None, &first)
+            .await
+            .expect("the first turn is stored");
+        let mut second = continuation_body(next, "read-back done");
+        second.steps.push(crate::ask_agent::AskStep {
+            tool: "sql_read".into(),
+            arguments: json!({"sql": "SELECT count(*) FROM t"}),
+            summary: "sql_read: 1 rows".into(),
+            rows: None,
+            columns: None,
+        });
+        let updated = update_continuation_turn(&pool, &sub, approved, &second)
+            .await
+            .expect("the same row is updated");
+        assert_eq!(updated, conversation);
+        let row: (i64, Option<String>, String, Option<String>) = sqlx::query_as(
+            "SELECT count(*) OVER (), text, sentence, action_id::text FROM ask_conversation \
+             WHERE sub = $1 AND conversation_id = $2",
+        )
+        .bind(&sub)
+        .bind(conversation)
+        .fetch_one(&pool)
+        .await
+        .expect("one row");
+        assert_eq!(
+            row.0, 1,
+            "the continuation updated the same row, not a new one"
+        );
+        assert_eq!(row.1.as_deref(), Some("read-back done"));
+        assert_eq!(row.2, "read-back done");
+        assert_eq!(row.3.as_deref(), Some(next));
+        let steps: (Value,) = sqlx::query_as(
+            "SELECT steps FROM ask_conversation WHERE sub = $1 AND conversation_id = $2",
+        )
+        .bind(&sub)
+        .bind(conversation)
+        .fetch_one(&pool)
+        .await
+        .expect("the updated row");
+        assert_eq!(steps.0.as_array().map(Vec::len), Some(2), "combined steps");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn update_continuation_turn_inserts_when_no_row_matches() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let sub = test_sub("insert");
+        let approved = "5c1f1a2e-0000-4000-8000-000000000021";
+        let body = continuation_body(approved, "fallback");
+        assert!(
+            update_continuation_turn(&pool, &sub, approved, &body)
+                .await
+                .is_none(),
+            "no row matched the approved action"
+        );
+        let inserted = record_conversation(&pool, &sub, "create the table", None, &body)
+            .await
+            .expect("fallback inserts a new row");
+        let (count, text): (i64, Option<String>) = sqlx::query_as(
+            "SELECT count(*) OVER (), text FROM ask_conversation WHERE sub = $1 AND conversation_id = $2",
+        )
+        .bind(&sub)
+        .bind(inserted)
+        .fetch_one(&pool)
+        .await
+        .expect("one row");
+        assert_eq!(count, 1);
+        assert_eq!(text.as_deref(), Some("fallback"));
     }
 }
