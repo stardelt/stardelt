@@ -273,6 +273,18 @@
       "class": "read",
       "exposed": true
     },
+    "delta_sharing_schemas": {
+      "class": "read",
+      "exposed": false
+    },
+    "delta_sharing_shares": {
+      "class": "read",
+      "exposed": false
+    },
+    "delta_sharing_tables": {
+      "class": "read",
+      "exposed": false
+    },
     "deployments_get": {
       "class": "read",
       "exposed": true
@@ -643,6 +655,10 @@
     },
     "settings_remove": {
       "class": "admin",
+      "exposed": false
+    },
+    "share_recipient_token_issue": {
+      "class": "metadata",
       "exposed": false
     },
     "shares_list": {

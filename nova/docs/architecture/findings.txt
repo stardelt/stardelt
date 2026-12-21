@@ -12,7 +12,7 @@ B1 file-size budget (1500 production lines): 12 backend files over
   query_log_api.rs 1716
   catalog.rs 1530
 F-size frontend files over 800 lines: 7
-  api-schema.d.ts 20650
+  api-schema.d.ts 21071
   api.ts 2250
   components/ScheduleDialog.tsx 1508
   components/ConnectionDialogs.tsx 1193
@@ -20,15 +20,11 @@ F-size frontend files over 800 lines: 7
   routes/Catalog.tsx 1134
   routes/Query.tsx 1079
 Undeclared .rs files (dead): none
-OpenAPI: served /api operations not in nova.json: 9
+OpenAPI: served /api operations not in nova.json: 5
   DELETE /api/volumes/{name}/files/{*path}
-  GET /api/delta-sharing/shares
-  GET /api/delta-sharing/shares/{share}/schemas
-  GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables
   GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata
   GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version
   GET /api/volumes/{name}/files/{*path}
-  POST /api/shares/recipients/{name}/token
   PUT /api/volumes/{name}/files/{*path}
 OpenAPI: nova.json operations not served by a scanned router: 3
   DELETE /api/volumes/{name}/files/{path}

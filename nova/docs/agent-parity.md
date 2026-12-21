@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 23 |
 | excluded | 29 |
-| not exposed | 61 |
+| not exposed | 65 |
 | tool | 93 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -81,6 +81,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `dashboards_export` | `GET /api/dashboards/{id}/export` | read | yes | — | dashboard_read | yes | tool | — |
 | `dashboards_import` | `POST /api/dashboards/import` | data | yes | — | — | yes | cli | — |
 | `dashboards_list` | `GET /api/dashboards` | read | yes | — | dashboards_list | yes | tool | — |
+| `delta_sharing_schemas` | `GET /api/delta-sharing/shares/{share}/schemas` | read | no | — | — | yes | not exposed | — |
+| `delta_sharing_shares` | `GET /api/delta-sharing/shares` | read | no | — | — | yes | not exposed | — |
+| `delta_sharing_tables` | `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables` | read | no | — | — | yes | not exposed | — |
 | `deployments_get` | `GET /api/deployments/{id}` | read | yes | deployment | platform_read | yes | tool | — |
 | `deployments_list` | `GET /api/deployments` | read | yes | deploymentRecords | platform_read | yes | tool | — |
 | `deployments_plan` | `POST /api/deployments/plan` | read | yes | — | — | yes | cli | — |
@@ -174,6 +177,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `settings_list` | `GET /api/settings` | admin | no | settings | — | no | not exposed | — |
 | `settings_put` | `PUT /api/settings/{key}` | admin | no | putSetting | — | no | not exposed | — |
 | `settings_remove` | `DELETE /api/settings/{key}` | admin | no | deleteSetting | — | no | not exposed | — |
+| `share_recipient_token_issue` | `POST /api/shares/recipients/{name}/token` | metadata | no | — | — | no | not exposed | — |
 | `shares_list` | `GET /api/shares` | read | no | shares | — | no | not exposed | — |
 | `stages_compare` | `GET /api/stages/compare` | read | yes | stagesCompare | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `statements_cancel` | `DELETE /api/statements/{id}` | execute | yes | — | — | yes | cli | — |

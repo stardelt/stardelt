@@ -643,6 +643,44 @@
         "exposed": true
       }
     },
+    "delta_sharing_schemas": {
+      "method": "GET",
+      "path": "/api/delta-sharing/shares/{share}/schemas",
+      "path_params": [
+        "share"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
+    "delta_sharing_shares": {
+      "method": "GET",
+      "path": "/api/delta-sharing/shares",
+      "path_params": [],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
+    "delta_sharing_tables": {
+      "method": "GET",
+      "path": "/api/delta-sharing/shares/{share}/schemas/{schema}/tables",
+      "path_params": [
+        "share",
+        "schema"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
     "deployments_get": {
       "method": "GET",
       "path": "/api/deployments/{id}",
