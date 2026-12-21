@@ -498,51 +498,58 @@ pub(crate) async fn cancel_job(
     id: &str,
     sub: &str,
 ) -> Result<AskRunSummary, CancelError> {
-    if Uuid::parse_str(id).is_err() {
+    let Ok(uuid) = Uuid::parse_str(id) else {
         return Err(CancelError::NotFound);
-    }
+    };
+    let id = uuid.to_string();
     let mut tx = pool.begin().await.map_err(CancelError::Db)?;
     let row: Option<JobRow> = sqlx::query_as(
         "UPDATE agent_job SET state = 'cancelled', ended_at = now() \
          WHERE id = $1::uuid AND sub = $2 AND state = 'running' \
          RETURNING id::text, conversation_id, question, state, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), step_count",
     )
-    .bind(id)
+    .bind(&id)
     .bind(sub)
     .fetch_optional(&mut *tx)
     .await
     .map_err(CancelError::Db)?;
     let Some(row) = row else {
-        let state: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM agent_job \
-             WHERE id = $1::uuid AND sub = $2 \
-               AND (state = 'running' OR ended_at >= now() - interval '10 minutes')",
-        )
-        .bind(id)
-        .bind(sub)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(CancelError::Db)?;
+        let state: Option<String> =
+            sqlx::query_scalar("SELECT state FROM agent_job WHERE id = $1::uuid AND sub = $2")
+                .bind(&id)
+                .bind(sub)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(CancelError::Db)?;
         tx.rollback().await.map_err(CancelError::Db)?;
         return match state {
             Some(_) => Err(CancelError::Ended),
             None => Err(CancelError::NotFound),
         };
     };
-    let seq = next_seq(&mut tx, id).await.map_err(CancelError::Db)?;
+    let seq = next_seq(&mut tx, &id).await.map_err(CancelError::Db)?;
     let data = json!({ "error": CANCELLED_ERROR, "status": 409 });
     sqlx::query(
         "INSERT INTO agent_job_event (job_id, seq, event, data) \
          VALUES ($1::uuid, $2, 'error', $3)",
     )
-    .bind(id)
+    .bind(&id)
     .bind(seq)
     .bind(&data)
     .execute(&mut *tx)
     .await
     .map_err(CancelError::Db)?;
     tx.commit().await.map_err(CancelError::Db)?;
-    live_abort(id);
+    let cancelled = StoredEvent {
+        event: "error".to_string(),
+        data,
+    };
+    if let Some(sse) = live_sender(&id)
+        && let Ok(event) = cancelled.to_sse()
+    {
+        let _ = sse.try_send(event);
+    }
+    live_abort(&id);
     Ok(summary_from_row(row))
 }
 
@@ -667,17 +674,26 @@ pub(crate) async fn forget_continuation(pool: &PgPool, action_id: &str) {
     }
 }
 
-fn live() -> &'static Mutex<HashMap<String, AbortHandle>> {
-    static LIVE: OnceLock<Mutex<HashMap<String, AbortHandle>>> = OnceLock::new();
+struct Live {
+    abort: AbortHandle,
+    sse: Option<tokio::sync::mpsc::Sender<Event>>,
+}
+
+fn live() -> &'static Mutex<HashMap<String, Live>> {
+    static LIVE: OnceLock<Mutex<HashMap<String, Live>>> = OnceLock::new();
     LIVE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Registers the abort handle of a live job task in this process.
-pub(crate) fn live_register(id: &str, handle: AbortHandle) {
+/// Registers the abort handle (and live SSE sender, when one exists) of a job task.
+pub(crate) fn live_register(
+    id: &str,
+    handle: AbortHandle,
+    sse: Option<tokio::sync::mpsc::Sender<Event>>,
+) {
     live()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(id.to_string(), handle);
+        .insert(id.to_string(), Live { abort: handle, sse });
 }
 
 /// Removes a live job task's abort handle.
@@ -688,19 +704,27 @@ pub(crate) fn live_remove(id: &str) {
         .remove(id);
 }
 
+fn live_sender(id: &str) -> Option<tokio::sync::mpsc::Sender<Event>> {
+    live()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(id)
+        .and_then(|live| live.sse.clone())
+}
+
 /// Aborts a live job task in this process, when it lives in this replica.
 pub(crate) fn live_abort(id: &str) {
-    let handle = live()
+    let live = live()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(id);
-    if let Some(handle) = handle {
-        handle.abort();
+    if let Some(live) = live {
+        live.abort.abort();
     }
 }
 
 /// Spawns a job task and registers its abort handle before the task starts working.
-pub(crate) fn spawn_tracked<F>(id: &str, future: F)
+pub(crate) fn spawn_tracked<F>(id: &str, sse: Option<tokio::sync::mpsc::Sender<Event>>, future: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
@@ -709,7 +733,7 @@ where
         let _ = ready_rx.await;
         future.await;
     });
-    live_register(id, handle.abort_handle());
+    live_register(id, handle.abort_handle(), sse);
     let _ = ready_tx.send(());
 }
 
@@ -768,6 +792,8 @@ fn no_database() -> Response {
     responses(
         (status = 200, description = "The caller's running and recently finished runs, newest first", body = AskRunsResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The Agent runs were not read", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn list(
@@ -803,6 +829,8 @@ pub(crate) async fn list(
         (status = 200, description = "The recorded events in order, then live events, ending after the terminal event", body = String, content_type = "text/event-stream"),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such Agent run belongs to the caller", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The Agent run was not read", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn events(
@@ -932,6 +960,7 @@ fn job_event_stream(
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such Agent run belongs to the caller", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The Agent run already ended", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The Agent run was not cancelled", body = crate::openapi::ErrorResponse),
         (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
     )
 )]
@@ -1123,6 +1152,46 @@ mod tests {
             send_rows: false,
             send_aggregates: false,
             send_logs: true,
+        }
+    }
+
+    fn answer(conversation_id: Option<i64>) -> crate::ask::AskAnswer {
+        crate::ask::AskAnswer {
+            endpoint: "default".into(),
+            model: "qwen3-4b".into(),
+            tried: vec!["default".into()],
+            call_id: None,
+            sql: Some("SELECT 1".into()),
+            sentence: "One.".into(),
+            tables: Vec::new(),
+            explain: "passed".into(),
+            error: None,
+            mode: "ask".into(),
+            text: None,
+            thinking: None,
+            steps: Vec::new(),
+            draft_sql: None,
+            pending_action: None,
+            budget: None,
+            action_outcome: None,
+            conversation_id,
+        }
+    }
+
+    fn sample_step() -> crate::ask_agent::AskStep {
+        crate::ask_agent::AskStep {
+            tool: "sql_read".into(),
+            arguments: json!({"sql": "SELECT 1"}),
+            summary: "one".into(),
+            rows: None,
+            columns: None,
+        }
+    }
+
+    fn sample_budget() -> crate::ask_agent::TaskBudgetStatus {
+        crate::ask_agent::TaskBudgetStatus {
+            limits: crate::ask_agent::TaskBudget::inline(),
+            used: crate::ask_agent::TaskUsage::default(),
         }
     }
 
@@ -1450,6 +1519,12 @@ mod tests {
             MAX_RUNNING,
             "nothing was added"
         );
+        assert!(
+            register_continuation(&pool, "alice", "continuation", None, None, None)
+                .await
+                .is_ok(),
+            "a continuation bypasses the running limit"
+        );
     }
 
     #[tokio::test]
@@ -1546,7 +1621,7 @@ mod tests {
             Some(RunState::Cancelled)
         );
 
-        // Cancelling an ended job is a 409.
+        // Cancelling an ended job is a 409, even after the 10-minute retention window.
         let response = runs_app(Arc::clone(&state), "alice")
             .oneshot(
                 Request::builder()
@@ -1562,6 +1637,30 @@ mod tests {
             body_json(response).await,
             json!({"error": "the Agent run already ended"})
         );
+        let old = new_id();
+        insert_job(
+            &pool,
+            &old,
+            "alice",
+            "old ended",
+            "answered",
+            None,
+            "20 minutes",
+            Some("11 minutes"),
+            0,
+        )
+        .await;
+        let response = runs_app(Arc::clone(&state), "alice")
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/ask/runs/{old}/cancel"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -1776,5 +1875,162 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn stream_run_sends_run_step_budget_answer_and_stores_them_in_order() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let job = register(
+            &pool,
+            "alice",
+            "wire question",
+            Some("ask".into()),
+            None,
+            None,
+        )
+        .await
+        .expect("registered");
+        let job_id = job.id.clone();
+        let response = crate::ask::stream_run(
+            pool.clone(),
+            job,
+            |mut report| -> crate::ask::AnswerFuture {
+                Box::pin(async move {
+                    let step = sample_step();
+                    (report.on_step)(&step);
+                    let budget = sample_budget();
+                    (report.on_budget)(&budget);
+                    Ok(answer(Some(77)))
+                })
+            },
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert!(
+            response.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/event-stream")
+        );
+        let events = sse_events(&body_text(response).await);
+        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["run", "step", "budget", "answer"]);
+        assert_eq!(events[0].1["id"], json!(job_id));
+        assert_eq!(events[0].1["conversation"], Value::Null);
+        assert_eq!(events[1].1["summary"], json!("one"));
+        assert_eq!(events[2].1["limits"]["maxModelCalls"], json!(16));
+        assert_eq!(events[3].1["conversationId"], json!(77));
+
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT seq, event FROM agent_job_event WHERE job_id = $1::uuid ORDER BY seq",
+        )
+        .bind(&job_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (1, "step".to_string()),
+                (2, "budget".to_string()),
+                (3, "answer".to_string())
+            ]
+        );
+        let summary = &list_jobs(&pool, "alice").await.unwrap()[0];
+        assert_eq!(summary.state, "answered");
+        assert_eq!(summary.conversation, Some(77));
+        assert_eq!(summary.step_count, 1);
+        assert!(summary.ended_at.is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn live_guard_interrupts_an_abandoned_job_and_leaves_a_finished_one() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let abandoned = register(&pool, "alice", "abandoned", None, None, None)
+            .await
+            .expect("registered");
+        {
+            let _guard = LiveGuard::new(pool.clone(), abandoned.id.clone());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            job_state(&pool, &abandoned.id, "alice").await.unwrap(),
+            Some(RunState::Interrupted)
+        );
+        let last: (String, Value) = sqlx::query_as(
+            "SELECT event, data FROM agent_job_event WHERE job_id = $1::uuid ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(&abandoned.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(last.0, "error");
+        assert_eq!(last.1, json!({"error": INTERRUPTED_ERROR, "status": 500}));
+
+        let finished = register(&pool, "alice", "finished", None, None, None)
+            .await
+            .expect("registered");
+        let guard = LiveGuard::new(pool.clone(), finished.id.clone());
+        complete_answered(&pool, &finished.id, None, json!({"sentence": "ok"}))
+            .await
+            .unwrap()
+            .expect("still running");
+        drop(guard);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            job_state(&pool, &finished.id, "alice").await.unwrap(),
+            Some(RunState::Answered)
+        );
+        assert_eq!(event_count(&pool, &finished.id).await, 1);
+    }
+
+    #[tokio::test]
+    async fn live_abort_stops_a_tracked_task() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let id = new_id();
+        spawn_tracked(&id, None, async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        live_abort(&id);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!ran.load(Ordering::SeqCst), "the tracked task was aborted");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn cancelling_a_live_stream_sends_the_cancelled_error_event() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let job = register(&pool, "alice", "cancel live", None, None, None)
+            .await
+            .expect("registered");
+        let job_id = job.id.clone();
+        let response =
+            crate::ask::stream_run(pool.clone(), job, |_report| -> crate::ask::AnswerFuture {
+                Box::pin(async {
+                    std::future::pending::<Result<crate::ask::AskAnswer, Response>>().await
+                })
+            });
+        assert_eq!(response.status(), StatusCode::OK);
+        let collect = tokio::spawn(async move { body_text(response).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let summary = cancel_job(&pool, &job_id, "alice")
+            .await
+            .expect("cancelled");
+        assert_eq!(summary.state, "cancelled");
+        let events = sse_events(&collect.await.expect("body task"));
+        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names.first(), Some(&"run"));
+        let last = events.last().expect("terminal event");
+        assert_eq!(last.0, "error");
+        assert_eq!(last.1, json!({"error": CANCELLED_ERROR, "status": 409}));
     }
 }

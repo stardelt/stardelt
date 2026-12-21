@@ -1567,6 +1567,10 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         let key = continuation.pending.id.clone();
         if let Err(e) = remember_continuation(plan.pool, &key, &continuation).await {
             tracing::warn!(error = %e, "ask: the continuation was not remembered");
+            return Err(fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the Agent plan was not stored; ask again",
+            ));
         }
     }
     Ok(body)
@@ -2668,7 +2672,7 @@ pub(crate) async fn spawn_continuation(
         .checked_sub(std::time::Duration::from_secs(continuation.elapsed_seconds))
         .unwrap_or_else(std::time::Instant::now);
     let tracked = id.clone();
-    crate::agent_jobs::spawn_tracked(&id, async move {
+    crate::agent_jobs::spawn_tracked(&id, None, async move {
         let job_id = tracked;
         let _guard = crate::agent_jobs::LiveGuard::new(pool.clone(), job_id.clone());
         let writer = EventWriter::start(pool.clone(), job_id.clone(), None);
@@ -2903,6 +2907,17 @@ pub(crate) async fn spawn_continuation(
             };
             if let Err(e) = remember_continuation(&pool, &key, &next).await {
                 tracing::warn!(error = %e, "ask: the continuation was not remembered");
+                fail_job(
+                    &pool,
+                    &job_id,
+                    &writer,
+                    json!({
+                        "error": "the Agent plan was not stored; ask again",
+                        "status": 500,
+                    }),
+                )
+                .await;
+                return;
             }
         }
         writer.flush().await;
@@ -2939,6 +2954,8 @@ pub(crate) async fn spawn_continuation(
         (status = 200, description = "One `run` event, `step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 429, description = "The caller already has three running Agent questions", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The Agent run was not started", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn ask_stream(
@@ -3012,7 +3029,7 @@ where
     let writer = EventWriter::start(pool.clone(), id.clone(), Some(tx.clone()));
     let task_pool = pool.clone();
     let task_id = id.clone();
-    crate::agent_jobs::spawn_tracked(&id, async move {
+    crate::agent_jobs::spawn_tracked(&id, Some(tx.clone()), async move {
         let _guard = crate::agent_jobs::LiveGuard::new(task_pool.clone(), task_id.clone());
         let step_writer = writer.clone();
         let report_step = move |step: &crate::ask_agent::AskStep| {
