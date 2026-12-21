@@ -42,59 +42,51 @@ flowchart LR
   end
   browser --> FE
   agents -->|"/mcp, /api"| be_ai_ask_mcp_models
-  fe_admin -->|8| be_ai_ask_mcp_models
-  fe_admin -->|17| be_catalog
+  fe_admin -->|2| be_ai_ask_mcp_models
+  fe_admin -->|5| be_catalog
   fe_admin -->|6| be_core_identity
   fe_admin -->|3| be_notebooks_compute
   fe_admin -->|18| be_pipelines_delivery
   fe_admin -->|4| be_platform_view
   fe_admin -->|1| be_sql_query_log
-  fe_agent -->|15| be_ai_ask_mcp_models
-  fe_agent -->|10| be_catalog
+  fe_agent -->|14| be_ai_ask_mcp_models
+  fe_agent -->|6| be_catalog
   fe_agent -->|2| be_core_identity
   fe_agent -->|2| be_pipelines_delivery
   fe_agent -->|2| be_sql_query_log
-  fe_dashboards -->|1| be_ai_ask_mcp_models
-  fe_dashboards -->|2| be_catalog
   fe_dashboards -->|1| be_core_identity
   fe_dashboards -->|1| be_pipelines_delivery
   fe_dashboards -->|1| be_platform_view
-  fe_data -->|6| be_ai_ask_mcp_models
-  fe_data -->|39| be_catalog
+  fe_data -->|29| be_catalog
   fe_data -->|1| be_core_identity
   fe_data -->|4| be_lineage
   fe_data -->|2| be_pipelines_delivery
   fe_data -->|3| be_sql_query_log
-  fe_detail_pages -->|11| be_ai_ask_mcp_models
-  fe_detail_pages -->|25| be_catalog
+  fe_detail_pages -->|3| be_catalog
   fe_detail_pages -->|9| be_core_identity
   fe_detail_pages -->|19| be_notebooks_compute
   fe_detail_pages -->|110| be_pipelines_delivery
   fe_detail_pages -->|2| be_platform_view
   fe_detail_pages -->|2| be_sql_query_log
-  fe_home -->|1| be_ai_ask_mcp_models
-  fe_home -->|7| be_catalog
+  fe_home -->|5| be_catalog
   fe_home -->|4| be_core_identity
   fe_home -->|1| be_lineage
   fe_home -->|1| be_pipelines_delivery
   fe_home -->|1| be_platform_view
   fe_home -->|1| be_sql_query_log
-  fe_sql -->|3| be_ai_ask_mcp_models
-  fe_sql -->|10| be_catalog
+  fe_sql -->|6| be_catalog
   fe_sql -->|2| be_core_identity
   fe_sql -->|3| be_notebooks_compute
   fe_sql -->|9| be_pipelines_delivery
   fe_sql -->|12| be_sql_query_log
-  fe_workflows -->|9| be_ai_ask_mcp_models
-  fe_workflows -->|13| be_catalog
+  fe_workflows -->|4| be_ai_ask_mcp_models
+  fe_workflows -->|3| be_catalog
   fe_workflows -->|1| be_connections
   fe_workflows -->|5| be_core_identity
   fe_workflows -->|18| be_notebooks_compute
   fe_workflows -->|73| be_pipelines_delivery
   fe_workflows -->|1| be_platform_view
   fe_workflows -->|1| be_sql_query_log
-  fe_workspace -->|3| be_ai_ask_mcp_models
-  fe_workspace -->|6| be_catalog
   fe_workspace -->|3| be_connections
   fe_workspace -->|3| be_core_identity
   fe_workspace -->|9| be_notebooks_compute

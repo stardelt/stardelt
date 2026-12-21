@@ -294,14 +294,18 @@ def scan_frontend(fe: Path):
         for imp in re.findall(r"from '(\.{1,2}/[^']+)'", text):
             base = path.parent / imp
             for cand in (base.with_suffix(".tsx"), base.with_suffix(".ts"), base / "index.tsx", base / "index.ts"):
-                if cand.exists():
+                # api.ts defines every endpoint; its own `api.<name>` helper calls and
+                # doc-comment mentions are not page calls.
+                if cand.exists() and cand.resolve() != (src / "api.ts").resolve():
                     extra += collect(cand, seen)
                     break
         return text + "\n" + extra
 
     for page in sorted(set(page_of_path.values())):
         text = collect(src / "routes" / f"{page}.tsx", set())
-        page_calls[page] = sorted(set(re.findall(r"\bapi\.(\w+)\b", text)) & set(api_paths))
+        code = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+        code = re.sub(r"//[^\n]*", "", code)
+        page_calls[page] = sorted(set(re.findall(r"\bapi\.(\w+)\b", code)) & set(api_paths))
     sizes = {p.relative_to(src).as_posix(): p.read_text(encoding="utf-8").count("\n")
              for p in src.rglob("*.ts*")}
     return groups, api_paths, page_calls, sizes

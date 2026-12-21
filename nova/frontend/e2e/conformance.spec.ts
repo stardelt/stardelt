@@ -5516,10 +5516,11 @@ test.describe('overview metrics', () => {
   const METRICS = { catalogs: CATALOGS, totals: TOTALS, generatedAt: now }
 
   /** The Overview with its one metrics answer stubbed; every test overrides what it needs. */
-  async function open(browser: Browser, { metrics = METRICS, status, layers = ['bronze', 'silver', 'gold'], viewport = { width: 1280, height: 800 }, init }: {
+  async function open(browser: Browser, { metrics = METRICS, status, layers = ['bronze', 'silver', 'gold'], layersStatus, viewport = { width: 1280, height: 800 }, init }: {
     metrics?: unknown
     status?: number
     layers?: string[]
+    layersStatus?: number
     viewport?: { width: number; height: number }
     init?: () => void
   } = {}) {
@@ -5528,7 +5529,9 @@ test.describe('overview metrics', () => {
     if (init) await page.addInitScript(init)
     await page.route('**/api/catalog/metrics', (route) => json(route, metrics, status))
     await page.route('**/api/catalog/catalogs', (route) =>
-      json(route, { catalogs: [], default: 'warehouse', layers }))
+      layersStatus
+        ? json(route, { error: 'the catalog list is not reachable right now' }, layersStatus)
+        : json(route, { catalogs: [], default: 'warehouse', layers }))
     return { context, page }
   }
 
@@ -5613,7 +5616,7 @@ test.describe('overview metrics', () => {
   })
 
   test('badge_tones_follow_position_with_custom_layer_names', async ({ browser }) => {
-    const layers = ['10_raw', '20_clean', '30_serve', '40_archive']
+    const layers = ['10_raw', '20_clean', '30_serve', '40_archive', '40_ARCHIVE']
     const catalogs = layers.map((layer, index) => ({
       name: layer, layer,
       schemas: 1, tables: 1, records: index, sizeBytes: 1, lastCommitMs: null, truncated: false,
@@ -5650,6 +5653,24 @@ test.describe('overview metrics', () => {
     await expect(badges).toHaveText(['bronze', 'gold'])
     await expect(badges.nth(0)).toHaveClass(/border-border bg-bg-soft text-text-dim/)
     await expect(badges.nth(1)).toHaveClass(/border-border bg-bg-soft text-text-dim/)
+    judge('/', await auditPage(page))
+    await context.close()
+  })
+
+  test('badge_with_failed_layer_list_is_neutral', async ({ browser }) => {
+    const catalogs = [
+      { name: 'bronze', layer: 'bronze', schemas: 1, tables: 1, records: 0, sizeBytes: 0, lastCommitMs: null, truncated: false },
+    ]
+    const { context, page } = await open(browser, {
+      layersStatus: 502,
+      metrics: { catalogs, totals: { catalogs: 1, schemas: 1, tables: 1, records: 0, sizeBytes: 0 }, generatedAt: now },
+    })
+    await page.goto('/')
+
+    const badge = page.getByRole('table', { name: 'Catalogs you can see' }).locator('tbody tr td:first-child span.badge')
+    await expect(badge).toHaveText('bronze')
+    await expect(badge).toHaveClass(/border-border bg-bg-soft text-text-dim/)
+    judge('/', await auditPage(page))
     await context.close()
   })
 

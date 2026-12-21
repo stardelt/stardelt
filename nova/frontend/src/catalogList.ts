@@ -19,7 +19,18 @@ export function useCatalogs() {
   })
 }
 
+/** The configured layer order, folding case-insensitive duplicates while keeping the first spelling. */
+export function configuredLayers(layers: string[]): string[] {
+  const seen = new Set<string>()
+  return layers.filter((layer) => {
+    const key = layer.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 /** The configured layer order (`NOVA_CATALOG_LAYERS`); empty when layers are off. */
 export function useCatalogLayers(): string[] {
-  return useCatalogs().data?.layers ?? []
+  return configuredLayers(useCatalogs().data?.layers ?? [])
 }

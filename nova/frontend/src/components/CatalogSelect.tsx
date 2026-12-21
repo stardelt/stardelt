@@ -1,6 +1,6 @@
 import { useSearchParams } from 'react-router-dom'
 import { type Catalog } from '../api'
-import { useCatalogs } from '../catalogList'
+import { configuredLayers, useCatalogs } from '../catalogList'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from './ui/select'
 
 export { useCatalogs } from '../catalogList'
@@ -19,14 +19,7 @@ type CatalogGroup = { key: string; label: string; catalogs: Catalog[] }
  * in the API's order under `Other`.
  */
 function catalogGroups(catalogs: Catalog[], layers: string[]): CatalogGroup[] | null {
-  const unique: string[] = []
-  const seen = new Set<string>()
-  for (const layer of layers) {
-    const key = layer.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    unique.push(layer)
-  }
+  const unique = configuredLayers(layers)
   const buckets = new Map(unique.map((layer) => [layer.toLowerCase(), [] as Catalog[]]))
   const other: Catalog[] = []
   for (const catalog of catalogs) {
