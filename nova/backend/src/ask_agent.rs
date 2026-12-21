@@ -50,6 +50,12 @@ const STEP_ROWS: usize = 50;
 pub(crate) const ANSWER_NOW: &str = "You have used every tool call this question allows. Answer now in words with what you have. Name only checks you made with the tool calls above, and say plainly what you could not check.";
 /// How many times one question may reach `propose`: one proposal and two re-proposals.
 pub(crate) const MAX_PROPOSALS: usize = 3;
+/// How many model calls one managed-pod question may make.
+pub(crate) const POD_MAX_MODEL_CALLS: usize = 60;
+/// How many tool calls one managed-pod question may make.
+pub(crate) const POD_MAX_TOOL_CALLS: usize = 120;
+/// How many times one managed-pod question may reach `propose`.
+pub(crate) const POD_MAX_PROPOSALS: usize = 10;
 /// The message the model gets after the third refused proposal.
 pub(crate) const PROPOSALS_SPENT: &str =
     "You have proposed three plans and each was refused. Answer now in words with what you have.";
@@ -60,13 +66,13 @@ pub(crate) const WRITE_INTENT_NUDGE: &str =
 const USED_ALL_PROPOSALS: &str =
     "you have used all 3 plan attempts this question; answer in words with what you have";
 /// What the model hears beside a permission refusal.
-const PERMISSION_HINT: &str = "Permission denied: call my_access to see which catalogs and namespaces the person may write, then propose the step in one of them; when none is writable, say which groups may write it.";
+pub(crate) const PERMISSION_HINT: &str = "Permission denied: call my_access to see which catalogs and namespaces the person may write, then propose the step in one of them; when none is writable, say which groups may write it.";
 /// What the model hears beside a missing table, column or name.
-const NOT_FOUND_HINT: &str = "Not found: call catalog_search with part of the name to see the closest tables, use one of the names it returns, and catalog_describe a table before naming its columns.";
+pub(crate) const NOT_FOUND_HINT: &str = "Not found: call catalog_search with part of the name to see the closest tables, use one of the names it returns, and catalog_describe a table before naming its columns.";
 /// What the model hears beside a step that cannot be proposed.
-const NOT_PLANNABLE_HINT: &str = "This step cannot be proposed: propose the plannable tool or operation that does it (propose_actions lists them), or give the person the SQL to run in the SQL editor.";
+pub(crate) const NOT_PLANNABLE_HINT: &str = "This step cannot be proposed: propose the plannable tool or operation that does it (propose_actions lists them), or give the person the SQL to run in the SQL editor.";
 /// What the model hears when its tool or proposal budget is spent.
-const BUDGET_HINT: &str = "Answer now in words with what you have; name only checks you made with the tool calls above, and say plainly what you could not check.";
+pub(crate) const BUDGET_HINT: &str = "Answer now in words with what you have; name only checks you made with the tool calls above, and say plainly what you could not check.";
 
 /// Whether a final answer hands over a write: a fenced code block that is a change or
 /// destructive statement, or a phrase telling the person to run it themselves.
@@ -343,6 +349,11 @@ pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Va
         .iter()
         .filter(|tool| {
             let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+            // The harness configuration reads the prompt itself; offering it would waste a
+            // tool call on a model's own instructions.
+            if name == "harness_config" {
+                return false;
+            }
             let class = tool
                 .pointer("/_meta/stardelt.io~1class")
                 .and_then(Value::as_str)
