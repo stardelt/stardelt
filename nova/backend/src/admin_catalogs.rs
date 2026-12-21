@@ -34,11 +34,10 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use kube::api::{
-    Api, ApiResource, DynamicObject, GroupVersionKind, Patch, PatchParams, PostParams,
-};
+use kube::api::{Api, ApiResource, DynamicObject, Patch, PatchParams, PostParams};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use stardelt_crds::catalog::Catalog as CatalogKind;
 use stardelt_crds::service_principal::ServicePrincipal;
 use utoipa::ToSchema;
 
@@ -609,7 +608,7 @@ fn catalog_resource(name: &str, spec: Value) -> DynamicObject {
 
 /// The `Catalog` API resource, so a create can name its kind without a second `Api`.
 fn catalog_api_resource() -> ApiResource {
-    ApiResource::from_gvk(&GroupVersionKind::gvk("stardelt.io", "v1alpha1", "Catalog"))
+    ApiResource::erase::<CatalogKind>(&())
 }
 
 /// The `ServicePrincipal` resources of Nova's namespace (`pipelines.rs` reads the same
@@ -863,7 +862,7 @@ pub(crate) fn catalogs_api(client: kube::Client) -> Api<DynamicObject> {
     Api::namespaced_with(
         client,
         &crate::cluster::namespace(),
-        &ApiResource::from_gvk(&GroupVersionKind::gvk("stardelt.io", "v1alpha1", "Catalog")),
+        &ApiResource::erase::<CatalogKind>(&()),
     )
 }
 
