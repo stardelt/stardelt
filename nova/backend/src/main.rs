@@ -259,6 +259,10 @@ pub struct AppState {
     /// subject (`catalog::allowed_catalogs`). Nova is never the authority: it asks Trino
     /// with the caller's own token and only fails **before** the person tries.
     pub catalog_access: Mutex<HashMap<String, (std::time::Instant, BTreeSet<String>)>>,
+    /// One per-subject async lock that coalesces concurrent `allowed_catalogs` cache
+    /// misses, so a page load runs one `SHOW CATALOGS` per subject rather than one per
+    /// request.
+    pub catalog_access_inflight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// What one catalog holds — schemas, tables, rows, bytes, newest commit — one entry per
     /// catalog, filled by the background refresher (`catalog_metrics.rs`, stardelt-nova#263)
     /// and read by every request. Caller independent: the numbers describe the catalog, the
@@ -1579,6 +1583,7 @@ async fn main() -> anyhow::Result<()> {
         stages: stages::peers_from_env(),
         catalog_ids: RwLock::new(HashMap::new()),
         catalog_access: Mutex::new(HashMap::new()),
+        catalog_access_inflight: Mutex::new(HashMap::new()),
         catalog_metrics: Mutex::new(HashMap::new()),
         metrics_in_flight: Mutex::new(HashSet::new()),
         metrics_round: tokio::sync::Mutex::new(()),
@@ -1958,6 +1963,7 @@ mod router_tests {
             stages: Vec::new(),
             catalog_ids: RwLock::new(HashMap::new()),
             catalog_access: Mutex::new(HashMap::new()),
+            catalog_access_inflight: Mutex::new(HashMap::new()),
             catalog_metrics: Mutex::new(HashMap::new()),
             metrics_in_flight: Mutex::new(HashSet::new()),
             metrics_round: tokio::sync::Mutex::new(()),

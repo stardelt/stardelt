@@ -63,6 +63,11 @@ pub const HIDDEN_CATALOGS: [&str; 6] = [
 /// letters and digits (never an underscore).
 pub const SOURCE_CATALOG_PREFIX: &str = "src_";
 
+/// The Trino source header for Nova's internal catalog-visibility probe (`allowed_catalogs`).
+/// It is hidden from the Query Log list, usage and repeated views, while
+/// `nova-catalog` (user-initiated `COMMENT ON COLUMN`) stays visible.
+pub const SOURCE_CATALOG_PROBE: &str = "nova-catalog-probe";
+
 /// How long one person's catalog visibility is trusted before Trino is asked again.
 const ACCESS_TTL: Duration = Duration::from_secs(30);
 
@@ -748,9 +753,38 @@ pub async fn allowed_catalogs(
         return Ok(names);
     }
 
-    let result =
-        crate::trino::execute_from(state, "SHOW CATALOGS".into(), Some(caller), "nova-catalog")
-            .await?;
+    // One SHOW CATALOGS per subject at a time: concurrent misses wait on the
+    // per-subject async lock, then see the cache the first one filled.
+    let gate = {
+        let mut inflight = state
+            .catalog_access_inflight
+            .lock()
+            .expect("catalog access inflight poisoned");
+        inflight
+            .entry(sub.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let _serial = gate.lock().await;
+
+    // Re-check while holding the per-subject lock.
+    let cached = state
+        .catalog_access
+        .lock()
+        .expect("catalog access poisoned")
+        .get(&sub)
+        .and_then(|(at, names)| (at.elapsed() < ACCESS_TTL).then(|| names.clone()));
+    if let Some(names) = cached {
+        return Ok(names);
+    }
+
+    let result = crate::trino::execute_from(
+        state,
+        "SHOW CATALOGS".into(),
+        Some(caller),
+        SOURCE_CATALOG_PROBE,
+    )
+    .await?;
     let mut allowed = BTreeSet::new();
     for row in &result.rows {
         if let Some(name) = row.first().and_then(serde_json::Value::as_str)
@@ -1561,10 +1595,18 @@ mod tests {
         /// the Authorization header (platform#311/#259).
         tokens: HashMap<String, String>,
         calls: Arc<AtomicUsize>,
+        sources: Arc<std::sync::Mutex<Vec<String>>>,
+        delay: Option<std::time::Duration>,
     }
 
     async fn show_catalogs(State(fake): State<FakeTrino>, headers: HeaderMap) -> Json<Value> {
         fake.calls.fetch_add(1, Ordering::SeqCst);
+        let source = headers
+            .get("x-trino-source")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        fake.sources.lock().expect("sources poisoned").push(source);
         let user = headers
             .get("authorization")
             .and_then(|value| value.to_str().ok())
@@ -1577,6 +1619,9 @@ mod tests {
                     .map(str::to_string)
             })
             .unwrap_or_default();
+        if let Some(delay) = fake.delay {
+            tokio::time::sleep(delay).await;
+        }
         let rows: Vec<Value> = fake
             .by_user
             .get(&user)
@@ -1590,7 +1635,10 @@ mod tests {
         }))
     }
 
-    async fn fake_trino(by_user: &[(&str, &[&str])]) -> (String, Arc<AtomicUsize>) {
+    async fn fake_trino_detailed(
+        by_user: &[(&str, &[&str])],
+        delay: Option<std::time::Duration>,
+    ) -> (String, FakeTrino) {
         let fake = FakeTrino {
             by_user: by_user
                 .iter()
@@ -1606,17 +1654,24 @@ mod tests {
                 .map(|(user, _)| (format!("token-{user}"), user.to_string()))
                 .collect(),
             calls: Arc::new(AtomicUsize::new(0)),
+            sources: Arc::new(std::sync::Mutex::new(Vec::new())),
+            delay,
         };
-        let calls = Arc::clone(&fake.calls);
+        let shared = fake.clone();
         let app = Router::new()
             .route("/v1/statement", post(show_catalogs))
-            .with_state(fake);
+            .with_state(shared);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        (format!("http://{addr}"), calls)
+        (format!("http://{addr}"), fake)
+    }
+
+    async fn fake_trino(by_user: &[(&str, &[&str])]) -> (String, Arc<AtomicUsize>) {
+        let (url, fake) = fake_trino_detailed(by_user, None).await;
+        (url, fake.calls)
     }
 
     /// The four warehouses the platform seeds (`stardelt-platform` #309).
@@ -2059,6 +2114,40 @@ mod tests {
             calls.load(Ordering::SeqCst),
             3,
             "a second call within 30 s must not run SHOW CATALOGS again"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_allowed_catalogs_runs_show_catalogs_once() {
+        let (trino, fake) = fake_trino_detailed(
+            &[("ada", &["warehouse", "finance", "src_crm_db"])],
+            Some(std::time::Duration::from_millis(50)),
+        )
+        .await;
+        let lakekeeper = fake_lakekeeper().await;
+        let state = crate::router_tests::catalog_scope_test_state(&trino, &lakekeeper);
+        let ada = person("ada");
+
+        let (a, b, c, d, e) = tokio::join!(
+            allowed_catalogs(&state, Some(&ada)),
+            allowed_catalogs(&state, Some(&ada)),
+            allowed_catalogs(&state, Some(&ada)),
+            allowed_catalogs(&state, Some(&ada)),
+            allowed_catalogs(&state, Some(&ada)),
+        );
+        let expected = BTreeSet::from(["finance".to_string(), "warehouse".to_string()]);
+        for result in [a, b, c, d, e] {
+            assert_eq!(result.expect("the engine answers"), expected);
+        }
+        assert_eq!(
+            fake.calls.load(Ordering::SeqCst),
+            1,
+            "five concurrent cache misses run SHOW CATALOGS once"
+        );
+        assert_eq!(
+            *fake.sources.lock().expect("sources poisoned"),
+            vec![SOURCE_CATALOG_PROBE.to_string()],
+            "the probe carries the dedicated internal source"
         );
     }
 

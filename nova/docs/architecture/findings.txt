@@ -8,9 +8,9 @@ B1 file-size budget (1500 production lines): 12 backend files over
   agent_evals.rs 1982
   connection_routes.rs 1954
   superset.rs 1787
-  main.rs 1719
-  query_log_api.rs 1716
-  catalog.rs 1536
+  query_log_api.rs 1726
+  main.rs 1724
+  catalog.rs 1570
 F-size frontend files over 800 lines: 7
   api-schema.d.ts 21071
   api.ts 2244
