@@ -74,7 +74,7 @@
 | `embed.rs` | Core & identity | 153 | 181 | 0 | - |
 | `agent_routes.rs` | AI (Ask, MCP, models) | 152 | 65 | 0 | - |
 | `previews.rs` | Pipelines & delivery | 150 | 74 | 0 | Kubernetes API (CRDs) |
-| `shared_accounts.rs` | Core & identity | 135 | 153 | 0 | PostgreSQL state store |
+| `shared_accounts.rs` | Core & identity | 145 | 165 | 0 | PostgreSQL state store |
 | `db.rs` | Core & identity | 134 | 72 | 0 | PostgreSQL state store |
 | `people.rs` | Core & identity | 124 | 129 | 0 | PostgreSQL state store |
 | `query_log.rs` | SQL & query log | 111 | 155 | 0 | - |
@@ -89,4 +89,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (88 files)** | | **73274** | **68375** | **224** | |
+| **total (88 files)** | | **73284** | **68387** | **224** | |
