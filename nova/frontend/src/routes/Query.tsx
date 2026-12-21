@@ -126,13 +126,13 @@ function SaveQueryDialog({
               </label>
               <p className="text-xs text-text-mute">The name the query is listed under. It can be up to 200 characters.</p>
               {save.error != null && (
-                <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+                <div role="alert" className="rounded-[10px] border border-bad/30 bg-bad/10 p-3 text-sm text-bad break-words">
                   {errorMessage(save.error)}
                 </div>
               )}
             </div>
             <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
-              <Button type="submit" className="py-1.5" disabled={blocked || save.isPending}>
+              <Button type="submit" size="sm" disabled={blocked || save.isPending}>
                 {save.isPending ? 'Saving…' : 'Save'}
               </Button>
               <Button type="button" variant="raised" onClick={onClose}>
@@ -338,13 +338,13 @@ function VerifiedQueryDialog({
               </fieldset>
 
               {create.error != null && (
-                <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+                <div role="alert" className="rounded-[10px] border border-bad/30 bg-bad/10 p-3 text-sm text-bad break-words">
                   {errorMessage(create.error)}
                 </div>
               )}
             </div>
             <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
-              <Button type="submit" className="py-1.5" disabled={blocked || create.isPending}>
+              <Button type="submit" size="sm" disabled={blocked || create.isPending}>
                 {create.isPending ? 'Saving…' : 'Save'}
               </Button>
               <Button type="button" variant="raised" onClick={onClose}>
@@ -399,7 +399,7 @@ function DeleteQueryDialog({
           <div className="min-h-0 overflow-y-auto px-5 py-4 space-y-3 text-sm">
             <p className="text-text-dim">The saved query is removed from your list. The statement itself is not run or changed.</p>
             {remove.error != null && (
-              <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+              <div role="alert" className="rounded-[10px] border border-bad/30 bg-bad/10 p-3 text-sm text-bad break-words">
                 {errorMessage(remove.error)}
               </div>
             )}
@@ -495,14 +495,14 @@ function ShareQueryDialog({
                 </>
               )}
               {share.error != null && (
-                <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+                <div role="alert" className="rounded-[10px] border border-bad/30 bg-bad/10 p-3 text-sm text-bad break-words">
                   {errorMessage(share.error)}
                 </div>
               )}
             </div>
             <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
               {available.length > 0 && (
-                <Button type="submit" className="py-1.5" disabled={group === '' || share.isPending}>
+                <Button type="submit" size="sm" disabled={group === '' || share.isPending}>
                   {share.isPending ? 'Sharing…' : 'Share'}
                 </Button>
               )}
@@ -753,11 +753,11 @@ export default function Query() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 mt-2">
-            <Button onClick={run} disabled={running} className="py-1.5">
+            <Button onClick={run} disabled={running} size="sm">
               <Icon name="terminal" className="w-4 h-4" />
               {running ? 'Running…' : 'Run'}
             </Button>
-            <Button type="button" variant="raised" onClick={() => setTyped(null)} className="py-1.5">Sample</Button>
+            <Button type="button" variant="raised" size="sm" onClick={() => setTyped(null)}>Sample</Button>
             <Button
               type="button"
               variant="raised"
@@ -775,7 +775,7 @@ export default function Query() {
               disabled={empty}
               title={empty ? 'Write a statement first' : undefined}
               aria-label="Schedule this statement"
-              className="py-1.5"
+              size="sm"
             >
               <Icon name="clock" className="w-4 h-4" />
               Schedule
@@ -797,7 +797,7 @@ export default function Query() {
               disabled={empty}
               title={empty ? 'Write a statement first' : undefined}
               aria-label="Save as verified query"
-              className="py-1.5"
+              size="sm"
             >
               <Icon name="spark" className="w-4 h-4" />
               Verify
@@ -846,7 +846,7 @@ export default function Query() {
           (error.includes('Insufficient active worker nodes') ? (
             // The engine's own sentence for an engine that never came up (#1059): a person
             // reads what happened and what to do, and the engine's words stay below it.
-            <div className="rounded-[14px] border border-red-500/40 bg-red-500/10 p-4 text-sm text-bad">
+            <div className="rounded-[14px] border border-bad/30 bg-bad/10 p-4 text-sm text-bad">
               <p>
                 The warehouse did not start in 5 minutes. Try again, or ask an administrator to
                 look at the Platform page.
@@ -857,7 +857,7 @@ export default function Query() {
               </details>
             </div>
           ) : (
-            <div className="rounded-[14px] border border-red-500/40 bg-red-500/10 p-4 text-sm text-bad font-mono whitespace-pre-wrap break-words">
+            <div className="rounded-[14px] border border-bad/30 bg-bad/10 p-4 text-sm text-bad font-mono whitespace-pre-wrap break-words">
               {error}
             </div>
           ))}
@@ -883,7 +883,8 @@ export default function Query() {
                 type="button"
                 variant="raised"
                 onClick={() => downloadCsv(`nova-query-${result.query_id ?? 'result'}.csv`, result.columns.map(c => c.name), result.rows)}
-                className="ml-auto py-1 px-2 text-xs"
+                size="xs"
+                className="ml-auto"
                 title={result.truncated ? 'This CSV holds only the first rows: add a LIMIT or aggregate to see the rest.' : 'Download these rows as CSV'}
               >
                 <Icon name="download" className="size-3.5" />
@@ -891,7 +892,7 @@ export default function Query() {
               </Button>
             </div>
             {result.truncated && (
-              <div className="px-4 py-2 text-xs bg-amber-500/10 border-b border-amber-500/40 text-amber-600 dark:text-amber-400">
+              <div className="px-4 py-2 text-xs bg-warn/10 border-b border-warn/30 text-warn">
                 Showing the first {formatCount(result.row_count)} rows. Add a LIMIT or aggregate to see the rest.
               </div>
             )}

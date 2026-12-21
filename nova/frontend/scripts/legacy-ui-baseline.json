@@ -264,12 +264,10 @@
     "routes/Evals.tsx": 4,
     "routes/Pipelines.tsx": 2,
     "routes/Profile.tsx": 2,
-    "routes/Query.tsx": 16,
     "routes/RunDetail.tsx": 2,
     "routes/Settings.tsx": 1
   },
   "Button with px-/py-": {
-    "components/AgentAnswer.tsx": 4,
     "components/AgentComposer.tsx": 2,
     "components/AgentHistory.tsx": 2,
     "components/AgentThread.tsx": 1,
@@ -280,13 +278,11 @@
     "components/TableFreshness.tsx": 2,
     "components/VerifiedQueries.tsx": 1,
     "components/WorkspaceCard.tsx": 2,
-    "routes/Agent.tsx": 3,
     "routes/Destinations.tsx": 2,
     "routes/Evals.tsx": 1,
     "routes/Overview.tsx": 3,
     "routes/PipelineDetail.tsx": 4,
     "routes/Proposals.tsx": 1,
-    "routes/Query.tsx": 4,
     "routes/QueryLog.tsx": 1,
     "routes/RunNotebook.tsx": 2,
     "routes/Settings.tsx": 1
@@ -296,10 +292,7 @@
     "components/StageCard.tsx": 1
   },
   "odd radius": {
-    "components/AgentThread.tsx": 1,
-    "components/CatalogTree.tsx": 1,
     "components/PulseCharts.tsx": 2,
-    "components/Shell.tsx": 2,
     "routes/Preferences.tsx": 1
   }
 }

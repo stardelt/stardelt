@@ -164,7 +164,7 @@ function ResultTable({ rows, columns }: { rows: unknown[]; columns?: string[] | 
       </Table>
       <div className="flex items-center gap-2">
         {shown < Math.min(rows.length, RESULT_MAX) && (
-          <Button variant="raised" type="button" className="py-0.5 px-2 text-xs" onClick={() => setShown(RESULT_MAX)}>
+          <Button variant="raised" type="button" size="xs" onClick={() => setShown(RESULT_MAX)}>
             Show all
           </Button>
         )}
@@ -312,7 +312,7 @@ export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }:
             ))}
           </pre>
           <div className="flex items-center gap-2">
-            <Button variant="raised" type="button" className="py-0.5 px-2 text-xs" onClick={() => void copy(answer.draftSql ?? '')}>
+            <Button variant="raised" type="button" size="xs" onClick={() => void copy(answer.draftSql ?? '')}>
               Copy
             </Button>
             <Button
@@ -388,10 +388,10 @@ export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }:
           <p className="text-xs text-text-dim">The statement above is stored as this question&rsquo;s verified answer.</p>
           {verifyError && <p className="text-xs text-bad">{verifyError}</p>}
           <div className="flex items-center gap-2">
-            <Button type="submit" className="py-1.5 px-3 text-sm" disabled={savingVerify || verifyQuestion.trim() === ''}>
+            <Button type="submit" size="sm" disabled={savingVerify || verifyQuestion.trim() === ''}>
               {savingVerify ? 'Saving…' : 'Save verified query'}
             </Button>
-            <Button variant="raised" type="button" className="py-1.5 px-3 text-sm" onClick={() => setVerifying(false)}>Cancel</Button>
+            <Button variant="raised" type="button" size="sm" onClick={() => setVerifying(false)}>Cancel</Button>
           </div>
         </form>
       )}
@@ -461,7 +461,7 @@ export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }:
             <>
               <Button variant="raised"
                 type="button"
-                className="px-2 py-1"
+                size="sm"
                 aria-label="This answer helped"
                 aria-pressed={vote === 'up'}
                 disabled={vote != null}
@@ -469,7 +469,7 @@ export function AgentAnswer({ answer, question = '', onVote, live, liveBudget }:
               >👍</Button>
               <Button variant="raised"
                 type="button"
-                className="px-2 py-1"
+                size="sm"
                 aria-label="This answer was wrong"
                 aria-pressed={vote === 'down'}
                 disabled={vote != null}
@@ -647,14 +647,14 @@ export function PendingCard({ action, initial }: { action: AskPendingAction; ini
           <div className="flex items-center gap-2">
             <Button
               type="button"
-              className="py-1.5 px-3 text-sm"
+              size="sm"
               data-testid="ask-proposal-approve"
               disabled={busy || !confirmed}
               onClick={() => void decide('approve')}
             >Approve</Button>
             <Button variant="raised"
               type="button"
-              className="py-1.5 px-3 text-sm"
+              size="sm"
               data-testid="ask-proposal-reject"
               disabled={busy}
               onClick={() => void decide('reject')}
