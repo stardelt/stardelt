@@ -785,6 +785,7 @@ pub(crate) fn continuation_observation(
         (status = 404, description = "No such proposal for this person", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The proposal was already decided", body = crate::openapi::ErrorResponse),
         (status = 410, description = "The proposal has expired", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The plan ran but its continuation could not be read", body = crate::openapi::ErrorResponse),
         (status = 503, description = "The state store is not configured", body = crate::openapi::ErrorResponse),
     )
 )]
@@ -919,22 +920,29 @@ pub(crate) async fn approve(
         expires_at,
         steps: steps.clone(),
     };
-    if let Some(continuation) = crate::ask::take_continuation(pool, &id.to_string(), &sub).await {
-        let observation = continuation_observation(
-            &approved,
-            &action_answer,
-            continuation.send_rows,
-            continuation.send_aggregates,
-        );
-        crate::ask::spawn_continuation(
-            &state,
-            continuation,
-            principal,
-            approved,
-            action_answer.clone(),
-            observation,
-        )
-        .await;
+    match crate::ask::take_continuation(pool, &id.to_string(), &sub).await {
+        Ok(Some(continuation)) => {
+            let observation = continuation_observation(
+                &approved,
+                &action_answer,
+                continuation.send_rows,
+                continuation.send_aggregates,
+            );
+            crate::ask::spawn_continuation(
+                &state,
+                continuation,
+                principal,
+                approved,
+                action_answer.clone(),
+                observation,
+            )
+            .await;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "agent action: the continuation was not read");
+            return continuation_lost();
+        }
     }
     no_store((StatusCode::OK, Json(action_answer)).into_response())
 }
@@ -1376,9 +1384,38 @@ fn no_store(response: Response) -> Response {
     response
 }
 
+/// The plan ran, but its continuation could not be read from the database.
+fn continuation_lost() -> Response {
+    no_store(fail(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the plan ran, but its continuation could not be read",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn continuation_lost_answers_500_with_no_store() {
+        let response = continuation_lost();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .unwrap(),
+            "no-store"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            json!({"error": "the plan ran, but its continuation could not be read"})
+        );
+    }
 
     #[test]
     fn insert_update_delete_merge_and_ctas_may_be_proposed() {

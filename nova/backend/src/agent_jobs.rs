@@ -42,6 +42,12 @@ pub(crate) const INTERRUPTED_ERROR: &str = "the Agent run was interrupted; ask a
 /// The terminal error a cancelled run records.
 pub(crate) const CANCELLED_ERROR: &str = "the Agent run was cancelled";
 
+/// This process's id, written as a job's `owner` so a lease is tied to one replica.
+pub(crate) fn process_owner() -> &'static str {
+    static OWNER: OnceLock<String> = OnceLock::new();
+    OWNER.get_or_init(|| Uuid::new_v4().to_string())
+}
+
 /// How a run stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunState {
@@ -216,6 +222,7 @@ pub(crate) async fn register(
     endpoint: Option<String>,
     conversation: Option<i64>,
 ) -> Result<Job, RegisterError> {
+    sweep_interrupted(pool).await?;
     prune(pool).await?;
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
@@ -233,8 +240,9 @@ pub(crate) async fn register(
     }
     let (id, started_at, stored_conversation): (String, String, Option<i64>) =
         sqlx::query_as(
-            "INSERT INTO agent_job (sub, conversation_id, question, mode, endpoint) \
-             VALUES ($1, $2, $3, $4, $5) \
+            "INSERT INTO agent_job \
+             (sub, conversation_id, question, mode, endpoint, owner, heartbeat_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, now()) \
              RETURNING id::text, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), conversation_id",
         )
         .bind(sub)
@@ -242,6 +250,7 @@ pub(crate) async fn register(
         .bind(question)
         .bind(mode)
         .bind(endpoint)
+        .bind(process_owner())
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -264,8 +273,9 @@ pub(crate) async fn register_continuation(
     prune(pool).await?;
     let (id, started_at, stored_conversation): (String, String, Option<i64>) =
         sqlx::query_as(
-            "INSERT INTO agent_job (sub, conversation_id, question, mode, endpoint) \
-             VALUES ($1, $2, $3, $4, $5) \
+            "INSERT INTO agent_job \
+             (sub, conversation_id, question, mode, endpoint, owner, heartbeat_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, now()) \
              RETURNING id::text, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), conversation_id",
         )
         .bind(sub)
@@ -273,6 +283,7 @@ pub(crate) async fn register_continuation(
         .bind(question)
         .bind(mode)
         .bind(endpoint)
+        .bind(process_owner())
         .fetch_one(pool)
         .await?;
     Ok(Job {
@@ -282,15 +293,29 @@ pub(crate) async fn register_continuation(
     })
 }
 
+/// Refreshes a running job's heartbeat lease; an ended or missing job is left alone.
+pub(crate) async fn refresh_heartbeat(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
+    if Uuid::parse_str(id).is_err() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE agent_job SET heartbeat_at = now() WHERE id = $1::uuid AND state = 'running'",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn record_event(
     pool: &PgPool,
     id: &str,
     event: &str,
     data: Value,
     increment_step: bool,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     if Uuid::parse_str(id).is_err() {
-        return Ok(());
+        return Ok(false);
     }
     let mut tx = pool.begin().await?;
     // Lock the job row so concurrent writers get unique sequence numbers.
@@ -301,11 +326,11 @@ async fn record_event(
             .await?;
     let Some(state) = state else {
         tx.rollback().await?;
-        return Ok(());
+        return Ok(false);
     };
     if state != RunState::Running.as_str() {
         tx.rollback().await?;
-        return Ok(());
+        return Ok(false);
     }
     let seq: i64 = sqlx::query_scalar(
         "SELECT coalesce(max(seq), 0) + 1 FROM agent_job_event WHERE job_id = $1::uuid",
@@ -329,17 +354,25 @@ async fn record_event(
             .execute(&mut *tx)
             .await?;
     }
+    sqlx::query("UPDATE agent_job SET heartbeat_at = now() WHERE id = $1::uuid")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Records one `step` event and increments the job's `step_count`.
-pub(crate) async fn record_step(pool: &PgPool, id: &str, data: Value) -> Result<(), sqlx::Error> {
+pub(crate) async fn record_step(pool: &PgPool, id: &str, data: Value) -> Result<bool, sqlx::Error> {
     record_event(pool, id, "step", data, true).await
 }
 
 /// Records one non-terminal `budget` event.
-pub(crate) async fn record_budget(pool: &PgPool, id: &str, data: Value) -> Result<(), sqlx::Error> {
+pub(crate) async fn record_budget(
+    pool: &PgPool,
+    id: &str,
+    data: Value,
+) -> Result<bool, sqlx::Error> {
     record_event(pool, id, "budget", data, false).await
 }
 
@@ -477,7 +510,9 @@ pub(crate) async fn sweep_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error>
     let done = sqlx::query(
         "WITH swept AS ( \
              UPDATE agent_job SET state = 'interrupted', ended_at = now() \
-             WHERE state = 'running' RETURNING id \
+             WHERE state = 'running' \
+               AND (heartbeat_at IS NULL OR heartbeat_at < now() - interval '60 seconds') \
+             RETURNING id \
          ) \
          INSERT INTO agent_job_event (job_id, seq, event, data) \
          SELECT s.id, \
@@ -544,17 +579,19 @@ pub(crate) async fn cancel_job(
         event: "error".to_string(),
         data,
     };
-    if let Some(sse) = live_sender(&id)
+    let sender = live_sender(&id);
+    live_abort(&id);
+    if let Some(sse) = sender
         && let Ok(event) = cancelled.to_sse()
     {
-        let _ = sse.try_send(event);
+        let _ = sse.send(event).await;
     }
-    live_abort(&id);
     Ok(summary_from_row(row))
 }
 
 /// The caller's running jobs and those ended in the last ten minutes, newest start first.
 pub(crate) async fn list_jobs(pool: &PgPool, sub: &str) -> Result<Vec<AskRunSummary>, sqlx::Error> {
+    sweep_interrupted(pool).await?;
     prune(pool).await?;
     let rows: Vec<JobRow> = sqlx::query_as(
         "SELECT id::text, conversation_id, question, state, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), step_count \
@@ -638,11 +675,15 @@ pub(crate) async fn remember_continuation(
 
 /// Takes the caller's continuation for `action_id`; an approval resumes it once. An expired
 /// continuation or another person's is never taken.
-pub(crate) async fn take_continuation(pool: &PgPool, action_id: &str, sub: &str) -> Option<Value> {
+pub(crate) async fn take_continuation(
+    pool: &PgPool,
+    action_id: &str,
+    sub: &str,
+) -> Result<Option<Value>, sqlx::Error> {
     if Uuid::parse_str(action_id).is_err() {
-        return None;
+        return Ok(None);
     }
-    let result: Result<Option<Value>, sqlx::Error> = sqlx::query_scalar(
+    sqlx::query_scalar(
         "DELETE FROM agent_continuation \
          WHERE action_id = $1::uuid AND expires_at > now() AND context->>'sub' = $2 \
          RETURNING context",
@@ -650,14 +691,7 @@ pub(crate) async fn take_continuation(pool: &PgPool, action_id: &str, sub: &str)
     .bind(action_id)
     .bind(sub)
     .fetch_optional(pool)
-    .await;
-    match result {
-        Ok(value) => value,
-        Err(e) => {
-            tracing::warn!(error = %e, "agent jobs: the continuation was not taken");
-            None
-        }
-    }
+    .await
 }
 
 /// Drops any continuation for `action_id`; a rejection ends the task.
@@ -741,16 +775,32 @@ where
 pub(crate) struct LiveGuard {
     pool: PgPool,
     id: String,
+    heartbeat: tokio::task::JoinHandle<()>,
 }
 
 impl LiveGuard {
     pub(crate) fn new(pool: PgPool, id: String) -> Self {
-        Self { pool, id }
+        let heartbeat_pool = pool.clone();
+        let heartbeat_id = id.clone();
+        let heartbeat = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                if let Err(e) = refresh_heartbeat(&heartbeat_pool, &heartbeat_id).await {
+                    tracing::warn!(error = %e, "agent jobs: the heartbeat was not refreshed");
+                }
+            }
+        });
+        Self {
+            pool,
+            id,
+            heartbeat,
+        }
     }
 }
 
 impl Drop for LiveGuard {
     fn drop(&mut self) {
+        self.heartbeat.abort();
         live_remove(&self.id);
         let pool = self.pool.clone();
         let id = self.id.clone();
@@ -788,7 +838,7 @@ fn no_database() -> Response {
     operation_id = "ask_runs_list",
     path = "/api/ask/runs",
     tag = "public",
-    description = "The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first, read from Nova's Postgres. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed`, `interrupted` or `cancelled`), start and end times in UTC and its `stepCount`. Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. A restart marks running jobs `interrupted`. Finished runs are kept for 10 minutes and pruned. Every answer carries `Cache-Control: no-store`.",
+    description = "The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first, read from Nova's Postgres. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed`, `interrupted` or `cancelled`), start and end times in UTC and its `stepCount`. Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. A job is marked `interrupted` when its replica stops heartbeating for 60 seconds, not on every restart. Finished runs are kept for 10 minutes and pruned. Every answer carries `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "The caller's running and recently finished runs, newest first", body = AskRunsResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -823,7 +873,7 @@ pub(crate) async fn list(
     operation_id = "ask_run_events",
     path = "/api/ask/runs/{id}/events",
     tag = "public",
-    description = "Reattaches to one of the caller's own Agent runs as a `text/event-stream`, reading Nova's Postgres: it first replays every event the run recorded in `seq` order — `step` with one `AskStep`, `budget` with one `TaskBudgetStatus`, then the terminal `answer` with the `AskAnswer` or `error` with `{\"error\": ..., \"status\": ...}` — then polls the table every 500 ms until the terminal event or the job is no longer `running`, and closes. A finished run replays its recorded events and closes; there is no `run` event on reattach. A missing id, an expired run (kept 10 minutes after it ended) and another person's run all answer `404` `{\"error\":\"no such Agent run\"}`. A keep-alive comment goes out every 15 seconds and every answer carries `Cache-Control: no-store`.",
+    description = "Reattaches to one of the caller's own Agent runs as a `text/event-stream`, reading Nova's Postgres: it first replays every event the run recorded in `seq` order — `step` with one `AskStep`, `budget` with one `TaskBudgetStatus`, then the terminal `answer` with the `AskAnswer` or `error` with `{\"error\": ..., \"status\": ...}` — then polls the table every 500 ms until the terminal event or the job is no longer `running`, and closes. The stream also closes after 15 minutes when no terminal event arrived; call `GET …/events` again to reattach for the rest. A finished run replays its recorded events and closes; there is no `run` event on reattach. A missing id, an expired run (kept 10 minutes after it ended) and another person's run all answer `404` `{\"error\":\"no such Agent run\"}`. A keep-alive comment goes out every 15 seconds and every answer carries `Cache-Control: no-store`.",
     params(("id" = String, Path, description = "The run id, from POST /api/ask/stream's first `run` event or GET /api/ask/runs")),
     responses(
         (status = 200, description = "The recorded events in order, then live events, ending after the terminal event", body = String, content_type = "text/event-stream"),
@@ -842,6 +892,13 @@ pub(crate) async fn events(
     let Some(pool) = state.db.as_ref() else {
         return no_database();
     };
+    if let Err(e) = sweep_interrupted(pool).await {
+        tracing::warn!(error = %e, "agent jobs: the interrupted sweep failed");
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the Agent run was not read",
+        );
+    }
     match job_state(pool, &id, &sub).await {
         Ok(Some(_)) => {}
         Ok(None) => return fail(StatusCode::NOT_FOUND, "no such Agent run"),
@@ -868,7 +925,10 @@ struct StreamState {
     last_seq: i64,
     pending: VecDeque<StoredEvent>,
     finished: bool,
+    started: std::time::Instant,
 }
+
+const MAX_STREAM: Duration = Duration::from_secs(900);
 
 fn job_event_stream(
     pool: PgPool,
@@ -882,6 +942,7 @@ fn job_event_stream(
         last_seq: 0,
         pending: VecDeque::new(),
         finished: false,
+        started: std::time::Instant::now(),
     };
     futures::stream::unfold(state, |mut state| async move {
         loop {
@@ -919,6 +980,9 @@ fn job_event_stream(
             }
             match job_state(&state.pool, &state.id, &state.sub).await {
                 Ok(Some(RunState::Running)) => {
+                    if state.started.elapsed() >= MAX_STREAM {
+                        return None;
+                    }
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
                 Ok(Some(_)) => {
@@ -953,7 +1017,7 @@ fn job_event_stream(
     operation_id = "ask_run_cancel",
     path = "/api/ask/runs/{id}/cancel",
     tag = "public",
-    description = "Cancels one of the caller's own running Agent runs: the job becomes `cancelled` with `endedAt` set, a terminal `error` event `{\"error\":\"the Agent run was cancelled\",\"status\":409}` is appended and the live task in this replica is aborted. Answers the updated `AskRunSummary`. A missing or another person's id is a `404` `no such Agent run`; one that already ended is a `409` `the Agent run already ended`. Every answer carries `Cache-Control: no-store`.",
+    description = "Cancels one of the caller's own running Agent runs: the job becomes `cancelled` with `endedAt` set, a terminal `error` event `{\"error\":\"the Agent run was cancelled\",\"status\":409}` is appended and the live task on this replica is aborted; a task on another replica stops at its next `step` or `budget` event once it sees the job is no longer running. Answers the updated `AskRunSummary`. A missing or another person's id is a `404` `no such Agent run`; one that already ended is a `409` `the Agent run already ended`. Every answer carries `Cache-Control: no-store`.",
     params(("id" = String, Path, description = "The run id, from POST /api/ask/stream's first `run` event or GET /api/ask/runs")),
     responses(
         (status = 200, description = "The cancelled run", body = AskRunSummary),
@@ -1076,9 +1140,10 @@ mod tests {
     ) {
         sqlx::query(
             "INSERT INTO agent_job \
-             (id, sub, conversation_id, question, state, started_at, ended_at, step_count) \
+             (id, sub, conversation_id, question, state, started_at, ended_at, step_count, heartbeat_at) \
              VALUES ($1::uuid, $2, $3, $4, $5, now() - $6::text::interval, \
-                     CASE WHEN $7::text IS NULL THEN NULL ELSE now() - $7::text::interval END, $8)",
+                     CASE WHEN $7::text IS NULL THEN NULL ELSE now() - $7::text::interval END, $8, \
+                     CASE WHEN $5 = 'running' THEN now() ELSE NULL END)",
         )
         .bind(id)
         .bind(sub)
@@ -1682,6 +1747,13 @@ mod tests {
         )
         .await;
         insert_event(&pool, &running, 1, "step", json!({"summary": "one"})).await;
+        sqlx::query(
+            "UPDATE agent_job SET heartbeat_at = now() - interval '2 minutes' WHERE id = $1::uuid",
+        )
+        .bind(&running)
+        .execute(&pool)
+        .await
+        .unwrap();
         insert_job(
             &pool,
             &ended,
@@ -1814,17 +1886,20 @@ mod tests {
         assert!(
             crate::ask::take_continuation(&pool, &action_id, "bob")
                 .await
+                .expect("read the continuation")
                 .is_none(),
             "another person cannot take the continuation"
         );
         let taken = crate::ask::take_continuation(&pool, &action_id, "alice")
             .await
+            .expect("read the continuation")
             .expect("alice's continuation");
         assert_eq!(taken.elapsed_seconds, 42);
         assert_eq!(taken.question, "create the table");
         assert!(
             crate::ask::take_continuation(&pool, &action_id, "alice")
                 .await
+                .expect("read the continuation")
                 .is_none(),
             "a continuation is taken once"
         );
@@ -1837,6 +1912,7 @@ mod tests {
         assert!(
             crate::ask::take_continuation(&pool, &action_id, "alice")
                 .await
+                .expect("read the continuation")
                 .is_none()
         );
 
@@ -1855,6 +1931,7 @@ mod tests {
         assert!(
             crate::ask::take_continuation(&pool, &action_id, "alice")
                 .await
+                .expect("read the continuation")
                 .is_none()
         );
 
@@ -2013,24 +2090,199 @@ mod tests {
             .await
             .expect("registered");
         let job_id = job.id.clone();
-        let response =
-            crate::ask::stream_run(pool.clone(), job, |_report| -> crate::ask::AnswerFuture {
-                Box::pin(async {
+        let response = crate::ask::stream_run(
+            pool.clone(),
+            job,
+            |mut report| -> crate::ask::AnswerFuture {
+                Box::pin(async move {
+                    let step = sample_step();
+                    (report.on_step)(&step);
                     std::future::pending::<Result<crate::ask::AskAnswer, Response>>().await
                 })
-            });
+            },
+        );
         assert_eq!(response.status(), StatusCode::OK);
         let collect = tokio::spawn(async move { body_text(response).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        for _ in 0..50 {
+            if event_count(&pool, &job_id).await >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(event_count(&pool, &job_id).await, 1, "the step was stored");
         let summary = cancel_job(&pool, &job_id, "alice")
             .await
             .expect("cancelled");
         assert_eq!(summary.state, "cancelled");
         let events = sse_events(&collect.await.expect("body task"));
         let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names.first(), Some(&"run"));
+        assert_eq!(names, vec!["run", "step", "error"]);
         let last = events.last().expect("terminal event");
-        assert_eq!(last.0, "error");
         assert_eq!(last.1, json!({"error": CANCELLED_ERROR, "status": 409}));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn sweep_interrupted_leaves_a_live_heartbeat_and_sweeps_stale_and_null_ones() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let live = new_id();
+        let stale = new_id();
+        let null = new_id();
+        for id in [&live, &stale, &null] {
+            insert_job(
+                &pool,
+                id,
+                "alice",
+                "question",
+                "running",
+                None,
+                "2 minutes",
+                None,
+                0,
+            )
+            .await;
+        }
+        sqlx::query(
+            "UPDATE agent_job SET heartbeat_at = now() - interval '2 minutes' WHERE id = $1::uuid",
+        )
+        .bind(&stale)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE agent_job SET heartbeat_at = NULL WHERE id = $1::uuid")
+            .bind(&null)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(sweep_interrupted(&pool).await.unwrap(), 2);
+        assert_eq!(
+            job_state(&pool, &live, "alice").await.unwrap(),
+            Some(RunState::Running)
+        );
+        assert_eq!(event_count(&pool, &live).await, 0);
+        for id in [&stale, &null] {
+            assert_eq!(
+                job_state(&pool, id, "alice").await.unwrap(),
+                Some(RunState::Interrupted)
+            );
+            assert_eq!(event_count(&pool, id).await, 1);
+            let last: (String, Value) = sqlx::query_as(
+                "SELECT event, data FROM agent_job_event WHERE job_id = $1::uuid ORDER BY seq DESC LIMIT 1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(last.0, "error");
+            assert_eq!(last.1, json!({"error": INTERRUPTED_ERROR, "status": 500}));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn steps_and_budgets_are_refused_after_cancel_and_store_nothing() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let job = register(&pool, "alice", "cancel then write", None, None, None)
+            .await
+            .expect("registered");
+        cancel_job(&pool, &job.id, "alice")
+            .await
+            .expect("cancelled");
+        let before = event_count(&pool, &job.id).await;
+        let step = json!({"tool": "sql_read", "arguments": {}, "summary": "after cancel", "rows": null, "columns": null});
+        let budget = json!({
+            "limits": {"maxModelCalls": 16, "maxToolCalls": 24, "maxProposals": 3, "maxMinutes": 10},
+            "used": {"modelCalls": 0, "toolCalls": 0, "proposals": 0, "elapsedSeconds": 0},
+        });
+        assert!(!record_step(&pool, &job.id, step).await.unwrap());
+        assert!(!record_budget(&pool, &job.id, budget).await.unwrap());
+        assert_eq!(event_count(&pool, &job.id).await, before);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn take_continuation_returns_an_error_when_the_pool_is_closed() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let action_id = new_id();
+        insert_action(&pool, &action_id, "alice").await;
+        crate::agent_jobs::remember_continuation(&pool, &action_id, &json!({"sub": "alice"}))
+            .await
+            .expect("remember the continuation");
+        pool.close().await;
+        assert!(
+            crate::agent_jobs::take_continuation(&pool, &action_id, "alice")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn cancel_route_answers_200_404_and_409_with_no_store() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let job = register(&pool, "alice", "cancel through the route", None, None, None)
+            .await
+            .expect("registered");
+        let response = runs_app(Arc::clone(&state), "alice")
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/ask/runs/{}/cancel", job.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let summary = body_json(response).await;
+        assert_eq!(summary["id"], json!(job.id));
+        assert_eq!(summary["state"], json!("cancelled"));
+        assert!(summary["endedAt"].is_string());
+
+        let response = runs_app(Arc::clone(&state), "alice")
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ask/runs/no-such-id/cancel")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            body_json(response).await,
+            json!({"error": "no such Agent run"})
+        );
+
+        let response = runs_app(Arc::clone(&state), "alice")
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/ask/runs/{}/cancel", job.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            body_json(response).await,
+            json!({"error": "the Agent run already ended"})
+        );
     }
 }
