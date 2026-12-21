@@ -29,6 +29,7 @@ import { AgentHistory, CONVERSATIONS_KEY } from './AgentHistory'
 import { AgentModelPicker, useAgentModel } from './AgentModelPicker'
 import { PanelResizer, DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, clampWidth } from './PanelResizer'
 import { Icon, type IconName } from './Icon'
+import ErrorBox from './ErrorBox'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { useMe } from '../hooks'
@@ -132,6 +133,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   // The stored conversation this panel continues (#2466): its id, or `null` for a new one.
   const [conversation, setConversation] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
+  const [continuing, setContinuing] = useState(false)
+  const [continueError, setContinueError] = useState<unknown>(null)
   const [showHistory, setShowHistory] = useState(false)
   // The panel's width at `xl` (#2468): what this browser remembers, and the widest this
   // window allows right now — both change together when the window is resized.
@@ -178,6 +181,15 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   const runningRun = conversation == null
     ? undefined
     : runs.find(run => run.conversation === conversation && run.state === 'running')
+  const pods = useQuery({
+    queryKey: ['agent-pods'],
+    queryFn: api.agentPods,
+    retry: false,
+    // Only needed once a turn exists to continue; reading it at panel open would refetch
+    // while the History menu is open.
+    enabled: me.data?.agent_pods !== false && turns.length > 0,
+  })
+  const pod = pods.data?.find(row => row.phase === 'Running')
 
   const sqlOfLastTurn = turns.length > 0 ? turns[turns.length - 1].answer?.sql ?? null : null
 
@@ -256,6 +268,77 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
   /** End the running question: the stream stops and the turn says so (D4). */
   function stop() {
     abort.current?.abort()
+  }
+
+  /** Hand the latest inline budget-exhausted question off to the managed pod (#3729). */
+  async function continueInWorkspace(question: string) {
+    const q = question.trim()
+    if (!q || inFlight.current) return
+    inFlight.current = true
+    const index = turns.length
+    const controller = new AbortController()
+    abort.current = controller
+    setBusy(true)
+    setContinuing(true)
+    setContinueError(null)
+    let appended = false
+    try {
+      let name = pod?.name
+      if (!name) {
+        const started = await api.startAgentPod(selected)
+        name = started.name
+      }
+      const run = await api.startPodJob(name, { question: q })
+      setTurns(current => [...current, { question: q, steps: [] }])
+      appended = true
+      scrolledUp.current = false
+      let settled: AskAnswer | undefined
+      let refusal: ApiError | undefined
+      let pending: AskPendingAction | undefined
+      await api.attachRun(run.id, {
+        signal: controller.signal,
+        onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
+        onBudget: budget => patchTurn(index, () => ({ budget })),
+        onPending: action => { pending = action },
+        onAnswer: body => {
+          const text = (body as unknown as { text?: string }).text ?? ''
+          settled = {
+            endpoint: 'your managed pod',
+            model: '',
+            tried: [],
+            sql: null,
+            sentence: text,
+            tables: [],
+            explain: 'not_run',
+            error: null,
+            mode: 'agent',
+            text,
+            steps: [],
+            pendingAction: pending ?? null,
+          }
+        },
+        onError: error => { refusal = error },
+      })
+      if (refusal) throw refusal
+      if (!settled) throw new ApiError('The answer stopped before it finished. Try again.', 0)
+      const body = settled
+      patchTurn(index, turn => ({ answer: { ...body, steps: turn.steps } }))
+    } catch (e) {
+      if (controller.signal.aborted) {
+        if (appended) patchTurn(index, () => ({ stopped: true }))
+      } else if (appended) {
+        const budget = e instanceof ApiError && e.status === 429
+        patchTurn(index, () => ({ error: { message: errorMessage(e), budget } }))
+      } else {
+        setContinueError(e)
+      }
+    } finally {
+      if (abort.current === controller) abort.current = null
+      inFlight.current = false
+      setBusy(false)
+      setContinuing(false)
+      void queryClient.invalidateQueries({ queryKey: ['agent-pods'] })
+    }
   }
 
   /** Start over in the panel header: the turns so far are not the Agent's context any more. */
@@ -517,6 +600,14 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
               busy={busy}
               variant="panel"
               onAskAgain={q => void send(q)}
+              onContinueInWorkspace={
+                me.data?.agent_pods !== false
+                && turns[turns.length - 1]?.answer?.mode === 'agent'
+                && (!busy || continuing)
+                  ? q => void continueInWorkspace(q)
+                  : undefined
+              }
+              continuingInWorkspace={continuing}
               turnRef={(i, el) => { if (el) turnRefs.current.set(i, el); else turnRefs.current.delete(i) }}
               answerRef={(i, el) => { if (el) answerRefs.current.set(i, el); else answerRefs.current.delete(i) }}
             />
@@ -543,6 +634,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
       </div>
 
       <div className="shrink-0 border-t border-border px-4 py-2">
+        {continueError != null && <div className="mb-2"><ErrorBox error={continueError} /></div>}
         <AgentComposer
           value={question}
           onChange={setQuestion}

@@ -32,6 +32,12 @@ export type Warehouse = { name: string; id: string }
 /** The caller's managed agent pod (`GET /api/agent-pods`, #2384). */
 export type AgentPod = Schema<'AgentPodView'>
 
+/** The body of `POST /api/agent-pods/{name}/jobs` (#3729 slice 3). */
+export type AgentPodJobRequest = Schema<'AgentPodJobRequest'>
+
+/** The pod job `POST /api/agent-pods/{name}/jobs` started (#3729 slice 3). */
+export type AgentPodJobStarted = Schema<'AgentPodJobStarted'>
+
 /**
  * One SQL compute class (`GET /api/warehouses`, stardelt-nova#236): the Trino resource
  * group a query lands in. Not the catalog warehouse of `Warehouse` above — that is the
@@ -2121,6 +2127,9 @@ export const api = {
   startAgentPod: (modelEndpoint: string)        => jpost<AgentPod>('/api/agent-pods', { modelEndpoint }),
   /** Stop the caller's own pod (`DELETE /api/agent-pods/{name}`, 204). */
   stopAgentPod: (name: string)                  => jdel(`/api/agent-pods/${seg(name)}`),
+  /** Start one durable Agent job on the caller's own pod (`POST /api/agent-pods/{name}/jobs`). */
+  startPodJob: (podName: string, body: AgentPodJobRequest) =>
+    jpost<AgentPodJobStarted>(`/api/agent-pods/${seg(podName)}/jobs`, body),
   /**
    * A question in, checked SQL out (design nova#891). Metadata only ever leaves the platform.
    * `previous` is the answered turn this question refines (nova#2341): Nova then keeps that
