@@ -332,15 +332,22 @@ export function NewConnectionDialog({
 
   // The readable-catalog box shows only for a group PostgreSQL connection with a database, a
   // group iceberg-rest connection with a URI and warehouse, or a group delta connection with a
-  // Hive metastore URI, and only to an administrator; leaving that shape unticks it so a hidden
-  // box sends nothing.
+  // Hive metastore URI, S3 endpoint and its own S3 credentials, and only to an administrator;
+  // leaving that shape unticks it so a hidden box sends nothing.
+  const deltaKeysReady = external
+    ? splitStoreKeys(secretKeysDraft).includes('accessKey')
+      && splitStoreKeys(secretKeysDraft).includes('secretKey')
+    : (secrets.accessKey ?? '') !== '' && (secrets.secretKey ?? '') !== ''
   const showReadable =
     scope === 'group' && admin && (
       (type === 'postgresql' && (config.database ?? '').trim() !== '')
       || (type === 'iceberg-rest'
         && (config.uri ?? '').trim() !== ''
         && (config.warehouse ?? '').trim() !== '')
-      || (type === 'delta' && (config.hiveMetastoreUri ?? '').trim() !== '')
+      || (type === 'delta'
+        && (config.hiveMetastoreUri ?? '').trim() !== ''
+        && (config.s3Endpoint ?? '').trim() !== ''
+        && deltaKeysReady)
     )
   useEffect(() => {
     if (!showReadable) setReadable(false)

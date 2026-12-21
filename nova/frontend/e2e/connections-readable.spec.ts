@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from '@playwright/test'
+import { test, expect, type Page, type Route, type Locator } from '@playwright/test'
 
 // The readable-catalog gate (#3440, slice C of #1895): a group PostgreSQL connection is
 // marked readable from SQL only by an administrator. The dialog shows a `Readable from SQL`
@@ -32,8 +32,11 @@ const ROW_ICEBERG = {
 
 const ROW_DELTA = {
   name: 'delta-hive', type: 'delta', scope: 'group', ownerGroup: 'analytics',
-  config: { hiveMetastoreUri: 'thrift://hive.example.com:9083' },
-  secretKeys: [], lastRotated: null, version: 1, sync: null,
+  config: {
+    hiveMetastoreUri: 'thrift://hive.example.com:9083',
+    s3Endpoint: 'https://s3.example.com',
+  },
+  secretKeys: ['accessKey', 'secretKey'], lastRotated: null, version: 1, sync: null,
   breakGlass: null, member: true, readableAsCatalog: true,
 }
 
@@ -169,8 +172,15 @@ async function openGroupDeltaDialog(page: Page, me: unknown) {
   return dialog
 }
 
+async function fillDeltaS3(dialog: Locator) {
+  await dialog.getByLabel('S3 endpoint', { exact: true }).fill('https://s3.example.com')
+  await dialog.getByLabel('Access key', { exact: true }).fill('key')
+  await dialog.getByLabel('Secret key', { exact: true }).fill('secret')
+}
+
 test('an administrator ticks Readable from SQL for a delta connection (#3799)', async ({ page }) => {
   const dialog = await openGroupDeltaDialog(page, ADMIN)
+  await fillDeltaS3(dialog)
 
   const box = dialog.getByLabel('Readable from SQL', { exact: true })
   await expect(box).toBeVisible()
@@ -184,8 +194,18 @@ test('an administrator ticks Readable from SQL for a delta connection (#3799)', 
 
   expect(body.readableAsCatalog).toBe(true)
   expect(body.type).toBe('delta')
-  expect(body.config).toEqual({ hiveMetastoreUri: 'thrift://hive.example.com:9083' })
+  expect(body.config).toEqual({
+    hiveMetastoreUri: 'thrift://hive.example.com:9083',
+    s3Endpoint: 'https://s3.example.com',
+  })
+  expect(body.secret).toEqual({ accessKey: 'key', secretKey: 'secret' })
   await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('an administrator without delta S3 settings sees no Readable from SQL box (#3901)', async ({ page }) => {
+  const dialog = await openGroupDeltaDialog(page, ADMIN)
+
+  await expect(dialog.getByLabel('Readable from SQL', { exact: true })).toHaveCount(0)
 })
 
 test('a group member sees no Readable from SQL box for a delta connection (#3799)', async ({ page }) => {

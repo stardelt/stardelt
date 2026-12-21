@@ -18,7 +18,7 @@ F-size frontend files over 800 lines: 7
   api.ts 2270
   components/ScheduleDialog.tsx 1508
   routes/AdminCatalogs.tsx 1273
-  components/ConnectionDialogs.tsx 1195
+  components/ConnectionDialogs.tsx 1202
   routes/Catalog.tsx 1134
   routes/Query.tsx 1080
 Undeclared .rs files (dead): none

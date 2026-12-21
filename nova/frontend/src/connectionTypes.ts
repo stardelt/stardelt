@@ -145,8 +145,23 @@ export const CONNECTION_TYPES: Record<string, TypeSpec> = {
         required: true,
         placeholder: 'thrift://hive.example.com:9083',
       },
+      {
+        name: 's3Endpoint',
+        label: 'S3 endpoint',
+        placeholder: 'https://s3.example.com',
+      },
+      { name: 's3Region', label: 'S3 region', placeholder: 'us-east-1' },
     ],
-    variants: [],
+    variants: [
+      {
+        id: 's3',
+        label: 'S3 credentials',
+        secret: [
+          { name: 'accessKey', label: 'Access key' },
+          { name: 'secretKey', label: 'Secret key' },
+        ],
+      },
+    ],
   },
   kafka: {
     label: 'Kafka',

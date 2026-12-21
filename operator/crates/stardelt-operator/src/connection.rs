@@ -701,9 +701,24 @@ mod tests {
     fn an_delta_connection_is_validated_and_readable() {
         let valid = spec(json!({
             "type": "delta", "readableAsCatalog": true,
-            "config": { "hiveMetastoreUri": "thrift://hive.example.com:9083" }
+            "config": {
+                "hiveMetastoreUri": "thrift://hive.example.com:9083",
+                "s3Endpoint": "https://s3.example.com"
+            },
+            "secret": { "keys": ["accessKey", "secretKey"] }
         }));
         assert!(valid.validate("delta-hive").is_ok());
+
+        let with_region = spec(json!({
+            "type": "delta", "readableAsCatalog": true,
+            "config": {
+                "hiveMetastoreUri": "thrift://hive.example.com:9083",
+                "s3Endpoint": "http://minio.example.com:9000",
+                "s3Region": "eu-central-1"
+            },
+            "secret": { "keys": ["accessKey", "secretKey"] }
+        }));
+        assert!(with_region.validate("delta-hive").is_ok());
 
         let missing = spec(json!({
             "type": "delta",
@@ -729,10 +744,76 @@ mod tests {
         ] {
             let bad = spec(json!({
                 "type": "delta", "readableAsCatalog": true,
-                "config": { "hiveMetastoreUri": uri }
+                "config": {
+                    "hiveMetastoreUri": uri,
+                    "s3Endpoint": "https://s3.example.com"
+                },
+                "secret": { "keys": ["accessKey", "secretKey"] }
             }));
             let err = bad.validate("delta-hive").unwrap_err();
             assert!(err.contains(sentence), "{uri}: {err}");
+        }
+
+        for endpoint in [
+            "s3.example.com",
+            "ftp://s3.example.com",
+            "https://s3.example.com/a b",
+            "https://s3.example.com\nfoo",
+            "https://",
+        ] {
+            let bad = spec(json!({
+                "type": "delta", "readableAsCatalog": true,
+                "config": {
+                    "hiveMetastoreUri": "thrift://hive.example.com:9083",
+                    "s3Endpoint": endpoint
+                },
+                "secret": { "keys": ["accessKey", "secretKey"] }
+            }));
+            let err = bad.validate("delta-hive").unwrap_err();
+            assert!(err.contains(sentence), "{endpoint:?}: {err}");
+        }
+
+        let no_endpoint = spec(json!({
+            "type": "delta", "readableAsCatalog": true,
+            "config": { "hiveMetastoreUri": "thrift://hive.example.com:9083" },
+            "secret": { "keys": ["accessKey", "secretKey"] }
+        }));
+        assert!(
+            no_endpoint
+                .validate("delta-hive")
+                .unwrap_err()
+                .contains(sentence)
+        );
+
+        for region in ["EU-west-1", "us east 1", ""] {
+            let bad = spec(json!({
+                "type": "delta", "readableAsCatalog": true,
+                "config": {
+                    "hiveMetastoreUri": "thrift://hive.example.com:9083",
+                    "s3Endpoint": "https://s3.example.com",
+                    "s3Region": region
+                },
+                "secret": { "keys": ["accessKey", "secretKey"] }
+            }));
+            let err = bad.validate("delta-hive").unwrap_err();
+            assert!(err.contains(sentence), "{region:?}: {err}");
+        }
+
+        for keys in [
+            serde_json::json!(["accessKey"]),
+            serde_json::json!(["secretKey"]),
+            serde_json::json!(["user", "password"]),
+        ] {
+            let bad = spec(json!({
+                "type": "delta", "readableAsCatalog": true,
+                "config": {
+                    "hiveMetastoreUri": "thrift://hive.example.com:9083",
+                    "s3Endpoint": "https://s3.example.com"
+                },
+                "secret": { "keys": keys }
+            }));
+            let err = bad.validate("delta-hive").unwrap_err();
+            assert!(err.contains(sentence), "{keys}: {err}");
         }
 
         let plain = spec(json!({
