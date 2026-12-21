@@ -12,3 +12,4 @@ pub mod service_principal;
 pub mod share;
 pub mod spark_cluster;
 pub mod sql_warehouse;
+pub mod volume;
