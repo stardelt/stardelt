@@ -24338,6 +24338,13 @@
             "type": "string",
             "description": "`sql` or `tool`."
           },
+          "object": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The written object name for a destructive step's typed confirmation."
+          },
           "sql": {
             "type": [
               "string",

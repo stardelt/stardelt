@@ -599,6 +599,67 @@ const proposal = () => ({
   pendingAction: { ...pendingAction, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
 })
 
+/** A plan with one change step and one destructive step (#3823). */
+const destructivePlan = () => ({
+  ...AGENT,
+  sql: null,
+  steps: [],
+  text: 'I prepared the plan; nothing ran.',
+  pendingAction: {
+    ...pendingAction,
+    expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+    steps: [
+      {
+        kind: 'sql', sql: PROPOSED_SQL, tool: null, arguments: null,
+        class: 'change', target: 'bronze', object: 'bronze.shop.customers',
+        argumentsSha256: 'a'.repeat(64),
+      },
+      {
+        kind: 'sql', sql: 'DROP TABLE bronze.shop.customers', tool: null, arguments: null,
+        class: 'destructive', target: 'bronze', object: 'bronze.shop.customers',
+        argumentsSha256: 'b'.repeat(64),
+      },
+    ],
+  },
+})
+
+test('a destructive plan step renders red and needs the object name typed before Approve', async ({ page }) => {
+  let asked = ''
+  await stub(page, {
+    ask: destructivePlan(),
+    action: (route) => {
+      asked = new URL(route.request().url()).pathname
+      return json(route, {
+        status: 'approved',
+        result: { steps: [{ status: 'ran', detail: { row_count: 1 } }, { status: 'ran', detail: {} }] },
+      })
+    },
+  })
+  await view(page, 'dark', 1440, 900)
+  await ask(page, 'drop the customers table')
+  const panel = page.locator('#ask-panel')
+  const steps = panel.getByTestId('ask-proposal-step')
+  await expect(steps).toHaveCount(2)
+  await expect(steps.nth(0)).toHaveAttribute('data-class', 'change')
+  const destructive = steps.nth(1)
+  await expect(destructive).toHaveAttribute('data-class', 'destructive')
+  await expect(destructive).toHaveClass(/border-bad/)
+  await expect(panel.getByTestId('ask-proposal-step-confirm')).toHaveCount(1)
+  await expect(destructive.getByTestId('ask-proposal-step-confirm')).toHaveCount(1)
+  await expect(steps.nth(0).getByTestId('ask-proposal-step-confirm')).toHaveCount(0)
+
+  const approve = panel.getByTestId('ask-proposal-approve')
+  await expect(approve).toBeDisabled()
+  const input = destructive.locator('input')
+  await input.fill('wrong')
+  await expect(approve).toBeDisabled()
+  await input.fill('bronze.shop.customers')
+  await expect(approve).toBeEnabled()
+  await approve.click()
+  await expect(panel.getByTestId('ask-proposal-outcome')).toHaveText('Approved')
+  expect(asked).toBe(`/api/ask/actions/${pendingAction.id}/approve`)
+})
+
 test('a running task shows its budget live, and the line is gone after the answer', async ({ page }) => {
   // A controllable stream so the live block can be read before the answer arrives: budget
   // and step first, then the answer (#3820).

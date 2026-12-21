@@ -2407,6 +2407,7 @@ mod tests {
                     .ok()
                     .and_then(|(_, _, target)| target)
                     .and_then(|target| target.catalog),
+                object: None,
                 arguments_sha256: "abc".to_string(),
             }],
         }
