@@ -34,10 +34,9 @@ use axum::{
     routing::{get, post},
 };
 use kube::Api;
-use kube::api::{ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use stardelt_crds::deploy_stage::DeployStage;
+use stardelt_crds::deploy_stage::{DeployStage, DeployStageSpec};
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -392,57 +391,31 @@ pub(crate) async fn stage_owner_group(
     let Some(client) = state.kube.clone() else {
         return Err("the cluster is not reachable: no deploy stage could be read".into());
     };
-    let api: Api<DynamicObject> = Api::namespaced_with(
-        client,
-        &crate::cluster::namespace(),
-        &ApiResource::erase::<DeployStage>(&()),
-    );
+    let api: Api<DeployStage> = Api::namespaced(client, &crate::cluster::namespace());
     let stage = api.get(stage).await.map_err(|e| match e {
         kube::Error::Api(a) if a.code == 404 => {
             format!("deploy stage `{stage}` is not on the cluster")
         }
         other => format!("the cluster did not answer for deploy stage `{stage}`: {other}"),
     })?;
-    Ok(stage_group_of(&stage.data))
+    Ok(stage_group_of(&stage.spec))
 }
 
 /// Every `DeployStage` of Nova's namespace, as the API server holds them (#1845).
-pub(crate) async fn deploy_stages(state: &AppState) -> Result<Vec<serde_json::Value>, String> {
+pub(crate) async fn deploy_stages(state: &AppState) -> Result<Vec<DeployStage>, String> {
     let Some(client) = state.kube.clone() else {
         return Err("the cluster is not reachable: no deploy stage could be read".into());
     };
-    let api: Api<DynamicObject> = Api::namespaced_with(
-        client,
-        &crate::cluster::namespace(),
-        &ApiResource::erase::<DeployStage>(&()),
-    );
+    let api: Api<DeployStage> = Api::namespaced(client, &crate::cluster::namespace());
     api.list(&Default::default())
         .await
-        .map(|list| {
-            list.items
-                .into_iter()
-                .map(|o| {
-                    // `DynamicObject` parses `metadata` into `ObjectMeta`, so `data` holds
-                    // everything but the name the verifier matches the token against.
-                    let name = o.metadata.name;
-                    let mut data = o.data;
-                    if let Some(object) = data.as_object_mut() {
-                        object.insert("metadata".into(), serde_json::json!({ "name": name }));
-                    }
-                    data
-                })
-                .collect()
-        })
+        .map(|list| list.items)
         .map_err(|e| format!("the cluster did not answer for the deploy stages: {e}"))
 }
 
-/// The group one `DeployStage`'s JSON names, if any; the parsing half of `stage_owner_group`.
-fn stage_group_of(data: &serde_json::Value) -> Option<String> {
-    data.get("spec")
-        .and_then(|s| s.get("group"))
-        .and_then(|g| g.as_str())
-        .map(str::to_string)
-        .filter(|g| !g.is_empty())
+/// The group one `DeployStage`'s spec names, if any; the parsing half of `stage_owner_group`.
+fn stage_group_of(spec: &DeployStageSpec) -> Option<String> {
+    spec.group.clone().filter(|group| !group.is_empty())
 }
 
 /// The identity a deploy principal acts with: its own groups replaced by the stage's group, so
@@ -1283,17 +1256,22 @@ mod tests {
 
     #[test]
     fn stage_group_of_reads_the_spec() {
+        let spec = |group: Option<&str>| {
+            let mut value = serde_json::json!({
+                "subject": "repo:stardelt/stardelt:ref:refs/heads/main",
+            });
+            if let Some(group) = group {
+                value["group"] = serde_json::json!(group);
+            }
+            serde_json::from_value::<DeployStageSpec>(value).expect("a DeployStageSpec")
+        };
+        assert_eq!(stage_group_of(&spec(Some("demo"))).as_deref(), Some("demo"));
         assert_eq!(
-            stage_group_of(&serde_json::json!({"spec": {"group": "demo"}})).as_deref(),
-            Some("demo")
-        );
-        assert_eq!(stage_group_of(&serde_json::json!({"spec": {}})), None);
-        assert_eq!(
-            stage_group_of(&serde_json::json!({"spec": {"group": ""}})),
+            stage_group_of(&spec(Some(""))),
             None,
             "an empty group names none"
         );
-        assert_eq!(stage_group_of(&serde_json::json!({})), None);
+        assert_eq!(stage_group_of(&spec(None)), None);
     }
 
     #[test]
