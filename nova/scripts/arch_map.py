@@ -60,7 +60,7 @@ AREAS: dict[str, list[str]] = {
         "query_hints", "data",
     ],
     "Pipelines & delivery": [
-        "pipelines", "airflow", "pipeline_notice", "previews", "streams", "deployments",
+        "pipelines", "airflow", "pipeline_cron", "pipeline_notice", "previews", "streams", "deployments",
         "bundle_owner",
         "stages",
         "migrations", "destinations", "superset", "superset_archive", "superset_person",

@@ -149,6 +149,7 @@ mod model_usage;
 mod notebooks;
 mod openapi;
 mod people;
+mod pipeline_cron;
 mod pipeline_notice;
 mod pipelines;
 mod previews;
