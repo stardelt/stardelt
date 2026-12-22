@@ -3,6 +3,7 @@
 //! Slice 1 is read-only. Slice 3a adds the one verb a stream has — stop and resume by
 //! patching `spec.stopped` (the checkpoint is kept, so `stopped: false` resumes from it).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
@@ -13,12 +14,13 @@ use axum::{
     routing::{get, patch as patch_route, post},
 };
 use kube::api::{Api, ApiResource, Patch, PatchParams};
+use kube::core::ObjectMeta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-use stardelt_crds::stream_app::StreamApp as StreamAppKind;
+use stardelt_crds::stream_app::{StreamApp as StreamAppKind, StreamAppSpec};
 
 use crate::AppState;
 use crate::api_json::ApiJson;
@@ -443,14 +445,6 @@ fn stamp_stream_digest(resource: &mut Value) {
     resource["metadata"]["annotations"][DIGEST_NOTE] = json!(digest);
 }
 
-/// Nova's labels for a stream: who wrote it and which group owns it.
-fn stream_labels(group: &str) -> Value {
-    let mut labels = serde_json::Map::new();
-    labels.insert(MANAGED_BY_LABEL.to_string(), json!(MANAGED_BY_NOVA));
-    labels.insert("stardelt.io/owner-group".to_string(), json!(group));
-    Value::Object(labels)
-}
-
 /// The `StreamApp` a create writes: Nova's labels, the group's principal, no client-supplied
 /// metadata.
 fn stream_resource(
@@ -459,17 +453,29 @@ fn stream_resource(
     created_by: &str,
     provenance: Option<&Provenance>,
 ) -> Value {
-    let mut resource = json!({
-        "apiVersion": "stardelt.io/v1alpha1",
-        "kind": "StreamApp",
-        "metadata": {
-            "name": name,
-            "namespace": crate::cluster::namespace(),
-            "labels": stream_labels(&planned.group),
-            "annotations": { "stardelt.io/created-by": created_by },
+    let spec: StreamAppSpec = serde_json::from_value(planned.spec.clone())
+        .expect("a planned stream spec deserialises as StreamAppSpec");
+    let labels = BTreeMap::from([
+        (MANAGED_BY_LABEL.to_string(), MANAGED_BY_NOVA.to_string()),
+        ("stardelt.io/owner-group".to_string(), planned.group.clone()),
+    ]);
+    let annotations =
+        BTreeMap::from([("stardelt.io/created-by".to_string(), created_by.to_string())]);
+    let mut resource = serde_json::to_value(StreamAppKind {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(crate::cluster::namespace()),
+            labels: Some(labels),
+            annotations: Some(annotations),
+            ..Default::default()
         },
-        "spec": planned.spec,
-    });
+        spec,
+        status: None,
+    })
+    .expect("a StreamApp serialises");
+    if let Some(serialized) = resource.get_mut("spec") {
+        crate::pipelines::keep_shape(serialized, &planned.spec);
+    }
     if let Some(provenance) = provenance {
         stamp_provenance(&mut resource, provenance, created_by);
         stamp_stream_digest(&mut resource);

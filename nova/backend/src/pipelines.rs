@@ -97,10 +97,11 @@ use chrono::{DateTime, Datelike, Days, LocalResult, TimeZone, Utc};
 use chrono_tz::Tz;
 use futures::stream::{self, StreamExt};
 use kube::api::{Api, ApiResource, DynamicObject};
+use kube::core::ObjectMeta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use stardelt_crds::pipeline::Pipeline;
+use stardelt_crds::pipeline::{Pipeline, PipelineSpec};
 use stardelt_crds::service_principal::ServicePrincipal;
 
 use crate::AppState;
@@ -2673,6 +2674,30 @@ fn run_task_kind(resource: &Value) -> Option<&str> {
     }
 }
 
+/// Remove keys the typed spec serialises as defaults but the hand-built spec left out
+/// (for example `engine: airflow`, `publish: direct`, a trigger's `mode: all`), so the
+/// serialised document keeps the JSON shape Nova wrote before (#1628 slice S5).
+pub(crate) fn keep_shape(serialized: &mut Value, original: &Value) {
+    match (serialized, original) {
+        (Value::Object(serialized), Value::Object(original)) => {
+            serialized.retain(|key, _| original.contains_key(key));
+            for (key, value) in serialized.iter_mut() {
+                if let Some(original_value) = original.get(key) {
+                    keep_shape(value, original_value);
+                }
+            }
+        }
+        (Value::Array(serialized), Value::Array(original))
+            if serialized.len() == original.len() =>
+        {
+            for (value, original_value) in serialized.iter_mut().zip(original) {
+                keep_shape(value, original_value);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The `Pipeline` *Schedule* writes: the ticket's shape (#210), the caller's parameters and
 /// options (#223), a statement or a pinned notebook version (#237), the notifications it names
 /// (nova#815), nothing else.
@@ -2756,20 +2781,30 @@ fn pipeline_resource(
         Some(Publish::Proposal) => spec["publish"] = json!("proposal"),
         Some(Publish::Direct) | None => {}
     }
-    let mut labels = serde_json::Map::new();
-    labels.insert(MANAGED_BY_LABEL.to_string(), json!(MANAGED_BY_NOVA));
-    labels.insert("stardelt.io/owner-group".to_string(), json!(group));
-    json!({
-        "apiVersion": "stardelt.io/v1alpha1",
-        "kind": "Pipeline",
-        "metadata": {
-            "name": name,
-            "namespace": crate::cluster::namespace(),
-            "labels": Value::Object(labels),
-            "annotations": { "stardelt.io/created-by": created_by },
+    let labels = BTreeMap::from([
+        (MANAGED_BY_LABEL.to_string(), MANAGED_BY_NOVA.to_string()),
+        ("stardelt.io/owner-group".to_string(), group.to_string()),
+    ]);
+    let annotations =
+        BTreeMap::from([("stardelt.io/created-by".to_string(), created_by.to_string())]);
+    let typed_spec: PipelineSpec =
+        serde_json::from_value(spec.clone()).expect("a pipeline spec deserialises");
+    let mut resource = serde_json::to_value(Pipeline {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(crate::cluster::namespace()),
+            labels: Some(labels),
+            annotations: Some(annotations),
+            ..Default::default()
         },
-        "spec": spec,
+        spec: typed_spec,
+        status: None,
     })
+    .expect("a Pipeline serialises");
+    if let Some(serialized) = resource.get_mut("spec") {
+        keep_shape(serialized, &spec);
+    }
+    resource
 }
 
 /// The resource an update writes: `resource` with the statement or the pinned notebook, the

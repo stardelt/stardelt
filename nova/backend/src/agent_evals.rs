@@ -10,6 +10,7 @@
 //! Scoring reads only API facts: the stored plan's steps, the approval result and one
 //! read-back made by the runner. The model's words are never scored.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -22,10 +23,11 @@ use axum::{
 };
 use chrono::{NaiveDate, Timelike};
 use kube::api::{Api, DeleteParams, ListParams, PostParams};
+use kube::core::ObjectMeta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use stardelt_crds::pipeline::Pipeline;
+use stardelt_crds::pipeline::{Pipeline, PipelineSpec};
 use tracing::{info, warn};
 
 use crate::AppState;
@@ -1037,29 +1039,32 @@ async fn run_suite_inner(
 }
 
 async fn create_fixture_pipeline(kube: &kube::Client, ctx: &RunContext) -> Result<(), String> {
-    let resource = json!({
-        "apiVersion": "stardelt.io/v1alpha1",
-        "kind": "Pipeline",
-        "metadata": {
-            "name": ctx.pipeline_name,
-            "namespace": ctx.cluster_ns,
-            "labels": { "stardelt.io/agent-eval": ctx.compact },
+    let spec: PipelineSpec = serde_json::from_value(json!({
+        "ownerGroup": "visitors",
+        "runAs": "pipeline-visitors",
+        "tasks": [{
+            "name": "write",
+            "kind": "sql",
+            "sql": format!(
+                "CREATE TABLE {}.{}.pipeline_out AS SELECT 42 AS answer",
+                ctx.catalog, ctx.ns
+            ),
+        }],
+    }))
+    .map_err(|e| format!("the fixture pipeline is not a resource: {e}"))?;
+    let pipeline = Pipeline {
+        metadata: ObjectMeta {
+            name: Some(ctx.pipeline_name.clone()),
+            namespace: Some(ctx.cluster_ns.clone()),
+            labels: Some(BTreeMap::from([(
+                "stardelt.io/agent-eval".to_string(),
+                ctx.compact.clone(),
+            )])),
+            ..Default::default()
         },
-        "spec": {
-            "ownerGroup": "visitors",
-            "runAs": "pipeline-visitors",
-            "tasks": [{
-                "name": "write",
-                "kind": "sql",
-                "sql": format!(
-                    "CREATE TABLE {}.{}.pipeline_out AS SELECT 42 AS answer",
-                    ctx.catalog, ctx.ns
-                ),
-            }],
-        },
-    });
-    let pipeline: Pipeline = serde_json::from_value(resource)
-        .map_err(|e| format!("the fixture pipeline is not a resource: {e}"))?;
+        spec,
+        status: None,
+    };
     let api: Api<Pipeline> = Api::namespaced(kube.clone(), &ctx.cluster_ns);
     api.create(&PostParams::default(), &pipeline)
         .await

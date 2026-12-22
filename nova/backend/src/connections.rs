@@ -14,9 +14,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kube::core::ObjectMeta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use stardelt_crds::connection::Connection;
+use stardelt_crds::connection::{
+    Connection, ConnectionScope, ConnectionSecret, ConnectionSpec, ConnectionType,
+};
 
 use crate::auth::Identity;
 use crate::secret_store::{SecretMeta, StoreScope, valid_connection_name};
@@ -549,48 +552,68 @@ pub fn merge_rotation(
 /// never sets `secret.remoteRef` for a value connection: the operator derives the path. A
 /// connection by reference sets it and carries no value.
 pub fn connection_resource(req: &NewConnection, namespace: &str) -> Option<Value> {
-    let keys: Vec<&String> = match req.remote_ref {
-        Some(_) => req.secret_keys.iter().collect(),
-        None => req.secret.keys().collect(),
+    let scope = match req.scope {
+        Scope::Group => ConnectionScope::Group,
+        Scope::Managed => ConnectionScope::Managed,
+        Scope::Personal => return None,
     };
-    let mut spec = json!({
-        "scope": match req.scope { Scope::Group => "group", Scope::Managed => "managed", Scope::Personal => return None },
-        "type": req.kind,
-    });
+    let keys: Vec<String> = match req.remote_ref {
+        Some(_) => req.secret_keys.clone(),
+        None => req.secret.keys().cloned().collect(),
+    };
+    let kind: ConnectionType = serde_json::from_value(json!(req.kind))
+        .expect("the connection type was validated before building the resource");
     // The CRD requires `secret.keys` to hold 1 to 16 names: a connection whose type needs no
     // field (mlflow without a token) carries no secret block, and the operator reports NoSecret.
-    if !keys.is_empty() {
-        let mut secret = json!({ "keys": keys });
-        if let Some(path) = &req.remote_ref {
-            secret["remoteRef"] = json!(path);
-        }
-        spec["secret"] = secret;
-    }
-    if let Some(g) = &req.owner_group {
-        spec["ownerGroup"] = json!(g);
-    }
-    if !req.usable_by.is_empty() {
-        spec["usableBy"] = json!(req.usable_by);
-    }
-    if !req.config.is_empty() {
-        spec["config"] = json!(req.config);
-    }
-    if req.readable_as_catalog {
-        spec["readableAsCatalog"] = json!(true);
-    }
-    if let Some(r) = &req.refresh_interval {
-        spec["refreshInterval"] = json!(r);
-    }
-    Some(json!({
-        "apiVersion": "stardelt.io/v1alpha1",
-        "kind": "Connection",
-        "metadata": {
-            "name": req.name,
-            "namespace": namespace,
-            "labels": { "app.kubernetes.io/part-of": "stardelt", "app.kubernetes.io/managed-by": "stardelt-nova" },
+    let secret = (!keys.is_empty()).then(|| ConnectionSecret {
+        remote_ref: req.remote_ref.clone(),
+        keys,
+    });
+    let spec = ConnectionSpec {
+        scope,
+        owner_group: req.owner_group.clone(),
+        usable_by: req.usable_by.clone(),
+        viewers: Vec::new(),
+        type_: kind,
+        config: req.config.clone(),
+        readable_as_catalog: req.readable_as_catalog,
+        secret,
+        refresh_interval: req
+            .refresh_interval
+            .clone()
+            .unwrap_or_else(|| "15m".to_string()),
+    };
+    let mut resource = serde_json::to_value(Connection {
+        metadata: ObjectMeta {
+            name: Some(req.name.clone()),
+            namespace: Some(namespace.to_string()),
+            labels: Some(BTreeMap::from([
+                (
+                    "app.kubernetes.io/part-of".to_string(),
+                    "stardelt".to_string(),
+                ),
+                (
+                    "app.kubernetes.io/managed-by".to_string(),
+                    "stardelt-nova".to_string(),
+                ),
+            ])),
+            ..Default::default()
         },
-        "spec": spec,
-    }))
+        spec,
+        status: None,
+    })
+    .expect("a Connection serialises");
+    // The typed CRD always serialises `readableAsCatalog` and `refreshInterval`; Nova's
+    // resource kept leaving them out when the request set neither.
+    if let Some(spec) = resource.get_mut("spec").and_then(Value::as_object_mut) {
+        if !req.readable_as_catalog {
+            spec.remove("readableAsCatalog");
+        }
+        if req.refresh_interval.is_none() {
+            spec.remove("refreshInterval");
+        }
+    }
+    Some(resource)
 }
 
 /// The notice an administrator's break-glass read leaves on a group's `Connection` resource and
