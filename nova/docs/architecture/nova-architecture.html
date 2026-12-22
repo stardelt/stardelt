@@ -88,10 +88,10 @@ flowchart LR
   fe_dashboards --&gt;|1| be_core_identity
   fe_dashboards --&gt;|1| be_pipelines_delivery
   fe_dashboards --&gt;|1| be_platform_view
-  fe_data --&gt;|29| be_catalog
-  fe_data --&gt;|1| be_core_identity
+  fe_data --&gt;|30| be_catalog
+  fe_data --&gt;|2| be_core_identity
   fe_data --&gt;|4| be_lineage
-  fe_data --&gt;|2| be_pipelines_delivery
+  fe_data --&gt;|3| be_pipelines_delivery
   fe_data --&gt;|3| be_sql_query_log
   fe_detail_pages --&gt;|3| be_catalog
   fe_detail_pages --&gt;|9| be_core_identity
@@ -226,7 +226,7 @@ sequenceDiagram
   catalog.rs 1575
 F-size frontend files over 800 lines: 7
   api-schema.d.ts 21769
-  api.ts 2279
+  api.ts 2285
   components/ScheduleDialog.tsx 1508
   routes/AdminCatalogs.tsx 1273
   components/ConnectionDialogs.tsx 1202
