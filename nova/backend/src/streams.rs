@@ -1279,6 +1279,16 @@ mod tests {
             Some(&json!("append")),
             "the body's mode is written"
         );
+        let resource = stream_resource("a", &planned, "alice", None);
+        assert_eq!(
+            resource["spec"], planned.spec,
+            "the typed StreamApp keeps the append sink's empty mergeKeys and every other key"
+        );
+        assert_eq!(
+            resource.pointer("/spec/sink/mergeKeys"),
+            Some(&json!([])),
+            "an append sink still writes mergeKeys: []"
+        );
     }
 
     #[test]

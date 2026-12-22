@@ -1443,6 +1443,11 @@ mod tests {
         assert_eq!(cr["spec"]["ownerGroup"], "analytics");
         assert_eq!(cr["spec"]["secret"]["keys"], json!(["password", "user"]));
         assert!(cr["spec"]["secret"].get("remoteRef").is_none());
+        assert!(
+            cr["spec"].get("refreshInterval").is_none(),
+            "an absent refreshInterval stays absent: {}",
+            cr["spec"]
+        );
         let text = cr.to_string();
         assert!(
             !text.contains("p1") && !text.contains("etl"),

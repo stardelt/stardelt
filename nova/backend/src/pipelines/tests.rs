@@ -3256,6 +3256,31 @@ fn a_create_writes_the_description() {
     );
 }
 
+/// The typed Pipeline serialises defaults (`engine`, `publish`, a trigger's `mode`); Nova's
+/// resource keeps writing only the keys the body set (#1628 slice S5).
+#[test]
+fn a_created_pipeline_keeps_only_the_keys_it_sets() {
+    let created = pipeline_resource(
+        "shop-bronze",
+        "analytics",
+        &Statement::Sql("select 1".into()),
+        None,
+        None,
+        &BTreeMap::new(),
+        &default_options(),
+        "sub-ada",
+        None,
+        &[],
+        None,
+        None,
+    );
+    let spec = spec_of(&created);
+    assert!(spec.get("engine").is_none(), "no engine default: {spec}");
+    assert!(spec.get("publish").is_none(), "no publish default: {spec}");
+    assert_eq!(spec["ownerGroup"], json!("analytics"));
+    assert_eq!(spec["runAs"], json!("pipeline-analytics"));
+}
+
 /// The update body describes the whole editable state: a line replaces the stored one, and a
 /// body without one removes it (#997).
 #[test]

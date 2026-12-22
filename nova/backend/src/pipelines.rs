@@ -2674,16 +2674,23 @@ fn run_task_kind(resource: &Value) -> Option<&str> {
     }
 }
 
-/// Remove keys the typed spec serialises as defaults but the hand-built spec left out
-/// (for example `engine: airflow`, `publish: direct`, a trigger's `mode: all`), so the
-/// serialised document keeps the JSON shape Nova wrote before (#1628 slice S5).
+/// Align a serialised typed spec with the JSON shape Nova wrote before (#1628 slice S5): drop
+/// default keys the typed serializer added and restore empty defaults it omitted (such as an
+/// append StreamApp's `mergeKeys: []`).
 pub(crate) fn keep_shape(serialized: &mut Value, original: &Value) {
     match (serialized, original) {
         (Value::Object(serialized), Value::Object(original)) => {
+            // Drop keys the typed spec added as defaults (for example `engine: airflow`,
+            // `publish: direct`, a trigger's `mode: all`) ...
             serialized.retain(|key, _| original.contains_key(key));
-            for (key, value) in serialized.iter_mut() {
-                if let Some(original_value) = original.get(key) {
-                    keep_shape(value, original_value);
+            // ... and restore keys the typed spec omitted as empty defaults (an append
+            // StreamApp's `mergeKeys: []`), then align the shared keys recursively.
+            for (key, original_value) in original {
+                match serialized.get_mut(key) {
+                    Some(value) => keep_shape(value, original_value),
+                    None => {
+                        serialized.insert(key.clone(), original_value.clone());
+                    }
                 }
             }
         }

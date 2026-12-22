@@ -26,8 +26,8 @@ GVK_CALL = re.compile(r"GroupVersionKind\s*::\s*gvk\b")
 API_VERSION = re.compile(r'"apiVersion"\s*:\s*"stardelt\.io/v1alpha1"')
 
 
-def _skip_string(text: str, i: int) -> int:
-    """Skip a Rust string literal starting at `i`; return the index after it."""
+def _string_end(text: str, i: int) -> int:
+    """Skip a Rust string literal starting at `i`; return its end, or `i` if none."""
     # Raw string: r"..." / r#"..."# / br#"..."#
     j = i
     if text.startswith("br", j) or text.startswith("r", j):
@@ -54,6 +54,74 @@ def _skip_string(text: str, i: int) -> int:
     return i
 
 
+def _char_end(text: str, i: int) -> int:
+    """Skip a Rust char literal starting at `i`; return its end, or `i` for a lifetime."""
+    if i >= len(text) or text[i] != "'":
+        return i
+    if i + 2 < len(text) and text[i + 1] != "\\" and text[i + 2] == "'":
+        return i + 3
+    if i + 1 < len(text) and text[i + 1] == "\\":
+        k = i + 2
+        while k < len(text):
+            if text[k] == "\\":
+                k += 2
+            elif text[k] == "'":
+                return k + 1
+            else:
+                k += 1
+    return i
+
+
+def _blank(chars: list[str], start: int, end: int) -> None:
+    for k in range(start, end):
+        if chars[k] != "\n":
+            chars[k] = " "
+
+
+def _mask_text(text: str, *, mask_strings: bool) -> str:
+    """`text` with comments (and strings/chars when `mask_strings`) blanked, offsets kept."""
+    chars = list(text)
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            if end < 0:
+                end = n
+            _blank(chars, i, end)
+            i = end
+            continue
+        if text.startswith("/*", i):
+            depth = 1
+            j = i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif text.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            _blank(chars, i, j)
+            i = j
+            continue
+        end = _string_end(text, i)
+        if end != i:
+            if mask_strings:
+                _blank(chars, i, end)
+            i = end
+            continue
+        end = _char_end(text, i)
+        if end != i:
+            if mask_strings:
+                _blank(chars, i, end)
+            i = end
+            continue
+        i += 1
+    return "".join(chars)
+
+
 def _item_end(text: str, start: int) -> int:
     """End offset of the Rust item annotated by an attribute ending at `start`."""
     i = start
@@ -75,27 +143,17 @@ def _item_end(text: str, start: int) -> int:
                 else:
                     i += 1
             continue
-        ch = text[i]
-        if ch == '"' or (ch in "rb" and i + 1 < len(text) and text[i + 1] in '"#'):
-            nxt = _skip_string(text, i)
-            if nxt != i:
-                i = nxt
-                continue
-        if ch == "'":
-            # Char literal or lifetime; only skip a real char literal.
-            if i + 2 < len(text) and text[i + 1] != "\\" and text[i + 2] == "'":
-                i += 3
-                continue
-            if i + 3 < len(text) and text[i + 1] == "\\":
-                end = text.find("'", i + 2)
-                if end >= 0:
-                    i = end + 1
-                    continue
-            i += 1
+        end = _string_end(text, i)
+        if end != i:
+            i = end
             continue
-        if ch == ";":
+        end = _char_end(text, i)
+        if end != i:
+            i = end
+            continue
+        if text[i] == ";":
             return i + 1
-        if ch == "{":
+        if text[i] == "{":
             depth = 1
             i += 1
             while i < len(text) and depth:
@@ -116,26 +174,17 @@ def _item_end(text: str, start: int) -> int:
                         else:
                             i += 1
                     continue
-                c = text[i]
-                if c == '"' or (
-                    c in "rb" and i + 1 < len(text) and text[i + 1] in '"#'
-                ):
-                    nxt = _skip_string(text, i)
-                    if nxt != i:
-                        i = nxt
-                        continue
-                if c == "'":
-                    if i + 2 < len(text) and text[i + 1] != "\\" and text[i + 2] == "'":
-                        i += 3
-                        continue
-                    if i + 3 < len(text) and text[i + 1] == "\\":
-                        end = text.find("'", i + 2)
-                        if end >= 0:
-                            i = end + 1
-                            continue
-                if c == "{":
+                end = _string_end(text, i)
+                if end != i:
+                    i = end
+                    continue
+                end = _char_end(text, i)
+                if end != i:
+                    i = end
+                    continue
+                if text[i] == "{":
                     depth += 1
-                elif c == "}":
+                elif text[i] == "}":
                     depth -= 1
                 i += 1
             return i
@@ -143,15 +192,17 @@ def _item_end(text: str, start: int) -> int:
     return len(text)
 
 
-def _mask_cfg_test(text: str) -> str:
-    """`text` with every `#[cfg(test)]` item replaced by spaces (newlines kept)."""
-    chars = list(text)
-    for match in CFG_TEST.finditer(text):
+def _masks(text: str) -> tuple[str, str]:
+    """(text without comments, text without comments or strings), with cfg(test) items blank."""
+    no_comments = _mask_text(text, mask_strings=False)
+    code_only = _mask_text(text, mask_strings=True)
+    no_comments_chars = list(no_comments)
+    code_only_chars = list(code_only)
+    for match in CFG_TEST.finditer(code_only):
         end = _item_end(text, match.end())
-        for i in range(match.start(), end):
-            if chars[i] != "\n":
-                chars[i] = " "
-    return "".join(chars)
+        _blank(no_comments_chars, match.start(), end)
+        _blank(code_only_chars, match.start(), end)
+    return "".join(no_comments_chars), "".join(code_only_chars)
 
 
 def scan(root: Path) -> list[str]:
@@ -162,14 +213,14 @@ def scan(root: Path) -> list[str]:
         if path.name == "tests.rs":
             continue
         text = path.read_text(encoding="utf-8")
-        masked = _mask_cfg_test(text)
+        no_comments, code_only = _masks(text)
         lines = text.splitlines()
         rel = path.relative_to(root).as_posix()
-        seen: set[tuple[int, int]] = set()
-        for pattern in (GVK_CALL, API_VERSION):
+        seen: set[tuple[int, str]] = set()
+        for pattern, masked in ((GVK_CALL, code_only), (API_VERSION, no_comments)):
             for match in pattern.finditer(masked):
-                line_no = masked.count("\n", 0, match.start()) + 1
-                key = (line_no, match.start())
+                line_no = no_comments.count("\n", 0, match.start()) + 1
+                key = (line_no, match.group(0))
                 if key in seen:
                     continue
                 seen.add(key)

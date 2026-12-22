@@ -85,6 +85,35 @@ class GuardCrdsTest(unittest.TestCase):
         )
         self.assertEqual(guard_crds.scan(self.root), [])
 
+    def test_a_cfg_test_in_a_comment_does_not_hide_the_next_item(self):
+        self.write(
+            "bad.rs",
+            "// #[cfg(test)]\n"
+            'fn bad() { let _ = json!({"apiVersion": "stardelt.io/v1alpha1"}); }\n',
+        )
+        sites = guard_crds.scan(self.root)
+        self.assertEqual(len(sites), 1, sites)
+        self.assertTrue(sites[0].startswith("bad.rs:2:"), sites)
+
+    def test_a_cfg_test_in_a_string_does_not_hide_the_next_item(self):
+        self.write(
+            "bad.rs",
+            'const S: &str = "#[cfg(test)]";\n'
+            'fn bad() { let _ = json!({"apiVersion": "stardelt.io/v1alpha1"}); }\n',
+        )
+        sites = guard_crds.scan(self.root)
+        self.assertEqual(len(sites), 1, sites)
+        self.assertTrue(sites[0].startswith("bad.rs:2:"), sites)
+
+    def test_a_literal_in_a_comment_or_string_does_not_fail(self):
+        self.write(
+            "clean.rs",
+            '// {"apiVersion": "stardelt.io/v1alpha1"}\n'
+            'const A: &str = "GroupVersionKind::gvk";\n'
+            "fn main() {}\n",
+        )
+        self.assertEqual(guard_crds.scan(self.root), [])
+
     def test_a_brace_in_a_string_inside_cfg_test_does_not_break_masking(self):
         self.write(
             "ok.rs",
