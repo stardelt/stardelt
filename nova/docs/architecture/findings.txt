@@ -5,7 +5,7 @@ B1 file-size budget (1500 production lines): 14 backend files over
   auth.rs 2891
   catalog_docs.rs 2792
   notebooks.rs 2747
-  agent_evals.rs 1982
+  agent_evals.rs 1974
   connection_routes.rs 1954
   agent_actions.rs 1844
   sharing.rs 1797
