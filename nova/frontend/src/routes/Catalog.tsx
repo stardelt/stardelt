@@ -326,13 +326,9 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
         }}
         className="flex flex-col gap-4"
       >
-        <TabsList aria-label="Table views" activateOnFocus className="flex flex-wrap gap-2">
+        <TabsList aria-label="Table views" activateOnFocus className="h-auto flex-wrap">
           {tabs.map(t => (
-            <TabsTrigger
-              key={t}
-              value={t}
-              className="px-3 py-1.5 rounded-[8px] text-sm border data-active:bg-accent/15 data-active:border-accent/30 text-text border-border text-text-dim hover:text-text"
-            >
+            <TabsTrigger key={t} value={t}>
               {TAB_LABELS[t]}
             </TabsTrigger>
           ))}
