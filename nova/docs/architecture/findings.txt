@@ -9,8 +9,8 @@ B1 file-size budget (1500 production lines): 14 backend files over
   connection_routes.rs 1954
   sharing.rs 1797
   superset.rs 1787
+  agent_actions.rs 1779
   main.rs 1742
-  agent_actions.rs 1737
   query_log_api.rs 1726
   catalog.rs 1575
 F-size frontend files over 800 lines: 7

@@ -1,5 +1,6 @@
 //! The routes an agent pod may call (#2873, Ask/Agent modes slice 1): a pod reads, and it may
-//! run the harness's own three (`HARNESS`) — the model through Nova's proxy and its guarded SQL.
+//! run the harness's own four (`HARNESS`) — `agent_job_propose`, `model_proxy_chat`,
+//! `statements_submit` and `statements_cancel`.
 //!
 //! The rule is decided from the contract, not from a list kept here: every route of
 //! `openapi::document()` carries an `operationId`, and `nova/openapi/agent-classes.json` says
