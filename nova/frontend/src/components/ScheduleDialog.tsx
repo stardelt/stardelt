@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
+  ApiError,
   api,
   errorMessage,
   type CheckStatementView,
@@ -49,6 +50,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Textarea } from '@/components/ui/textarea'
+import ErrorBox from './ErrorBox'
 
 /**
  * The two dialogs of *Schedule* (stardelt-nova#211): the one that creates or changes a
@@ -375,7 +381,7 @@ export default function ScheduleDialog({
   }))
   const [check, setCheck] = useState<CheckOutcome>({ kind: 'idle' })
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<unknown>(null)
 
   const notebookMode = runKind === 'notebook'
 
@@ -746,7 +752,7 @@ export default function ScheduleDialog({
       onScheduled(view)
     } catch (e: unknown) {
       // The API's own sentence, kept beside the fields it is about.
-      setError(errorMessage(e))
+      setError(e)
       setSubmitting(false)
       inFlight.current = false
     }
@@ -777,24 +783,22 @@ export default function ScheduleDialog({
       <form id={formId} className="space-y-5" onSubmit={(event) => void submit(event)}>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="min-w-0">
-            <label htmlFor={nameId} className="block">
-              <span className="label block mb-1.5">Name</span>
-              <input
-                id={nameId}
-                className="input font-mono"
-                value={name}
-                maxLength={40}
-                readOnly={editing}
-                autoComplete="off"
-                spellCheck={false}
-                aria-describedby={editing ? undefined : nameHintId}
-                data-autofocus={editing ? undefined : ''}
-                onChange={(event) => {
-                  setName(event.target.value)
-                  setNameTouched(true)
-                }}
-              />
-            </label>
+            <Label htmlFor={nameId} className="mb-1.5">Name</Label>
+            <Input
+              id={nameId}
+              className="font-mono"
+              value={name}
+              maxLength={40}
+              readOnly={editing}
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby={editing ? undefined : nameHintId}
+              data-autofocus={editing ? undefined : ''}
+              onChange={(event) => {
+                setName(event.target.value)
+                setNameTouched(true)
+              }}
+            />
             {!editing && <p id={nameHintId} className="mt-1 text-xs text-text-mute">{NAME_HINT}</p>}
             {!editing && nameTouched && !nameOk && (
               <p className="mt-1 text-xs text-bad break-words">{NAME_ERROR}</p>
@@ -803,59 +807,55 @@ export default function ScheduleDialog({
 
           <div className="min-w-0">
             {editing ? (
-              <label htmlFor={groupId} className="block">
-                <span className="label block mb-1.5">Group</span>
-                <input id={groupId} className="input font-mono" value={group} readOnly />
-              </label>
+              <div>
+                <Label htmlFor={groupId} className="mb-1.5">Group</Label>
+                <Input id={groupId} className="font-mono" value={group} readOnly />
+              </div>
             ) : (
               <>
                 {principalsQuery.isLoading ? (
-                  <>
-                    <span className="label block mb-1.5">Group</span>
+                  <div>
+                    <Label className="mb-1.5">Group</Label>
                     <p className="text-sm text-text-mute">Reading your groups…</p>
-                  </>
+                  </div>
                 ) : principalsQuery.isError ? (
-                  <>
-                    <span className="label block mb-1.5">Group</span>
-                    <p role="alert" className="text-sm text-bad break-words">
-                      {errorMessage(principalsQuery.error)}
-                    </p>
-                  </>
+                  <div>
+                    <Label className="mb-1.5">Group</Label>
+                    <ErrorBox error={principalsQuery.error} />
+                  </div>
                 ) : groups.length === 0 ? (
                   <p className="text-sm text-bad">{NOT_IN_A_GROUP}</p>
                 ) : (
-                  <>
-                    <label htmlFor={groupId} className="block">
-                      <span className="label block mb-1.5">Group</span>
-                      <select
-                        id={groupId}
-                        className="input font-mono"
-                        value={group}
-                        aria-describedby={groupMessage ? `${prefix}-group-message` : undefined}
-                        onMouseLeave={() => setHoveredGroup(null)}
-                        onChange={(event) => {
-                          setGroup(event.target.value)
-                          setHoveredGroup(null)
-                        }}
-                      >
-                        {groups.map((candidate) => (
-                          <option
-                            key={candidate.group}
-                            value={candidate.group}
-                            disabled={!candidate.ready}
-                            onMouseEnter={() => setHoveredGroup(candidate.group)}
-                          >
-                            {candidate.group}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                  <div>
+                    <Label htmlFor={groupId} className="mb-1.5">Group</Label>
+                    <NativeSelect
+                      id={groupId}
+                      className="w-full font-mono"
+                      value={group}
+                      aria-describedby={groupMessage ? `${prefix}-group-message` : undefined}
+                      onMouseLeave={() => setHoveredGroup(null)}
+                      onChange={(event) => {
+                        setGroup(event.target.value)
+                        setHoveredGroup(null)
+                      }}
+                    >
+                      {groups.map((candidate) => (
+                        <option
+                          key={candidate.group}
+                          value={candidate.group}
+                          disabled={!candidate.ready}
+                          onMouseEnter={() => setHoveredGroup(candidate.group)}
+                        >
+                          {candidate.group}
+                        </option>
+                      ))}
+                    </NativeSelect>
                     {groupMessage && (
                       <p id={`${prefix}-group-message`} className="mt-1 text-xs text-text-mute break-words">
                         {groupMessage}
                       </p>
                     )}
-                  </>
+                  </div>
                 )}
               </>
             )}
@@ -863,7 +863,7 @@ export default function ScheduleDialog({
         </div>
 
         <fieldset>
-          <legend className="label mb-2">When</legend>
+          <legend className="mb-2 text-sm font-medium">When</legend>
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
@@ -874,28 +874,28 @@ export default function ScheduleDialog({
           </label>
           {tablesMode ? (
             <div className="mt-3 space-y-3">
-              <label htmlFor={tablesId} className="block">
-                <span className="label block mb-1.5">Tables, one per line (catalog.schema.table)</span>
-                <textarea
+              <div>
+                <Label htmlFor={tablesId} className="mb-1.5 block">Tables, one per line (catalog.schema.table)</Label>
+                <Textarea
                   id={tablesId}
-                  className="input font-mono"
+                  className="font-mono"
                   rows={3}
                   value={triggerTables}
                   onChange={(event) => setTriggerTables(event.target.value)}
                 />
-              </label>
-              <label htmlFor={triggerModeId} className="block">
-                <span className="label block mb-1.5">Start when</span>
-                <select
+              </div>
+              <div>
+                <Label htmlFor={triggerModeId} className="mb-1.5">Start when</Label>
+                <NativeSelect
                   id={triggerModeId}
-                  className="input w-auto"
+                  className="w-auto"
                   value={triggerMode}
                   onChange={(event) => setTriggerMode(event.target.value === 'any' ? 'any' : 'all')}
                 >
                   <option value="all">all of them update</option>
                   <option value="any">any of them updates</option>
-                </select>
-              </label>
+                </NativeSelect>
+              </div>
               {!triggerOk && (
                 <p className="text-xs text-bad">
                   Name 1 to 10 tables as catalog.schema.table, one per line.
@@ -923,50 +923,48 @@ export default function ScheduleDialog({
         {!tablesMode && (when === 'daily' || when === 'weekdays' || when === 'weekly' || when === 'monthly') && (
           <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
             {when === 'weekly' && (
-              <label htmlFor={weekdayId} className="block">
-                <span className="label block mb-1.5">Weekday</span>
-                <select
+              <div>
+                <Label htmlFor={weekdayId} className="mb-1.5">Weekday</Label>
+                <NativeSelect
                   id={weekdayId}
-                  className="input w-auto"
+                  className="w-auto"
                   value={weekday}
                   onChange={(event) => setWeekday(event.target.value)}
                 >
                   {WEEKDAYS.map((day) => (
                     <option key={day.value} value={day.value}>{day.label}</option>
                   ))}
-                </select>
-              </label>
+                </NativeSelect>
+              </div>
             )}
-            <label htmlFor={timeId} className="block">
-              <span className="label block mb-1.5">Time of day</span>
-              <input
+            <div>
+              <Label htmlFor={timeId} className="mb-1.5">Time of day</Label>
+              <Input
                 id={timeId}
                 type="time"
-                className="input w-auto"
+                className="w-auto"
                 value={time}
                 required
                 onChange={(event) => setTime(event.target.value)}
               />
-            </label>
+            </div>
             <span className="pb-2 text-xs text-text-mute whitespace-nowrap">{time} {timezone}</span>
           </div>
         )}
 
         {!tablesMode && when === 'custom' && (
           <div>
-            <label htmlFor={customId} className="block">
-              <span className="label block mb-1.5">Custom schedule</span>
-              <input
-                id={customId}
-                className="input font-mono"
-                value={custom}
-                autoComplete="off"
-                spellCheck={false}
-                aria-describedby={customHintId}
-                aria-invalid={cronError ? true : undefined}
-                onChange={(event) => setCustom(event.target.value)}
-              />
-            </label>
+            <Label htmlFor={customId} className="mb-1.5">Custom schedule</Label>
+            <Input
+              id={customId}
+              className="font-mono"
+              value={custom}
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby={customHintId}
+              aria-invalid={cronError ? true : undefined}
+              onChange={(event) => setCustom(event.target.value)}
+            />
             <p id={customHintId} className="mt-1 text-xs text-text-mute">{CUSTOM_HINT}</p>
             {cronError && <p className="mt-1 text-xs text-bad break-words">{cronError}</p>}
           </div>
@@ -977,28 +975,28 @@ export default function ScheduleDialog({
         )}
 
         {!tablesMode && (
-        <label htmlFor={timezoneId} className="block">
-          <span className="label block mb-1.5">Time zone</span>
-          <select
+        <div>
+          <Label htmlFor={timezoneId} className="mb-1.5">Time zone</Label>
+          <NativeSelect
             id={timezoneId}
-            className="input font-mono text-xs"
+            className="w-full font-mono"
             value={timezone}
             onChange={(event) => setTimezone(event.target.value)}
           >
             {zones.map((zone) => <option key={zone} value={zone}>{zone}</option>)}
-          </select>
-        </label>
+          </NativeSelect>
+        </div>
         )}
 
         {!tablesMode && (
         <section aria-labelledby={nextRunsId}>
-          <h3 id={nextRunsId} className="label mb-1.5">Next runs</h3>
+          <h3 id={nextRunsId} className="mb-1.5 text-sm font-medium">Next runs</h3>
           {!wantsSchedule ? (
             <p className="text-sm text-text-mute">{NO_SCHEDULED_RUNS}</p>
           ) : cron === null || cronError !== null || timezone === '' ? (
             <p className="text-sm text-text-mute">The next runs appear once the schedule is valid.</p>
           ) : preview.isError ? (
-            <p role="alert" className="text-sm text-bad break-words">{errorMessage(preview.error)}</p>
+            <ErrorBox error={preview.error} />
           ) : preview.isLoading ? (
             <p className="text-sm text-text-mute">Reading the next runs…</p>
           ) : previewRuns.length === 0 ? (
@@ -1014,7 +1012,7 @@ export default function ScheduleDialog({
         )}
 
         <fieldset>
-          <legend className="label mb-2">What to run</legend>
+          <legend className="mb-2 text-sm font-medium">What to run</legend>
           <div className="inline-flex max-w-full flex-wrap rounded-[10px] border border-border bg-bg-soft/40 p-0.5">
             {RUN_KINDS.map((kind) => (
               <label key={kind.id} className="relative">
@@ -1039,7 +1037,7 @@ export default function ScheduleDialog({
           <>
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor={statementId} className="label">Statement</label>
+            <Label htmlFor={statementId}>Statement</Label>
             <Button variant="raised"
               type="button"
               className="py-1 px-2 text-xs"
@@ -1064,10 +1062,10 @@ export default function ScheduleDialog({
             ))}
           </div>
           <p id={placeholderHintId} className="mt-1 text-xs text-text-mute">{PLACEHOLDER_HINT}</p>
-          <textarea
+          <Textarea
             ref={statementRef}
             id={statementId}
-            className="input font-mono mt-2"
+            className="font-mono mt-2"
             rows={5}
             maxLength={MAX_STATEMENT}
             value={statement}
@@ -1087,14 +1085,13 @@ export default function ScheduleDialog({
             }}
           />
           {unknown.length > 0 && (
-            <div role="alert" className="mt-1 text-xs text-bad">
-              <ul className="space-y-0.5">
-                {unknown.map((placeholder) => (
-                  <li key={placeholder} className="break-words">
-                    unknown placeholder <span className="font-mono">{placeholderText(placeholder)}</span>
-                  </li>
-                ))}
-              </ul>
+            <div className="mt-1">
+              <ErrorBox
+                error={new ApiError(
+                  unknown.map((placeholder) => `unknown placeholder ${placeholderText(placeholder)}`).join('; '),
+                  400,
+                )}
+              />
             </div>
           )}
           {check.kind === 'checking' && (
@@ -1107,10 +1104,14 @@ export default function ScheduleDialog({
             <p role="status" className="mt-1 text-xs text-text-mute break-words">{CHECK_UNCHECKED}</p>
           )}
           {check.kind === 'refused' && (
-            <p role="alert" className="mt-1 text-xs text-bad break-words">The engine says: {check.message}</p>
+            <div className="mt-1">
+              <ErrorBox error={new ApiError(`The engine says: ${check.message}`, 400)} />
+            </div>
           )}
           {check.kind === 'failed' && (
-            <p role="alert" className="mt-1 text-xs text-bad break-words">{check.message}</p>
+            <div className="mt-1">
+              <ErrorBox error={new ApiError(check.message, 400)} />
+            </div>
           )}
           <div className="mt-1 flex flex-wrap items-start justify-between gap-2">
             {editing && !initialStatement.sent ? (
@@ -1125,7 +1126,7 @@ export default function ScheduleDialog({
         </div>
 
         <fieldset className="min-w-0">
-          <legend className="label mb-2">Parameters</legend>
+          <legend className="mb-2 text-sm font-medium">Parameters</legend>
           {written.length === 0 && (
             <p className="text-sm text-text-mute">
               No parameters. Add one and use it as a placeholder in the statement.
@@ -1142,8 +1143,8 @@ export default function ScheduleDialog({
                     key={row.key}
                     className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_auto] sm:items-center"
                   >
-                    <input
-                      className="input font-mono"
+                    <Input
+                      className="font-mono"
                       aria-label={`Parameter ${index + 1} name`}
                       aria-invalid={nameInvalid ? true : undefined}
                       aria-describedby={paramsHintId}
@@ -1154,8 +1155,8 @@ export default function ScheduleDialog({
                       spellCheck={false}
                       onChange={(event) => updateParameter(row.key, 'name', event.target.value)}
                     />
-                    <input
-                      className="input font-mono"
+                    <Input
+                      className="font-mono"
                       aria-label={`Parameter ${index + 1} value`}
                       value={row.value}
                       maxLength={256}
@@ -1202,16 +1203,16 @@ export default function ScheduleDialog({
             {notebooksQuery.isLoading ? (
               <p className="text-sm text-text-mute">Reading the published notebooks…</p>
             ) : notebooksQuery.isError ? (
-              <p role="alert" className="text-sm text-bad break-words">{errorMessage(notebooksQuery.error)}</p>
+              <ErrorBox error={notebooksQuery.error} />
             ) : notebookOptions.length === 0 ? (
               <p className="text-sm text-text-mute break-words">{NO_NOTEBOOK_IN_GROUP}</p>
             ) : (
               <>
-                <label htmlFor={notebookId} className="block">
-                  <span className="label block mb-1.5">Notebook</span>
-                  <select
+                <div>
+                  <Label htmlFor={notebookId} className="mb-1.5">Notebook</Label>
+                  <NativeSelect
                     id={notebookId}
-                    className="input font-mono"
+                    className="w-full font-mono"
                     value={notebookName}
                     data-autofocus={editing ? '' : undefined}
                     onChange={(event) => {
@@ -1222,49 +1223,43 @@ export default function ScheduleDialog({
                     {notebookOptions.map((option) => (
                       <option key={option} value={option}>{option}</option>
                     ))}
-                  </select>
-                </label>
+                  </NativeSelect>
+                </div>
 
                 {versionsQuery.isError ? (
-                  <p role="alert" className="text-sm text-bad break-words">
-                    {errorMessage(versionsQuery.error)}
-                  </p>
+                  <ErrorBox error={versionsQuery.error} />
                 ) : null}
 
                 {versionOptions.length === 0 ? (
                   <div>
-                    <span className="label block mb-1.5">Version</span>
+                    <Label className="mb-1.5">Version</Label>
                     <p className="text-sm text-text-mute">
                       {versionsQuery.isLoading ? 'Reading the versions…' : NO_VERSION_FOUND}
                     </p>
                   </div>
                 ) : (
                   <div>
-                    <label htmlFor={versionId} className="block">
-                      <span className="label block mb-1.5">Version</span>
-                      <select
-                        id={versionId}
-                        className="input font-mono text-xs"
-                        value={version}
-                        aria-describedby={versionHintId}
-                        onChange={(event) => setVersion(event.target.value)}
-                      >
-                        {editing && <option value="">{USE_NEWEST}</option>}
-                        {versionOptions.map((option) => (
-                          <option key={option.objectVersion} value={option.objectVersion}>{option.text}</option>
-                        ))}
-                      </select>
-                    </label>
+                    <Label htmlFor={versionId} className="mb-1.5">Version</Label>
+                    <NativeSelect
+                      id={versionId}
+                      className="w-full font-mono"
+                      value={version}
+                      aria-describedby={versionHintId}
+                      onChange={(event) => setVersion(event.target.value)}
+                    >
+                      {editing && <option value="">{USE_NEWEST}</option>}
+                      {versionOptions.map((option) => (
+                        <option key={option.objectVersion} value={option.objectVersion}>{option.text}</option>
+                      ))}
+                    </NativeSelect>
                     <p id={versionHintId} className="mt-1 text-xs text-text-mute break-words">{PIN_HELPER}</p>
                   </div>
                 )}
 
                 <fieldset className="min-w-0">
-                  <legend className="label mb-2">Parameters</legend>
+                  <legend className="mb-2 text-sm font-medium">Parameters</legend>
                   {paramsQuery.isError ? (
-                    <p role="alert" className="text-sm text-bad break-words">
-                      {errorMessage(paramsQuery.error)}
-                    </p>
+                    <ErrorBox error={paramsQuery.error} />
                   ) : notebookParameters.length === 0 ? (
                     <p className="text-sm text-text-mute">
                       {paramsQuery.isLoading ? 'Reading the parameters…' : 'This notebook has no parameters.'}
@@ -1276,15 +1271,15 @@ export default function ScheduleDialog({
                           key={parameter.name}
                           className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] sm:items-center"
                         >
-                          <input
-                            className="input font-mono"
+                          <Input
+                            className="font-mono"
                             aria-label={`Parameter ${index + 1} name`}
                             value={parameter.name}
                             readOnly
                             aria-describedby={notebookParamsHintId}
                           />
-                          <input
-                            className="input font-mono"
+                          <Input
+                            className="font-mono"
                             aria-label={`Parameter ${index + 1} value`}
                             value={notebookValues[parameter.name] ?? parameter.default}
                             maxLength={MAX_PARAM_VALUE}
@@ -1303,9 +1298,9 @@ export default function ScheduleDialog({
                       The values the run passes to the notebook.
                     </p>
                   ) : (
-                    <p id={notebookParamsHintId} role="alert" className="mt-2 text-xs text-bad break-words">
-                      {NOTEBOOK_VALUE_PROBLEM}
-                    </p>
+                    <div id={notebookParamsHintId} className="mt-2">
+                      <ErrorBox error={new ApiError(NOTEBOOK_VALUE_PROBLEM, 400)} />
+                    </div>
                   )}
                 </fieldset>
               </>
@@ -1317,11 +1312,11 @@ export default function ScheduleDialog({
           <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">Advanced</summary>
           <div className="space-y-4 border-t border-border/70 px-3 py-3">
             <div className="grid gap-4 sm:grid-cols-2">
-              <label htmlFor={retriesId} className="block">
-                <span className="label block mb-1.5">Retries</span>
-                <select
+              <div>
+                <Label htmlFor={retriesId} className="mb-1.5">Retries</Label>
+                <NativeSelect
                   id={retriesId}
-                  className="input"
+                  className="w-full"
                   value={options.retries}
                   onChange={(event) => setOptions((current) => ({ ...current, retries: Number(event.target.value) }))}
                 >
@@ -1330,37 +1325,37 @@ export default function ScheduleDialog({
                       {value === 0 ? 'No retries' : `${value} ${value === 1 ? 'retry' : 'retries'}`}
                     </option>
                   ))}
-                </select>
-              </label>
-              <label htmlFor={backoffId} className="block">
-                <span className="label block mb-1.5">Wait between retries</span>
-                <select
+                </NativeSelect>
+              </div>
+              <div>
+                <Label htmlFor={backoffId} className="mb-1.5">Wait between retries</Label>
+                <NativeSelect
                   id={backoffId}
-                  className="input"
+                  className="w-full"
                   value={options.backoffMinutes}
                   onChange={(event) => setOptions((current) => ({ ...current, backoffMinutes: Number(event.target.value) }))}
                 >
                   {withCurrent(BACKOFF_CHOICES, options.backoffMinutes).map((value) => (
                     <option key={value} value={value}>{value === 1 ? '1 minute' : `${value} minutes`}</option>
                   ))}
-                </select>
-              </label>
-              <label htmlFor={timeoutId} className="block">
-                <span className="label block mb-1.5">Time limit</span>
-                <select
+                </NativeSelect>
+              </div>
+              <div>
+                <Label htmlFor={timeoutId} className="mb-1.5">Time limit</Label>
+                <NativeSelect
                   id={timeoutId}
-                  className="input"
+                  className="w-full"
                   value={options.timeoutMinutes}
                   onChange={(event) => setOptions((current) => ({ ...current, timeoutMinutes: Number(event.target.value) }))}
                 >
                   {withCurrent(TIMEOUT_CHOICES.map((choice) => choice.value), options.timeoutMinutes).map((value) => (
                     <option key={value} value={value}>{timeoutLabel(value)}</option>
                   ))}
-                </select>
-              </label>
+                </NativeSelect>
+              </div>
             </div>
             <fieldset>
-              <legend className="label mb-1.5">Runs</legend>
+              <legend className="mb-1.5 text-sm font-medium">Runs</legend>
               <div className="grid gap-2 sm:grid-cols-2">
                 <label className="flex items-center gap-2 text-sm">
                   <input
@@ -1385,7 +1380,7 @@ export default function ScheduleDialog({
               </div>
             </fieldset>
             <fieldset>
-              <legend className="label mb-1.5">Tell … when a run ends</legend>
+              <legend className="mb-1.5 text-sm font-medium">Tell … when a run ends</legend>
               {groupDestinations.length === 0 ? (
                 <p className="text-sm text-text-dim">
                   No destination in this group yet. <Link className="underline" to="/destinations">Add one</Link>.
@@ -1430,11 +1425,7 @@ export default function ScheduleDialog({
           </p>
         )}
 
-        {error && (
-          <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
-            {error}
-          </div>
-        )}
+        {error != null && <ErrorBox error={error} />}
       </form>
     </DialogFrame>
   )
@@ -1458,7 +1449,7 @@ export function DeletePipelineDialog({
   const titleId = `${prefix}-title`
   const inFlight = useRef(false)
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<unknown>(null)
   const confirm = useConfirmName(pipeline.name)
 
   async function remove() {
@@ -1470,7 +1461,7 @@ export function DeletePipelineDialog({
       await api.deletePipeline(pipeline.namespace, pipeline.name)
       onDeleted()
     } catch (e: unknown) {
-      setError(errorMessage(e))
+      setError(e)
       setSubmitting(false)
       inFlight.current = false
     }
@@ -1498,11 +1489,7 @@ export function DeletePipelineDialog({
         but disappear from this page.
       </p>
       {confirm.needed && <ConfirmNameField name={pipeline.name} typed={confirm.typed} setTyped={confirm.setTyped} />}
-      {error && (
-        <div role="alert" className="mt-3 rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
-          {error}
-        </div>
-      )}
+      {error != null && <div className="mt-3"><ErrorBox error={error} /></div>}
     </DialogFrame>
   )
 }
