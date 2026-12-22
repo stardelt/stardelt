@@ -2,6 +2,7 @@ import { test, expect, type Page, type Route } from '@playwright/test'
 import { docShot } from './doc-shot'
 import { NO_VALUES_NOTE, ONE_VALUE_NOTE } from '../src/components/AgentComposer'
 import { sseEvents } from '../src/sse'
+import { conversationParam } from '../src/agentThread'
 
 // The Agent page (stardelt/stardelt#2418, stardelt/stardelt#2467): one conversation column
 // beside History. Every turn keeps its whole answer — the words, the steps, the Result and
@@ -11,6 +12,39 @@ import { sseEvents } from '../src/sse'
 //
 // `nova/frontend` has no unit-test runner, so the SSE parser's own tests live here too: they
 // are plain Node assertions, with no browser.
+
+test('conversationParam accepts only a positive integer id', () => {
+  expect(conversationParam('7')).toBe(7)
+  expect(conversationParam(null)).toBeNull()
+  expect(conversationParam('')).toBeNull()
+  expect(conversationParam('0')).toBeNull()
+  expect(conversationParam('-1')).toBeNull()
+  expect(conversationParam('07')).toBeNull()
+  expect(conversationParam('7x')).toBeNull()
+  expect(conversationParam('7/../admin')).toBeNull()
+})
+
+test('/agent?conversation=2 opens the stored conversation from the URL', async ({ page }) => {
+  const sent: Array<Record<string, unknown>> = []
+  await stub(page, { sent })
+  await page.goto('/agent?conversation=2')
+
+  await expect(page.getByTestId('agent-turn')).toHaveCount(1)
+  await expect(page.getByTestId('agent-turn')).toContainText('How many orders came in this week?')
+  expect(sent).toHaveLength(0)
+
+  await page.getByRole('button', { name: 'New question' }).click()
+  await expect(page.getByText('Ask reads the tables you can see', { exact: false })).toBeVisible()
+  expect(page.url()).not.toContain('conversation=')
+})
+
+test('/agent?conversation=9 shows the error and no turns when the conversation is refused', async ({ page }) => {
+  await stub(page, { conversationError: true })
+  await page.goto('/agent?conversation=9')
+
+  await expect(page.getByRole('alert')).toContainText('no such conversation')
+  await expect(page.getByTestId('agent-turn')).toHaveCount(0)
+})
 
 test.describe('the stream parser', () => {
   test('an event is its name and its data lines, joined', () => {
@@ -131,6 +165,8 @@ async function stub(page: Page, options: {
   hang?: boolean
   conversations?: unknown
   conversation?: unknown
+  /** `GET /api/ask/conversations/{id}` answers 404 for any id. */
+  conversationError?: boolean
   /** What `POST /api/ask/actions/{id}/approve` answers; `approved` with one row by default. */
   action?: (route: Route) => void
   /** The managed agent pod: `GET`/`POST /api/agent-pods`, `DELETE /api/agent-pods/{name}`. */
@@ -173,7 +209,10 @@ async function stub(page: Page, options: {
         : json(route, { error: 'no such Agent run' }, 404)
     }
     if (pathname === '/api/ask/conversations') return json(route, options.conversations ?? CONVERSATIONS)
-    if (/^\/api\/ask\/conversations\/\d+$/.test(pathname)) return json(route, options.conversation ?? CONVERSATION)
+    if (/^\/api\/ask\/conversations\/\d+$/.test(pathname)) {
+      if (options.conversationError) return json(route, { error: 'no such conversation' }, 404)
+      return json(route, options.conversation ?? CONVERSATION)
+    }
     if (pathname === '/api/ask/stream') {
       options.sent?.push(route.request().postDataJSON() as Record<string, unknown>)
       if (options.hang) {

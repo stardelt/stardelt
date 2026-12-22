@@ -169,6 +169,17 @@ export function restoredTurns(detail: AskConversationDetail): Turn[] {
   return detail.turns.map(turn => ({ question: turn.question, answer: restoredAnswer(turn.answer) }))
 }
 
+/**
+ * The conversation id from the Agent page's `conversation` query parameter
+ * (stardelt/stardelt#3936): a positive integer only, so a user-controlled value can never
+ * reach the path segment of `GET /api/ask/conversations/<id>`. Anything else is `null`.
+ */
+export function conversationParam(value: string | null): number | null {
+  if (value === null || !/^[1-9][0-9]*$/.test(value)) return null
+  const n = Number(value)
+  return Number.isSafeInteger(n) ? n : null
+}
+
 /** One cell of a `sql_read` row as text; `null` reads as an empty cell. */
 export function cellText(value: unknown): string {
   if (value === null || value === undefined) return ''

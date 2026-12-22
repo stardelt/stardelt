@@ -11,6 +11,7 @@
  * page continues the conversation rather than starting a second one.
  */
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ApiError,
@@ -20,7 +21,7 @@ import {
   type AskConversationSummary,
   type AskPendingAction,
 } from '../api'
-import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread } from '../agentThread'
+import { carriedThread, conversationParam, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread } from '../agentThread'
 import { waitForAgentPodRunning } from '../agentPods'
 import { ASK_RUNS_KEY, broadcastRunStarted, useAskRuns } from '../agentRuns'
 import { AgentThread, type ThreadTurn } from '../components/AgentThread'
@@ -64,6 +65,8 @@ export default function Agent() {
   const pod = Array.isArray(pods.data) ? pods.data.find(row => row.phase === 'Running') : undefined
 
   // The conversations in History, and the one the page continues (#2466).
+  const [searchParams, setSearchParams] = useSearchParams()
+  const wanted = conversationParam(searchParams.get('conversation'))
   const history = useQuery({
     queryKey: CONVERSATIONS_KEY,
     queryFn: api.askConversations,
@@ -91,8 +94,10 @@ export default function Agent() {
   const [busy, setBusy] = useState(false)
   const [continuing, setContinuing] = useState(false)
   const [continueError, setContinueError] = useState<unknown>(null)
+  const [openError, setOpenError] = useState<unknown>(null)
   // The drawer History becomes on a phone (D3).
   const [drawer, setDrawer] = useState(false)
+  const openedFromUrl = useRef(false)
   const abort = useRef<AbortController | null>(null)
   // `busy` is state, so two fast Enters would both pass its check; the ref is the guard.
   const inFlight = useRef(false)
@@ -310,12 +315,14 @@ export default function Agent() {
     setQuestion('')
     setBusy(false)
     setDrawer(false)
+    setOpenError(null)
+    if (searchParams.has('conversation')) setSearchParams({}, { replace: true })
   }
 
   /** Show a stored conversation with every turn; the model is never asked again (#2466). */
-  async function openConversation(c: AskConversationSummary) {
+  async function openConversationById(id: number) {
     try {
-      const detail = await api.askConversation(c.id)
+      const detail = await api.askConversation(id)
       abort.current?.abort()
       inFlight.current = false
       setBusy(false)
@@ -326,10 +333,24 @@ export default function Agent() {
       setMode(modeOfTurns(restored))
       setQuestion('')
       setDrawer(false)
-    } catch {
-      // The list stays open with its own sentence; nothing is shown half-restored.
+      setOpenError(null)
+    } catch (e) {
+      setOpenError(e)
     }
   }
+
+  async function openConversation(c: AskConversationSummary) {
+    await openConversationById(c.id)
+  }
+
+  // A conversation link (#3936): open the id in `?conversation=` once, unless it is the
+  // carried thread already on screen.
+  useEffect(() => {
+    if (openedFromUrl.current) return
+    openedFromUrl.current = true
+    if (wanted !== null && wanted !== start.conversation) void openConversationById(wanted)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, after mount
+  }, [])
 
   // Reattach to the open conversation's running turn (#3723 slice 2): its recorded steps
   // replay, then live ones until the answer. Aborting stops reading only, never the run.
@@ -464,6 +485,7 @@ export default function Agent() {
           data-testid="agent-turns"
         >
           <div className="mx-auto w-full max-w-3xl space-y-5">
+            {openError != null && <div className="mb-2"><ErrorBox error={openError} /></div>}
             {turns.length === 0 && !busy && <p className="text-sm text-text-dim">{EMPTY}</p>}
             <AgentThread
               turns={turns}
