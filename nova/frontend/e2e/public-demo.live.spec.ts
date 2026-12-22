@@ -14,13 +14,25 @@ const SHARED_PASSWORD = 'demo'
 
 // Sign in as a visitor: the app redirects to the IdP's login form, the same one everyone sees.
 async function signIn(page: Page) {
-  await page.goto('/')
-  // When the IdP form does not come, say where the browser is: the report of a failed night
-  // must name the page, not only the selector (#3059: three nights of "waiting for #username").
-  try {
-    await page.waitForSelector('#username', { timeout: 60_000 })
-  } catch {
-    throw new Error(`no sign-in form after 60 s: at ${page.url().split('?')[0]} titled "${await page.title()}"`)
+  const failed: string[] = []
+  page.on('requestfailed', (r) => failed.push(`${r.url()} ${r.failure()?.errorText ?? ''}`))
+  // When the IdP form does not come, retry the navigation once and say where the browser is:
+  // the report of a failed night must name the page and its failed requests, not only the
+  // selector (#3059: three nights of "waiting for #username"; #3995).
+  const openSignIn = async () => {
+    try {
+      await page.goto('/')
+    } catch {
+      // The retry below navigates again; `failed` records what the request did.
+    }
+    return page.waitForSelector('#username', { timeout: 60_000 }).catch(() => null)
+  }
+  let form = await openSignIn()
+  if (!form) form = await openSignIn()
+  if (!form) {
+    throw new Error(
+      `no sign-in form after two navigations: at ${page.url().split('?')[0]} titled "${await page.title()}"; failed: ${failed.slice(0, 3).join('; ')}`,
+    )
   }
   await page.fill('#username', SHARED_USER)
   await page.fill('#password', SHARED_PASSWORD)
