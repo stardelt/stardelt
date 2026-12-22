@@ -25,11 +25,6 @@
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
       "ticket": "#3100"
     },
-    "compute_ensure": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
     "connections_list": {
       "expires": "2027-03-31",
       "reason": "read gap: the secret store needs an openbao-audience token, which the MCP client does not carry (#3512)",
@@ -41,16 +36,6 @@
       "ticket": "#3100"
     },
     "eval_delete": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "eval_run_create": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "ingest_upload": {
       "expires": "2027-03-31",
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
@@ -93,11 +78,6 @@
     "table_rollback": {
       "expires": "2027-03-31",
       "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
-      "ticket": "#3100"
-    },
-    "tables_transfer": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
     "trino_cluster": {
