@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import ErrorBox from './ErrorBox'
+import { StatusBadge, type StatusTone } from './StatusBadge'
 import WarehouseNote, { warehouseHint } from './WarehouseNote'
 
 /**
@@ -11,11 +12,10 @@ import WarehouseNote, { warehouseHint } from './WarehouseNote'
  * Same `['warehouses']` key as the SQL editor's `WarehouseNote`, so both read one answer.
  */
 
-/** The `Starting`/`Running` emphasis the Platform page's table uses. */
-function stateClass(phase: string | undefined): string {
-  if (phase === 'Running') return 'text-success'
-  if (phase === 'Starting') return 'text-warn font-semibold'
-  return 'text-text-mute'
+const ENGINE_TONES: Record<string, StatusTone> = {
+  Running: 'ok',
+  Starting: 'running',
+  Stopped: 'neutral',
 }
 
 export default function SqlCompute() {
@@ -23,9 +23,20 @@ export default function SqlCompute() {
   const rows = Array.isArray(warehouses.data) ? [...warehouses.data] : []
   // Yours first, the rest in the order the engine listed them.
   rows.sort((a, b) => Number(b.yours) - Number(a.yours))
+  const phase = rows.find(w => w.yours)?.scale?.phase ?? rows.find(w => w.scale)?.scale?.phase ?? 'Unknown'
 
   return (
     <div className="flex flex-col gap-4">
+      <div className="rounded-lg border border-border bg-bg-soft/40 p-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">Shared SQL engine</span>
+          <StatusBadge tone={ENGINE_TONES[phase] ?? 'neutral'} label={phase} />
+        </div>
+        <p className="text-sm text-text-dim">
+          All queries run on one shared SQL engine; your resource class sets concurrency and memory share per group.
+        </p>
+      </div>
+
       <WarehouseNote className="text-sm text-text-dim" />
 
       {warehouses.isLoading && <div className="text-text-mute text-sm">loading…</div>}
@@ -37,38 +48,37 @@ export default function SqlCompute() {
       )}
 
       {rows.length > 0 && (
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="text-left text-[11px] uppercase tracking-wider text-text-mute">
-              <th className="py-1 pr-4 font-normal">Class</th>
-              <th className="py-1 pr-4 font-normal">Size</th>
-              <th className="py-1 pr-4 font-normal">Limits</th>
-              <th className="py-1 pr-4 font-normal">Access</th>
-              <th className="py-1 font-normal">State</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(w => (
-              <tr key={w.name} className="border-t border-border/70">
-                <td className="py-1.5 pr-4 font-medium">
-                  {w.displayName ?? w.name}
-                  {w.yours && <span className="badge ml-2">yours</span>}
-                </td>
-                <td className="py-1.5 pr-4">{w.size ?? '—'}</td>
-                <td className="py-1.5 pr-4 font-mono text-xs text-text-dim">{warehouseHint(w)}</td>
-                <td className="py-1.5 pr-4 text-text-dim">
-                  {w.canUse ? 'your groups may use it' : 'not granted to your groups'}
-                </td>
-                <td className={`py-1.5 ${stateClass(w.scale?.phase)}`}>{w.scale?.phase ?? '—'}</td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <caption className="sr-only">SQL resource classes on the shared engine</caption>
+            <thead>
+              <tr className="border-b border-border text-left text-text-dim">
+                <th className="py-2 pr-3 font-medium">Class</th>
+                <th className="py-2 pr-3 font-medium">Size</th>
+                <th className="py-2 pr-3 font-medium">Limits</th>
+                <th className="py-2 font-medium">Access</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map(w => (
+                <tr key={w.name} className="border-b border-border/60">
+                  <td className="py-2 pr-3 font-medium">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>{w.displayName ?? w.name}</span>
+                      {w.yours && <StatusBadge tone="ok" label="yours" />}
+                    </div>
+                  </td>
+                  <td className="py-2 pr-3">{w.size ?? '—'}</td>
+                  <td className="py-2 pr-3 font-mono text-xs text-text-dim">{warehouseHint(w)}</td>
+                  <td className="py-2 text-text-dim">
+                    {w.canUse ? 'your groups may use it' : 'not granted to your groups'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
-
-      <p className="text-sm text-text-mute">
-        There is one shared SQL engine; a class sets how much of it your queries may use.
-      </p>
     </div>
   )
 }
