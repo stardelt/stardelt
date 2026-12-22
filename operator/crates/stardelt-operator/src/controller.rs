@@ -900,7 +900,7 @@ fn add_source_catalogs(
             } => [
                 "connector.name=delta_lake".to_string(),
                 format!("hive.metastore.uri={hive_metastore_uri}"),
-                "fs.native-s3.enabled=true".to_string(),
+                "fs.s3.enabled=true".to_string(),
                 format!("s3.endpoint={s3_endpoint}"),
                 format!("s3.region={s3_region}"),
                 "s3.path-style-access=true".to_string(),
@@ -6619,7 +6619,7 @@ metadata:
         for expected in [
             "connector.name=delta_lake",
             "hive.metastore.uri=thrift://hive.example.com:9083",
-            "fs.native-s3.enabled=true",
+            "fs.s3.enabled=true",
             "s3.endpoint=https://s3.example.com",
             "s3.region=us-east-1",
             "s3.path-style-access=true",
@@ -6631,6 +6631,7 @@ metadata:
         }
         for forbidden in [
             "seaweedfs-s3",
+            "fs.native-s3.enabled",
             "delta.register-table-procedure.enabled=true",
             "${ENV:S3_ACCESS_KEY}",
             "${ENV:S3_SECRET_KEY}",
