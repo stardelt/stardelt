@@ -274,10 +274,20 @@ do_up() {
     local key pub missing=""
     key="${SSH_PRIVATE_KEY:-$HOME/.ssh/id_ed25519}"
     pub="${SSH_PUBLIC_KEY:-$HOME/.ssh/id_ed25519.pub}"
-    if [ ! -f "$key" ]; then missing="$key"; fi
-    if [ ! -f "$pub" ]; then missing="${missing:+${missing} and }${pub}"; fi
+    # A value with a newline is key content, not a path (internal#700): refuse it and name
+    # only the variable, never its value, so a private key never reaches the log.
+    if [[ "$key" == *$'\n'* ]]; then
+      echo "SSH_PRIVATE_KEY holds key content, not a path: set it to the path of a passphrase-free key (for example \$HOME/.ssh/id_ed25519)" >&2
+      exit 1
+    fi
+    if [[ "$pub" == *$'\n'* ]]; then
+      echo "SSH_PUBLIC_KEY holds key content, not a path: set it to the path of the matching public key (for example \$HOME/.ssh/id_ed25519.pub)" >&2
+      exit 1
+    fi
+    if [ ! -f "$key" ]; then missing="SSH_PRIVATE_KEY"; fi
+    if [ ! -f "$pub" ]; then missing="${missing:+${missing} and }SSH_PUBLIC_KEY"; fi
     if [ -n "$missing" ]; then
-      echo "no SSH key at ${missing}: set SSH_PUBLIC_KEY and SSH_PRIVATE_KEY (a key without passphrase; hetzner-k3s runs with use_agent: false)" >&2
+      echo "no SSH key file for ${missing}: set SSH_PUBLIC_KEY and SSH_PRIVATE_KEY to the paths of a key without passphrase (hetzner-k3s runs with use_agent: false)" >&2
       exit 1
     fi
   fi
