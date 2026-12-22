@@ -3,12 +3,12 @@ import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, type DeploymentRecord } from '../api'
+import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
 import { SkeletonTable } from '../components/Skeleton'
 import { shortRevision } from '../format'
 import { formatWhen } from './Pipelines'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { cn } from 'cn'
+import { Button } from '@/components/ui/button'
 
 /**
  * One recorded bundle deploy (stardelt#102, slice 4): what it put on the stage, which pipelines
@@ -100,6 +100,7 @@ export default function DeploymentDetail() {
   if (detail.isLoading) {
     return (
       <div className="max-w-4xl space-y-5">
+        <Breadcrumb items={[{ label: 'Deployments', to: '/deployments' }, { label: `#${id}`, mono: true }]} />
         <h1 className="text-2xl font-bold tracking-tight">Deployment</h1>
         <SkeletonTable rows={6} label="Loading the deployment" />
       </div>
@@ -109,14 +110,10 @@ export default function DeploymentDetail() {
   if (detail.isError && !detail.data) {
     return (
       <div className="max-w-2xl space-y-4">
+        <Breadcrumb items={[{ label: 'Deployments', to: '/deployments' }, { label: `#${id}`, mono: true }]} />
         <h1 className="text-2xl font-bold tracking-tight">Deployment</h1>
         <div className="card space-y-3 p-5">
           <ErrorBox error={detail.error} onRetry={() => void detail.refetch()} />
-          <div>
-            <Link to="/deployments" className={cn(buttonVariants({ variant: 'raised', className: 'w-fit' }))}>
-              ← Deployments
-            </Link>
-          </div>
         </div>
       </div>
     )
@@ -135,11 +132,7 @@ export default function DeploymentDetail() {
 
   return (
     <div className="max-w-4xl space-y-5">
-      <p className="text-sm text-text-mute">
-        <Link to="/deployments" className="underline">
-          ← Deployments
-        </Link>
-      </p>
+      <Breadcrumb items={[{ label: 'Deployments', to: '/deployments' }, { label: `#${id}`, mono: true }]} />
 
       <header className="min-w-0 space-y-1">
         <div className="flex flex-wrap items-center gap-2">

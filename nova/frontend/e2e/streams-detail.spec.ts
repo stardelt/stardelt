@@ -116,7 +116,7 @@ test('a stream the caller cannot see says it does not exist', async ({ page }) =
 
   const main = page.locator('main')
   await expect(main.getByText('Stream not found')).toBeVisible()
-  await expect(main.getByRole('link', { name: 'Back to streams' })).toHaveAttribute('href', '/streams')
+  await expect(main.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Streams' })).toHaveAttribute('href', '/streams')
 })
 
 test('the sink facts show the newest row count and commit', async ({ page }) => {

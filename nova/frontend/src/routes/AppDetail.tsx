@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import { api, ApiError, type AppFact } from '../api'
+import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { safeHttpUrl, shortImage, statusLabel } from '../format'
@@ -35,9 +36,7 @@ export default function AppDetail() {
     const unknown = detail.error instanceof ApiError && detail.error.status === 404
     return (
       <div className="max-w-6xl space-y-4">
-        <Link to="/platform" className="text-sm text-text-dim hover:text-text inline-flex items-center gap-1">
-          ← All apps
-        </Link>
+        <Breadcrumb items={[{ label: 'Platform', to: '/platform' }, { label: id }]} />
         <div className="card p-6">
           {unknown ? (
             <>
@@ -74,9 +73,7 @@ export default function AppDetail() {
 
   return (
     <div className="max-w-6xl space-y-6">
-      <Link to="/platform" className="text-sm text-text-dim hover:text-text inline-flex items-center gap-1">
-        ← All apps
-      </Link>
+      <Breadcrumb items={[{ label: 'Platform', to: '/platform' }, { label: app.name }]} />
 
       <header className="flex items-start justify-between gap-4 flex-wrap">
         <div>
