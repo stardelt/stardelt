@@ -9,9 +9,9 @@ flowchart LR
     fe_sql["SQL<br/><small>Query, QueryLog, Accelerations</small>"]
     fe_workflows["Workflows<br/><small>Pipelines, Notebooks, Runs, Streams, Proposals</small>"]
     fe_dashboards["Dashboards<br/><small>Dashboards</small>"]
-    fe_agent["Agent<br/><small>Agent, Evals</small>"]
+    fe_agent["Agent<br/><small>Agent</small>"]
     fe_workspace["Workspace<br/><small>Compute, Connections, Destinations</small>"]
-    fe_admin["Admin<br/><small>Platform, AdminCatalogs, Models, AgentCalls, Deployments, Settings</small>"]
+    fe_admin["Admin<br/><small>Platform, AdminCatalogs, Models, Evals, AgentCalls, Deployments, Settings</small>"]
     fe_detail_pages["Detail pages<br/><small>AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail, VolumeFiles</small>"]
   end
   subgraph BE["backend/src (axum): areas and modules, production lines"]
@@ -42,18 +42,18 @@ flowchart LR
   end
   browser --> FE
   agents -->|"/mcp, /api"| be_ai_ask_mcp_models
-  fe_admin -->|2| be_ai_ask_mcp_models
-  fe_admin -->|5| be_catalog
-  fe_admin -->|6| be_core_identity
+  fe_admin -->|3| be_ai_ask_mcp_models
+  fe_admin -->|10| be_catalog
+  fe_admin -->|7| be_core_identity
   fe_admin -->|3| be_notebooks_compute
-  fe_admin -->|18| be_pipelines_delivery
+  fe_admin -->|19| be_pipelines_delivery
   fe_admin -->|4| be_platform_view
-  fe_admin -->|1| be_sql_query_log
-  fe_agent -->|15| be_ai_ask_mcp_models
-  fe_agent -->|6| be_catalog
-  fe_agent -->|2| be_core_identity
-  fe_agent -->|2| be_pipelines_delivery
-  fe_agent -->|2| be_sql_query_log
+  fe_admin -->|2| be_sql_query_log
+  fe_agent -->|14| be_ai_ask_mcp_models
+  fe_agent -->|1| be_catalog
+  fe_agent -->|1| be_core_identity
+  fe_agent -->|1| be_pipelines_delivery
+  fe_agent -->|1| be_sql_query_log
   fe_dashboards -->|1| be_core_identity
   fe_dashboards -->|1| be_pipelines_delivery
   fe_dashboards -->|1| be_platform_view
