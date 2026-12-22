@@ -11,6 +11,7 @@
 #
 # Credentials are read from ~/.config/stardelt/cloudflare.env (mode 600) unless
 # already exported. `WILDCARD=0` skips the wildcard record.
+# Either CLOUDFLARE_API_TOKEN or CLOUDFLARE_TOKEN is accepted.
 #
 # Guard rail: NAME must be a strict subdomain of the zone (never the apex), so a typo
 # or an empty/odd INGRESS_HOST cannot touch the zone's own records.
@@ -21,7 +22,10 @@ CF_ENV="${CF_ENV:-$HOME/.config/stardelt/cloudflare.env}"
 # shellcheck source=/dev/null
 [ -f "$CF_ENV" ] && { set -a; . "$CF_ENV"; set +a; }
 
-: "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN (or create $CF_ENV)}"
+# The workspace .env on the lab host names this CLOUDFLARE_TOKEN (internal#700); accept either.
+CLOUDFLARE_API_TOKEN="${CLOUDFLARE_API_TOKEN:-${CLOUDFLARE_TOKEN:-}}"
+
+: "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN (or CLOUDFLARE_TOKEN) or create $CF_ENV}"
 command -v jq >/dev/null 2>&1 || { echo "jq not found" >&2; exit 1; }
 ZONE_NAME="${CLOUDFLARE_ZONE_NAME:-stardelt.io}"
 NAME="${NAME:-${INGRESS_HOST:-alpha.dev.stardelt.io}}"
