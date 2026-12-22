@@ -26,10 +26,6 @@ const SAMPLE_JSON = JSON.stringify(
 /** The two modes of the page; `?tab=transfer` opens the second, so a link and a reload keep it (#3109). */
 type Mode = 'load' | 'transfer'
 
-/** The look of the Catalog table page's tabs, without its CSS `capitalize`. */
-const TRIGGER =
-  'px-3 py-1.5 rounded-[8px] text-sm border data-active:bg-accent/15 data-active:border-accent/30 text-text border-border text-text-dim hover:text-text'
-
 export default function Data() {
   const [params, setParams] = useSearchParams()
   const tab: Mode = params.get('tab') === 'transfer' ? 'transfer' : 'load'
@@ -55,12 +51,12 @@ export default function Data() {
         }}
         className="flex flex-col gap-6"
       >
-        <TabsList aria-label="Load or transfer" activateOnFocus className="flex flex-wrap gap-2">
-          <TabsTrigger value="load" className={TRIGGER}>
+        <TabsList aria-label="Load or transfer" activateOnFocus className="h-auto flex-wrap">
+          <TabsTrigger value="load">
             <Icon name="upload" className="w-4 h-4" />
             Load data
           </TabsTrigger>
-          <TabsTrigger value="transfer" className={TRIGGER}>
+          <TabsTrigger value="transfer">
             <Icon name="arrow" className="w-4 h-4" />
             Transfer table
           </TabsTrigger>
@@ -118,19 +114,16 @@ function LoadForm() {
         <div className="flex items-center gap-2">
           <span className="label mr-2">Format</span>
           {(['csv', 'json'] as const).map(f => (
-            <button
+            <Button
               key={f}
-              onClick={() => { setFormat(f); setContent(f === 'csv' ? SAMPLE_CSV : SAMPLE_JSON) }}
+              type="button"
+              size="sm"
+              variant={format === f ? 'default' : 'outline'}
               aria-pressed={format === f}
-              className={[
-                'px-2.5 py-1 rounded-[8px] text-xs border',
-                format === f
-                  ? 'bg-accent/15 border-accent/30 text-text'
-                  : 'border-border text-text-dim hover:text-text',
-              ].join(' ')}
+              onClick={() => { setFormat(f); setContent(f === 'csv' ? SAMPLE_CSV : SAMPLE_JSON) }}
             >
               {f.toUpperCase()}
-            </button>
+            </Button>
           ))}
           <label className={cn(buttonVariants({ variant: 'raised', className: 'ml-auto cursor-pointer focus-within:ring-2 focus-within:ring-ring' }))}>
             <Icon name="upload" className="w-4 h-4" />
@@ -276,19 +269,16 @@ function TransferForm() {
         <Field label="Mode">
           <div className="flex gap-2">
             {(['overwrite', 'append'] as const).map(m => (
-              <button
+              <Button
                 key={m}
-                onClick={() => setMode(m)}
+                type="button"
+                size="sm"
+                variant={mode === m ? 'default' : 'outline'}
                 aria-pressed={mode === m}
-                className={[
-                  'px-3 py-1.5 rounded-[8px] text-xs border',
-                  mode === m
-                    ? 'bg-accent/15 border-accent/30 text-text'
-                    : 'border-border text-text-dim hover:text-text',
-                ].join(' ')}
+                onClick={() => setMode(m)}
               >
                 {m}
-              </button>
+              </Button>
             ))}
           </div>
         </Field>
