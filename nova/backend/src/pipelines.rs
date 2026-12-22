@@ -2709,7 +2709,7 @@ pub(crate) fn keep_shape(serialized: &mut Value, original: &Value) {
 /// options (#223), a statement or a pinned notebook version (#237), the notifications it names
 /// (nova#815), nothing else.
 #[allow(clippy::too_many_arguments)]
-fn pipeline_resource(
+fn try_pipeline_resource(
     name: &str,
     group: &str,
     statement: &Statement,
@@ -2722,7 +2722,7 @@ fn pipeline_resource(
     viewers: &[String],
     description: Option<&str>,
     publish: Option<Publish>,
-) -> Value {
+) -> Result<Value, String> {
     let tasks = match statement {
         Statement::Sql(sql) => json!([{ "name": "run", "kind": "sql", "sql": sql }]),
         Statement::Notebook {
@@ -2794,8 +2794,8 @@ fn pipeline_resource(
     ]);
     let annotations =
         BTreeMap::from([("stardelt.io/created-by".to_string(), created_by.to_string())]);
-    let typed_spec: PipelineSpec =
-        serde_json::from_value(spec.clone()).expect("a pipeline spec deserialises");
+    let typed_spec: PipelineSpec = serde_json::from_value(spec.clone())
+        .map_err(|e| format!("the pipeline spec is not a resource: {e}"))?;
     let mut resource = serde_json::to_value(Pipeline {
         metadata: ObjectMeta {
             name: Some(name.to_string()),
@@ -2807,11 +2807,44 @@ fn pipeline_resource(
         spec: typed_spec,
         status: None,
     })
-    .expect("a Pipeline serialises");
+    .map_err(|e| format!("the pipeline resource did not serialise: {e}"))?;
     if let Some(serialized) = resource.get_mut("spec") {
         keep_shape(serialized, &spec);
     }
-    resource
+    Ok(resource)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn pipeline_resource(
+    name: &str,
+    group: &str,
+    statement: &Statement,
+    schedule: Option<&(String, String)>,
+    triggers: Option<&[TriggerRequest]>,
+    params: &BTreeMap<String, String>,
+    options: &PipelineOptionsView,
+    created_by: &str,
+    notify: Option<&PipelineNotify>,
+    viewers: &[String],
+    description: Option<&str>,
+    publish: Option<Publish>,
+) -> Value {
+    try_pipeline_resource(
+        name,
+        group,
+        statement,
+        schedule,
+        triggers,
+        params,
+        options,
+        created_by,
+        notify,
+        viewers,
+        description,
+        publish,
+    )
+    .expect("a pipeline spec deserialises")
 }
 
 /// The resource an update writes: `resource` with the statement or the pinned notebook, the
@@ -7908,7 +7941,7 @@ async fn create_pipeline_inner(
         return Err(ActionError::refused("rate-limited", too_many_creates()));
     }
 
-    let mut resource = pipeline_resource(
+    let mut resource = try_pipeline_resource(
         &body.name,
         &body.owner_group,
         &statement,
@@ -7921,7 +7954,8 @@ async fn create_pipeline_inner(
         body.viewers.as_deref().unwrap_or_default(),
         description.as_deref(),
         body.publish,
-    );
+    )
+    .map_err(|message| ActionError::error(Fail::new(StatusCode::INTERNAL_SERVER_ERROR, message)))?;
     if let Some(provenance) = &body.provenance {
         stamp_provenance(&mut resource, provenance, &who.display_name);
     }

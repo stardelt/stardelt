@@ -447,14 +447,14 @@ fn stamp_stream_digest(resource: &mut Value) {
 
 /// The `StreamApp` a create writes: Nova's labels, the group's principal, no client-supplied
 /// metadata.
-fn stream_resource(
+fn try_stream_resource(
     name: &str,
     planned: &PlannedStream,
     created_by: &str,
     provenance: Option<&Provenance>,
-) -> Value {
+) -> Result<Value, String> {
     let spec: StreamAppSpec = serde_json::from_value(planned.spec.clone())
-        .expect("a planned stream spec deserialises as StreamAppSpec");
+        .map_err(|e| format!("the stream spec is not a resource: {e}"))?;
     let labels = BTreeMap::from([
         (MANAGED_BY_LABEL.to_string(), MANAGED_BY_NOVA.to_string()),
         ("stardelt.io/owner-group".to_string(), planned.group.clone()),
@@ -472,7 +472,7 @@ fn stream_resource(
         spec,
         status: None,
     })
-    .expect("a StreamApp serialises");
+    .map_err(|e| format!("the stream resource did not serialise: {e}"))?;
     if let Some(serialized) = resource.get_mut("spec") {
         crate::pipelines::keep_shape(serialized, &planned.spec);
     }
@@ -480,7 +480,17 @@ fn stream_resource(
         stamp_provenance(&mut resource, provenance, created_by);
         stamp_stream_digest(&mut resource);
     }
-    resource
+    Ok(resource)
+}
+
+#[cfg(test)]
+fn stream_resource(
+    name: &str,
+    planned: &PlannedStream,
+    created_by: &str,
+    provenance: Option<&Provenance>,
+) -> Value {
+    try_stream_resource(name, planned, created_by, provenance).expect("a stream spec deserialises")
 }
 
 /// The `StreamApp` resources of Nova's namespace. `None` without a cluster connection.
@@ -880,7 +890,8 @@ pub(crate) async fn put_stream(
         .await;
     }
 
-    let resource = stream_resource(name, &planned, &who.display_name, body.provenance.as_ref());
+    let resource = try_stream_resource(name, &planned, &who.display_name, body.provenance.as_ref())
+        .map_err(|message| Fail::new(StatusCode::INTERNAL_SERVER_ERROR, message))?;
     let object: kube::api::DynamicObject = serde_json::from_value(resource)
         .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
     match api.create(&kube::api::PostParams::default(), &object).await {

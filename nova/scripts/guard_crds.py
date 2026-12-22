@@ -64,12 +64,13 @@ def _char_end(text: str, i: int) -> int:
     if i + 2 < len(text) and text[i + 1] != "\\" and text[i + 2] == "'":
         return i + 3
     if i + 1 < len(text) and text[i + 1] == "\\":
-        k = i + 2
+        # Skip the backslash and the escaped character before looking for the closing quote.
+        k = i + 3
         while k < len(text):
+            if text[k] == "'":
+                return k + 1
             if text[k] == "\\":
                 k += 2
-            elif text[k] == "'":
-                return k + 1
             else:
                 k += 1
     return i
@@ -128,20 +129,21 @@ def _mask_text(text: str, *, mask_strings: bool) -> str:
 def _item_end(text: str, start: int) -> int:
     """End offset of the Rust item annotated by an attribute ending at `start`."""
     i = start
+    depth = 0
     while i < len(text):
         if text.startswith("//", i):
             nl = text.find("\n", i)
             i = len(text) if nl < 0 else nl + 1
             continue
         if text.startswith("/*", i):
-            depth = 1
+            block = 1
             i += 2
-            while i < len(text) and depth:
+            while i < len(text) and block:
                 if text.startswith("/*", i):
-                    depth += 1
+                    block += 1
                     i += 2
                 elif text.startswith("*/", i):
-                    depth -= 1
+                    block -= 1
                     i += 2
                 else:
                     i += 1
@@ -154,9 +156,20 @@ def _item_end(text: str, start: int) -> int:
         if end != i:
             i = end
             continue
-        if text[i] == ";":
+        ch = text[i]
+        if ch == "(" or ch == "[":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")" or ch == "]":
+            if depth == 0:
+                return i + 1
+            depth -= 1
+            i += 1
+            continue
+        if depth == 0 and (ch == ";" or ch == ","):
             return i + 1
-        if text[i] == "{":
+        if ch == "{":
             depth = 1
             i += 1
             while i < len(text) and depth:

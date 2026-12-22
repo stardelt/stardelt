@@ -116,6 +116,39 @@ class GuardCrdsTest(unittest.TestCase):
         self.assertEqual(len(sites), 1, sites)
         self.assertTrue(sites[0].startswith("bad.rs:2:"), sites)
 
+    def test_a_cfg_test_on_a_struct_field_does_not_hide_the_next_item(self):
+        self.write(
+            "bad.rs",
+            "struct S {\n"
+            "    #[cfg(test)]\n"
+            "    only_test: bool,\n"
+            "}\n"
+            'fn bad() { let _ = json!({"apiVersion": "stardelt.io/v1alpha1"}); }\n',
+        )
+        sites = guard_crds.scan(self.root)
+        self.assertEqual(len(sites), 1, sites)
+        self.assertTrue(sites[0].startswith("bad.rs:5:"), sites)
+
+    def test_an_escaped_quote_char_before_a_site_does_not_desync_the_scanner(self):
+        self.write(
+            "bad.rs",
+            "const Q: char = '\\'';\n"
+            'fn bad() { let _ = json!({"apiVersion": "stardelt.io/v1alpha1"}); }\n',
+        )
+        sites = guard_crds.scan(self.root)
+        self.assertEqual(len(sites), 1, sites)
+        self.assertTrue(sites[0].startswith("bad.rs:2:"), sites)
+
+        (self.root / "bad.rs").write_text(
+            "const Q: char = '\\'';\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            '    fn doc() { let _ = json!({"apiVersion": "stardelt.io/v1alpha1"}); }\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(guard_crds.scan(self.root), [])
+
     def test_a_literal_in_a_comment_or_string_does_not_fail(self):
         self.write(
             "clean.rs",
