@@ -431,11 +431,10 @@ async fn handle(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
     }
 
     if !cfg.allowed_groups.is_empty() {
-        let allowed = principal
-            .identity
-            .groups
+        let allowed = cfg
+            .allowed_groups
             .iter()
-            .any(|group| cfg.allowed_groups.iter().any(|a| a == group));
+            .any(|a| principal.identity.in_group(a));
         if !allowed {
             return (
                 StatusCode::FORBIDDEN,

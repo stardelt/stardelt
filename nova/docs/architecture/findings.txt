@@ -1,10 +1,10 @@
 B1 file-size budget (1500 production lines): 14 backend files over
   pipelines.rs 10295
   ask.rs 3779
-  mcp.rs 2999
+  mcp.rs 2998
   auth.rs 2891
   catalog_docs.rs 2792
-  notebooks.rs 2747
+  notebooks.rs 2744
   agent_evals.rs 1979
   connection_routes.rs 1954
   agent_actions.rs 1879
@@ -33,7 +33,7 @@ OpenAPI: nova.json operations not served by a scanned router: 3
   GET /api/volumes/{name}/files/{path}
   PUT /api/volumes/{name}/files/{path}
 dev-mode administrator Identity built by hand: 2 in 1 files auth(2)
-group-membership test written inline: 36 in 16 files notebooks(8), compute(6), connection_routes(5), pipelines(3), catalog(2), deployments(2), access_requests(1), auth(1), connections(1), destinations(1), evals(1), mcp(1), query_log(1), streams(1), superset(1), warehouses(1)
+group-membership test written inline: 7 in 5 files catalog(2), connection_routes(2), auth(1), query_log(1), warehouses(1)
 hand-written GroupVersionKind: 0 in 0 files 
 inline error JSON json!({"error": 187 in 29 files mcp(50), superset(31), catalog(17), agent_actions(12), data(12), migrations(11), ask(9), auth(7), ask_agent(4), samples(4), superset_person(4), agent_jobs(3), catalog_metrics(3), catalog_docs(2), main(2), query_log_collector(2), superset_spec(2), agent_evals(1), agent_pods(1), api_json(1), apps(1), catalog_search(1), error(1), model_calls(1), saved_queries(1), stages(1), trino(1), volume_files(1), volumes(1)
 own fail()/error_response() helper: 6 in 6 files agent_actions(1), agent_jobs(1), ask(1), lineage_api(1), model_proxy(1), statements(1)

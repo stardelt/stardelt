@@ -257,7 +257,7 @@ fn validate(req: NewDestination) -> Result<NewDestination, String> {
 /// Whether `principal` may work with destinations owned by `group`: a member of the
 /// group, an administrator, or — in `dev` mode, where there is one person — anybody.
 fn member_of(group: &str, principal: Option<&Principal>) -> bool {
-    principal.is_none_or(|p| p.identity.is_admin || p.identity.groups.iter().any(|g| g == group))
+    principal.is_none_or(|p| p.identity.is_admin || p.identity.in_group(group))
 }
 
 /// Whether `principal` may see this destination: the dev mode rule above, its owner
@@ -269,12 +269,7 @@ fn member_of(group: &str, principal: Option<&Principal>) -> bool {
 #[allow(dead_code)]
 pub fn may_see(destination: &Destination, principal: Option<&Principal>, _dev_user: &str) -> bool {
     member_of(&destination.owner_group, principal)
-        || principal.is_some_and(|p| {
-            p.identity
-                .groups
-                .iter()
-                .any(|g| destination.viewers.iter().any(|v| v == g))
-        })
+        || principal.is_some_and(|p| destination.viewers.iter().any(|v| p.identity.in_group(v)))
 }
 
 /// `GET /api/destinations` — the caller's groups' destinations, newest first.

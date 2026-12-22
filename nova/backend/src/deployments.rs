@@ -364,7 +364,7 @@ const ROW_COLUMNS: &str = "id, bundle, owner_group, target, revision, repository
 /// Whether `identity` may record a deployment of `owner_group`: an administrator, or a
 /// member of the group.
 pub fn may_record(identity: &Identity, owner_group: &str) -> bool {
-    identity.is_admin || identity.groups.iter().any(|g| g == owner_group)
+    identity.is_admin || identity.in_group(owner_group)
 }
 
 /// The sentence for a token whose client names another stage than the one asked for. Shared with
@@ -386,7 +386,7 @@ pub fn deploy_refusal(
     client_id: Option<&str>,
     verb: &str,
 ) -> Option<String> {
-    let member = identity.groups.iter().any(|g| g == owner_group);
+    let member = identity.in_group(owner_group);
     match deploy_stage(client_id) {
         Some(stage) if stage != target => Some(stage_sentence(stage, verb)),
         Some(_) if !member => Some(format!(

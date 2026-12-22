@@ -476,7 +476,7 @@ fn verdict(expected: &serde_json::Value, answer: &NewEvalRun) -> Result<(), Stri
 /// Whether `principal` may write an eval owned by `group`: a member of the group, an
 /// administrator, or — in `dev` mode, where there is one person — anybody.
 fn member_of(group: &str, principal: Option<&Principal>) -> bool {
-    principal.is_none_or(|p| p.identity.is_admin || p.identity.groups.iter().any(|g| g == group))
+    principal.is_none_or(|p| p.identity.is_admin || p.identity.in_group(group))
 }
 
 /// `404` for an id that is not a row.

@@ -1032,7 +1032,7 @@ pub(crate) fn dashboards_refusal(
     client_id: Option<&str>,
     verb: &str,
 ) -> Option<String> {
-    let member = identity.groups.iter().any(|g| g == owner_group);
+    let member = identity.in_group(owner_group);
     match crate::auth::deploy_stage(client_id) {
         Some(_) if !member => Some(format!(
             "a deploy principal may only {verb} its own group's dashboards"
