@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import { ApiError, api, type PipelineTaskSpec, type RunCheckView, type RunView, type TaskView } from '../api'
+import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
 import RunTaskTable from '../components/RunTaskTable'
 import { formatTime, shortRevision } from '../format'
@@ -14,8 +15,6 @@ import {
   runTypeWord,
   triggerWord,
 } from './Pipelines'
-import { buttonVariants } from '@/components/ui/button'
-import { cn } from 'cn'
 
 /**
  * One run of a pipeline (stardelt-nova#1111): when it started, its timeline on the run's own
@@ -84,6 +83,13 @@ export default function RunDetail() {
   if (detail.isLoading) {
     return (
       <div className="max-w-6xl space-y-5">
+        <Breadcrumb
+          items={[
+            { label: 'Pipelines', to: '/pipelines' },
+            { label: name, to: `/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`, mono: true },
+            { label: runId, mono: true },
+          ]}
+        />
         <h1 className="text-2xl font-bold tracking-tight break-words">{name}</h1>
         <p className="text-sm text-text-mute">Loading run…</p>
       </div>
@@ -95,17 +101,19 @@ export default function RunDetail() {
     const notFound = status === 404
     return (
       <div className="max-w-2xl space-y-4">
+        <Breadcrumb
+          items={[
+            { label: 'Pipelines', to: '/pipelines' },
+            { label: name, to: `/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`, mono: true },
+            { label: runId, mono: true },
+          ]}
+        />
         <h1 className="text-2xl font-bold tracking-tight">{notFound ? 'Not found' : name}</h1>
         <div className="card space-y-3 p-5">
           <ErrorBox
             error={detail.error}
             onRetry={notFound ? undefined : () => void detail.refetch()}
           />
-          <div>
-            <Link to={`/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`} className={cn(buttonVariants({ variant: 'raised', className: 'w-fit' }))}>
-              Back to the pipeline
-            </Link>
-          </div>
         </div>
       </div>
     )
@@ -129,15 +137,13 @@ export default function RunDetail() {
   return (
     <div className="max-w-6xl space-y-5">
       <header className="min-w-0 space-y-1">
-        <p className="text-sm text-text-mute break-all">
-          <Link
-            to={`/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`}
-            className="underline"
-          >
-            {name}
-          </Link>
-          <span className="pl-2 text-xs">{namespace}</span>
-        </p>
+        <Breadcrumb
+          items={[
+            { label: 'Pipelines', to: '/pipelines' },
+            { label: name, to: `/pipelines/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`, mono: true },
+            { label: runId, mono: true },
+          ]}
+        />
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-bold tracking-tight break-words" title={run.runId}>
             Run {started.title ?? started.text}

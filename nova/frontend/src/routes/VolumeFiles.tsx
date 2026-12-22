@@ -3,6 +3,7 @@ import { useId, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, errorMessage, volumeFileUrl, type VolumeEntry } from '../api'
 import { EmptyState } from '../components/EmptyState'
+import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { Button } from '../components/ui/button'
@@ -84,35 +85,18 @@ export default function VolumeFiles() {
   // `Volumes › landing › raw › 2026`: every part but the last links to its folder.
   const segments = prefix.split('/').filter(Boolean)
   const crumbs = [
-    { label: name, href: folderHref(name, '') },
+    { label: name, to: folderHref(name, ''), mono: true },
     ...segments.map((segment, i) => ({
       label: segment,
-      href: folderHref(name, `${segments.slice(0, i + 1).join('/')}/`),
+      to: folderHref(name, `${segments.slice(0, i + 1).join('/')}/`),
+      mono: true,
     })),
   ]
 
   return (
     <div className="max-w-5xl space-y-5">
       <header className="min-w-0 space-y-2">
-        <nav aria-label="Breadcrumb" className="min-w-0">
-          <ol className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
-            <li className="flex items-center gap-x-2">
-              <Link to="/volumes" className="text-text-dim hover:text-text">Volumes</Link>
-            </li>
-            {crumbs.map((crumb, i) => (
-              <li key={crumb.href} className="flex min-w-0 items-center gap-x-2">
-                <span aria-hidden="true" className="text-text-mute">›</span>
-                {i === crumbs.length - 1 ? (
-                  <span aria-current="page" className="min-w-0 break-all font-mono text-text">{crumb.label}</span>
-                ) : (
-                  <Link to={crumb.href} className="min-w-0 break-all font-mono text-text-dim hover:text-text">
-                    {crumb.label}
-                  </Link>
-                )}
-              </li>
-            ))}
-          </ol>
-        </nav>
+        <Breadcrumb items={[{ label: 'Volumes', to: '/volumes' }, ...crumbs]} />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-bold tracking-tight break-all">{leaf(prefix) || name}</h1>
           {canWrite && (

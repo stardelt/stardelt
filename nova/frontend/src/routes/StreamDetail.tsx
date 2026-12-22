@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError, errorMessage, type StreamView } from '../api'
 import { StatusBadge } from '../components/StatusBadge'
 import { EmptyState } from '../components/EmptyState'
+import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
 import { formatWhen } from './Pipelines'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { cn } from 'cn'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -206,10 +206,10 @@ export default function StreamDetail() {
   if (!stream) {
     return (
       <div className="flex flex-col gap-4">
+        <Breadcrumb items={[{ label: 'Streams', to: '/streams' }, { label: name, mono: true }]} />
         <EmptyState icon="clock" title="Stream not found">
           This stream does not exist, or it belongs to a group you are not in.
         </EmptyState>
-        <Link to="/streams" className={cn(buttonVariants({ variant: 'raised', className: 'w-fit' }))}>Back to streams</Link>
       </div>
     )
   }
@@ -220,9 +220,7 @@ export default function StreamDetail() {
     <div className="max-w-4xl space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="mb-1 text-xs">
-            <Link to="/streams" className="underline text-text-dim">Back to streams</Link>
-          </div>
+          <Breadcrumb items={[{ label: 'Streams', to: '/streams' }, { label: name, mono: true }]} />
           <h1 className="text-2xl font-bold tracking-tight break-words font-mono">{stream.name}</h1>
           <p className="text-text-dim text-sm mt-1">
             Owner group <span className="break-words">{stream.owner_group}</span>

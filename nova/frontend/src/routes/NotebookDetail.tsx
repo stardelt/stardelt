@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import { ApiError, api, type NotebookSource, type PipelineView } from '../api'
+import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
 import NotebookFrame from '../components/NotebookFrame'
 import ScheduleDialog from '../components/ScheduleDialog'
@@ -118,6 +119,7 @@ export default function NotebookDetail() {
     <div className="max-w-6xl space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
+          <Breadcrumb items={[{ label: 'Notebooks', to: '/notebooks' }, { label: name, mono: true }]} />
           <h1 className="text-2xl font-bold tracking-tight font-mono break-all">{name}</h1>
           {latest && (
             <p className="text-text-dim text-sm mt-1">
@@ -145,7 +147,6 @@ export default function NotebookDetail() {
           >
             Schedule latest
           </Button>
-          <Link to="/notebooks" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}>Back to notebooks</Link>
           {!member && me.data && (
             <p id="schedule-members-only" className="basis-full text-xs text-text-mute">
               Only members of {group} schedule this notebook: its runs use that group's pipeline principal.

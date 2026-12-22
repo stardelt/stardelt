@@ -9,6 +9,7 @@ import {
   type PipelineDetail as PipelineDetailView,
   type RunView,
 } from '../api'
+import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
 import { EmptyState } from '../components/EmptyState'
 import BackfillDialog from '../components/BackfillDialog'
@@ -91,6 +92,7 @@ export default function PipelineDetail() {
   if (detail.isLoading) {
     return (
       <div className="max-w-6xl space-y-5">
+        <Breadcrumb items={[{ label: 'Pipelines', to: '/pipelines' }, { label: name, mono: true }]} />
         <h1 className="text-2xl font-bold tracking-tight break-words">{name}</h1>
         <p className="text-sm text-text-mute">Loading pipeline…</p>
       </div>
@@ -104,6 +106,7 @@ export default function PipelineDetail() {
     const schedulerMissing = status === 503
     return (
       <div className="max-w-2xl space-y-4">
+        <Breadcrumb items={[{ label: 'Pipelines', to: '/pipelines' }, { label: name, mono: true }]} />
         <h1 className="text-2xl font-bold tracking-tight">{notFound ? 'Not found' : name}</h1>
         <div className="card space-y-3 p-5">
           <ErrorBox
@@ -135,9 +138,7 @@ export default function PipelineDetail() {
     <div className="max-w-6xl space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="mb-1 text-xs">
-            <Link to="/pipelines" className="underline text-text-dim">All pipelines</Link>
-          </div>
+          <Breadcrumb items={[{ label: 'Pipelines', to: '/pipelines' }, { label: name, mono: true }]} />
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-bold tracking-tight break-words">{pipeline.name}</h1>
             {(pipeline as PipelineDetailView & { airflowUrl?: string | null }).airflowUrl && (
