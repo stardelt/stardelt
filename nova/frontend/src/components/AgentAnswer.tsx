@@ -329,7 +329,7 @@ export function AgentAnswer({ answer, question = '', onVote, live, liveBudget, o
             size="sm"
             disabled={continuingInWorkspace}
             onClick={onContinueInWorkspace}
-          >Continue in my workspace</Button>
+          >{continuingInWorkspace ? 'Continuing…' : 'Continue in my workspace'}</Button>
         </div>
       )}
 

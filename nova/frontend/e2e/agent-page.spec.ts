@@ -943,6 +943,83 @@ test('/agent continues an inline budget-exhausted answer in the managed pod', as
   await expect(answers.last().getByTestId('agent-worked-toggle')).toHaveText('Worked · 1 step')
 })
 
+test('continue in my workspace waits for the started pod to be Running', async ({ page }) => {
+  const podJobSent: Array<Record<string, unknown>> = []
+  const startedPods: Array<Record<string, unknown>> = []
+  let started = false
+  let pollGets = 0
+  let pollGetsWhenJobPosted = 0
+  const STEP = {
+    tool: 'sql_read',
+    arguments: { sql: 'SELECT count(*) FROM silver.shop' },
+    summary: 'sql_read: 1 row',
+    rows: null,
+  }
+  const EXHAUSTED = {
+    ...ANSWER,
+    text: 'I stopped after 24 tool calls, so this answer may be incomplete.',
+    budget: {
+      limits: { maxModelCalls: 16, maxToolCalls: 24, maxProposals: 3, maxMinutes: 10 },
+      used: { modelCalls: 16, toolCalls: 24, proposals: 0, elapsedSeconds: 120 },
+    },
+  }
+  const POD = {
+    name: 'alice-pod', podName: 'agent-alice-pod',
+    idleStopMinutes: 60, modelEndpoint: 'lab',
+  }
+  await stub(page, {
+    me: { ...ME, agent_pods: true },
+    answers: [EXHAUSTED],
+    podJobSent,
+    pod: (route, method) => {
+      if (method === 'GET') {
+        if (!started) return json(route, [])
+        pollGets += 1
+        return json(route, [{ ...POD, phase: pollGets >= 2 ? 'Running' : 'Pending' }])
+      }
+      if (method === 'POST') {
+        startedPods.push(route.request().postDataJSON() as Record<string, unknown>)
+        started = true
+        return json(route, { ...POD, phase: 'Pending' })
+      }
+      return route.fulfill({ status: 204 })
+    },
+    podJobs: route => {
+      pollGetsWhenJobPosted = pollGets
+      return json(route, { id: 'job-1', state: 'running' }, 202)
+    },
+    attach: route => route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: `event: step\ndata: ${JSON.stringify(STEP)}\n\n`
+        + `event: answer\ndata: ${JSON.stringify({ text: 'The pod finished the task.' })}\n\n`,
+    }),
+  })
+  await page.goto('/agent')
+  await page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Agent', exact: true }).click()
+  await ask(page, 'summarize every table in the catalog')
+
+  await expect(page.getByTestId('agent-budget')).toContainText('Model 16/16')
+  const button = page.getByRole('button', { name: 'Continue in my workspace' })
+  await expect(button).toBeVisible()
+  await button.click()
+
+  // The started pod is Pending at first: the button is disabled and says what it waits for.
+  await expect.poll(() => pollGets).toBe(1)
+  const continuing = page.getByRole('button', { name: 'Continuing…' })
+  await expect(continuing).toBeDisabled()
+  expect(podJobSent).toEqual([])
+
+  await expect.poll(() => podJobSent.length).toBe(1)
+  expect(startedPods).toEqual([{ modelEndpoint: 'auto' }])
+  expect(pollGetsWhenJobPosted).toBeGreaterThanOrEqual(2)
+  expect(podJobSent).toEqual([{ question: 'summarize every table in the catalog' }])
+  const answers = page.getByTestId('agent-answer')
+  await expect(answers).toHaveCount(2)
+  await expect(answers.last()).toContainText('The pod finished the task.')
+  await expect(answers.last().getByTestId('agent-worked-toggle')).toHaveText('Worked · 1 step')
+})
+
 test('Continue in my workspace is hidden when managed pods are off', async ({ page }) => {
   const EXHAUSTED = {
     ...ANSWER,
