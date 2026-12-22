@@ -207,6 +207,7 @@ They live in [`skills/`](https://github.com/stardelt/stardelt-docs/tree/main/ski
 | `change-platform-values` | Change a component's Helm values in every copy: the platform's, the operator's and the chart's |
 | `change-frontend` | Change Nova's React frontend and its Playwright suite |
 | `verify-on-lab` | Prove a merged change is live on the dev lab, and report the evidence |
+| `demo-bundle` | Change a demo bundle or a loader DAG, and prove the image and the pin followed it |
 | `add-service` | Add or upgrade a service across all install paths |
 | `write-docs-page` | Write a page that follows this site's rules |
 | `check-docs-facts` | Check a page's claims against the code and a running install |
