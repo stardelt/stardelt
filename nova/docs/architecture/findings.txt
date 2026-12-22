@@ -7,7 +7,7 @@ B1 file-size budget (1500 production lines): 14 backend files over
   notebooks.rs 2747
   agent_evals.rs 1979
   connection_routes.rs 1954
-  agent_actions.rs 1875
+  agent_actions.rs 1879
   sharing.rs 1797
   superset.rs 1787
   main.rs 1742

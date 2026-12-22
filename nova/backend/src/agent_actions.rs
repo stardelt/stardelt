@@ -73,10 +73,10 @@ pub(crate) const PLAN_OPERATIONS: &[(&str, &str)] = &[
     ("workspace_stop", "execute"),
 ];
 
-/// The plan operations that take a JSON request body (#3100 slice 5b, slice 5c): the six
-/// metadata writes of the person's own annotations, refused in production, and the six data
-/// writes, planned in production as `pipeline_start` is. A step for one carries `body`, checked
-/// against the operation's request schema before it is proposed.
+/// The plan operations that take a JSON request body (#3100 slice 5b, slice 5c, slice 5d): the
+/// six metadata writes of the person's own annotations, refused in production, and the ten data
+/// and execute writes, planned in production as `pipeline_start` is. A step for one carries
+/// `body`, checked against the operation's request schema before it is proposed.
 pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
     ("column_description_update", "metadata"),
     ("metric_definitions_create", "metadata"),
@@ -90,6 +90,10 @@ pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
     ("pipelines_update", "data"),
     ("streams_patch", "data"),
     ("streams_put", "data"),
+    ("compute_ensure", "execute"),
+    ("eval_run_create", "execute"),
+    ("ingest_upload", "data"),
+    ("tables_transfer", "data"),
 ];
 
 /// One plannable operation and its class, from either list.
@@ -2917,6 +2921,124 @@ mod tests {
             .await
             .expect_err("namespace is a string");
         assert_eq!(err, "namespaces_create: namespace has the wrong type");
+    }
+
+    #[tokio::test]
+    async fn the_last_four_body_operations_are_plan_steps() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let cases = [
+            (
+                "compute_ensure",
+                json!({"operation": "compute_ensure", "body": {"group": "shop"}}),
+                "execute",
+                "POST /api/compute/ensure",
+            ),
+            (
+                "eval_run_create",
+                json!({
+                    "operation": "eval_run_create",
+                    "path": {"id": "abc"},
+                    "body": {"endpoint": "default", "sql": "SELECT 1"},
+                }),
+                "execute",
+                "POST /api/evals/abc/runs",
+            ),
+            (
+                "ingest_upload",
+                json!({
+                    "operation": "ingest_upload",
+                    "body": {
+                        "namespace": "shop",
+                        "table": "t",
+                        "content": "a,b\n1,2",
+                        "format": "csv",
+                    },
+                }),
+                "data",
+                "POST /api/ingest/upload",
+            ),
+            (
+                "tables_transfer",
+                json!({
+                    "operation": "tables_transfer",
+                    "body": {"source": "bronze.shop.a", "target": "silver.shop.b"},
+                }),
+                "data",
+                "POST /api/transfer",
+            ),
+        ];
+        for (operation, raw, class, target) in cases {
+            let step = check_step(&state, &who, &raw, "why")
+                .await
+                .unwrap_or_else(|err| panic!("{operation}: {err}"));
+            assert_eq!(step.class, class, "{operation}");
+            assert_eq!(step.target.as_deref(), Some(target), "{operation}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_four_body_operations_check_required_fields_and_types() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({"operation": "compute_ensure", "body": {}});
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("group is required");
+        assert_eq!(err, "compute_ensure: the body has no group");
+        let raw =
+            json!({"operation": "ingest_upload", "body": {"namespace": "shop", "table": "t"}});
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("content is required");
+        assert_eq!(err, "ingest_upload: the body has no content");
+        let raw = json!({"operation": "tables_transfer", "body": {"target": "silver.shop.b"}});
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("source is required");
+        assert_eq!(err, "tables_transfer: the body has no source");
+        let raw = json!({"operation": "compute_ensure", "body": {"group": 7}});
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("group is a string");
+        assert_eq!(err, "compute_ensure: group has the wrong type");
+        let raw = json!({"operation": "eval_run_create", "body": {"sql": "SELECT 1"}});
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("id is required in the path");
+        assert_eq!(
+            err,
+            "eval_run_create needs the path parameter id (POST /api/evals/{id}/runs)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tables_transfer_step_stores_and_hashes_its_body() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({
+            "operation": "tables_transfer",
+            "body": {"source": "bronze.shop.a", "target": "silver.shop.b"},
+        });
+        let step = check_step(&state, &who, &raw, "why")
+            .await
+            .expect("a body step");
+        assert_eq!(step.class, "data");
+        assert_eq!(
+            step.arguments.as_ref().expect("arguments")["body"],
+            json!({"source": "bronze.shop.a", "target": "silver.shop.b"})
+        );
+        let other = json!({
+            "operation": "tables_transfer",
+            "body": {"source": "bronze.shop.a", "target": "silver.shop.c"},
+        });
+        let other = check_step(&state, &who, &other, "why")
+            .await
+            .expect("a body step");
+        assert_ne!(
+            step.arguments_sha256, other.arguments_sha256,
+            "the hash includes the body"
+        );
     }
 
     #[tokio::test]
