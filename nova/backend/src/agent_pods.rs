@@ -21,12 +21,12 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use kube::api::{Api, ApiResource, DeleteParams, DynamicObject, Patch, PatchParams, PostParams};
-use kube::core::{ObjectMeta, TypeMeta};
+use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
+use kube::core::ObjectMeta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use stardelt_crds::agent_pod::AgentPod;
+use stardelt_crds::agent_pod::{AgentPod, AgentPodSpec};
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -90,18 +90,14 @@ fn may_start_a_pod(who: &crate::auth::Identity) -> bool {
 }
 
 /// The `AgentPod` resources of Nova's namespace. `None` without a cluster connection.
-fn agent_pods_api(state: &AppState) -> Result<Api<DynamicObject>, Fail> {
+fn agent_pods_api(state: &AppState) -> Result<Api<AgentPod>, Fail> {
     let Some(client) = state.kube.clone() else {
         return Err(Fail::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "no cluster connection: Nova cannot manage agent pods here",
         ));
     };
-    Ok(Api::namespaced_with(
-        client,
-        &namespace(),
-        &ApiResource::erase::<AgentPod>(&()),
-    ))
+    Ok(Api::namespaced(client, &namespace()))
 }
 
 /// The 503 sentence while the platform runs no managed agent pods. The setting that turns them
@@ -130,8 +126,8 @@ fn not_found() -> Fail {
 /// it, and the CRD keeps it fixed (`self.owner == oldSelf.owner`). The name is derived from the
 /// subject too, but a name is not proof: an `AgentPod` written outside Nova under that name names
 /// another owner, and Nova must neither use nor change it.
-fn owned_by(object: &DynamicObject, sub: &str) -> bool {
-    object.data.pointer("/spec/owner").and_then(Value::as_str) == Some(sub)
+fn owned_by(object: &AgentPod, sub: &str) -> bool {
+    object.spec.owner == sub
 }
 
 /// One of the caller's agent pods.
@@ -170,55 +166,27 @@ pub struct AgentPodRequest {
 }
 
 /// One object as a view; absent fields take the CRD's defaults.
-fn view_of(object: &DynamicObject) -> Result<AgentPodView, Fail> {
-    let value = serde_json::to_value(object)
-        .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
-    let status = value.get("status").unwrap_or(&Value::Null);
-    let spec = value.get("spec").unwrap_or(&Value::Null);
-    Ok(AgentPodView {
-        name: value
-            .pointer("/metadata/name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        phase: status
-            .get("phase")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        pod_name: status
-            .get("podName")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        last_used_at: status
-            .get("lastUsedAt")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        idle_stop_minutes: spec
-            .get("idleStopMinutes")
-            .and_then(Value::as_i64)
-            .unwrap_or(60),
-        model_endpoint: spec
-            .get("modelEndpoint")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        message: status
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-    })
+fn view_of(object: &AgentPod) -> AgentPodView {
+    AgentPodView {
+        name: object.metadata.name.clone().unwrap_or_default(),
+        phase: object
+            .status
+            .as_ref()
+            .map(|s| s.phase.clone())
+            .unwrap_or_default(),
+        pod_name: object.status.as_ref().and_then(|s| s.pod_name.clone()),
+        last_used_at: object.status.as_ref().and_then(|s| s.last_used_at.clone()),
+        idle_stop_minutes: i64::from(object.spec.idle_stop_minutes),
+        model_endpoint: object.spec.model_endpoint.clone(),
+        message: object.status.as_ref().and_then(|s| s.message.clone()),
+    }
 }
 
-/// The `DynamicObject` a create writes. The door token travels in `metadata.annotations`, which
+/// The `AgentPod` a create writes. The door token travels in `metadata.annotations`, which
 /// only Nova's own `agentpods get` Role and the operator's ClusterRole can read: a `secrets`
 /// grant would expose every credential in the namespace instead (#2384 hardening).
-fn object_for(name: &str, spec: Value, token: &str) -> DynamicObject {
-    DynamicObject {
-        types: Some(TypeMeta {
-            api_version: "stardelt.io/v1alpha1".into(),
-            kind: "AgentPod".into(),
-        }),
+fn object_for(name: &str, spec: &AgentPodSpec, token: &str) -> AgentPod {
+    AgentPod {
         metadata: ObjectMeta {
             name: Some(name.to_string()),
             namespace: Some(namespace()),
@@ -228,7 +196,8 @@ fn object_for(name: &str, spec: Value, token: &str) -> DynamicObject {
             )])),
             ..Default::default()
         },
-        data: json!({ "spec": spec }),
+        spec: spec.clone(),
+        status: None,
     }
 }
 
@@ -267,7 +236,7 @@ pub(crate) async fn list(
         for object in objects.items {
             if object.metadata.name.as_deref() == Some(name.as_str()) && owned_by(&object, &who.sub)
             {
-                pods.push(view_of(&object)?);
+                pods.push(view_of(&object));
             }
         }
         Ok(pods)
@@ -332,9 +301,9 @@ async fn create_pod(
         .iter()
         .filter(|object| {
             let phase = object
-                .data
-                .pointer("/status/phase")
-                .and_then(Value::as_str)
+                .status
+                .as_ref()
+                .map(|s| s.phase.as_str())
                 .unwrap_or_default();
             phase != "Stopped" && phase != "Failed"
         })
@@ -353,13 +322,13 @@ async fn create_pod(
         ));
     }
     let model_endpoint = body.model_endpoint;
-    let spec = json!({
-        "owner": who.sub,
-        "groups": groups_for(&who.groups),
-        "image": image,
-        "modelEndpoint": &model_endpoint,
-        "idleStopMinutes": idle,
-    });
+    let spec = AgentPodSpec {
+        owner: who.sub.clone(),
+        groups: groups_for(&who.groups),
+        image: image.to_string(),
+        model_endpoint: model_endpoint.clone(),
+        idle_stop_minutes: idle as i32,
+    };
     let existing = match api.get(&name).await {
         Ok(object) => Some(object),
         Err(kube::Error::Api(er)) if er.code == 404 => None,
@@ -385,19 +354,19 @@ async fn create_pod(
             "a managed pod under your name belongs to someone else; ask an administrator to remove it",
         ));
     }
-    let value = serde_json::to_value(&existing)
-        .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
-    let phase = value
-        .pointer("/status/phase")
-        .and_then(Value::as_str)
+    let phase = existing
+        .status
+        .as_ref()
+        .map(|s| s.phase.as_str())
         .unwrap_or_default();
     // A Pod's environment cannot change in place, so a running pod without the annotation would
     // keep a door that refuses the token. Delete and create again, as for `Stopped`/`Failed`:
     // there are no such objects today, and the branch makes the upgrade safe.
-    let door_token_on = value
-        .pointer("/metadata/annotations")
+    let door_token_on = existing
+        .metadata
+        .annotations
+        .as_ref()
         .and_then(|annotations| annotations.get(DOOR_TOKEN_ANNOTATION))
-        .and_then(Value::as_str)
         .is_some_and(|token| !token.trim().is_empty());
     if phase == "Stopped" || phase == "Failed" || !door_token_on {
         api.delete(&name, &DeleteParams::default())
@@ -409,11 +378,7 @@ async fn create_pod(
         let (token, spec) = make()?;
         return create_object(&api, &name, spec, &token).await;
     }
-    let current = value
-        .pointer("/spec/modelEndpoint")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if current != model_endpoint.as_str() {
+    if existing.spec.model_endpoint != model_endpoint {
         let patched = api
             .patch(
                 &name,
@@ -427,19 +392,19 @@ async fn create_pod(
                 kube::Error::Api(er) if er.code == 404 => not_found(),
                 other => unavailable(other),
             })?;
-        return view_of(&patched);
+        return Ok(view_of(&patched));
     }
-    view_of(&existing)
+    Ok(view_of(&existing))
 }
 
 async fn create_object(
-    api: &Api<DynamicObject>,
+    api: &Api<AgentPod>,
     name: &str,
-    spec: Value,
+    spec: AgentPodSpec,
     token: &str,
 ) -> Result<AgentPodView, Fail> {
     let created = api
-        .create(&PostParams::default(), &object_for(name, spec, token))
+        .create(&PostParams::default(), &object_for(name, &spec, token))
         .await
         .map_err(|e| match e {
             kube::Error::Api(er) if er.code == 409 => Fail::new(
@@ -448,7 +413,7 @@ async fn create_object(
             ),
             other => unavailable(other),
         })?;
-    view_of(&created)
+    Ok(view_of(&created))
 }
 
 /// `POST /api/agent-pods/{name}/heartbeat`: write `status.lastUsedAt`, which the idle stop reads.
@@ -826,12 +791,7 @@ async fn pod_door(
         return Err(not_found());
     }
     // The endpoint the pod reaches through Nova: it may not act until an administrator says so.
-    let endpoint_name = object
-        .data
-        .pointer("/spec/modelEndpoint")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let endpoint_name = object.spec.model_endpoint.clone();
     if endpoint_name.is_empty() {
         // The CRD requires the name, so this is a pod written outside it; ask for a restart
         // rather than a kube `get` of the empty name (which would read as an upstream failure).
@@ -857,11 +817,10 @@ async fn pod_door(
         ));
     }
     let phase = object
-        .data
-        .pointer("/status/phase")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+        .status
+        .as_ref()
+        .map(|s| s.phase.clone())
+        .unwrap_or_default();
     if phase != "Running" {
         return Err(Fail::new(
             StatusCode::CONFLICT,
@@ -2615,11 +2574,15 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_pod_handle_is_the_crates_kind() {
-        let ar = kube::api::ApiResource::erase::<AgentPod>(&());
-        assert_eq!(ar.group, "stardelt.io");
-        assert_eq!(ar.kind, "AgentPod");
-        assert_eq!(ar.plural, "agentpods");
+    fn the_agent_pod_fixture_is_the_crates_kind() {
+        let object: AgentPod =
+            serde_json::from_value(alice_pod("Running", "default")).expect("an AgentPod");
+        assert_eq!(object.spec.owner, SUB);
+        assert_eq!(
+            object.status.expect("status").phase,
+            "Running",
+            "the fixture deserialises into the crd status"
+        );
     }
 
     /// Collect one `relay` stream to its bytes, splitting the input to prove the re-framer
