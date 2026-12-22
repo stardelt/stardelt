@@ -151,13 +151,13 @@ line per table. It is a write; do not run it to answer a question.
 
 ## Nova's own MCP server
 
-Nova serves its own MCP endpoint at `/mcp` (39 tools: 33 read, 6 write). Its names differ from the
+Nova serves its own MCP endpoint at `/mcp` (40 tools: 34 read, 6 write). Its names differ from the
 CLI server's above; if the person's client is connected to Nova, use these: When you answer in Nova, name only checks the tool calls above made, using exactly these names; the CLI names above do not exist here.
 
 ```text
 platform_status  catalog_list  my_access  catalog_describe  catalog_search  table_health
 tables_at_risk  table_documentation  table_documentation_update  sql_read  sql_explain  sql_propose
-query_log_list  query_log_profile  query_log_history  pipeline_list  pipeline_runs
+proposal_status  query_log_list  query_log_profile  query_log_history  pipeline_list  pipeline_runs
 pipeline_run  pipeline_task_log  pipeline_start  lineage_get  data_products
 verified_queries  evals  eval_create  notebooks_list  notebook_read  notebook_save
 dashboards_list  dashboard_read  compute_list  volumes_list  access_requests_list  destinations_list  superset_dashboards  dashboard_apply  platform_read  operation_schema  harness_config

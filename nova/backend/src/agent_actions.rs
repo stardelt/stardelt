@@ -645,6 +645,71 @@ fn plan_steps_of(statement: Option<&str>, steps: Option<Value>) -> Vec<PlanStep>
     out
 }
 
+/// One plan's status and result for its owner (stardelt/stardelt#3903): the stored row,
+/// restricted to `sub`, with `pending` past its expiry answered as `expired`. Another
+/// person's id and a malformed one answer `None`, so the API never confirms an id.
+pub(crate) async fn get_for_sub(
+    pool: &sqlx::PgPool,
+    id: &str,
+    sub: &str,
+) -> Result<Option<Value>, String> {
+    let Ok(id) = Uuid::parse_str(id.trim()) else {
+        return Ok(None);
+    };
+    type StatusRow = (
+        String,
+        String,
+        i64,
+        Option<i64>,
+        Option<String>,
+        Option<Value>,
+        Option<Value>,
+        bool,
+    );
+    let row: Option<StatusRow> = sqlx::query_as(
+        "SELECT status, reason, extract(epoch FROM expires_at)::bigint, \
+                extract(epoch FROM decided_at)::bigint, statement, steps, result, \
+                (expires_at <= now()) AS expired \
+         FROM agent_action WHERE id = $1::uuid AND sub = $2",
+    )
+    .bind(id.to_string())
+    .bind(sub)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "agent action: the proposal status was not read");
+        "the proposal was not read; try again".to_string()
+    })?;
+    let Some((
+        status,
+        reason,
+        expires_epoch,
+        decided_epoch,
+        statement,
+        steps_json,
+        result,
+        expired,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let status = if status == "pending" && expired {
+        "expired".to_string()
+    } else {
+        status
+    };
+    let steps = plan_steps_of(statement.as_deref(), steps_json);
+    Ok(Some(json!({
+        "id": id.to_string(),
+        "status": status,
+        "reason": reason,
+        "expiresAt": crate::rfc3339::format_rfc3339(expires_epoch),
+        "decidedAt": decided_epoch.map(crate::rfc3339::format_rfc3339),
+        "steps": steps,
+        "result": result,
+    })))
+}
+
 /// A refusable decision: the row, or the sentence and status that end the request.
 struct Refusal {
     status: StatusCode,
@@ -2450,6 +2515,88 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(status_of, "rejected");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn proposal_status_is_owner_scoped_and_reports_expiry() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        sqlx::query("DELETE FROM agent_action")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let steps = serde_json::to_value(vec![
+            serde_json::from_value::<PlanStep>(sql_step(
+                "INSERT INTO bronze.shop.customers VALUES (1)",
+            ))
+            .unwrap(),
+        ])
+        .unwrap();
+        let id = insert_plan(&pool, "alice", None, steps, "one row").await;
+        let bobs = insert_plan(&pool, "bob", None, json!([]), "bob's plan").await;
+
+        let own = get_for_sub(&pool, &id, "alice")
+            .await
+            .expect("read")
+            .expect("alice's own plan");
+        assert_eq!(own["id"], json!(id));
+        assert_eq!(own["status"], json!("pending"));
+        assert_eq!(own["reason"], json!("one row"));
+        assert!(
+            own["expiresAt"]
+                .as_str()
+                .is_some_and(|at| at.ends_with('Z'))
+        );
+        assert_eq!(own["decidedAt"], json!(null));
+        assert_eq!(own["result"], json!(null));
+        assert_eq!(own["steps"].as_array().map(Vec::len), Some(1));
+
+        // Another person's id and an id that is not a UUID are both absent.
+        assert_eq!(get_for_sub(&pool, &id, "bob").await.unwrap(), None);
+        assert_eq!(get_for_sub(&pool, &bobs, "alice").await.unwrap(), None);
+        assert_eq!(
+            get_for_sub(&pool, "not-a-uuid", "alice").await.unwrap(),
+            None
+        );
+
+        // Pending past its expiry answers `expired`; nothing changed on the row.
+        sqlx::query(
+            "UPDATE agent_action SET expires_at = now() - interval '1 minute' WHERE id = $1::uuid",
+        )
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let expired = get_for_sub(&pool, &id, "alice")
+            .await
+            .unwrap()
+            .expect("still alice's plan");
+        assert_eq!(expired["status"], json!("expired"));
+
+        // A decided plan keeps its stored status and carries its result and decision time.
+        let result = json!({"steps": [{"status": "ran", "detail": {}}]});
+        sqlx::query(
+            "UPDATE agent_action SET status = 'approved', result = $2, decided_at = now() \
+             WHERE id = $1::uuid",
+        )
+        .bind(&id)
+        .bind(&result)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let decided = get_for_sub(&pool, &id, "alice")
+            .await
+            .unwrap()
+            .expect("alice's plan");
+        assert_eq!(decided["status"], json!("approved"));
+        assert_eq!(decided["result"], result);
+        assert!(
+            decided["decidedAt"]
+                .as_str()
+                .is_some_and(|at| at.ends_with('Z'))
+        );
     }
 
     #[tokio::test]

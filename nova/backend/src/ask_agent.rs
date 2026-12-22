@@ -423,8 +423,9 @@ pub(crate) fn openai_tools(mcp_tools: &Value, writes: bool, propose: bool) -> Va
         .filter(|tool| {
             let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
             // The harness configuration reads the prompt itself; offering it would waste a
-            // tool call on a model's own instructions.
-            if name == "harness_config" {
+            // tool call on a model's own instructions. Inline chat handles approval
+            // continuations automatically, so `proposal_status` stays external-only.
+            if name == "harness_config" || name == "proposal_status" {
                 return false;
             }
             let class = tool

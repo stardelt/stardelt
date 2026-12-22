@@ -117,6 +117,7 @@
     "platform_status": [
       "health"
     ],
+    "proposal_status": [],
     "query_log_history": [
       "query_log_history"
     ],
