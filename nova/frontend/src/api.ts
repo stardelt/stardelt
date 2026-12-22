@@ -778,6 +778,9 @@ export type RecipientView = {
   phase: string
 }
 
+/** A recipient's one-time Delta Sharing profile (#49 slice 2); never cached or stored. */
+export type ShareRecipientToken = Schema<'ShareRecipientToken'>
+
 /** `GET /api/proposals/count`: the proposals waiting for the caller's decision (#3093). */
 export type ProposalCount = Schema<'ProposalCount'>
 
@@ -2024,6 +2027,9 @@ export const api = {
   shares:       ()                            => jget<ShareView[]>('/api/shares'),
   /** The recipients the caller may see (#49 slice 4). */
   recipients:   ()                            => jget<RecipientView[]>('/api/recipients'),
+  /** Issue a recipient's one-time Delta Sharing profile (#49 slice 5); the caller must not cache it. */
+  issueRecipientToken: (name: string) =>
+    jpost<ShareRecipientToken>(`/api/shares/recipients/${seg(name)}/token`, {}),
   /** One page of one folder of a volume (#92); `prefix` is `''` for the root. */
   volumeList: (name: string, prefix: string, cursor?: string) => {
     const qs = new URLSearchParams({ prefix })

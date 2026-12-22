@@ -183,7 +183,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `settings_list` | `GET /api/settings` | admin | no | settings | — | no | not exposed | — |
 | `settings_put` | `PUT /api/settings/{key}` | admin | no | putSetting | — | no | not exposed | — |
 | `settings_remove` | `DELETE /api/settings/{key}` | admin | no | deleteSetting | — | no | not exposed | — |
-| `share_recipient_token_issue` | `POST /api/shares/recipients/{name}/token` | metadata | no | — | — | no | not exposed | — |
+| `share_recipient_token_issue` | `POST /api/shares/recipients/{name}/token` | metadata | no | issueRecipientToken | — | no | not exposed | — |
 | `shares_list` | `GET /api/shares` | read | no | shares | — | no | not exposed | — |
 | `stages_compare` | `GET /api/stages/compare` | read | yes | stagesCompare | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `statements_cancel` | `DELETE /api/statements/{id}` | execute | yes | — | — | yes | cli | — |
