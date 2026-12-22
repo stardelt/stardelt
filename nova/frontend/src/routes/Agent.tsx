@@ -21,6 +21,7 @@ import {
   type AskPendingAction,
 } from '../api'
 import { carriedThread, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread } from '../agentThread'
+import { waitForAgentPodRunning } from '../agentPods'
 import { ASK_RUNS_KEY, broadcastRunStarted, useAskRuns } from '../agentRuns'
 import { AgentThread, type ThreadTurn } from '../components/AgentThread'
 import { AgentComposer, agentRefusal, valuesNote, type AgentMode } from '../components/AgentComposer'
@@ -245,6 +246,7 @@ export default function Agent() {
       if (!name) {
         const started = await api.startAgentPod(selected)
         name = started.name
+        if (started.phase !== 'Running') await waitForAgentPodRunning(name, controller.signal)
       }
       const run = await api.startPodJob(name, { question: q })
       setTurns(current => [...current, { question: q, steps: [] }])
