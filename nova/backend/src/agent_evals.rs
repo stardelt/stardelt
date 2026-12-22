@@ -21,7 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{NaiveDate, Timelike};
-use kube::api::{Api, ApiResource, DeleteParams, DynamicObject, ListParams, PostParams};
+use kube::api::{Api, DeleteParams, ListParams, PostParams};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -1058,14 +1058,10 @@ async fn create_fixture_pipeline(kube: &kube::Client, ctx: &RunContext) -> Resul
             }],
         },
     });
-    let object: DynamicObject = serde_json::from_value(resource)
+    let pipeline: Pipeline = serde_json::from_value(resource)
         .map_err(|e| format!("the fixture pipeline is not a resource: {e}"))?;
-    let api: Api<DynamicObject> = Api::namespaced_with(
-        kube.clone(),
-        &ctx.cluster_ns,
-        &ApiResource::erase::<Pipeline>(&()),
-    );
-    api.create(&PostParams::default(), &object)
+    let api: Api<Pipeline> = Api::namespaced(kube.clone(), &ctx.cluster_ns);
+    api.create(&PostParams::default(), &pipeline)
         .await
         .map(|_| ())
         .map_err(|e| format!("the fixture pipeline could not be created: {e}"))
@@ -1078,11 +1074,7 @@ async fn cleanup_run(
     ctx: &RunContext,
     cleanup: &CleanupState,
 ) {
-    let api: Api<DynamicObject> = Api::namespaced_with(
-        kube.clone(),
-        &ctx.cluster_ns,
-        &ApiResource::erase::<Pipeline>(&()),
-    );
+    let api: Api<Pipeline> = Api::namespaced(kube.clone(), &ctx.cluster_ns);
     match api
         .delete(&ctx.pipeline_name, &DeleteParams::default())
         .await
