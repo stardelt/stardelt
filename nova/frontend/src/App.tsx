@@ -3,6 +3,7 @@ import RequireAdmin from './components/RequireAdmin'
 import Shell from './components/Shell'
 import Overview from './routes/Overview'
 import Agent from './routes/Agent'
+import AgentJobs from './routes/AgentJobs'
 import Catalog from './routes/Catalog'
 import DataProducts from './routes/DataProducts'
 import Evals from './routes/Evals'
@@ -51,6 +52,7 @@ export default function App() {
         <Route path="/volumes/:name" element={<VolumeFiles />} />
         <Route path="/shares" element={<Shares />} />
         <Route path="/agent"      element={<Agent      />} />
+        <Route path="/agent/jobs" element={<AgentJobs  />} />
         <Route path="/products"    element={<DataProducts />} />
         <Route path="/evals"       element={<Evals       />} />
         <Route path="/query"      element={<Query      />} />

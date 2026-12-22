@@ -107,7 +107,10 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: 'spark',
     to: '/agent',
     placement: 'top',
-    tabs: [{ to: '/agent', label: 'Chat', icon: 'spark' }],
+    tabs: [
+      { to: '/agent', label: 'Chat', icon: 'spark', end: true },
+      { to: '/agent/jobs', label: 'Jobs', icon: 'list' },
+    ],
   },
   {
     // Where the work runs and what it reaches: set up once, then rarely visited.
