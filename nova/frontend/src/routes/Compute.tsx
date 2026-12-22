@@ -9,23 +9,20 @@ import ErrorBox from '../components/ErrorBox'
 import SqlCompute from '../components/SqlCompute'
 import { isAdmin } from '../roles'
 import { formatWhen } from './Pipelines'
+import { StatusBadge, type StatusTone } from '@/components/StatusBadge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-const NEUTRAL = 'border-border bg-bg-soft text-text-dim'
-const GOOD = 'border-emerald-400/40 bg-emerald-400/10 text-ok'
-const BAD = 'border-red-400/40 bg-red-400/10 text-bad'
-const BUSY = 'border-sky-400/40 bg-sky-400/10 text-info'
-
-type PhaseLook = { word: string; cls: string }
+type PhaseLook = { word: string; tone: StatusTone }
 
 /** The phase words of `ComputeCluster.phase`; the word is shown as-is for unknown values. */
 const PHASES: Record<string, PhaseLook> = {
-  Starting: { word: 'Starting', cls: BUSY },
-  Running: { word: 'Running', cls: GOOD },
-  Stopping: { word: 'Stopping', cls: BUSY },
-  Stopped: { word: 'Stopped', cls: NEUTRAL },
-  Failed: { word: 'Failed', cls: BAD },
+  Starting: { word: 'Starting', tone: 'running' },
+  Running: { word: 'Running', tone: 'ok' },
+  Stopping: { word: 'Stopping', tone: 'running' },
+  Stopped: { word: 'Stopped', tone: 'neutral' },
+  Failed: { word: 'Failed', tone: 'bad' },
 }
 
 /** Who may use a cluster: its group, else its person. */
@@ -95,7 +92,7 @@ export default function Compute() {
           <h1 className="text-2xl font-bold tracking-tight">Compute</h1>
           <p className="text-sm text-text-dim">
             {tab === 'sql'
-              ? 'The SQL engine and the classes your queries run in.'
+              ? 'One shared SQL engine; resource classes set concurrency and memory share per group.'
               : 'Spark clusters a team starts when it needs them.'}
           </p>
         </div>
@@ -116,11 +113,7 @@ export default function Compute() {
             ['spark', 'Spark'],
             ['sql', 'SQL'],
           ] as const).map(([key, label]) => (
-            <TabsTrigger
-              key={key}
-              value={key}
-              className="px-3 py-1.5 rounded-[8px] text-sm border data-active:bg-accent/15 data-active:border-accent/30 text-text border-border text-text-dim hover:text-text"
-            >
+            <TabsTrigger key={key} value={key}>
               {label}
             </TabsTrigger>
           ))}
@@ -172,7 +165,7 @@ export default function Compute() {
           )}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {sorted.map((c) => {
-              const look = PHASES[c.phase] ?? { word: c.phase || 'Unknown', cls: NEUTRAL }
+              const look = PHASES[c.phase] ?? { word: c.phase || 'Unknown', tone: 'neutral' as const }
               const since = c.startedAt && c.phase === 'Running' ? formatWhen(c.startedAt).text : null
               // A `platform` server is installed by the platform's manifests: it has no Start,
               // Stop or Edit, because nothing here is a `SparkCluster`.
@@ -181,16 +174,12 @@ export default function Compute() {
                 <article key={c.name} className="flex flex-col gap-2 rounded-[10px] border border-border bg-bg-soft/40 p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium break-words">{c.displayName ?? c.name}</span>
-                    <span className={`badge ${look.cls}`}>{look.word}</span>
-                    {c.yours && (
-                      <span className={`badge ${GOOD}`}>
-                        Your notebook&apos;s <span className="font-mono">spark</span>
-                      </span>
-                    )}
+                    <StatusBadge tone={look.tone} label={look.word} />
+                    {c.yours && <StatusBadge tone="ok" label="Your notebook's spark" />}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-text-dim">
                     <span>{audience(c.owner)}</span>
-                    <span className={`badge ${NEUTRAL}`}>{c.size}</span>
+                    <Badge variant="outline">{c.size}</Badge>
                     <span className="font-mono text-xs">{c.runtime}</span>
                   </div>
                   <dl className="grid grid-cols-[5rem_1fr] gap-x-2 gap-y-1 text-xs">
@@ -239,7 +228,7 @@ export default function Compute() {
                               <Button
                                 type="button"
                                 variant="raised"
-                                className="px-2.5 py-1 text-xs"
+                                size="sm"
                                 disabled={pending}
                                 onClick={() => start.mutate(c.name)}
                               >
@@ -250,7 +239,7 @@ export default function Compute() {
                               <Button
                                 type="button"
                                 variant="raised"
-                                className="px-2.5 py-1 text-xs"
+                                size="sm"
                                 disabled={pending}
                                 onClick={() => stop.mutate(c.name)}
                               >
@@ -261,7 +250,7 @@ export default function Compute() {
                               <Button
                                 type="button"
                                 variant="raised"
-                                className="px-2.5 py-1 text-xs"
+                                size="sm"
                                 onClick={() => setEditing({ cluster: c })}
                               >
                                 Edit
