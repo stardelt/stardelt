@@ -173,7 +173,7 @@ export default function Evals() {
             if (ran.length === 0) return null
             const passed = ran.filter((row) => row.lastRun?.passed).length
             return (
-              <p className="text-sm text-slate-600">
+              <p className="text-sm text-text-dim">
                 {passed} of {ran.length} passed
               </p>
             )
@@ -317,11 +317,11 @@ export default function Evals() {
                     </td>
                     <td className="td px-3 py-2.5">
                       {row.lastRun === null ? (
-                        <span className="text-slate-500">not run yet</span>
+                        <span className="text-text-mute">not run yet</span>
                       ) : row.lastRun.passed ? (
-                        <span className="text-green-700">passed</span>
+                        <span className="text-ok">passed</span>
                       ) : (
-                        <span className="text-red-700">
+                        <span className="text-bad">
                           failed — {row.lastRun.reason ?? 'no reason'}
                         </span>
                       )}

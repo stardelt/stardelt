@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, errorMessage, type PipelineView, type StageRow } from '../api'
 import ErrorBox from '../components/ErrorBox'
+import { StatusBadge } from '../components/StatusBadge'
 import { SkeletonTable } from '../components/Skeleton'
 import { shortRevision } from '../format'
 import { PipelineStateBadge, formatWhen } from './Pipelines'
@@ -160,7 +161,7 @@ function StageCompare({ peer, keep401 }: { peer: string; keep401: boolean }) {
                 <td className="td px-3">
                   {compareStatus(here, there, peer) === 'only here' ||
                   compareStatus(here, there, peer).startsWith('only in') ? (
-                    <span className="badge border-amber-400/40 bg-amber-400/10 text-warn">{compareStatus(here, there, peer)}</span>
+                    <StatusBadge tone="warn" label={compareStatus(here, there, peer)} />
                   ) : (
                     <span className="text-text-dim">{compareStatus(here, there, peer)}</span>
                   )}
@@ -335,7 +336,7 @@ export default function Deployments() {
       )}
 
       {list.data && (outside.unstamped.length > 0 || outside.changed > 0) && (
-        <section aria-labelledby="not-in-git" className="card px-5 py-4 border-amber-400/40 space-y-2">
+        <section aria-labelledby="not-in-git" className="card px-5 py-4 border-warn/40 space-y-2">
           <h2 id="not-in-git" className="text-base font-semibold">Not in Git</h2>
           <p className="text-sm text-text-dim">
             A rebuild of this stage from Git would not bring these back. Add them to a bundle, or export them with{' '}
@@ -407,7 +408,7 @@ export default function Deployments() {
                         <td className="td px-3 whitespace-nowrap" title={when.title}>{when.text}</td>
                         <td className="td px-3">
                           {stamp?.modified ? (
-                            <span className="badge border-amber-400/40 bg-amber-400/10 text-warn">Changed since deploy</span>
+                            <StatusBadge tone="warn" label="Changed since deploy" />
                           ) : (
                             <span className="text-text-mute">—</span>
                           )}
