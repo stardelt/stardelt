@@ -20,7 +20,7 @@ test('an admin page shows the Admin tabs as links and marks the current one', as
   await stub(page, ADMIN)
   await page.goto('/admin/models')
   const tabs = page.getByRole('navigation', { name: 'Admin pages' })
-  await expect(tabs.getByRole('link')).toHaveText(['Platform', 'Catalogs', 'Models', 'Agent calls', 'Deployments', 'Settings'])
+  await expect(tabs.getByRole('link')).toHaveText(['Platform', 'Catalogs', 'Models', 'Evals', 'Agent calls', 'Deployments', 'Settings'])
   await expect(tabs.getByRole('link', { name: 'Models' })).toHaveAttribute('aria-current', 'page')
   await expect(tabs.getByRole('link', { name: 'Catalogs' })).not.toHaveAttribute('aria-current', 'page')
   // Links, not a tablist: the strip has no tab role.
@@ -77,17 +77,22 @@ test('a page below a tab keeps its section row and its tab current', async ({ pa
     .toHaveAttribute('aria-current', 'page')
 })
 
-test('the Agent row opens /agent with the Chat and Evals tabs, and the page does not scroll', async ({ page }) => {
+test('the Agent row opens /agent with no tab strip, and the page does not scroll', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await stub(page, MEMBER)
   await page.goto('/')
   await page.locator('#primary-nav').getByRole('link', { name: 'Agent', exact: true }).click()
   await expect(page).toHaveURL(/\/agent$/)
-  const tabs = page.getByRole('navigation', { name: 'Agent pages' })
-  await expect(tabs.getByRole('link')).toHaveText(['Chat', 'Evals'])
-  await expect(tabs.getByRole('link', { name: 'Chat' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('navigation', { name: 'Agent pages' })).toHaveCount(0)
   const overflow = await page.locator('main').evaluate((el) => el.scrollHeight - el.clientHeight)
   expect(overflow).toBeLessThanOrEqual(1)
+})
+
+test('an admin visiting /evals sees it current under Admin pages', async ({ page }) => {
+  await stub(page, ADMIN)
+  await page.goto('/evals')
+  const tabs = page.getByRole('navigation', { name: 'Admin pages' })
+  await expect(tabs.getByRole('link', { name: 'Evals' })).toHaveAttribute('aria-current', 'page')
 })
 
 test('the Workspace and Admin rows sit at the bottom of the sidebar', async ({ page }) => {

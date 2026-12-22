@@ -107,10 +107,7 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: 'spark',
     to: '/agent',
     placement: 'top',
-    tabs: [
-      { to: '/agent', label: 'Chat', icon: 'spark' },
-      { to: '/evals', label: 'Evals', icon: 'list' },
-    ],
+    tabs: [{ to: '/agent', label: 'Chat', icon: 'spark' }],
   },
   {
     // Where the work runs and what it reaches: set up once, then rarely visited.
@@ -137,6 +134,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { to: '/platform', label: 'Platform', icon: 'grid' },
       { to: '/admin/catalogs', label: 'Catalogs', icon: 'database' },
       { to: '/admin/models', label: 'Models', icon: 'chip' },
+      { to: '/evals', label: 'Evals', icon: 'list' },
       { to: '/admin/agent-calls', label: 'Agent calls', icon: 'eye' },
       // What `stardelt bundle deploy` published, by bundle and stage: an administrator's
       // overview, not the list of a data engineer (stardelt-nova#516, nova#618).
