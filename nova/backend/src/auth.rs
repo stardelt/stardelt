@@ -53,6 +53,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use stardelt_crds::agent_pod::AgentPod;
+use stardelt_crds::deploy_stage::DeployStage;
 use tracing::{info, warn};
 use url::Url;
 
@@ -1026,19 +1027,18 @@ impl CiTokens {
     }
 
     /// The stage a verified token deploys to, or the reason it is not one.
-    pub async fn stage_for(&self, token: &str, stages: &[Value]) -> Result<String, AuthError> {
+    pub async fn stage_for(
+        &self,
+        token: &str,
+        stages: &[DeployStage],
+    ) -> Result<String, AuthError> {
         let claims = unverified_claims(token).ok_or(AuthError::Unauthenticated)?;
         if claims.get("iss").and_then(Value::as_str) != Some(self.issuer.as_str()) {
             return Err(AuthError::Unauthenticated);
         }
         let audiences: Vec<String> = stages
             .iter()
-            .map(|s| {
-                s.pointer("/spec/audience")
-                    .and_then(Value::as_str)
-                    .unwrap_or("stardelt-deploy")
-                    .to_string()
-            })
+            .map(|stage| stage.spec.audience.clone())
             .collect();
         if audiences.is_empty() {
             return Err(AuthError::Unauthenticated);
@@ -1062,14 +1062,8 @@ impl CiTokens {
         let stage = stages
             .iter()
             .find_map(|stage| {
-                let spec = stage.get("spec")?;
-                let name = stage.pointer("/metadata/name")?.as_str()?;
-                let stage_aud = spec
-                    .get("audience")
-                    .and_then(Value::as_str)
-                    .unwrap_or("stardelt-deploy");
-                let stage_sub = spec.get("subject").and_then(Value::as_str)?;
-                (stage_sub == subject && aud.iter().any(|a| a == stage_aud))
+                let name = stage.metadata.name.as_deref()?;
+                (stage.spec.subject == subject && aud.iter().any(|a| a == &stage.spec.audience))
                     .then(|| name.to_string())
             })
             .ok_or(AuthError::Unauthenticated)?;
@@ -1845,7 +1839,7 @@ impl AuthState {
     pub async fn authenticate_ci(
         &self,
         token: &str,
-        stages: &[Value],
+        stages: &[DeployStage],
     ) -> Result<(Principal, MeFacts), AuthError> {
         let stage = self.ci.stage_for(token, stages).await?;
         let identity = Identity {
@@ -5072,11 +5066,12 @@ mod tests {
     const CI_OTHER: &str = "repo:stardelt@285991931/stardelt@1453997446:ref:refs/heads/release";
 
     /// One `DeployStage` as the API server holds it: only the fields the verifier reads.
-    fn ci_stage(name: &str, subject: &str, audience: &str) -> Value {
-        json!({
+    fn ci_stage(name: &str, subject: &str, audience: &str) -> DeployStage {
+        serde_json::from_value(json!({
             "metadata": { "name": name, "namespace": "stardelt" },
             "spec": { "audience": audience, "subject": subject, "group": "analytics" }
-        })
+        }))
+        .expect("a DeployStage")
     }
 
     /// A GitHub Actions token: RS256 with the test key, `iss` the fake provider's.
@@ -5454,8 +5449,8 @@ mod tests {
 
     /// A fake API server holding `DeployStage` objects: `deploy_stages` lists them and
     /// `stage_owner_group` reads one.
-    async fn fake_stage_api(stages: Vec<Value>) -> kube::Client {
-        async fn list(State(items): State<Arc<Vec<Value>>>) -> Json<Value> {
+    async fn fake_stage_api(stages: Vec<DeployStage>) -> kube::Client {
+        async fn list(State(items): State<Arc<Vec<DeployStage>>>) -> Json<Value> {
             Json(json!({
                 "apiVersion": "stardelt.io/v1alpha1",
                 "kind": "DeployStageList",
@@ -5464,12 +5459,12 @@ mod tests {
             }))
         }
         async fn one(
-            State(items): State<Arc<Vec<Value>>>,
+            State(items): State<Arc<Vec<DeployStage>>>,
             axum::extract::Path((_ns, name)): axum::extract::Path<(String, String)>,
         ) -> Response {
             match items
                 .iter()
-                .find(|s| s.pointer("/metadata/name").and_then(Value::as_str) == Some(&name))
+                .find(|stage| stage.metadata.name.as_deref() == Some(name.as_str()))
             {
                 Some(stage) => Json(stage.clone()).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
