@@ -3281,6 +3281,31 @@ fn a_created_pipeline_keeps_only_the_keys_it_sets() {
     assert_eq!(spec["runAs"], json!("pipeline-analytics"));
 }
 
+#[test]
+fn keep_shape_restores_and_removes_nested_defaults() {
+    let original = json!({
+        "tasks": [{"name": "run", "kind": "sql", "sql": "select 1"}],
+        "triggers": [{"tablesUpdated": ["a.b.c"]}],
+        "notify": {"onFailure": []},
+        "sink": {"mergeKeys": []},
+    });
+    let mut serialized = json!({
+        "tasks": [{"name": "run", "kind": "sql", "sql": "select 1", "writes": []}],
+        "triggers": [{"tablesUpdated": ["a.b.c"], "mode": "all"}],
+        "notify": {},
+        "sink": {},
+        "engine": "airflow",
+    });
+    keep_shape(&mut serialized, &original);
+    assert_eq!(serialized, original);
+
+    // Arrays of different lengths are left as serialised.
+    let original = json!({"items": [1, 2]});
+    let mut serialized = json!({"items": [1], "extra": true});
+    keep_shape(&mut serialized, &original);
+    assert_eq!(serialized, json!({"items": [1]}));
+}
+
 /// The update body describes the whole editable state: a line replaces the stored one, and a
 /// body without one removes it (#997).
 #[test]

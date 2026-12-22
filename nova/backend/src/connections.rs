@@ -318,6 +318,9 @@ fn validate_readable_as_catalog(req: &NewConnection, who: &Identity) -> Result<(
 /// Check a connection by reference (`secrets.mode: external`): a path and field names, and no
 /// value anywhere. Personal and managed connections stay out of this form.
 pub fn validate_reference(req: &NewConnection, who: &Identity) -> Result<(), String> {
+    if !TYPES.contains(&req.kind.as_str()) {
+        return Err(format!("type must be one of {}", TYPES.join(", ")));
+    }
     if req.scope != Scope::Group {
         return Err("a connection by reference is a group connection: a personal connection's values live in the platform's store, and a managed one is the administrator's".into());
     }
@@ -561,8 +564,7 @@ pub fn connection_resource(req: &NewConnection, namespace: &str) -> Option<Value
         Some(_) => req.secret_keys.clone(),
         None => req.secret.keys().cloned().collect(),
     };
-    let kind: ConnectionType = serde_json::from_value(json!(req.kind))
-        .expect("the connection type was validated before building the resource");
+    let kind: ConnectionType = serde_json::from_value(json!(req.kind)).ok()?;
     // The CRD requires `secret.keys` to hold 1 to 16 names: a connection whose type needs no
     // field (mlflow without a token) carries no secret block, and the operator reports NoSecret.
     let secret = (!keys.is_empty()).then(|| ConnectionSecret {
@@ -1581,6 +1583,18 @@ mod tests {
         );
 
         assert!(validate_reference(&reference(), &member()).is_ok());
+    }
+
+    #[test]
+    fn a_reference_needs_a_known_type() {
+        let mut req = reference();
+        req.kind = "postgres".into();
+        let err = validate_reference(&req, &member()).unwrap_err();
+        assert!(err.contains("type must be one of"), "{err}");
+        assert!(
+            connection_resource(&req, "stardelt").is_none(),
+            "an unknown type never panics building the resource"
+        );
     }
 
     #[test]

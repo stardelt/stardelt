@@ -105,6 +105,17 @@ class GuardCrdsTest(unittest.TestCase):
         self.assertEqual(len(sites), 1, sites)
         self.assertTrue(sites[0].startswith("bad.rs:2:"), sites)
 
+    def test_an_escaped_json_string_literal_fails(self):
+        self.write(
+            "bad.rs",
+            'fn main() {\n'
+            '    let _ = serde_json::from_str("{\\"apiVersion\\": \\"stardelt.io/v1alpha1\\"}");\n'
+            "}\n",
+        )
+        sites = guard_crds.scan(self.root)
+        self.assertEqual(len(sites), 1, sites)
+        self.assertTrue(sites[0].startswith("bad.rs:2:"), sites)
+
     def test_a_literal_in_a_comment_or_string_does_not_fail(self):
         self.write(
             "clean.rs",

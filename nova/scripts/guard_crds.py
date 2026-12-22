@@ -24,6 +24,9 @@ from pathlib import Path
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 GVK_CALL = re.compile(r"GroupVersionKind\s*::\s*gvk\b")
 API_VERSION = re.compile(r'"apiVersion"\s*:\s*"stardelt\.io/v1alpha1"')
+API_VERSION_ESCAPED = re.compile(
+    r'\\"apiVersion\\"\s*:\s*\\"stardelt\.io/v1alpha1\\"'
+)
 
 
 def _string_end(text: str, i: int) -> int:
@@ -217,7 +220,11 @@ def scan(root: Path) -> list[str]:
         lines = text.splitlines()
         rel = path.relative_to(root).as_posix()
         seen: set[tuple[int, str]] = set()
-        for pattern, masked in ((GVK_CALL, code_only), (API_VERSION, no_comments)):
+        for pattern, masked in (
+            (GVK_CALL, code_only),
+            (API_VERSION, no_comments),
+            (API_VERSION_ESCAPED, no_comments),
+        ):
             for match in pattern.finditer(masked):
                 line_no = no_comments.count("\n", 0, match.start()) + 1
                 key = (line_no, match.group(0))
