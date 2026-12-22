@@ -12,6 +12,7 @@ async function stub(page: Page, me: unknown) {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/me') return json(route, me)
     if (path === '/api/settings') return json(route, {})
+    if (path === '/api/ask/runs') return json(route, { runs: [] })
     return json(route, [])
   })
 }
@@ -77,15 +78,24 @@ test('a page below a tab keeps its section row and its tab current', async ({ pa
     .toHaveAttribute('aria-current', 'page')
 })
 
-test('the Agent row opens /agent with no tab strip, and the page does not scroll', async ({ page }) => {
+test('the Agent section lists Chat and Jobs, marks the current one and does not scroll', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await stub(page, MEMBER)
   await page.goto('/')
   await page.locator('#primary-nav').getByRole('link', { name: 'Agent', exact: true }).click()
   await expect(page).toHaveURL(/\/agent$/)
-  await expect(page.getByRole('navigation', { name: 'Agent pages' })).toHaveCount(0)
+  const tabs = page.getByRole('navigation', { name: 'Agent pages' })
+  await expect(tabs.getByRole('link')).toHaveText(['Chat', 'Jobs'])
+  await expect(tabs.getByRole('link', { name: 'Chat' })).toHaveAttribute('aria-current', 'page')
+  await expect(tabs.getByRole('link', { name: 'Jobs' })).not.toHaveAttribute('aria-current', 'page')
+
   const overflow = await page.locator('main').evaluate((el) => el.scrollHeight - el.clientHeight)
   expect(overflow).toBeLessThanOrEqual(1)
+
+  await tabs.getByRole('link', { name: 'Jobs' }).click()
+  await expect(page).toHaveURL(/\/agent\/jobs$/)
+  await expect(tabs.getByRole('link', { name: 'Jobs' })).toHaveAttribute('aria-current', 'page')
+  await expect(tabs.getByRole('link', { name: 'Chat' })).not.toHaveAttribute('aria-current', 'page')
 })
 
 test('an admin visiting /evals sees it current under Admin pages', async ({ page }) => {
