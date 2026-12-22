@@ -3,6 +3,7 @@
 //! Slice 1 is read-only. Slice 3a adds the one verb a stream has — stop and resume by
 //! patching `spec.stopped` (the checkpoint is kept, so `stopped: false` resumes from it).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
@@ -13,12 +14,13 @@ use axum::{
     routing::{get, patch as patch_route, post},
 };
 use kube::api::{Api, ApiResource, Patch, PatchParams};
+use kube::core::ObjectMeta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
-use stardelt_crds::stream_app::StreamApp as StreamAppKind;
+use stardelt_crds::stream_app::{StreamApp as StreamAppKind, StreamAppSpec};
 
 use crate::AppState;
 use crate::api_json::ApiJson;
@@ -443,38 +445,52 @@ fn stamp_stream_digest(resource: &mut Value) {
     resource["metadata"]["annotations"][DIGEST_NOTE] = json!(digest);
 }
 
-/// Nova's labels for a stream: who wrote it and which group owns it.
-fn stream_labels(group: &str) -> Value {
-    let mut labels = serde_json::Map::new();
-    labels.insert(MANAGED_BY_LABEL.to_string(), json!(MANAGED_BY_NOVA));
-    labels.insert("stardelt.io/owner-group".to_string(), json!(group));
-    Value::Object(labels)
-}
-
 /// The `StreamApp` a create writes: Nova's labels, the group's principal, no client-supplied
 /// metadata.
+fn try_stream_resource(
+    name: &str,
+    planned: &PlannedStream,
+    created_by: &str,
+    provenance: Option<&Provenance>,
+) -> Result<Value, String> {
+    let spec: StreamAppSpec = serde_json::from_value(planned.spec.clone())
+        .map_err(|e| format!("the stream spec is not a resource: {e}"))?;
+    let labels = BTreeMap::from([
+        (MANAGED_BY_LABEL.to_string(), MANAGED_BY_NOVA.to_string()),
+        ("stardelt.io/owner-group".to_string(), planned.group.clone()),
+    ]);
+    let annotations =
+        BTreeMap::from([("stardelt.io/created-by".to_string(), created_by.to_string())]);
+    let mut resource = serde_json::to_value(StreamAppKind {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(crate::cluster::namespace()),
+            labels: Some(labels),
+            annotations: Some(annotations),
+            ..Default::default()
+        },
+        spec,
+        status: None,
+    })
+    .map_err(|e| format!("the stream resource did not serialise: {e}"))?;
+    if let Some(serialized) = resource.get_mut("spec") {
+        crate::pipelines::keep_shape(serialized, &planned.spec);
+    }
+    if let Some(provenance) = provenance {
+        stamp_provenance(&mut resource, provenance, created_by);
+        stamp_stream_digest(&mut resource);
+    }
+    Ok(resource)
+}
+
+#[cfg(test)]
 fn stream_resource(
     name: &str,
     planned: &PlannedStream,
     created_by: &str,
     provenance: Option<&Provenance>,
 ) -> Value {
-    let mut resource = json!({
-        "apiVersion": "stardelt.io/v1alpha1",
-        "kind": "StreamApp",
-        "metadata": {
-            "name": name,
-            "namespace": crate::cluster::namespace(),
-            "labels": stream_labels(&planned.group),
-            "annotations": { "stardelt.io/created-by": created_by },
-        },
-        "spec": planned.spec,
-    });
-    if let Some(provenance) = provenance {
-        stamp_provenance(&mut resource, provenance, created_by);
-        stamp_stream_digest(&mut resource);
-    }
-    resource
+    try_stream_resource(name, planned, created_by, provenance).expect("a stream spec deserialises")
 }
 
 /// The `StreamApp` resources of Nova's namespace. `None` without a cluster connection.
@@ -874,7 +890,8 @@ pub(crate) async fn put_stream(
         .await;
     }
 
-    let resource = stream_resource(name, &planned, &who.display_name, body.provenance.as_ref());
+    let resource = try_stream_resource(name, &planned, &who.display_name, body.provenance.as_ref())
+        .map_err(|message| Fail::new(StatusCode::INTERNAL_SERVER_ERROR, message))?;
     let object: kube::api::DynamicObject = serde_json::from_value(resource)
         .map_err(|e| resource_fail(ResourceError::Unavailable(e.to_string())))?;
     match api.create(&kube::api::PostParams::default(), &object).await {
@@ -1272,6 +1289,16 @@ mod tests {
             planned.spec.pointer("/sink/mode"),
             Some(&json!("append")),
             "the body's mode is written"
+        );
+        let resource = stream_resource("a", &planned, "alice", None);
+        assert_eq!(
+            resource["spec"], planned.spec,
+            "the typed StreamApp keeps the append sink's empty mergeKeys and every other key"
+        );
+        assert_eq!(
+            resource.pointer("/spec/sink/mergeKeys"),
+            Some(&json!([])),
+            "an append sink still writes mergeKeys: []"
         );
     }
 

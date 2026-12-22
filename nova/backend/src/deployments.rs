@@ -34,9 +34,11 @@ use axum::{
     routing::{get, post},
 };
 use kube::Api;
+use kube::core::ObjectMeta;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use stardelt_crds::deploy_stage::{DeployStage, DeployStageSpec};
+use stardelt_crds::pipeline::{Pipeline, PipelineSpec};
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -197,6 +199,26 @@ pub struct DeploymentPipeline {
     pub action: String,
 }
 
+/// A Pipeline document for an example: built as the typed CRD, keeping the example's spec
+/// keys exactly (#1628 slice S5).
+fn pipeline_example(name: &str, spec: serde_json::Value) -> serde_json::Value {
+    let typed_spec: PipelineSpec =
+        serde_json::from_value(spec.clone()).expect("the example pipeline spec deserialises");
+    let mut resource = serde_json::to_value(Pipeline {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            ..Default::default()
+        },
+        spec: typed_spec,
+        status: None,
+    })
+    .expect("the example Pipeline serialises");
+    if let Some(serialized) = resource.get_mut("spec") {
+        crate::pipelines::keep_shape(serialized, &spec);
+    }
+    resource
+}
+
 /// The row the document shows for a `Deployment` answer (#761): one applied deploy of the
 /// `shop` bundle, with its pipeline, one rendered resource and one file digest. Every 2xx
 /// answer of the four routes uses it, so the document shows the same row everywhere. Written
@@ -214,12 +236,10 @@ fn row_example() -> serde_json::Value {
         "pipelines": [
             {"namespace": "stardelt", "name": "shop-marts", "action": "updated"}
         ],
-        "resources": [{
-            "apiVersion": "stardelt.io/v1alpha1",
-            "kind": "Pipeline",
-            "metadata": {"name": "shop-marts"},
-            "spec": {"tasks": [{"name": "run", "kind": "sql", "sql": "select 1"}]}
-        }],
+        "resources": [pipeline_example(
+            "shop-marts",
+            serde_json::json!({"tasks": [{"name": "run", "kind": "sql", "sql": "select 1"}]})
+        )],
         "files": [{
             "path": "shop-marts.yaml",
             "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -267,12 +287,10 @@ fn bundle_plan_request_example() -> serde_json::Value {
         "target": "production",
         "revision": "4f3c2a1",
         "prune": true,
-        "resources": [{
-            "apiVersion": "stardelt.io/v1alpha1",
-            "kind": "Pipeline",
-            "metadata": {"name": "shop-marts"},
-            "spec": {"ownerGroup": "analytics", "tasks": [{"name": "run", "kind": "sql", "sql": "select 1"}]}
-        }],
+        "resources": [pipeline_example(
+            "shop-marts",
+            serde_json::json!({"ownerGroup": "analytics", "tasks": [{"name": "run", "kind": "sql", "sql": "select 1"}]})
+        )],
         "files": [{
             "path": "shop-marts.yaml",
             "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

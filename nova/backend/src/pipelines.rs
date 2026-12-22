@@ -97,10 +97,11 @@ use chrono::{DateTime, Datelike, Days, LocalResult, TimeZone, Utc};
 use chrono_tz::Tz;
 use futures::stream::{self, StreamExt};
 use kube::api::{Api, ApiResource, DynamicObject};
+use kube::core::ObjectMeta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use stardelt_crds::pipeline::Pipeline;
+use stardelt_crds::pipeline::{Pipeline, PipelineSpec};
 use stardelt_crds::service_principal::ServicePrincipal;
 
 use crate::AppState;
@@ -2673,11 +2674,42 @@ fn run_task_kind(resource: &Value) -> Option<&str> {
     }
 }
 
+/// Align a serialised typed spec with the JSON shape Nova wrote before (#1628 slice S5): drop
+/// default keys the typed serializer added and restore empty defaults it omitted (such as an
+/// append StreamApp's `mergeKeys: []`).
+pub(crate) fn keep_shape(serialized: &mut Value, original: &Value) {
+    match (serialized, original) {
+        (Value::Object(serialized), Value::Object(original)) => {
+            // Drop keys the typed spec added as defaults (for example `engine: airflow`,
+            // `publish: direct`, a trigger's `mode: all`) ...
+            serialized.retain(|key, _| original.contains_key(key));
+            // ... and restore keys the typed spec omitted as empty defaults (an append
+            // StreamApp's `mergeKeys: []`), then align the shared keys recursively.
+            for (key, original_value) in original {
+                match serialized.get_mut(key) {
+                    Some(value) => keep_shape(value, original_value),
+                    None => {
+                        serialized.insert(key.clone(), original_value.clone());
+                    }
+                }
+            }
+        }
+        (Value::Array(serialized), Value::Array(original))
+            if serialized.len() == original.len() =>
+        {
+            for (value, original_value) in serialized.iter_mut().zip(original) {
+                keep_shape(value, original_value);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The `Pipeline` *Schedule* writes: the ticket's shape (#210), the caller's parameters and
 /// options (#223), a statement or a pinned notebook version (#237), the notifications it names
 /// (nova#815), nothing else.
 #[allow(clippy::too_many_arguments)]
-fn pipeline_resource(
+fn try_pipeline_resource(
     name: &str,
     group: &str,
     statement: &Statement,
@@ -2690,7 +2722,7 @@ fn pipeline_resource(
     viewers: &[String],
     description: Option<&str>,
     publish: Option<Publish>,
-) -> Value {
+) -> Result<Value, String> {
     let tasks = match statement {
         Statement::Sql(sql) => json!([{ "name": "run", "kind": "sql", "sql": sql }]),
         Statement::Notebook {
@@ -2756,20 +2788,63 @@ fn pipeline_resource(
         Some(Publish::Proposal) => spec["publish"] = json!("proposal"),
         Some(Publish::Direct) | None => {}
     }
-    let mut labels = serde_json::Map::new();
-    labels.insert(MANAGED_BY_LABEL.to_string(), json!(MANAGED_BY_NOVA));
-    labels.insert("stardelt.io/owner-group".to_string(), json!(group));
-    json!({
-        "apiVersion": "stardelt.io/v1alpha1",
-        "kind": "Pipeline",
-        "metadata": {
-            "name": name,
-            "namespace": crate::cluster::namespace(),
-            "labels": Value::Object(labels),
-            "annotations": { "stardelt.io/created-by": created_by },
+    let labels = BTreeMap::from([
+        (MANAGED_BY_LABEL.to_string(), MANAGED_BY_NOVA.to_string()),
+        ("stardelt.io/owner-group".to_string(), group.to_string()),
+    ]);
+    let annotations =
+        BTreeMap::from([("stardelt.io/created-by".to_string(), created_by.to_string())]);
+    let typed_spec: PipelineSpec = serde_json::from_value(spec.clone())
+        .map_err(|e| format!("the pipeline spec is not a resource: {e}"))?;
+    let mut resource = serde_json::to_value(Pipeline {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(crate::cluster::namespace()),
+            labels: Some(labels),
+            annotations: Some(annotations),
+            ..Default::default()
         },
-        "spec": spec,
+        spec: typed_spec,
+        status: None,
     })
+    .map_err(|e| format!("the pipeline resource did not serialise: {e}"))?;
+    if let Some(serialized) = resource.get_mut("spec") {
+        keep_shape(serialized, &spec);
+    }
+    Ok(resource)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn pipeline_resource(
+    name: &str,
+    group: &str,
+    statement: &Statement,
+    schedule: Option<&(String, String)>,
+    triggers: Option<&[TriggerRequest]>,
+    params: &BTreeMap<String, String>,
+    options: &PipelineOptionsView,
+    created_by: &str,
+    notify: Option<&PipelineNotify>,
+    viewers: &[String],
+    description: Option<&str>,
+    publish: Option<Publish>,
+) -> Value {
+    try_pipeline_resource(
+        name,
+        group,
+        statement,
+        schedule,
+        triggers,
+        params,
+        options,
+        created_by,
+        notify,
+        viewers,
+        description,
+        publish,
+    )
+    .expect("a pipeline spec deserialises")
 }
 
 /// The resource an update writes: `resource` with the statement or the pinned notebook, the
@@ -7866,7 +7941,7 @@ async fn create_pipeline_inner(
         return Err(ActionError::refused("rate-limited", too_many_creates()));
     }
 
-    let mut resource = pipeline_resource(
+    let mut resource = try_pipeline_resource(
         &body.name,
         &body.owner_group,
         &statement,
@@ -7879,7 +7954,8 @@ async fn create_pipeline_inner(
         body.viewers.as_deref().unwrap_or_default(),
         description.as_deref(),
         body.publish,
-    );
+    )
+    .map_err(|message| ActionError::error(Fail::new(StatusCode::INTERNAL_SERVER_ERROR, message)))?;
     if let Some(provenance) = &body.provenance {
         stamp_provenance(&mut resource, provenance, &who.display_name);
     }

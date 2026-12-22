@@ -3256,6 +3256,56 @@ fn a_create_writes_the_description() {
     );
 }
 
+/// The typed Pipeline serialises defaults (`engine`, `publish`, a trigger's `mode`); Nova's
+/// resource keeps writing only the keys the body set (#1628 slice S5).
+#[test]
+fn a_created_pipeline_keeps_only_the_keys_it_sets() {
+    let created = pipeline_resource(
+        "shop-bronze",
+        "analytics",
+        &Statement::Sql("select 1".into()),
+        None,
+        None,
+        &BTreeMap::new(),
+        &default_options(),
+        "sub-ada",
+        None,
+        &[],
+        None,
+        None,
+    );
+    let spec = spec_of(&created);
+    assert!(spec.get("engine").is_none(), "no engine default: {spec}");
+    assert!(spec.get("publish").is_none(), "no publish default: {spec}");
+    assert_eq!(spec["ownerGroup"], json!("analytics"));
+    assert_eq!(spec["runAs"], json!("pipeline-analytics"));
+}
+
+#[test]
+fn keep_shape_restores_and_removes_nested_defaults() {
+    let original = json!({
+        "tasks": [{"name": "run", "kind": "sql", "sql": "select 1"}],
+        "triggers": [{"tablesUpdated": ["a.b.c"]}],
+        "notify": {"onFailure": []},
+        "sink": {"mergeKeys": []},
+    });
+    let mut serialized = json!({
+        "tasks": [{"name": "run", "kind": "sql", "sql": "select 1", "writes": []}],
+        "triggers": [{"tablesUpdated": ["a.b.c"], "mode": "all"}],
+        "notify": {},
+        "sink": {},
+        "engine": "airflow",
+    });
+    keep_shape(&mut serialized, &original);
+    assert_eq!(serialized, original);
+
+    // Arrays of different lengths are left as serialised.
+    let original = json!({"items": [1, 2]});
+    let mut serialized = json!({"items": [1], "extra": true});
+    keep_shape(&mut serialized, &original);
+    assert_eq!(serialized, json!({"items": [1]}));
+}
+
 /// The update body describes the whole editable state: a line replaces the stored one, and a
 /// body without one removes it (#997).
 #[test]

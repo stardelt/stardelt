@@ -57,6 +57,10 @@ jobs:
         working-directory: .
         run: cd nova && python3 scripts/arch_map.py --doc ARCHITECTURE.md --check
 
+      - name: No hand-written CRD documents
+        working-directory: .
+        run: cd nova && python3 scripts/guard_crds.py
+
       # The agent can do what the person can (stardelt/stardelt#3100): no UI operation without
       # an MCP tool or a dated exclusion, and the generated matrix is current.
       - name: Agent parity matrix
