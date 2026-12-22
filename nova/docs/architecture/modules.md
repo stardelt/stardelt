@@ -44,9 +44,9 @@
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
 | `superset_spec.rs` | Pipelines & delivery | 538 | 227 | 1 | - |
 | `superset_archive.rs` | Pipelines & delivery | 519 | 611 | 0 | - |
-| `warehouses.rs` | SQL & query log | 474 | 562 | 2 | Kubernetes API (CRDs) |
 | `pipeline_notice.rs` | Pipelines & delivery | 462 | 333 | 0 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `sql_class.rs` | AI (Ask, MCP, models) | 424 | 316 | 0 | - |
+| `warehouses.rs` | SQL & query log | 422 | 697 | 2 | Kubernetes API (CRDs) |
 | `access_requests.rs` | Catalog | 416 | 232 | 4 | PostgreSQL state store |
 | `token_exchange.rs` | Core & identity | 415 | 270 | 0 | OIDC provider |
 | `metric_definitions.rs` | Catalog | 398 | 69 | 3 | PostgreSQL state store |
@@ -89,4 +89,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (88 files)** | | **75174** | **71144** | **229** | |
+| **total (88 files)** | | **75122** | **71279** | **229** | |

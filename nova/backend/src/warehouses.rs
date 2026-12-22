@@ -40,10 +40,12 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use kube::api::{Api, ApiResource, DynamicObject, Patch, PatchParams};
+use kube::api::{Api, Patch, PatchParams};
 use serde::Serialize;
-use serde_json::Value;
-use stardelt_crds::sql_warehouse::SqlWarehouse as SqlWarehouseKind;
+use stardelt_crds::sql_warehouse::{
+    SqlWarehouse as SqlWarehouseKind, SqlWarehouseSpec, SqlWarehouseStatus, WarehouseConcurrency,
+    WarehouseSize,
+};
 use utoipa::ToSchema;
 
 use crate::AppState;
@@ -121,12 +123,8 @@ pub struct WarehouseScale {
 
 /// The `SqlWarehouse` resources of the platform namespace, through the cluster client.
 /// Also the handle the activity reporter patches the two annotations through (platform#131).
-pub(crate) fn warehouses_api(client: kube::Client) -> Api<DynamicObject> {
-    Api::namespaced_with(
-        client,
-        &crate::cluster::namespace(),
-        &ApiResource::erase::<SqlWarehouseKind>(&()),
-    )
+pub(crate) fn warehouses_api(client: kube::Client) -> Api<SqlWarehouseKind> {
+    Api::namespaced(client, &crate::cluster::namespace())
 }
 
 /// The three numbers one class renders with: the table row, or the `small` row for a size the
@@ -144,72 +142,55 @@ fn class_defaults(size: &str) -> (u32, u32, &'static str) {
         .expect("the table holds the default size")
 }
 
-/// The size of one object: `spec.size`, or the CRD's default when the object names none.
-fn size_of(spec: &Value) -> &str {
-    spec.get("size")
-        .and_then(Value::as_str)
-        .unwrap_or(DEFAULT_SIZE)
+/// The lowercase word a `spec.size` carries in the row.
+fn size_name(size: WarehouseSize) -> &'static str {
+    match size {
+        WarehouseSize::Xs => "xs",
+        WarehouseSize::Small => "small",
+        WarehouseSize::Medium => "medium",
+        WarehouseSize::Large => "large",
+    }
 }
 
-/// `object.status.scale`, or `None` when the scaler has not written one (or wrote something this
-/// code cannot read — the row then renders without a scale instead of failing the whole list).
-fn scale_of(object: &Value) -> Option<WarehouseScale> {
-    let scale = object.pointer("/status/scale")?.as_object()?;
-    let phase = scale.get("phase")?.as_str()?.to_string();
-    let number = |key: &str| {
-        scale
-            .get(key)
-            .and_then(Value::as_u64)
-            .map(|value| value as u32)
-            .unwrap_or(0)
-    };
+/// `status.scale` mapped onto the API row type, or `None` when the scaler has not written one
+/// (or its `phase` is empty).
+fn scale_of(status: Option<&SqlWarehouseStatus>) -> Option<WarehouseScale> {
+    let scale = status?.scale.as_ref()?;
+    if scale.phase.is_empty() {
+        return None;
+    }
     Some(WarehouseScale {
-        phase,
-        workers: number("workers"),
-        queries_in_flight: number("queriesInFlight"),
-        last_query_at: scale
-            .get("lastQueryAt")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        phase: scale.phase.clone(),
+        workers: u32::try_from(scale.workers).unwrap_or(0),
+        queries_in_flight: u32::try_from(scale.queries_in_flight).unwrap_or(0),
+        last_query_at: scale.last_query_at.clone(),
     })
-}
-
-/// A positive whole number from the object, or the class default: a field that is absent,
-/// `null` or not a number keeps the class value, exactly like the access-sync job's merge.
-fn number(value: Option<&Value>, fallback: u32) -> u32 {
-    value
-        .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-        .unwrap_or(fallback)
 }
 
 /// The numbers one object renders with: the class defaults, each overridden by
 /// `spec.concurrency` (`running`, `queued`, `memoryShare`).
-fn numbers(size: &str, concurrency: Option<&Value>) -> (u32, u32, String) {
+fn numbers(size: &str, concurrency: Option<&WarehouseConcurrency>) -> (u32, u32, String) {
     let (running, queued, share) = class_defaults(size);
-    let field = |key: &str| concurrency.and_then(|c| c.get(key));
-    (
-        number(field("running"), running),
-        number(field("queued"), queued),
-        field("memoryShare")
-            .and_then(Value::as_str)
-            .unwrap_or(share)
-            .to_string(),
-    )
+    let running = concurrency
+        .and_then(|c| c.running)
+        .map(|n| u32::try_from(n).ok().unwrap_or(running))
+        .unwrap_or(running);
+    let queued = concurrency
+        .and_then(|c| c.queued)
+        .map(|n| u32::try_from(n).ok().unwrap_or(queued))
+        .unwrap_or(queued);
+    let memory_share = concurrency
+        .and_then(|c| c.memory_share.clone())
+        .unwrap_or_else(|| share.to_string());
+    (running, queued, memory_share)
 }
 
 /// Whether one of the caller's groups is granted this class. The comparison is by the exact
 /// group name: the sync writes the same names into the group file the selectors match.
-fn can_use(groups: &[String], spec: &Value) -> bool {
-    let Some(grants) = spec.get("grants").and_then(Value::as_array) else {
-        return false;
-    };
-    grants.iter().any(|grant| {
-        grant
-            .get("group")
-            .and_then(Value::as_str)
-            .is_some_and(|granted| groups.iter().any(|group| group == granted))
-    })
+fn can_use(groups: &[String], spec: &SqlWarehouseSpec) -> bool {
+    spec.grants
+        .iter()
+        .any(|grant| groups.iter().any(|group| group == &grant.group))
 }
 
 /// The position of one row's class in [`SIZE_ORDER`]; a size the order does not know sorts
@@ -220,31 +201,20 @@ fn size_rank(size: Option<&str>) -> usize {
 }
 
 /// One `SqlWarehouse` object as a row, without `yours`: that is decided for the whole list.
-fn row(object: &Value, identity: &Identity) -> SqlWarehouse {
-    let spec = object.get("spec").unwrap_or(&Value::Null);
-    let size = size_of(spec);
-    let (running, queued, memory_share) = numbers(size, spec.get("concurrency"));
+fn row(object: &SqlWarehouseKind, identity: &Identity) -> SqlWarehouse {
+    let size = size_name(object.spec.size);
+    let (running, queued, memory_share) = numbers(size, object.spec.concurrency.as_ref());
     SqlWarehouse {
-        name: object
-            .pointer("/metadata/name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        display_name: spec
-            .get("displayName")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        name: object.metadata.name.clone().unwrap_or_default(),
+        display_name: object.spec.display_name.clone(),
         size: Some(size.to_string()),
         running,
         queued,
         memory_share,
-        default: spec
-            .get("default")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        can_use: can_use(&identity.groups, spec),
+        default: object.spec.default,
+        can_use: can_use(&identity.groups, &object.spec),
         yours: false,
-        scale: scale_of(object),
+        scale: scale_of(object.status.as_ref()),
     }
 }
 
@@ -268,7 +238,7 @@ fn admin_row() -> SqlWarehouse {
 
 /// The whole answer for these objects and this caller: largest class first, name order inside
 /// one size, the administrator's row first of all, `yours` on exactly one row.
-fn rows(objects: &[Value], identity: &Identity) -> Vec<SqlWarehouse> {
+fn rows(objects: &[SqlWarehouseKind], identity: &Identity) -> Vec<SqlWarehouse> {
     let mut rows: Vec<SqlWarehouse> = objects.iter().map(|object| row(object, identity)).collect();
     rows.sort_by(|a, b| {
         size_rank(a.size.as_deref())
@@ -359,20 +329,7 @@ pub(crate) async fn list(
 
     let rows = match objects {
         None => demo_rows(),
-        Some(objects) => {
-            let mut values = Vec::with_capacity(objects.len());
-            for object in objects {
-                match serde_json::to_value(object) {
-                    Ok(value) => values.push(value),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "sqlwarehouse object is not JSON");
-                        return Fail::new(StatusCode::BAD_GATEWAY, "the cluster did not answer")
-                            .into_response();
-                    }
-                }
-            }
-            rows(&values, &identity)
-        }
+        Some(objects) => rows(&objects, &identity),
     };
 
     (
@@ -436,16 +393,7 @@ pub(crate) async fn start(
                 .into_response();
         }
     };
-    let value = match serde_json::to_value(&object) {
-        Ok(value) => value,
-        Err(e) => {
-            tracing::warn!(error = %e, warehouse = %name, "sqlwarehouse object is not JSON");
-            return Fail::new(StatusCode::BAD_GATEWAY, "the cluster did not answer")
-                .into_response();
-        }
-    };
-    let spec = value.get("spec").unwrap_or(&Value::Null);
-    if !(identity.is_admin || can_use(&identity.groups, spec)) {
+    if !(identity.is_admin || can_use(&identity.groups, &object.spec)) {
         return Fail::new(
             StatusCode::FORBIDDEN,
             "only a group the class grants may start it",
@@ -475,20 +423,43 @@ pub(crate) async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    /// Insert the `lakehouseRef` the CRD requires when a fixture names none.
+    fn with_lakehouse_ref(mut spec_value: Value) -> Value {
+        if let Some(map) = spec_value.as_object_mut()
+            && !map.contains_key("lakehouseRef")
+        {
+            map.insert("lakehouseRef".to_string(), json!({ "name": "lakehouse" }));
+        }
+        spec_value
+    }
+
+    fn spec(value: Value) -> SqlWarehouseSpec {
+        serde_json::from_value(with_lakehouse_ref(value)).expect("SqlWarehouseSpec")
+    }
 
     /// A `SqlWarehouse` object as the API server holds it: `metadata.name` plus a `spec`.
-    fn object(name: &str, spec: Value) -> Value {
-        json!({ "metadata": { "name": name, "namespace": "stardelt" }, "spec": spec })
+    fn object(name: &str, spec_value: Value) -> SqlWarehouseKind {
+        serde_json::from_value(json!({
+            "metadata": { "name": name, "namespace": "stardelt" },
+            "spec": with_lakehouse_ref(spec_value),
+        }))
+        .expect("SqlWarehouse")
     }
 
     /// The same object with the `status` the platform's scaler writes on it.
-    fn object_with_status(name: &str, spec: Value, status: Value) -> Value {
-        json!({
+    fn object_with_status(name: &str, spec_value: Value, status: Value) -> SqlWarehouseKind {
+        serde_json::from_value(json!({
             "metadata": { "name": name, "namespace": "stardelt" },
-            "spec": spec,
+            "spec": with_lakehouse_ref(spec_value),
             "status": status,
-        })
+        }))
+        .expect("SqlWarehouse")
+    }
+
+    fn raw(object: &SqlWarehouseKind) -> Value {
+        serde_json::to_value(object).expect("JSON")
     }
 
     /// A caller with these groups; never an administrator unless a test says so.
@@ -513,7 +484,7 @@ mod tests {
     }
 
     /// The three seeded classes, as `dev/seed/warehouses.yaml` writes them.
-    fn seeded() -> Vec<Value> {
+    fn seeded() -> Vec<SqlWarehouseKind> {
         vec![
             object(
                 "small",
@@ -547,31 +518,27 @@ mod tests {
 
     #[test]
     fn concurrency_overrides_one_field_and_keeps_the_rest() {
+        let concurrency = |value: Value| {
+            serde_json::from_value::<WarehouseConcurrency>(value).expect("concurrency")
+        };
         // `running` only: the class's queue limit and memory share stay.
+        let running_only = concurrency(json!({ "running": 1 }));
         assert_eq!(
-            numbers("large", Some(&json!({ "running": 1 }))),
+            numbers("large", Some(&running_only)),
             (1, 70, "70%".to_string())
         );
         // Every field at once, and a `null` field keeps the class value.
-        assert_eq!(
-            numbers(
-                "medium",
-                Some(
-                    &json!({ "running": 3, "queued": 7, "memoryShare": "15%", "scheduling": "fifo" })
-                )
-            ),
-            (3, 7, "15%".to_string())
+        let all = concurrency(
+            json!({ "running": 3, "queued": 7, "memoryShare": "15%", "scheduling": "fifo" }),
         );
+        assert_eq!(numbers("medium", Some(&all)), (3, 7, "15%".to_string()));
+        let null_running = concurrency(json!({ "running": null, "queued": 7 }));
         assert_eq!(
-            numbers("medium", Some(&json!({ "running": null, "queued": 7 }))),
+            numbers("medium", Some(&null_running)),
             (5, 7, "40%".to_string())
         );
-        // Absent `concurrency` (or an object without one) is the class default.
+        // Absent `concurrency` is the class default.
         assert_eq!(numbers("small", None), (10, 100, "20%".to_string()));
-        assert_eq!(
-            numbers("small", Some(&Value::Null)),
-            (10, 100, "20%".to_string())
-        );
     }
 
     #[test]
@@ -649,24 +616,24 @@ mod tests {
 
     #[test]
     fn grants_match_by_exact_group_name() {
-        let spec = json!({ "size": "medium", "grants": [{ "group": "finops" }] });
-        assert!(can_use(&["finops".to_string()], &spec));
+        let medium = spec(json!({ "size": "medium", "grants": [{ "group": "finops" }] }));
+        assert!(can_use(&["finops".to_string()], &medium));
         assert!(can_use(
             &["finops".to_string(), "analytics".to_string()],
-            &spec
+            &medium
         ));
         // A path-prefixed or decorated name is a different group, and so is a substring.
-        assert!(!can_use(&["/finops".to_string()], &spec));
-        assert!(!can_use(&["finops-team".to_string()], &spec));
-        assert!(!can_use(&["finop".to_string()], &spec));
+        assert!(!can_use(&["/finops".to_string()], &medium));
+        assert!(!can_use(&["finops-team".to_string()], &medium));
+        assert!(!can_use(&["finop".to_string()], &medium));
         // No grants at all is nobody's class.
         assert!(!can_use(
             &["finops".to_string()],
-            &json!({ "size": "medium" })
+            &spec(json!({ "size": "medium" }))
         ));
         assert!(!can_use(
             &["finops".to_string()],
-            &json!({ "grants": [{ "verb": "use" }] })
+            &spec(json!({ "size": "medium", "grants": [] }))
         ));
     }
 
@@ -781,24 +748,27 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_scale_is_no_scale() {
+    fn a_scale_without_a_phase_is_no_scale() {
         // No `phase` at all: the scaler's words are the one thing this reader requires.
-        for status in [
+        let value = object_with_status(
+            "demo",
+            json!({ "size": "small", "grants": [{"group": "stardelt-users"}] }),
             json!({"scale": {"workers": 1}}),
-            json!({"scale": "Stopped"}),
-        ] {
-            let value = object_with_status(
-                "demo",
-                json!({ "size": "small", "grants": [{"group": "stardelt-users"}] }),
-                status,
-            );
-            let answer = rows(&[value], &person(&[]));
-            assert_eq!(answer[0].scale, None);
-            // The rest of the row is still built.
-            assert_eq!(answer[0].name, "demo");
-            assert_eq!(answer[0].size.as_deref(), Some("small"));
-            assert_eq!((answer[0].running, answer[0].queued), (10, 100));
-        }
+        );
+        let answer = rows(&[value], &person(&[]));
+        assert_eq!(answer[0].scale, None);
+        // The rest of the row is still built.
+        assert_eq!(answer[0].name, "demo");
+        assert_eq!(answer[0].size.as_deref(), Some("small"));
+        assert_eq!((answer[0].running, answer[0].queued), (10, 100));
+
+        // An unreadable `status.scale` cannot deserialize as a typed object at all.
+        let malformed = json!({
+            "metadata": { "name": "demo", "namespace": "stardelt" },
+            "spec": { "lakehouseRef": { "name": "lakehouse" }, "size": "small" },
+            "status": { "scale": "Stopped" },
+        });
+        assert!(serde_json::from_value::<SqlWarehouseKind>(malformed).is_err());
     }
 
     #[test]
@@ -892,6 +862,17 @@ mod tests {
                 .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not found"))
         }
 
+        /// `GET …/sqlwarehouses`: every item as a `SqlWarehouseList`.
+        async fn list(State(state): State<Shared>) -> Json<Value> {
+            let items = state.lock().unwrap().items.clone();
+            Json(json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "SqlWarehouseList",
+                "metadata": { "resourceVersion": "1" },
+                "items": items,
+            }))
+        }
+
         /// `PATCH …/sqlwarehouses/{name}`: the body is recorded before it is accepted.
         async fn patch_one(
             State(state): State<Shared>,
@@ -913,7 +894,7 @@ mod tests {
                 "apiVersion": "stardelt.io/v1alpha1",
                 "kind": "SqlWarehouse",
                 "metadata": { "name": name, "namespace": "stardelt" },
-                "spec": {},
+                "spec": { "lakehouseRef": { "name": "lakehouse" } },
             })))
         }
 
@@ -926,6 +907,10 @@ mod tests {
                 .route(
                     "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/sqlwarehouses/{name}",
                     get(one).patch(patch_one),
+                )
+                .route(
+                    "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/sqlwarehouses",
+                    get(list),
                 )
                 .with_state(shared.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -977,10 +962,108 @@ mod tests {
 
     /// One object `demo`, granted to one group.
     fn granted(group: &str) -> Vec<Value> {
-        vec![object(
+        vec![raw(&object(
             "demo",
             json!({ "size": "small", "grants": [{ "group": group }] }),
-        )]
+        ))]
+    }
+
+    /// The list route on a test state with a fake API server, `who` signed in.
+    async fn app_list(items: Vec<Value>, who: Identity) -> (axum::Router, fake_kube::Shared) {
+        use axum::routing::get;
+
+        let (client, shared) = fake_kube::start(items).await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let router = axum::Router::new()
+            .route("/warehouses", get(super::list))
+            .layer(axum::Extension(crate::auth::Principal {
+                identity: who,
+                via: "session",
+                access_token: None,
+                client_id: None,
+            }))
+            .with_state(state);
+        (router, shared)
+    }
+
+    #[tokio::test]
+    async fn the_list_route_reads_typed_sqlwarehouses() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let items: Vec<Value> = seeded().iter().map(raw).collect();
+        let (app, _) = app_list(items, person(&["stardelt-users", "finops"])).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/warehouses")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&bytes).expect("JSON");
+        assert_eq!(
+            body.as_array()
+                .expect("rows")
+                .iter()
+                .map(|row| row["name"].as_str().expect("name"))
+                .collect::<Vec<_>>(),
+            ["large", "medium", "small"]
+        );
+        assert_eq!(body[0]["size"], "large");
+        assert_eq!(body[0]["displayName"], "Large");
+        assert_eq!(body[0]["canUse"], false);
+        assert_eq!(body[0]["yours"], false);
+        assert_eq!(body[1]["canUse"], true);
+        assert_eq!(body[1]["yours"], true);
+        assert_eq!(body[2]["canUse"], true);
+        assert_eq!(body[2]["default"], true);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_status_is_502() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let items = vec![json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "SqlWarehouse",
+            "metadata": { "name": "demo", "namespace": "stardelt" },
+            "spec": {
+                "lakehouseRef": { "name": "lakehouse" },
+                "size": "small",
+                "grants": [{ "group": "g" }],
+            },
+            "status": { "scale": "Stopped" },
+        })];
+        let (app, _) = app_list(items, person(&["g"])).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/warehouses")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&bytes).expect("JSON");
+        assert_eq!(body, json!({ "error": "the cluster did not answer" }));
     }
 
     #[tokio::test]
