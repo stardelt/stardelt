@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the stardelt development CLIs into ~/.local/bin (no sudo).
-# Idempotent: skips anything already on PATH. Installs kubectl, helm, hcloud.
+# Idempotent: skips anything already on PATH. Installs kubectl, helm, hcloud, hetzner-k3s.
 #
 # Every download is checked against the SHA-256 the upstream project publishes next to
 # the artifact, and is only moved into $BIN once it matches. kubectl floats to the
@@ -36,6 +36,7 @@ esac
 KUBECTL_VERSION="${KUBECTL_VERSION:-$(curl -fsSL https://dl.k8s.io/release/stable.txt)}"
 HELM_VERSION="${HELM_VERSION:-v3.19.0}"
 HCLOUD_VERSION="${HCLOUD_VERSION:-v1.70.1}"   # "latest" is accepted but is not reproducible
+HETZNER_K3S_VERSION="${HETZNER_K3S_VERSION:-v2.28.0}"
 
 if have kubectl; then echo "kubectl: $(command -v kubectl)"; else
   echo "installing kubectl ${KUBECTL_VERSION} ..."
@@ -64,6 +65,13 @@ if have hcloud; then echo "hcloud:  $(command -v hcloud)"; else
   install -m 0755 "$tmp/hcloud" "$BIN/hcloud"
 fi
 
+if have hetzner-k3s; then echo "hetzner-k3s: $(command -v hetzner-k3s)"; else
+  echo "installing hetzner-k3s (${HETZNER_K3S_VERSION}) ..."
+  base="https://github.com/vitobotta/hetzner-k3s/releases/download/${HETZNER_K3S_VERSION}"
+  download "$base/hetzner-k3s-linux-${GOARCH}" "$tmp/hetzner-k3s" "$base/hetzner-k3s-checksums.txt"
+  install -m 0755 "$tmp/hetzner-k3s" "$BIN/hetzner-k3s"
+fi
+
 echo
 echo "Ensure ${BIN} is on PATH, then:"
-echo "  kubectl version --client && helm version --short && hcloud version"
+echo "  kubectl version --client && helm version --short && hcloud version && hetzner-k3s --version"

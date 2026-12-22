@@ -20,7 +20,7 @@ laptop, so the product deploys here.
 
 | Thing | Where |
 |---|---|
-| `hetzner-k3s` | <https://github.com/vitobotta/hetzner-k3s> |
+| `hetzner-k3s` | `dev/install-tools.sh` (<https://github.com/vitobotta/hetzner-k3s>) |
 | Hetzner API token | `~/.config/stardelt/hetzner.env` (`HCLOUD_TOKEN=…`) or `dev/hetzner-k3s/.env` |
 | SSH keypair | `~/.ssh/id_ed25519{,.pub}` (no passphrase) |
 | Cloudflare creds (optional) | `~/.config/stardelt/cloudflare.env` |
