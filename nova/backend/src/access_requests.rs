@@ -108,7 +108,7 @@ fn refused_group(identity: &Identity, group: &str) -> Option<String> {
     if identity.groups_overage {
         return None;
     }
-    if identity.groups.iter().any(|g| g == group) {
+    if identity.in_group(group) {
         return None;
     }
     Some(format!("you are not a member of group {group}"))

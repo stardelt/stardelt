@@ -5054,7 +5054,7 @@ async fn runs_across_pipelines(
     // Checked before the cluster and the list, like the usage route, so a caller outside the
     // group is refused even when no pipeline of their own is visible.
     if let Some((group, _)) = &filter.notebook
-        && !who.groups.iter().any(|g| g == group)
+        && !who.in_group(group)
     {
         return Err(crate::notebooks::forbidden_group(group));
     }
@@ -7598,7 +7598,7 @@ async fn plan_pipeline(
     })?;
 
     // 2. One of the caller's own groups — an administrator schedules for their groups too.
-    if !who.groups.iter().any(|group| group == &body.owner_group) {
+    if !who.in_group(&body.owner_group) {
         return Err(ActionError::refused(
             "not-member",
             Fail::new(
@@ -9149,7 +9149,7 @@ pub(crate) async fn notebook_usage(
     signed: SignedIn,
     Path((group, name)): Path<(String, String)>,
 ) -> Response {
-    if !signed.identity().groups.iter().any(|g| g == &group) {
+    if !signed.identity().in_group(&group) {
         return crate::notebooks::forbidden_group(&group).into_response();
     }
     if !crate::notebooks::valid_group(&group) {

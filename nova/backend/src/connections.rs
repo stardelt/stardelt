@@ -458,7 +458,7 @@ pub fn authorize(
         Scope::Group => {
             let group = owner_group
                 .ok_or_else(|| Denied("a group connection needs an ownerGroup".into()))?;
-            let member = who.groups.iter().any(|g| g == group);
+            let member = who.in_group(group);
             if member || (who.is_admin && action == Action::Delete) {
                 Ok(StoreScope::Group {
                     group: group.to_string(),

@@ -845,7 +845,7 @@ async fn delete_connection(
     }
     // Personal and managed connections are always the caller's own business; a group connection is
     // this person's only when they are a member.
-    let member = group.is_none_or(|g| who.groups.iter().any(|own| own == g));
+    let member = group.is_none_or(|g| who.in_group(g));
 
     let group_name = match &scope {
         StoreScope::Group { group } => Some(group.as_str()),
@@ -949,7 +949,7 @@ async fn list_connections(
     // member's token is refused and never asks.
     if who.is_admin {
         for group in store.list_group_names(&token).await.map_err(store_fail)? {
-            if who.groups.iter().any(|own| own == &group) {
+            if who.in_group(&group) {
                 continue;
             }
             let scope = StoreScope::Group {
@@ -1029,7 +1029,7 @@ async fn list_from_resources(resources: Option<&Resources>, who: &Identity) -> V
         let Some(group) = row.spec.owner_group.as_deref() else {
             continue;
         };
-        if !who.groups.iter().any(|own| own == group) {
+        if !who.in_group(group) {
             continue;
         }
         views.push(connections::view_from_store(

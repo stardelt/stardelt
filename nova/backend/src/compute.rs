@@ -185,11 +185,9 @@ fn may_use(who: &Identity, owner: &ComputeOwner, viewers: &[String]) -> bool {
         || owner
             .group
             .as_ref()
-            .is_some_and(|group| who.groups.iter().any(|g| g == group))
+            .is_some_and(|group| who.in_group(group))
         || owner.user.as_deref() == Some(who.display_name.as_str())
-        || viewers
-            .iter()
-            .any(|group| who.groups.iter().any(|mine| mine == group))
+        || viewers.iter().any(|group| who.in_group(group))
 }
 
 /// Whether the caller may start or stop the cluster: an administrator, the owner's group, or
@@ -199,7 +197,7 @@ fn may_act(who: &Identity, owner: &ComputeOwner) -> bool {
         || owner
             .group
             .as_ref()
-            .is_some_and(|group| who.groups.iter().any(|g| g == group))
+            .is_some_and(|group| who.in_group(group))
         || owner.user.as_deref() == Some(who.display_name.as_str())
 }
 
@@ -272,7 +270,7 @@ fn view(object: &Value, who: &Identity) -> Option<ComputeCluster> {
     let mine = owner
         .group
         .as_ref()
-        .is_some_and(|group| who.groups.iter().any(|mine| mine == group))
+        .is_some_and(|group| who.in_group(group))
         || owner.user.as_deref() == Some(who.display_name.as_str());
     let status = object.get("status").unwrap_or(&Value::Null);
     let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_string);
@@ -346,7 +344,7 @@ pub fn visible_clusters(objects: &[Value], who: &Identity) -> Vec<ComputeCluster
 
 /// A visitor of the public demo: `27-demo-mode` gives their notebook the sandbox as `spark`.
 fn is_visitor(who: &Identity) -> bool {
-    who.groups.iter().any(|group| group == "visitors")
+    who.in_group("visitors")
 }
 
 /// The `spark-defaults.conf` a platform server runs with, whitelisted to `SPARK_CONF_KEYS`.
@@ -629,10 +627,7 @@ async fn set_state(
     let spec = value.get("spec").unwrap_or(&value);
     let owner = owner_of(spec);
     if !may_act(who, &owner) {
-        let sentence = if viewers_of(spec)
-            .iter()
-            .any(|group| who.groups.iter().any(|own| own == group))
-        {
+        let sentence = if viewers_of(spec).iter().any(|group| who.in_group(group)) {
             "this cluster belongs to another group: only its owner group starts and stops it, ask them to"
         } else {
             "only the cluster's owner group may start or stop it"

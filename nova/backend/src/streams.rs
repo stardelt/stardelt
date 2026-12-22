@@ -288,7 +288,7 @@ pub(crate) fn check_write(
     }
 
     // 3. One of the caller's own groups — an administrator writes for their groups too.
-    if !who.groups.iter().any(|group| group == &body.owner_group) {
+    if !who.in_group(&body.owner_group) {
         return Err(format!(
             "you are not a member of the group {}",
             body.owner_group

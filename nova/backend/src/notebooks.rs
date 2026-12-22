@@ -576,17 +576,14 @@ impl NotebookStore {
     /// The notebooks of groups the caller is not in whose newest version names one of
     /// `viewer_groups` in its viewers. One bucket listing names the groups; each group's rows
     /// come from the same [`NotebookStore::list_group`] the caller's own groups use.
-    async fn list_shared(
-        &self,
-        viewer_groups: &[String],
-    ) -> Result<Vec<NotebookSummary>, StoreError> {
+    async fn list_shared(&self, identity: &Identity) -> Result<Vec<NotebookSummary>, StoreError> {
         let mut groups: BTreeSet<String> = BTreeSet::new();
         for key in self.list_objects("").await? {
             // The bucket holds `<group>/<name>` keys; a deeper key (a run copy) has a
             // segment that is not a group unless the first one is one.
             if let Some((group, _)) = key.split_once('/')
                 && valid_group(group)
-                && !viewer_groups.iter().any(|own| own == group)
+                && !identity.in_group(group)
             {
                 groups.insert(group.to_string());
             }
@@ -594,11 +591,11 @@ impl NotebookStore {
         let mut rows = Vec::new();
         for group in groups {
             let group_rows = self.list_group(&group).await?;
-            rows.extend(group_rows.into_iter().filter(|row| {
-                row.viewers
-                    .iter()
-                    .any(|viewer| viewer_groups.iter().any(|own| own == viewer))
-            }));
+            rows.extend(
+                group_rows
+                    .into_iter()
+                    .filter(|row| row.viewers.iter().any(|viewer| identity.in_group(viewer))),
+            );
         }
         Ok(rows)
     }
@@ -1599,7 +1596,7 @@ pub(crate) async fn publish(
     let Some(Extension(principal)) = principal else {
         return sign_in_again().into_response();
     };
-    if !principal.identity.groups.iter().any(|g| g == &group) {
+    if !principal.identity.in_group(&group) {
         return forbidden_group(&group).into_response();
     }
     if !valid_group(&group) {
@@ -1850,7 +1847,7 @@ pub(crate) async fn publish_pipeline_file(
     let Some(Extension(principal)) = principal else {
         return sign_in_again().into_response();
     };
-    if !principal.identity.groups.iter().any(|g| g == &group) {
+    if !principal.identity.in_group(&group) {
         return forbidden_group(&group).into_response();
     }
     if !valid_group(&group) {
@@ -1988,7 +1985,7 @@ pub(crate) async fn list(
             Err(error) => return store_fail(error).into_response(),
         }
     }
-    match store.list_shared(&groups).await {
+    match store.list_shared(&principal.identity).await {
         Ok(mut shared) => rows.append(&mut shared),
         Err(error) => return store_fail(error).into_response(),
     }
@@ -2002,14 +1999,14 @@ pub(crate) async fn list(
 /// groups the newest version names in its viewers. A store error is `false` — a failed read
 /// must not make a notebook visible.
 async fn may_view(store: &NotebookStore, principal: &Principal, group: &str, name: &str) -> bool {
-    if principal.identity.groups.iter().any(|own| own == group) {
+    if principal.identity.in_group(group) {
         return true;
     }
     match store.head(&object_key(group, name), None).await {
         Ok(head) => head
             .viewers
             .iter()
-            .any(|viewer| principal.identity.groups.iter().any(|own| own == viewer)),
+            .any(|viewer| principal.identity.in_group(viewer)),
         Err(_) => false,
     }
 }
@@ -2098,7 +2095,7 @@ pub(crate) async fn remove(
     let Some(Extension(principal)) = principal else {
         return sign_in_again().into_response();
     };
-    if !principal.identity.groups.iter().any(|g| g == &group) {
+    if !principal.identity.in_group(&group) {
         return forbidden_group(&group).into_response();
     }
     if !valid_group(&group) {
@@ -2161,7 +2158,7 @@ pub(crate) async fn remove_pipeline_file(
     let Some(Extension(principal)) = principal else {
         return sign_in_again().into_response();
     };
-    if !principal.identity.groups.iter().any(|g| g == &group) {
+    if !principal.identity.in_group(&group) {
         return forbidden_group(&group).into_response();
     }
     if !valid_group(&group) {
