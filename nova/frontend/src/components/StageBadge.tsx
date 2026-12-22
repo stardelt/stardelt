@@ -6,7 +6,7 @@ export default function StageBadge({ me }: { me?: Me | null }) {
   const kind = me.stage_kind ?? 'dev'
   const colour =
     kind === 'prod'
-      ? 'border-amber-500/60 bg-amber-500/15 text-amber-300 [[data-theme=light]_&]:text-amber-700 [[data-theme=silver]_&]:text-amber-700'
+      ? 'border-warn/50 bg-warn/15 text-warn'
       : kind === 'test'
         ? 'border-accent/40 bg-accent/10 text-accent'
         : 'border-border text-text-dim'

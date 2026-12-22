@@ -1,4 +1,5 @@
 import type { WorkloadSnapshot } from '../api'
+import { StatusBadge } from './StatusBadge'
 
 /**
  * What Nova knows about the cluster, when it is not simply "fine".
@@ -13,11 +14,9 @@ export function ClusterNotice({ snapshot }: { snapshot?: WorkloadSnapshot }) {
 
   const stale = snapshot.state === 'stale'
   return (
-    <div className="card border-amber-400/40 bg-amber-400/5 px-4 py-3 text-sm">
+    <div className="card border-warn/40 bg-warn/5 px-4 py-3 text-sm">
       <div className="flex items-start gap-3">
-        <span className="badge shrink-0 border-amber-400/40 bg-amber-400/10 text-warn">
-          {stale ? 'last known state' : 'cluster unreachable'}
-        </span>
+        <StatusBadge tone="warn" label={stale ? 'last known state' : 'cluster unreachable'} />
         <div className="min-w-0">
           <div>
             {stale

@@ -344,7 +344,7 @@ export default function DeploymentDetail() {
           </Button>
         )}
         {canRollBack && confirming && (
-          <div className="card space-y-3 border-amber-500/40 p-5" role="dialog" aria-label="Confirm rollback">
+          <div className="card space-y-3 border-warn/40 p-5" role="dialog" aria-label="Confirm rollback">
             <p className="text-sm font-semibold">
               Roll back {row.bundle} · {row.target} to deployment #{row.id}?
             </p>
