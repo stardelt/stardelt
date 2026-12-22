@@ -9,6 +9,7 @@ import CatalogBreadcrumb from '../components/CatalogBreadcrumb'
 import CatalogOverview from '../components/CatalogOverview'
 import CatalogTree from '../components/CatalogTree'
 import ErrorBox from '../components/ErrorBox'
+import { StatusBadge } from '../components/StatusBadge'
 import { JobPill, LineageLists, lineageHref } from '../components/LineageLists'
 import SchemaOverview from '../components/SchemaOverview'
 import TableAbout, { type DocsState } from '../components/TableAbout'
@@ -924,7 +925,7 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
       )}
 
       {rollbackTarget !== null && (
-        <div className="card p-5 border-red-500/40" role="dialog" aria-label="Confirm rollback">
+        <div className="card p-5 border-bad/40" role="dialog" aria-label="Confirm rollback">
           <div className="text-sm font-semibold">Roll back {ns}.{tbl} to snapshot {rollbackTarget}?</div>
           <p className="text-sm text-text-dim mt-1">
             This moves the current pointer to that snapshot. No snapshots or files are deleted,
@@ -940,7 +941,7 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
             />
           </label>
           {rollback.isError && (
-            <div className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 mt-3 text-sm text-bad font-mono whitespace-pre-wrap break-words">
+            <div className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 mt-3 text-sm text-bad font-mono whitespace-pre-wrap break-words">
               {errorMessage(rollback.error)}
             </div>
           )}
@@ -958,9 +959,9 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
           </div>
         </div>
       )}
-      {rollbackOk && <div className="rounded-[10px] border border-emerald-400/30 bg-emerald-400/10 p-3 text-sm text-ok">{rollbackOk}</div>}
+      {rollbackOk && <div className="rounded-[10px] border border-ok/30 bg-ok/10 p-3 text-sm text-ok">{rollbackOk}</div>}
       {rollback.isError && rollbackTarget === null && (
-        <div className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad font-mono whitespace-pre-wrap break-words">
+        <div className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad font-mono whitespace-pre-wrap break-words">
           {errorMessage(rollback.error)}
         </div>
       )}
@@ -1027,7 +1028,7 @@ function LineageTab({ ns, tbl, catalog }: { ns: string; tbl: string; catalog: st
                 <span className="text-text-mute">Nothing wrote this table in {days} days</span>
               )}
               {pipelines.length > 1 && (
-                <span className="badge border-amber-400/40 bg-amber-400/10 text-warn">{pipelines.length} pipelines write this table</span>
+                <StatusBadge tone="warn" label={`${pipelines.length} pipelines write this table`} />
               )}
             </div>
             {handWritten.length > 0 && (

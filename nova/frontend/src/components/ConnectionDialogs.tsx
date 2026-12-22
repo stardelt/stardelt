@@ -796,7 +796,7 @@ export function NewConnectionDialog({
         )}
 
         {error && (
-          <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+          <div role="alert" className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad break-words">
             {error}
           </div>
         )}
@@ -892,7 +892,7 @@ export function RotateConnectionDialog({
           </>
         )}
         {error && (
-          <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+          <div role="alert" className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad break-words">
             {error}
           </div>
         )}
@@ -964,7 +964,7 @@ export function DeleteConnectionDialog({
       </div>
       {confirm.needed && <ConfirmNameField name={connection.name} typed={confirm.typed} setTyped={confirm.setTyped} />}
       {error && (
-        <div role="alert" className="mt-3 rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+        <div role="alert" className="mt-3 rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad break-words">
           {error}
         </div>
       )}
@@ -1156,7 +1156,7 @@ export function BreakGlassDialog({
             <span role="timer">Closes in {remaining} seconds.</span>
           </p>
           {copyError && (
-            <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+            <div role="alert" className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad break-words">
               {copyError}
             </div>
           )}
@@ -1191,7 +1191,7 @@ export function BreakGlassDialog({
             </div>
           </div>
           {error && (
-            <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+            <div role="alert" className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad break-words">
               {error}
             </div>
           )}
