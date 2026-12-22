@@ -204,6 +204,7 @@ They live in [`skills/`](https://github.com/stardelt/stardelt-docs/tree/main/ski
 |---|---|
 | `change-api` | Change a Nova API route and carry it through the contract, the Python package and the docs |
 | `change-resource` | Change a resource and regenerate everything that depends on it |
+| `change-platform-values` | Change a component's Helm values in every copy: the platform's, the operator's and the chart's |
 | `change-frontend` | Change Nova's React frontend and its Playwright suite |
 | `verify-on-lab` | Prove a merged change is live on the dev lab, and report the evidence |
 | `add-service` | Add or upgrade a service across all install paths |
