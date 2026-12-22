@@ -9,7 +9,7 @@ flowchart LR
     fe_sql["SQL<br/><small>Query, QueryLog, Accelerations</small>"]
     fe_workflows["Workflows<br/><small>Pipelines, Notebooks, Runs, Streams, Proposals</small>"]
     fe_dashboards["Dashboards<br/><small>Dashboards</small>"]
-    fe_agent["Agent<br/><small>Agent</small>"]
+    fe_agent["Agent<br/><small>Agent, AgentJobs</small>"]
     fe_workspace["Workspace<br/><small>Compute, Connections, Destinations</small>"]
     fe_admin["Admin<br/><small>Platform, AdminCatalogs, Models, Evals, AgentCalls, Deployments, Settings</small>"]
     fe_detail_pages["Detail pages<br/><small>AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail, VolumeFiles</small>"]
@@ -49,10 +49,11 @@ flowchart LR
   fe_admin -->|19| be_pipelines_delivery
   fe_admin -->|4| be_platform_view
   fe_admin -->|2| be_sql_query_log
-  fe_agent -->|14| be_ai_ask_mcp_models
+  fe_agent -->|16| be_ai_ask_mcp_models
   fe_agent -->|1| be_catalog
-  fe_agent -->|1| be_core_identity
-  fe_agent -->|1| be_pipelines_delivery
+  fe_agent -->|2| be_core_identity
+  fe_agent -->|3| be_notebooks_compute
+  fe_agent -->|15| be_pipelines_delivery
   fe_agent -->|1| be_sql_query_log
   fe_dashboards -->|1| be_core_identity
   fe_dashboards -->|1| be_pipelines_delivery
