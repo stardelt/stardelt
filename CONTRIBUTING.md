@@ -203,6 +203,7 @@ They live in [`skills/`](https://github.com/stardelt/stardelt-docs/tree/main/ski
 | Skill | Use it to |
 |---|---|
 | `change-api` | Change a Nova API route and carry it through the contract, the Python package and the docs |
+| `change-python-sdk` | Change the Python package, its generated operation list and CLI reference, or a release it pins |
 | `change-resource` | Change a resource and regenerate everything that depends on it |
 | `change-platform-values` | Change a component's Helm values in every copy: the platform's, the operator's and the chart's |
 | `change-frontend` | Change Nova's React frontend and its Playwright suite |
