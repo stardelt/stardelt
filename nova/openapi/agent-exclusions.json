@@ -60,29 +60,9 @@
       "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
-    "namespaces_create": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "pipelines_backfill_start": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "pipelines_create": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
     "pipelines_delete": {
       "expires": "2027-03-31",
       "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
-      "ticket": "#3100"
-    },
-    "pipelines_update": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
     "proposals_count": {
@@ -108,16 +88,6 @@
     "streams_delete": {
       "expires": "2027-03-31",
       "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
-      "ticket": "#3100"
-    },
-    "streams_patch": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "streams_put": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
     "table_rollback": {

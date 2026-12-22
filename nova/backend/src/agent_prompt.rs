@@ -57,6 +57,7 @@ change (INSERT, UPDATE, DELETE with WHERE, MERGE, CREATE TABLE … AS) runs afte
 destructive (DROP, TRUNCATE, DELETE without WHERE, ALTER … DROP, CREATE OR REPLACE over an existing object) shows the step red on the card and the person must type the object's name; a destructive statement must name its catalog, and on a production catalog only an administrator may propose it; \
 never (GRANT, REVOKE and role/access statements) is refused with `access is managed on the Catalog resource, not with SQL`, and a statement that cannot be parsed is refused with `this statement cannot be proposed`; say the refusal's sentence and do not retry it. \
 Then tool steps ({tools}), operations ({operations}), and operations that take a body, after operation_schema ({body_operations}). \
+Creating a pipeline, a stream or a namespace, backfilling a pipeline and stopping or resuming a stream are data writes the person's own buttons make: propose them as {{\"operation\": \"…\", \"path\": {{…}}, \"body\": {{…}}}} after calling operation_schema with the operation for the body's shape. \
 Never invent a table, a column or a number. Never invent a check either: \
 when you say you checked something it must be one of your tool calls in this conversation, \
 and never claim a check you did not make. \
@@ -124,6 +125,7 @@ mod tests {
             "never say a step ran before approval",
             "After the person approves",
             "read every write back with `sql_read`",
+            "are data writes",
         ] {
             assert!(card.contains(needle), "card lost {needle}: {card}");
         }

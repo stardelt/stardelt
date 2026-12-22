@@ -73,9 +73,10 @@ pub(crate) const PLAN_OPERATIONS: &[(&str, &str)] = &[
     ("workspace_stop", "execute"),
 ];
 
-/// The plan operations that take a JSON request body (#3100 slice 5b): the six metadata
-/// writes of the person's own annotations. A step for one carries `body`, checked against
-/// the operation's request schema before it is proposed.
+/// The plan operations that take a JSON request body (#3100 slice 5b, slice 5c): the six
+/// metadata writes of the person's own annotations, refused in production, and the six data
+/// writes, planned in production as `pipeline_start` is. A step for one carries `body`, checked
+/// against the operation's request schema before it is proposed.
 pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
     ("column_description_update", "metadata"),
     ("metric_definitions_create", "metadata"),
@@ -83,6 +84,12 @@ pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
     ("saved_queries_share", "metadata"),
     ("table_freshness_update", "metadata"),
     ("verified_queries_create", "metadata"),
+    ("namespaces_create", "data"),
+    ("pipelines_backfill_start", "data"),
+    ("pipelines_create", "data"),
+    ("pipelines_update", "data"),
+    ("streams_patch", "data"),
+    ("streams_put", "data"),
 ];
 
 /// One plannable operation and its class, from either list.
@@ -429,6 +436,27 @@ fn method_of(operation: &str) -> Option<axum::http::Method> {
         .find(|method| crate::mcp::path_of(method, operation).is_some())
 }
 
+/// A pipeline create or update runs exactly one of a statement, a task list and a
+/// notebook (`checked_statement`/`checked_run`); a plan whose body leaves the choice open
+/// could only fail at Approve, so it is refused when it is proposed (#3100 slice 5c).
+fn check_pipeline_body(operation: &str, body: &Value) -> Result<(), String> {
+    let given = [
+        body.get("sql")
+            .and_then(Value::as_str)
+            .is_some_and(|sql| !sql.trim().is_empty()),
+        body.get("tasks").is_some_and(|tasks| !tasks.is_null()),
+        body.get("notebook")
+            .is_some_and(|notebook| !notebook.is_null()),
+    ];
+    if given.iter().filter(|given| **given).count() == 1 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{operation}: the body needs exactly one of sql, tasks and notebook; two or none is refused"
+        ))
+    }
+}
+
 /// An API step (#3100 slice 5): `{"operation": "<operationId>", "path": {…}, "query": {…}}`,
 /// plus `body` for the operations of `PLAN_BODY_OPERATIONS`. The URI is built now, so a missing
 /// parameter is refused before the plan is stored, and the body is checked against the
@@ -454,6 +482,9 @@ fn api_step(state: &Arc<AppState>, operation: &str, raw: &Value) -> Result<PlanS
             }
             crate::mcp::validate_request_body(name, body)
                 .map_err(|sentence| format!("{name}: {sentence}"))?;
+            if matches!(name, "pipelines_create" | "pipelines_update") {
+                check_pipeline_body(name, body)?;
+            }
             Some(body.clone())
         }
         None if takes_body => {
@@ -2863,6 +2894,86 @@ mod tests {
                 .contains("this needs Nova's database"),
             "{detail}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_data_body_operation_is_checked_against_the_contract() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({
+            "operation": "streams_put",
+            "path": {"namespace": "shop", "name": "orders"},
+            "body": {},
+        });
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("name is required");
+        assert_eq!(err, "streams_put: the body has no name");
+        let raw = json!({
+            "operation": "namespaces_create",
+            "body": {"namespace": 3},
+        });
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("namespace is a string");
+        assert_eq!(err, "namespaces_create: namespace has the wrong type");
+    }
+
+    #[tokio::test]
+    async fn a_data_body_pipeline_needs_exactly_one_statement() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        let raw = json!({
+            "operation": "pipelines_create",
+            "body": {"name": "p", "ownerGroup": "shop"},
+        });
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("no statement");
+        assert_eq!(
+            err,
+            "pipelines_create: the body needs exactly one of sql, tasks and notebook; two or none is refused"
+        );
+        let raw = json!({
+            "operation": "pipelines_create",
+            "body": {"name": "p", "ownerGroup": "shop", "sql": "select 1", "tasks": []},
+        });
+        let err = check_step(&state, &who, &raw, "why")
+            .await
+            .expect_err("both sql and tasks");
+        assert_eq!(
+            err,
+            "pipelines_create: the body needs exactly one of sql, tasks and notebook; two or none is refused"
+        );
+        let raw = json!({
+            "operation": "pipelines_create",
+            "body": {"name": "p", "ownerGroup": "shop", "sql": "select 1"},
+        });
+        let step = check_step(&state, &who, &raw, "why")
+            .await
+            .expect("one statement");
+        assert_eq!(step.target.as_deref(), Some("POST /api/pipelines"));
+    }
+
+    #[tokio::test]
+    async fn an_api_step_sends_a_data_body_operations_body() {
+        let mut state = crate::router_tests::test_state_with_db(None);
+        Arc::get_mut(&mut state).expect("a fresh state").auth_dev = true;
+        let raw = json!({
+            "operation": "pipelines_create",
+            "body": {"name": "p", "ownerGroup": "shop", "sql": "select 1"},
+        });
+        let step = check_step(&state, &principal("alice"), &raw, "why")
+            .await
+            .expect("a data body step");
+        let (status, detail, tool, audit) = run_step(&state, None, &step, "a1").await;
+        // The handler parsed the JSON body and reached the cluster connection check: 503.
+        assert_eq!(
+            (status, tool, audit),
+            ("failed", "pipelines_create", "error"),
+            "{detail}"
+        );
+        assert_eq!(detail["error"], "no cluster connection", "{detail}");
     }
 
     #[tokio::test]
