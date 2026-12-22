@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 23 |
-| excluded | 29 |
+| excluded | 23 |
 | not exposed | 70 |
-| tool | 94 |
+| tool | 100 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -123,7 +123,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `model_proxy_chat` | `POST /api/models/{endpoint}/v1/chat/completions` | execute | no | — | — | yes | not exposed | — |
 | `model_proxy_models` | `GET /api/models/{endpoint}/v1/models` | read | no | — | — | yes | not exposed | — |
 | `my_model_usage` | `GET /api/me/model-usage` | read | no | myModelUsage | — | no | not exposed | — |
-| `namespaces_create` | `POST /api/catalog/namespaces` | data | yes | createNamespace | — | no | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `namespaces_create` | `POST /api/catalog/namespaces` | data | yes | createNamespace | propose_actions | no | tool | — |
 | `namespaces_list` | `GET /api/catalog/namespaces` | read | yes | namespaces | platform_read | yes | tool | — |
 | `notebooks_content` | `GET /api/notebooks/{group}/{name}/content` | read | yes | notebookContent | notebook_read | yes | tool | — |
 | `notebooks_delete` | `DELETE /api/notebooks/{group}/{name}` | destructive | no | — | — | yes | not exposed | — |
@@ -138,10 +138,10 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipeline_files_delete` | `DELETE /api/pipeline-files/{group}/{name}` | destructive | no | — | — | yes | not exposed | — |
 | `pipeline_files_publish` | `POST /api/pipeline-files/{group}/{name}` | metadata | no | — | — | yes | not exposed | — |
 | `pipelines_backfill_cancel` | `DELETE /api/pipelines/{namespace}/{name}/backfills/{id}` | execute | yes | cancelBackfill | propose_actions | yes | tool | — |
-| `pipelines_backfill_start` | `POST /api/pipelines/{namespace}/{name}/backfills` | data | yes | startBackfill | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `pipelines_backfill_start` | `POST /api/pipelines/{namespace}/{name}/backfills` | data | yes | startBackfill | propose_actions | yes | tool | — |
 | `pipelines_backfill_state` | `GET /api/pipelines/{namespace}/{name}/backfills/{id}` | read | yes | backfillState | platform_read | yes | tool | — |
 | `pipelines_check` | `POST /api/pipelines/check` | read | yes | checkStatement | platform_read | yes | tool | — |
-| `pipelines_create` | `POST /api/pipelines` | data | yes | createPipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `pipelines_create` | `POST /api/pipelines` | data | yes | createPipeline | propose_actions | yes | tool | — |
 | `pipelines_delete` | `DELETE /api/pipelines/{namespace}/{name}` | destructive | yes | deletePipeline | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
 | `pipelines_get` | `GET /api/pipelines/{namespace}/{name}` | read | yes | pipeline | platform_read | yes | tool | — |
 | `pipelines_list` | `GET /api/pipelines` | read | yes | pipelines | pipeline_list | yes | tool | — |
@@ -160,7 +160,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipelines_run_task_notebook` | `GET /api/pipelines/{namespace}/{name}/runs/{run_id}/tasks/{task_id}/notebook` | read | yes | — | — | yes | cli | — |
 | `pipelines_run_trigger` | `POST /api/pipelines/{namespace}/{name}/runs` | data | yes | startPipelineRun | pipeline_start | yes | tool | — |
 | `pipelines_spec` | `GET /api/pipelines/{namespace}/{name}/spec` | read | yes | pipelineSpec | platform_read | yes | tool | — |
-| `pipelines_update` | `PUT /api/pipelines/{namespace}/{name}` | data | yes | updatePipeline | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `pipelines_update` | `PUT /api/pipelines/{namespace}/{name}` | data | yes | updatePipeline | propose_actions | yes | tool | — |
 | `pipelines_validate` | `POST /api/pipelines/validate` | read | yes | validatePipeline | platform_read | yes | tool | — |
 | `proposals_count` | `GET /api/proposals/count` | read | yes | proposalCount | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `query_log_detail` | `GET /api/query-log/{id}` | read | yes | queryLogDetail | platform_read | yes | tool | — |
@@ -193,8 +193,8 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `statements_submit` | `POST /api/statements` | data | yes | — | — | yes | cli | — |
 | `streams_delete` | `DELETE /api/streams/{namespace}/{name}` | destructive | yes | deleteStream | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
 | `streams_list` | `GET /api/streams` | read | yes | streams | platform_read | yes | tool | — |
-| `streams_patch` | `PATCH /api/streams/{namespace}/{name}` | data | yes | setStreamState | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
-| `streams_put` | `PUT /api/streams/{namespace}/{name}` | data | yes | saveStream | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `streams_patch` | `PATCH /api/streams/{namespace}/{name}` | data | yes | setStreamState | propose_actions | yes | tool | — |
+| `streams_put` | `PUT /api/streams/{namespace}/{name}` | data | yes | saveStream | propose_actions | yes | tool | — |
 | `streams_validate` | `POST /api/streams/validate` | read | yes | validateStream | platform_read | yes | tool | — |
 | `superset_dashboard_apply` | `POST /api/superset/dashboards/apply` | metadata | yes | — | dashboard_apply | yes | tool | — |
 | `superset_dashboard_plan` | `POST /api/superset/dashboards/plan` | read | yes | — | — | yes | cli | — |
