@@ -370,7 +370,7 @@ def test_the_verified_queries_operations_are_in_the_contract():
         "path_params": ["id"],
         "query_params": [],
         "body": False,
-        "agent": {"class": "metadata", "exposed": True},
+        "agent": {"class": "destructive", "exposed": True},
     }
 
 
