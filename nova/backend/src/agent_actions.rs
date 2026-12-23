@@ -54,7 +54,8 @@ pub(crate) const PLAN_TOOLS: &[&str] = &[
 /// The API operations a plan step may name by `operationId` (#3100 slice 5, first part), each
 /// with its class from `nova/openapi/agent-classes.json`: the person's own buttons that take no
 /// request body. A step runs the operation through Nova's API router as the approver, so the
-/// handler decides exactly as for the person's click. Nothing `destructive` is here;
+/// handler decides exactly as for the person's click. The five `destructive` deletes (#4001)
+/// carry a written confirmation object the browser session types before Approve;
 /// `catalog_metrics_refresh` is `metadata` and lives on the administrator's router, so a step
 /// gets the same 403 an administrator-only click gives to anyone else.
 pub(crate) const PLAN_OPERATIONS: &[(&str, &str)] = &[
@@ -62,12 +63,17 @@ pub(crate) const PLAN_OPERATIONS: &[(&str, &str)] = &[
     ("compute_start", "execute"),
     ("compute_stop", "execute"),
     ("destinations_test", "execute"),
+    ("eval_delete", "destructive"),
+    ("metric_definitions_delete", "destructive"),
     ("pipelines_backfill_cancel", "execute"),
     ("pipelines_pause", "data"),
     ("pipelines_resume", "data"),
     ("pipelines_run_retry", "data"),
     ("pipelines_run_stop", "execute"),
     ("samples_load", "data"),
+    ("saved_queries_remove", "destructive"),
+    ("saved_queries_unshare", "destructive"),
+    ("verified_queries_delete", "destructive"),
     ("warehouses_start", "execute"),
     ("workspace_start", "execute"),
     ("workspace_stop", "execute"),
@@ -507,6 +513,23 @@ fn api_step(state: &Arc<AppState>, operation: &str, raw: &Value) -> Result<PlanS
         arguments["body"] = body;
     }
     let uri = crate::mcp::operation_uri(&method, name, &arguments)?;
+    let object = if class == "destructive" {
+        let id = path_parameter(&arguments, "id")
+            .ok_or_else(|| format!("{name} needs a non-empty object to confirm"))?;
+        let object = if name == "saved_queries_unshare" {
+            let group = path_parameter(&arguments, "group")
+                .ok_or_else(|| format!("{name} needs a non-empty object to confirm"))?;
+            format!("{id}/{group}")
+        } else {
+            id
+        };
+        if object.trim().is_empty() {
+            return Err(format!("{name} needs a non-empty object to confirm"));
+        }
+        Some(object)
+    } else {
+        None
+    };
     let arguments_sha256 = sha256_hex(&serde_json::to_vec(&arguments).unwrap_or_default());
     Ok(PlanStep {
         kind: "api".to_string(),
@@ -515,9 +538,22 @@ fn api_step(state: &Arc<AppState>, operation: &str, raw: &Value) -> Result<PlanS
         arguments: Some(arguments),
         class: class.to_string(),
         target: Some(format!("{method} {uri}")),
-        object: None,
+        object,
         arguments_sha256,
     })
+}
+
+/// One validated path parameter as text, trimmed; `None` when missing or empty.
+fn path_parameter(arguments: &Value, name: &str) -> Option<String> {
+    let value = arguments.get("path")?.get(name)?;
+    let text = match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        _ => return None,
+    };
+    let trimmed = text.trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
 /// Run one API step as the approver through Nova's own API router, with the audit layer the
@@ -3104,7 +3140,9 @@ mod tests {
         let who = principal("alice");
         for operation in [
             "pipelines_delete",
+            "streams_delete",
             "table_rollback",
+            "deployments_rollback",
             "admin_compute_delete",
             "query_run",
             "me",
@@ -3115,6 +3153,45 @@ mod tests {
                 .await
                 .expect_err("refused");
             assert_eq!(err, NOT_PLANNABLE, "{operation}");
+        }
+    }
+
+    #[tokio::test]
+    async fn destructive_api_operations_carry_a_confirmation_object() {
+        let state = crate::router_tests::test_state_with_db(None);
+        let who = principal("alice");
+        for (operation, path, object) in [
+            ("eval_delete", json!({"id": "42"}), "42"),
+            ("metric_definitions_delete", json!({"id": "42"}), "42"),
+            ("verified_queries_delete", json!({"id": "42"}), "42"),
+            ("saved_queries_remove", json!({"id": "42"}), "42"),
+            (
+                "saved_queries_unshare",
+                json!({"id": "42", "group": "sales"}),
+                "42/sales",
+            ),
+        ] {
+            let raw = json!({"operation": operation, "path": path});
+            let step = check_step(&state, &who, &raw, "why")
+                .await
+                .expect("a destructive api step");
+            assert_eq!(step.kind, "api", "{operation}");
+            assert_eq!(step.class, "destructive", "{operation}");
+            assert_eq!(step.object.as_deref(), Some(object), "{operation}");
+        }
+        // A missing path parameter leaves no object to confirm: refused.
+        for (operation, path) in [
+            ("eval_delete", json!({})),
+            ("saved_queries_unshare", json!({"id": "42"})),
+        ] {
+            let raw = json!({"operation": operation, "path": path});
+            let err = check_step(&state, &who, &raw, "why")
+                .await
+                .expect_err("no object to confirm");
+            assert!(
+                err.contains("path parameter") || err.contains("object to confirm"),
+                "{operation}: {err}"
+            );
         }
     }
 
