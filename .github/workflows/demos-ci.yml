@@ -40,6 +40,9 @@ jobs:
       - name: hadolint dbt Dockerfile
         run: hadolint images/dbt/Dockerfile
 
+      - name: hadolint delta-snapshot Dockerfile
+        run: hadolint images/delta-snapshot/Dockerfile
+
   python-tests:
     name: Pipeline loader tests (pytest)
     runs-on: ubuntu-latest
@@ -63,6 +66,9 @@ jobs:
 
       - name: pytest
         run: python -m pytest -q tests
+
+      - name: delta-snapshot pre-check tests
+        run: python3 -m unittest discover -s images/delta-snapshot/tests -v
 
   bundle-validate:
     name: The shop bundle passes the released validator
@@ -243,3 +249,80 @@ jobs:
             --entrypoint /opt/dbt/bin/dbt "$IMAGE" parse --profiles-dir . --project-dir .
           docker run --rm --entrypoint /opt/dbt/bin/dbt "$IMAGE" parse --project-dir /opt/dbt/projects/shop --profiles-dir /opt/dbt/projects/shop
           status=0; docker run --rm --entrypoint python3 "$IMAGE" /opt/dbt-fetch-project.py || status=$?; test "$status" = 2
+
+  image-delta-snapshot:
+    name: Build + push delta-snapshot demo image
+    runs-on: ubuntu-latest
+    # Only on push to main (not on PRs)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint, python-tests]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build and push ghcr.io/stardelt/delta-snapshot:demo
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: demos
+          file: demos/images/delta-snapshot/Dockerfile
+          push: true
+          sbom: true
+          tags: ghcr.io/stardelt/delta-snapshot:demo
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pull the pushed image
+        run: docker pull ghcr.io/stardelt/delta-snapshot:demo
+
+      - name: Smoke test the delta-snapshot image
+        env: { IMAGE: ghcr.io/stardelt/delta-snapshot:demo }
+        run: |
+          status=0; out="$(docker run --rm --entrypoint /usr/local/bin/stardelt-delta-snapshot "$IMAGE" 2>&1)" || status=$?
+          printf '%s\n' "$out"
+          test "$status" = 2
+          printf '%s\n' "$out" | grep -Fq "CATALOG_URI is not set"
+          test "$(docker run --rm --entrypoint python3 "$IMAGE" -c "import sys; sys.path.insert(0, '/opt/delta-snapshot'); import precheck; print(precheck.SNAPSHOT_PROTOCOL)")" = "(1, 2)"
+
+  # The push job above runs only on main, so without this a pull request would merge an
+  # image that has never been built.
+  image-delta-snapshot-check:
+    name: Build delta-snapshot demo image (no push)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    needs: lint
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build stardelt-delta-snapshot:test (not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: demos
+          file: demos/images/delta-snapshot/Dockerfile
+          push: false
+          load: true
+          tags: stardelt-delta-snapshot:test
+          cache-from: type=gha
+
+      - name: Smoke test the delta-snapshot image
+        env: { IMAGE: stardelt-delta-snapshot:test }
+        run: |
+          status=0; out="$(docker run --rm --entrypoint /usr/local/bin/stardelt-delta-snapshot "$IMAGE" 2>&1)" || status=$?
+          printf '%s\n' "$out"
+          test "$status" = 2
+          printf '%s\n' "$out" | grep -Fq "CATALOG_URI is not set"
+          test "$(docker run --rm --entrypoint python3 "$IMAGE" -c "import sys; sys.path.insert(0, '/opt/delta-snapshot'); import precheck; print(precheck.SNAPSHOT_PROTOCOL)")" = "(1, 2)"

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Entrypoint of the delta-snapshot tool image: require the catalog and S3 connection
+# variables, then run the one-table zero-copy snapshot program. A missing variable prints
+# its NAME to stderr and exits 2; no value is ever printed.
+set -euo pipefail
+
+require() {
+  local name="$1"
+  if [ -z "${!name:-}" ]; then
+    echo "stardelt-delta-snapshot: ${name} is not set" >&2
+    exit 2
+  fi
+}
+
+require CATALOG_URI
+require CATALOG_TOKEN
+require WAREHOUSE
+require S3_ENDPOINT
+require S3_REGION
+require S3_ACCESS_KEY
+require S3_SECRET_KEY
+
+exec /opt/spark/bin/spark-submit --master 'local[2]' /opt/delta-snapshot/snapshot.py "$@"
