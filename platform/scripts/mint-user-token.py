@@ -48,6 +48,7 @@ ACTION = re.compile(r'action="([^"]+)"')
 
 jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+opener.addheaders = [("User-Agent", "stardelt-verify/1.0")]
 
 
 def get(url):

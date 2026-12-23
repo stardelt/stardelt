@@ -101,7 +101,13 @@ def token():
     client id and secret travel form-encoded in HTTP Basic, never in the query string.
     """
     issuer = os.environ["OIDC_ISSUER"].rstrip("/")
-    with urllib.request.urlopen(issuer + "/.well-known/openid-configuration", timeout=TIMEOUT) as response:
+    with urllib.request.urlopen(
+        urllib.request.Request(
+            issuer + "/.well-known/openid-configuration",
+            headers={"User-Agent": "stardelt-verify/1.0"},
+        ),
+        timeout=TIMEOUT,
+    ) as response:
         endpoint = json.load(response)["token_endpoint"]
     basic = base64.b64encode(
         f"{os.environ['CLIENT_ID']}:{os.environ['CLIENT_SECRET']}".encode()
@@ -113,6 +119,7 @@ def token():
         headers={
             "Authorization": "Basic " + basic,
             "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "stardelt-verify/1.0",
         },
     )
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
