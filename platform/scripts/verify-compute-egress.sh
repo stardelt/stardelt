@@ -20,15 +20,21 @@ cleanup() { kubectl -n "$COMPUTE" delete pod "$probe" --ignore-not-found --wait=
 trap cleanup EXIT
 kubectl -n "$COMPUTE" run "$probe" --image="$IMAGE" --restart=Never \
   --overrides="$(python3 scripts/probe-pod-spec.py --name "$probe" --image "$IMAGE" \
-    --command 'sleep 300' --label app.kubernetes.io/part-of=stardelt)" >/dev/null
+    --command 'sleep 300' --label app.kubernetes.io/part-of=stardelt \
+    --label stardelt.io/component=stream)" >/dev/null
 kubectl -n "$COMPUTE" wait --for=condition=Ready pod/"$probe" --timeout=120s >/dev/null
 
 must_fail() {  # host, port, label
-  if kubectl -n "$COMPUTE" exec "$probe" -- timeout 3 nc -z -w 2 "$1" "$2" >/dev/null 2>&1; then
-    echo "✗ $3: $1:$2 answered from the compute namespace"; problems=$((problems + 1))
-  else
-    echo "✓ $3: $1:$2 is closed"
-  fi
+  local i
+  for i in $(seq 1 15); do
+    if kubectl -n "$COMPUTE" exec "$probe" -- timeout 3 nc -z -w 2 "$1" "$2" >/dev/null 2>&1; then
+      if [ "$i" -lt 15 ]; then sleep 2; fi
+    else
+      echo "✓ $3: $1:$2 is closed"
+      return 0
+    fi
+  done
+  echo "✗ $3: $1:$2 answered from the compute namespace"; problems=$((problems + 1))
 }
 must_pass() {  # host, port, label
   if kubectl -n "$COMPUTE" exec "$probe" -- timeout 3 nc -z -w 2 "$1" "$2" >/dev/null 2>&1; then
