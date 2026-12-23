@@ -713,7 +713,7 @@ export interface paths {
         };
         /**
          * `GET /api/ask/runs` — the caller's running and recently finished Agent runs.
-         * @description The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first, read from Nova's Postgres. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed`, `interrupted` or `cancelled`), start and end times in UTC and its `stepCount`. Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. A job is marked `interrupted` when its replica stops heartbeating for 60 seconds, not on every restart. Finished runs are kept for 10 minutes and pruned. Every answer carries `Cache-Control: no-store`.
+         * @description The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first, read from Nova's Postgres. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed`, `interrupted` or `cancelled`), start and end times in UTC, its `stepCount`, its `origin` (`ui`, `mcp` or `autonomous`), its `executor` (`pod` when a managed pod ran it, `inline` otherwise) and `pendingAction` (`null` unless it awaits approval). Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. A job is marked `interrupted` when its replica stops heartbeating for 60 seconds, not on every restart. Finished runs are kept for 10 minutes and pruned. Every answer carries `Cache-Control: no-store`.
          */
         get: operations["ask_runs_list"];
         put?: never;
@@ -4083,8 +4083,14 @@ export interface components {
             conversation?: number | null;
             /** @description When it ended, in UTC; `null` while running. */
             endedAt?: string | null;
+            /** @description `pod` when a managed pod ran the job, `inline` otherwise. */
+            executor: string;
             /** @description The run's id: `GET /api/ask/runs/{id}/events` takes it. */
             id: string;
+            /** @description Where the job came from: `ui`, `mcp` or `autonomous`. */
+            origin: string;
+            /** @description The pending action id while the run awaits approval, `null` otherwise. */
+            pendingAction?: string | null;
             /** @description The question, cut at 120 characters. */
             question: string;
             /** @description When the run started, in UTC. */

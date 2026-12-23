@@ -15,7 +15,7 @@
 | `main.rs` ⚠ | Core & identity | 1744 | 1713 | 3 | - |
 | `query_log_api.rs` ⚠ | SQL & query log | 1726 | 587 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog.rs` ⚠ | Catalog | 1575 | 1268 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
-| `agent_jobs.rs` | AI (Ask, MCP, models) | 1417 | 1452 | 3 | PostgreSQL state store |
+| `agent_jobs.rs` | AI (Ask, MCP, models) | 1444 | 1542 | 3 | PostgreSQL state store |
 | `agent_pods.rs` | AI (Ask, MCP, models) | 1330 | 1706 | 6 | Kubernetes API (CRDs), PostgreSQL state store |
 | `volume_files.rs` | Catalog | 1322 | 1337 | 7 | Kubernetes API (CRDs), S3 (SeaweedFS) |
 | `compute.rs` | Notebooks & compute | 1317 | 1126 | 6 | Kubernetes API (CRDs) |
@@ -91,4 +91,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (90 files)** | | **75337** | **71636** | **229** | |
+| **total (90 files)** | | **75364** | **71726** | **229** | |
