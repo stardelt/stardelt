@@ -10,7 +10,7 @@ use k8s_openapi::{
         admissionregistration::v1::ValidatingAdmissionPolicyBinding,
         apps::v1::Deployment,
         batch::v1::Job,
-        core::v1::{ConfigMap, Namespace, Secret, Service, ServiceAccount},
+        core::v1::{ConfigMap, Endpoints, Namespace, Secret, Service, ServiceAccount},
         networking::v1::{Ingress, NetworkPolicy},
         rbac::v1::{Role, RoleBinding},
     },
@@ -942,10 +942,50 @@ pub async fn ensure_spark(
             "the kubernetes Service has no ClusterIP".to_string(),
         ));
     };
+    let endpoints = match Api::<Endpoints>::namespaced(client.clone(), "default")
+        .get("kubernetes")
+        .await
+    {
+        Ok(endpoints) => endpoints,
+        Err(e) => return Some(status(NAME, false, e.to_string())),
+    };
+    let mut entries = vec![(kubernetes_ip, 443)];
+    let mut has_endpoint = false;
+    for subset in endpoints.subsets.unwrap_or_default() {
+        let ports = subset.ports.unwrap_or_default();
+        let Some(api_port) = ports
+            .iter()
+            .find(|p| p.name.as_deref() == Some("https"))
+            .or_else(|| ports.first())
+            .map(|p| p.port)
+        else {
+            continue;
+        };
+        for address in subset.addresses.unwrap_or_default() {
+            let ip = address.ip;
+            if ip.is_empty() {
+                continue;
+            }
+            has_endpoint = true;
+            if !entries
+                .iter()
+                .any(|(seen_ip, seen_port)| *seen_ip == ip && *seen_port == api_port)
+            {
+                entries.push((ip, api_port));
+            }
+        }
+    }
+    if !has_endpoint {
+        return Some(status(
+            NAME,
+            false,
+            "the kubernetes Endpoints has no apiserver address".to_string(),
+        ));
+    }
     if let Err(e) = apply::<NetworkPolicy>(
         client,
         &compute,
-        &network_policy::compute_default(namespace, &kubernetes_ip),
+        &network_policy::compute_default(namespace, &entries),
         dry_run,
     )
     .await
@@ -4146,6 +4186,13 @@ mod tests {
                     (
                         200,
                         r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"kubernetes","namespace":"default"},"spec":{"clusterIP":"10.43.0.1"}}"#.to_string(),
+                    )
+                } else if method == "GET"
+                    && path == "/api/v1/namespaces/default/endpoints/kubernetes"
+                {
+                    (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"Endpoints","metadata":{"name":"kubernetes","namespace":"default"},"subsets":[{"addresses":[{"ip":"192.168.178.135"}],"ports":[{"name":"https","port":6443,"protocol":"TCP"}]}]}"#.to_string(),
                     )
                 } else if secret_present {
                     // base64 of: http://seaweedfs-s3.data.svc.cluster.local:8333 / lakehouse / us-east-1
@@ -7448,6 +7495,21 @@ mod tests {
             "/apis/rbac.authorization.k8s.io/v1/namespaces/data-compute/rolebindings/airflow-spark-submitter",
         ];
         assert_eq!(paths, expected);
+        let policy_body = requests
+            .lock()
+            .expect("requests poisoned")
+            .iter()
+            .find(|(method, path, _)| {
+                method == "PATCH"
+                    && path
+                        == "/apis/networking.k8s.io/v1/namespaces/data-compute/networkpolicies/compute-default"
+            })
+            .map(|(_, _, body)| body.clone())
+            .expect("the compute-default policy PATCH body");
+        assert!(policy_body.contains("10.43.0.1/32"), "{policy_body}");
+        assert!(policy_body.contains("192.168.178.135/32"), "{policy_body}");
+        assert!(policy_body.contains("\"port\":443"), "{policy_body}");
+        assert!(policy_body.contains("\"port\":6443"), "{policy_body}");
         // The shared server's own objects and the front are not applied any more.
         for path in &paths {
             assert!(

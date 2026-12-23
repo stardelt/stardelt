@@ -1,6 +1,8 @@
-"""The compute namespace's default NetworkPolicy allows only its eight egress peers and
-same-namespace ingress (#1112 slice 8)."""
+"""The compute namespace's default NetworkPolicy allows only its listed egress peers and
+same-namespace ingress (#1112 slice 8), including the Kubernetes API's ClusterIP and the
+`default/kubernetes` Endpoints address (#4020)."""
 
+import json
 import pathlib
 import shutil
 import subprocess
@@ -10,8 +12,21 @@ import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST = REPO_ROOT / "manifests" / "spark-compute-network-policy.yaml"
+RENDER = REPO_ROOT / "scripts" / "render-compute-network-policy.py"
 
 PLACEHOLDER_CIDR = "__KUBERNETES_SERVICE_CLUSTER_IP__/32"
+CLUSTER_IP = "10.43.0.1"
+ENDPOINTS = {
+    "apiVersion": "v1",
+    "kind": "Endpoints",
+    "metadata": {"name": "kubernetes", "namespace": "default"},
+    "subsets": [
+        {
+            "addresses": [{"ip": "192.168.178.135"}],
+            "ports": [{"name": "https", "port": 6443, "protocol": "TCP"}],
+        }
+    ],
+}
 
 
 def labels_of(peer):
@@ -25,7 +40,21 @@ def labels_of(peer):
 class SparkComputeNetworkPolicyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.docs = [d for d in yaml.safe_load_all(MANIFEST.read_text()) if d]
+        cls.raw = MANIFEST.read_text()
+        rendered = subprocess.run(
+            [
+                "python3",
+                str(RENDER),
+                "--cluster-ip",
+                CLUSTER_IP,
+                str(MANIFEST),
+            ],
+            input=json.dumps(ENDPOINTS),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        cls.docs = [d for d in yaml.safe_load_all(rendered) if d]
         cls.policies = [d for d in cls.docs if d.get("kind") == "NetworkPolicy"]
         cls.policy = cls.policies[0]
         cls.spec = cls.policy["spec"]
@@ -53,9 +82,9 @@ class SparkComputeNetworkPolicyTest(unittest.TestCase):
         self.assertEqual(ingress[0]["from"], [{"podSelector": {}}])
         self.assertNotIn("ports", ingress[0])
 
-    def test_egress_reaches_only_the_eight_listed_peers(self):
+    def test_egress_reaches_only_the_nine_listed_peers(self):
         egress = self.spec["egress"]
-        self.assertEqual(len(egress), 8)
+        self.assertEqual(len(egress), 9)
 
         # DNS: kube-system plus the three private ranges, ports 53 TCP and UDP.
         dns = egress[0]
@@ -116,13 +145,20 @@ class SparkComputeNetworkPolicyTest(unittest.TestCase):
             self.assertEqual(labels_of(peer), labels)
             self.assertEqual(rule["ports"], [{"protocol": "TCP", "port": port}])
 
-        # The Kubernetes API: the placeholder ClusterIP on 443.
+        # Rule 6: the Kubernetes API ClusterIP on 443.
         api = egress[6]
-        self.assertEqual(api["to"], [{"ipBlock": {"cidr": PLACEHOLDER_CIDR}}])
+        self.assertEqual(api["to"], [{"ipBlock": {"cidr": f"{CLUSTER_IP}/32"}}])
         self.assertEqual(api["ports"], [{"protocol": "TCP", "port": 443}])
 
-        # The public internet: never a private range or the metadata address.
-        public = egress[7]
+        # Rule 7: the apiserver Endpoints address on its endpoint port.
+        endpoint = egress[7]
+        self.assertEqual(
+            endpoint["to"], [{"ipBlock": {"cidr": "192.168.178.135/32"}}]
+        )
+        self.assertEqual(endpoint["ports"], [{"protocol": "TCP", "port": 6443}])
+
+        # Rule 8: the public internet, never a private range or the metadata address.
+        public = egress[8]
         self.assertEqual(len(public["to"]), 1)
         block = public["to"][0]["ipBlock"]
         self.assertEqual(block["cidr"], "0.0.0.0/0")
@@ -133,9 +169,72 @@ class SparkComputeNetworkPolicyTest(unittest.TestCase):
         self.assertNotIn("ports", public)
 
     def test_the_manifest_has_no_literal_cluster_ip(self):
-        text = MANIFEST.read_text()
-        self.assertIn(PLACEHOLDER_CIDR, text)
-        self.assertNotIn("10.43.0.1", text)
+        self.assertIn(PLACEHOLDER_CIDR, self.raw)
+        self.assertNotIn("10.43.0.1", self.raw)
+
+    def test_rendering_a_two_address_endpoints_adds_exactly_two_api_peers(self):
+        endpoints = {
+            "apiVersion": "v1",
+            "kind": "Endpoints",
+            "metadata": {"name": "kubernetes", "namespace": "default"},
+            "subsets": [
+                {
+                    "addresses": [
+                        {"ip": "192.168.178.135"},
+                        {"ip": "192.168.178.136"},
+                    ],
+                    "ports": [
+                        {"name": "http", "port": 8080, "protocol": "TCP"},
+                        {"name": "https", "port": 6443, "protocol": "TCP"},
+                    ],
+                }
+            ],
+        }
+        rendered = subprocess.run(
+            ["python3", str(RENDER), "--cluster-ip", CLUSTER_IP, str(MANIFEST)],
+            input=json.dumps(endpoints),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        policy = next(
+            d
+            for d in yaml.safe_load_all(rendered)
+            if d and d.get("kind") == "NetworkPolicy"
+        )
+        egress = policy["spec"]["egress"]
+        self.assertEqual(len(egress), 10)
+        api_peers = egress[6:9]
+        cidrs = [rule["to"][0]["ipBlock"]["cidr"] for rule in api_peers]
+        self.assertIn(f"{CLUSTER_IP}/32", cidrs)
+        endpoint_cidrs = [c for c in cidrs if c.startswith("192.168.")]
+        self.assertEqual(
+            sorted(endpoint_cidrs),
+            ["192.168.178.135/32", "192.168.178.136/32"],
+        )
+        for rule in api_peers[1:]:
+            self.assertEqual(rule["ports"], [{"protocol": "TCP", "port": 6443}])
+        # Rule 9 is still the public internet last.
+        self.assertEqual(
+            egress[9]["to"][0]["ipBlock"]["cidr"], "0.0.0.0/0"
+        )
+
+    def test_rendering_an_endpoints_with_no_address_fails(self):
+        endpoints = {
+            "apiVersion": "v1",
+            "kind": "Endpoints",
+            "metadata": {"name": "kubernetes", "namespace": "default"},
+            "subsets": [{"ports": [{"name": "https", "port": 6443}]}],
+        }
+        result = subprocess.run(
+            ["python3", str(RENDER), "--cluster-ip", CLUSTER_IP, str(MANIFEST)],
+            input=json.dumps(endpoints),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no apiserver address", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     @unittest.skipUnless(shutil.which("make"), "make is not installed")
     def test_install_spark_applies_the_policy_after_the_namespace(self):
@@ -147,10 +246,11 @@ class SparkComputeNetworkPolicyTest(unittest.TestCase):
             check=True,
         ).stdout
         self.assertIn("kubectl get svc kubernetes -n default", shown)
+        self.assertIn("kubectl get endpoints kubernetes -n default", shown)
+        self.assertIn("render-compute-network-policy.py", shown)
         namespace_at = shown.index("manifests/spark-compute-namespace.yaml")
         policy_at = shown.index("manifests/spark-compute-network-policy.yaml")
         self.assertLess(namespace_at, policy_at)
-        self.assertIn("sed", shown[namespace_at:policy_at])
 
 
 if __name__ == "__main__":

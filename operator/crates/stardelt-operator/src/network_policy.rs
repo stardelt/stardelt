@@ -736,7 +736,7 @@ pub fn pipeline_notebook_egress(namespace: &str, idp_cidrs: &[String]) -> Networ
 /// public internet. Mirrors `manifests/spark-compute-network-policy.yaml`.
 pub const COMPUTE_DEFAULT_POLICY: &str = "compute-default";
 
-pub fn compute_default(platform: &str, kubernetes_service_ip: &str) -> NetworkPolicy {
+pub fn compute_default(platform: &str, kubernetes_api: &[(String, i32)]) -> NetworkPolicy {
     let same_namespace = NetworkPolicyPeer {
         pod_selector: Some(LabelSelector {
             match_labels: Some(BTreeMap::new()),
@@ -759,97 +759,103 @@ pub fn compute_default(platform: &str, kubernetes_service_ip: &str) -> NetworkPo
                 from: Some(vec![same_namespace.clone()]),
                 ports: None,
             }]),
-            egress: Some(vec![
-                // DNS: the cluster resolver in kube-system and the private ranges it may sit in.
-                NetworkPolicyEgressRule {
-                    to: Some(vec![
-                        NetworkPolicyPeer {
-                            namespace_selector: Some(LabelSelector {
-                                match_labels: Some(BTreeMap::from([(
-                                    "kubernetes.io/metadata.name".to_string(),
-                                    "kube-system".to_string(),
-                                )])),
-                                match_expressions: None,
-                            }),
-                            ..NetworkPolicyPeer::default()
-                        },
-                        NetworkPolicyPeer {
+            egress: Some({
+                let mut rules = vec![
+                    // DNS: the cluster resolver in kube-system and the private ranges it may sit in.
+                    NetworkPolicyEgressRule {
+                        to: Some(vec![
+                            NetworkPolicyPeer {
+                                namespace_selector: Some(LabelSelector {
+                                    match_labels: Some(BTreeMap::from([(
+                                        "kubernetes.io/metadata.name".to_string(),
+                                        "kube-system".to_string(),
+                                    )])),
+                                    match_expressions: None,
+                                }),
+                                ..NetworkPolicyPeer::default()
+                            },
+                            NetworkPolicyPeer {
+                                ip_block: Some(IPBlock {
+                                    cidr: "10.0.0.0/8".to_string(),
+                                    except: None,
+                                }),
+                                ..NetworkPolicyPeer::default()
+                            },
+                            NetworkPolicyPeer {
+                                ip_block: Some(IPBlock {
+                                    cidr: "172.16.0.0/12".to_string(),
+                                    except: None,
+                                }),
+                                ..NetworkPolicyPeer::default()
+                            },
+                            NetworkPolicyPeer {
+                                ip_block: Some(IPBlock {
+                                    cidr: "192.168.0.0/16".to_string(),
+                                    except: None,
+                                }),
+                                ..NetworkPolicyPeer::default()
+                            },
+                        ]),
+                        ports: Some(vec![port(53), port_udp(53)]),
+                    },
+                    // Same namespace: driver and executor traffic.
+                    NetworkPolicyEgressRule {
+                        to: Some(vec![same_namespace]),
+                        ports: None,
+                    },
+                    // Lakekeeper.
+                    NetworkPolicyEgressRule {
+                        to: Some(vec![peer_in_namespace(
+                            platform,
+                            &[("app.kubernetes.io/name", "lakekeeper")],
+                        )]),
+                        ports: Some(vec![port(8181)]),
+                    },
+                    // Keycloak.
+                    NetworkPolicyEgressRule {
+                        to: Some(vec![peer_in_namespace(
+                            platform,
+                            &[("app.kubernetes.io/name", "keycloak")],
+                        )]),
+                        ports: Some(vec![port(8080)]),
+                    },
+                    // SeaweedFS S3.
+                    NetworkPolicyEgressRule {
+                        to: Some(vec![peer_in_namespace(
+                            platform,
+                            &[
+                                ("app.kubernetes.io/name", "seaweedfs"),
+                                ("app.kubernetes.io/component", "s3"),
+                            ],
+                        )]),
+                        ports: Some(vec![port(8333)]),
+                    },
+                    // Kafka brokers.
+                    NetworkPolicyEgressRule {
+                        to: Some(vec![peer_in_namespace(
+                            platform,
+                            &[("app.kubernetes.io/name", "kafka")],
+                        )]),
+                        ports: Some(vec![port(9092)]),
+                    },
+                ];
+                // The Kubernetes API: the `kubernetes` Service's ClusterIP and every
+                // `default/kubernetes` Endpoints address (k3s DNATs the ClusterIP to the
+                // node's apiserver endpoint before the policy chain).
+                rules.extend(kubernetes_api.iter().map(|(address, api_port)| {
+                    NetworkPolicyEgressRule {
+                        to: Some(vec![NetworkPolicyPeer {
                             ip_block: Some(IPBlock {
-                                cidr: "10.0.0.0/8".to_string(),
+                                cidr: format!("{address}/32"),
                                 except: None,
                             }),
                             ..NetworkPolicyPeer::default()
-                        },
-                        NetworkPolicyPeer {
-                            ip_block: Some(IPBlock {
-                                cidr: "172.16.0.0/12".to_string(),
-                                except: None,
-                            }),
-                            ..NetworkPolicyPeer::default()
-                        },
-                        NetworkPolicyPeer {
-                            ip_block: Some(IPBlock {
-                                cidr: "192.168.0.0/16".to_string(),
-                                except: None,
-                            }),
-                            ..NetworkPolicyPeer::default()
-                        },
-                    ]),
-                    ports: Some(vec![port(53), port_udp(53)]),
-                },
-                // Same namespace: driver and executor traffic.
-                NetworkPolicyEgressRule {
-                    to: Some(vec![same_namespace]),
-                    ports: None,
-                },
-                // Lakekeeper.
-                NetworkPolicyEgressRule {
-                    to: Some(vec![peer_in_namespace(
-                        platform,
-                        &[("app.kubernetes.io/name", "lakekeeper")],
-                    )]),
-                    ports: Some(vec![port(8181)]),
-                },
-                // Keycloak.
-                NetworkPolicyEgressRule {
-                    to: Some(vec![peer_in_namespace(
-                        platform,
-                        &[("app.kubernetes.io/name", "keycloak")],
-                    )]),
-                    ports: Some(vec![port(8080)]),
-                },
-                // SeaweedFS S3.
-                NetworkPolicyEgressRule {
-                    to: Some(vec![peer_in_namespace(
-                        platform,
-                        &[
-                            ("app.kubernetes.io/name", "seaweedfs"),
-                            ("app.kubernetes.io/component", "s3"),
-                        ],
-                    )]),
-                    ports: Some(vec![port(8333)]),
-                },
-                // Kafka brokers.
-                NetworkPolicyEgressRule {
-                    to: Some(vec![peer_in_namespace(
-                        platform,
-                        &[("app.kubernetes.io/name", "kafka")],
-                    )]),
-                    ports: Some(vec![port(9092)]),
-                },
-                // The Kubernetes API, read from the `kubernetes` Service's ClusterIP.
-                NetworkPolicyEgressRule {
-                    to: Some(vec![NetworkPolicyPeer {
-                        ip_block: Some(IPBlock {
-                            cidr: format!("{kubernetes_service_ip}/32"),
-                            except: None,
-                        }),
-                        ..NetworkPolicyPeer::default()
-                    }]),
-                    ports: Some(vec![port(443)]),
-                },
+                        }]),
+                        ports: Some(vec![port(*api_port)]),
+                    }
+                }));
                 // The public internet, never a private range and never the metadata address.
-                NetworkPolicyEgressRule {
+                rules.push(NetworkPolicyEgressRule {
                     to: Some(vec![NetworkPolicyPeer {
                         ip_block: Some(IPBlock {
                             cidr: "0.0.0.0/0".to_string(),
@@ -867,8 +873,9 @@ pub fn compute_default(platform: &str, kubernetes_service_ip: &str) -> NetworkPo
                         ..NetworkPolicyPeer::default()
                     }]),
                     ports: None,
-                },
-            ]),
+                });
+                rules
+            }),
         }),
     }
 }
@@ -1921,7 +1928,13 @@ mod tests {
 
     #[test]
     fn compute_default_denies_all_but_same_namespace_ingress() {
-        let policy = compute_default("data", "10.43.0.1");
+        let policy = compute_default(
+            "data",
+            &[
+                ("10.43.0.1".to_string(), 443),
+                ("192.168.178.135".to_string(), 6443),
+            ],
+        );
         assert_eq!(
             policy.metadata.name.as_deref(),
             Some(COMPUTE_DEFAULT_POLICY)
@@ -1955,9 +1968,15 @@ mod tests {
 
     #[test]
     fn compute_default_egress_reaches_only_the_listed_peers() {
-        let policy = compute_default("data", "10.43.0.1");
+        let policy = compute_default(
+            "data",
+            &[
+                ("10.43.0.1".to_string(), 443),
+                ("192.168.178.135".to_string(), 6443),
+            ],
+        );
         let rules = policy.spec.as_ref().unwrap().egress.as_ref().unwrap();
-        assert_eq!(rules.len(), 8);
+        assert_eq!(rules.len(), 9);
 
         // Rule 0: DNS: kube-system and the three private ranges, UDP and TCP 53.
         let dns = rules[0].to.as_ref().unwrap();
@@ -2069,8 +2088,16 @@ mod tests {
         assert!(block.except.is_none());
         assert_eq!(rules[6].ports.as_ref().unwrap(), &vec![port(443)]);
 
-        // Rule 7: the public internet, never a private range or the metadata address.
-        let public = rules[7].to.as_ref().unwrap();
+        // Rule 7: the apiserver Endpoints address on its endpoint port.
+        let endpoint = rules[7].to.as_ref().unwrap();
+        assert_eq!(endpoint.len(), 1);
+        let block = endpoint[0].ip_block.as_ref().unwrap();
+        assert_eq!(block.cidr, "192.168.178.135/32");
+        assert!(block.except.is_none());
+        assert_eq!(rules[7].ports.as_ref().unwrap(), &vec![port(6443)]);
+
+        // Rule 8: the public internet, never a private range or the metadata address.
+        let public = rules[8].to.as_ref().unwrap();
         assert_eq!(public.len(), 1);
         let block = public[0].ip_block.as_ref().unwrap();
         assert_eq!(block.cidr, "0.0.0.0/0");
@@ -2083,12 +2110,18 @@ mod tests {
                 "169.254.0.0/16".to_string(),
             ]
         );
-        assert!(rules[7].ports.is_none());
+        assert!(rules[8].ports.is_none());
     }
 
     #[test]
     fn compute_default_has_no_unbounded_private_peer() {
-        let policy = compute_default("data", "10.43.0.1");
+        let policy = compute_default(
+            "data",
+            &[
+                ("10.43.0.1".to_string(), 443),
+                ("192.168.178.135".to_string(), 6443),
+            ],
+        );
         let rules = policy.spec.as_ref().unwrap().egress.as_ref().unwrap();
         for (index, rule) in rules.iter().enumerate() {
             for peer in rule.to.as_ref().unwrap() {
