@@ -170,7 +170,7 @@ pub(crate) struct AskRunSummary {
     pub origin: String,
     /// `pod` when a managed pod ran the job, `inline` otherwise.
     pub executor: String,
-    /// The pending action id while the run awaits approval, `null` otherwise.
+    /// The pending action id while the run awaits approval, `null` when none is recorded.
     pub pending_action: Option<String>,
 }
 
@@ -1229,7 +1229,7 @@ fn no_database() -> Response {
     operation_id = "ask_runs_list",
     path = "/api/ask/runs",
     tag = "public",
-    description = "The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first, read from Nova's Postgres. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed`, `interrupted` or `cancelled`), start and end times in UTC, its `stepCount`, its `origin` (`ui`, `mcp` or `autonomous`), its `executor` (`pod` when a managed pod ran it, `inline` otherwise) and `pendingAction` (`null` unless it awaits approval). Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. A job is marked `interrupted` when its replica stops heartbeating for 60 seconds, not on every restart. Finished runs are kept for 10 minutes and pruned. Every answer carries `Cache-Control: no-store`.",
+    description = "The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first, read from Nova's Postgres. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed`, `interrupted` or `cancelled`), start and end times in UTC, its `stepCount`, its `origin` (`ui`, `mcp` or `autonomous`), its `executor` (`pod` when a managed pod ran it, `inline` otherwise) and `pendingAction` (the pending action id, `null` when none is recorded). Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. A job is marked `interrupted` when its replica stops heartbeating for 60 seconds, not on every restart. Finished runs are kept for 10 minutes and pruned. Every answer carries `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "The caller's running and recently finished runs, newest first", body = AskRunsResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),

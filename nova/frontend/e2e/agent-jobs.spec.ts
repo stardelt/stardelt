@@ -82,6 +82,8 @@ test('lists running and answered jobs with Open and only a running job can be ca
 
   await expect(running).toContainText('UI')
   await expect(running).not.toContainText('Pod')
+  await expect(running).not.toContainText('Awaiting approval')
+  await expect(running.getByRole('link', { name: 'Review approval' })).toHaveCount(0)
 
   const answered = rows.nth(1)
   await expect(answered).toContainText(ANSWERED.question)
