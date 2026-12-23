@@ -84,7 +84,7 @@ BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 
 .PHONY: _context help deps lint install install-core install-notebooks install-spark install-spark-demo install-identity install-operator openfga trino catalogs upgrade uninstall build-superset-image push-superset-image build-jupyter-image push-jupyter-image pf pin pin-images dev-refresh dev-watch dev-status check-pins check-cnpg-pin verify-pins spike-superset-dashboards spike-pyiceberg-catalog-token verify-spark-guard verify-spark-group-write verify-spark-demo-sandbox verify-demo-visitor dev-up dev-down dev-dns dev-dns-down platform-config check-hub-config demo-inventory demo-inventory-check demo-notebook exit-status verify-product-path verify-product-path-create verify-usage perf-smoke verify-cli spike-trino-idle spike-trino-row-filters perf-compare verify-perf perf-pipelines perf-concurrency perf-spark perf-highwater perf-ingest perf-report migrate-metadata-db
 .PHONY: chart-deps chart-template chart-install
-.PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
+.PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-compute-egress verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
 .PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
 .PHONY: external-secrets verify-external-secrets eso-stores
@@ -247,6 +247,9 @@ verify-stream-path: _context ## One Kafka message becomes one sink row, end to e
 
 verify-compute: _context ## The SparkCluster CRD, runtime catalogue, Nova RBAC and every cluster's reconcile state (manual)
 	@NS=$(NAMESPACE) bash scripts/verify-compute.sh
+
+verify-compute-egress: _context ## The compute namespace reaches only its allowed peers (#1112 slice 8)
+	@NS=$(NAMESPACE) bash scripts/verify-compute-egress.sh
 
 .PHONY: verify-spark-cluster
 verify-spark-cluster: _context ## One SparkCluster up and down: identity, guards, the executor path and the catalog (manual)
@@ -964,6 +967,9 @@ openfga: deps _context _helm-repos ## Install OpenFGA (catalog permission store;
 install-spark: deps _context ## Install the Spark runtime catalogue and the pieces a group SparkCluster and a stream need
 	@kubectl apply -f manifests/spark-compute-namespace.yaml
 	@kubectl apply -f manifests/spark-compute-rbac.yaml
+	@kubeip="$$(kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')"; \
+	  test -n "$$kubeip" || { echo "cannot read the kubernetes Service ClusterIP" >&2; exit 1; }; \
+	  sed "s/__KUBERNETES_SERVICE_CLUSTER_IP__/$$kubeip/g" manifests/spark-compute-network-policy.yaml | kubectl apply -f -
 	@jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"stardelt-spark-runtimes"},data:(with_entries(.value |= tojson))}' \
 	  chart/files/spark-runtimes.json | kubectl -n $(NAMESPACE) apply -f -
 	@kubectl apply -f manifests/spark-executor-serviceaccount.yaml

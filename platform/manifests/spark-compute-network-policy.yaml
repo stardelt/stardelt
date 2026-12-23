@@ -1,0 +1,91 @@
+# #1112 slice 8: the compute namespace gets a default policy. Every Spark driver and executor
+# runs a group's or pipeline's own code, so it reaches only DNS, its own namespace, the
+# catalog, the object store, Kafka, the IdP, the Kubernetes API and the public internet.
+# Mirrors `network_policy.rs::compute_default` (operator path).
+#
+# Needs a CNI that enforces NetworkPolicy — k3s does; plain Flannel does not.
+# To admit another private endpoint, add one `to` entry here and the same entry in
+# `network_policy.rs::compute_default` rather than deleting the policy: it is re-applied
+# by `make install-spark` and the operator.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: compute-default
+  namespace: stardelt-compute
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Same namespace only: driver and executor traffic. The per-cluster
+    # `spc-<c>-ingress` policies still add their own admitted clients.
+    - from:
+        - podSelector: {}
+  egress:
+    # DNS: the cluster resolver (kube-system) and the private ranges a resolver may sit in.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+        - ipBlock: { cidr: 10.0.0.0/8 }
+        - ipBlock: { cidr: 172.16.0.0/12 }
+        - ipBlock: { cidr: 192.168.0.0/16 }
+      ports:
+        - protocol: TCP
+          port: 53
+        - protocol: UDP
+          port: 53
+    # Same namespace: driver and executor traffic.
+    - to:
+        - podSelector: {}
+    # Lakekeeper.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: stardelt }
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lakekeeper
+      ports:
+        - protocol: TCP
+          port: 8181
+    # Keycloak.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: stardelt }
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: keycloak
+      ports:
+        - protocol: TCP
+          port: 8080
+    # SeaweedFS S3.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: stardelt }
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: seaweedfs
+              app.kubernetes.io/component: s3
+      ports:
+        - protocol: TCP
+          port: 8333
+    # Kafka brokers.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: stardelt }
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kafka
+      ports:
+        - protocol: TCP
+          port: 9092
+    # The Kubernetes API: the `kubernetes` Service ClusterIP, replaced by Makefile at apply time.
+    - to:
+        - ipBlock: { cidr: __KUBERNETES_SERVICE_CLUSTER_IP__/32 }
+      ports:
+        - protocol: TCP
+          port: 443
+    # The public internet: never a private range and never the cloud metadata address.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]

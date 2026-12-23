@@ -730,6 +730,149 @@ pub fn pipeline_notebook_egress(namespace: &str, idp_cidrs: &[String]) -> Networ
     policy
 }
 
+/// The compute namespace's default policy (#1112 slice 8): every Spark driver and executor
+/// runs a group's or pipeline's own code, so it reaches only DNS, its own namespace,
+/// Lakekeeper, Keycloak, SeaweedFS S3, the Kafka brokers, the Kubernetes API and the
+/// public internet. Mirrors `manifests/spark-compute-network-policy.yaml`.
+pub const COMPUTE_DEFAULT_POLICY: &str = "compute-default";
+
+pub fn compute_default(platform: &str, kubernetes_service_ip: &str) -> NetworkPolicy {
+    let same_namespace = NetworkPolicyPeer {
+        pod_selector: Some(LabelSelector {
+            match_labels: Some(BTreeMap::new()),
+            match_expressions: None,
+        }),
+        ..NetworkPolicyPeer::default()
+    };
+    NetworkPolicy {
+        metadata: meta(
+            COMPUTE_DEFAULT_POLICY,
+            &crate::spark::compute_namespace(platform),
+        ),
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::new()),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string(), "Egress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![same_namespace.clone()]),
+                ports: None,
+            }]),
+            egress: Some(vec![
+                // DNS: the cluster resolver in kube-system and the private ranges it may sit in.
+                NetworkPolicyEgressRule {
+                    to: Some(vec![
+                        NetworkPolicyPeer {
+                            namespace_selector: Some(LabelSelector {
+                                match_labels: Some(BTreeMap::from([(
+                                    "kubernetes.io/metadata.name".to_string(),
+                                    "kube-system".to_string(),
+                                )])),
+                                match_expressions: None,
+                            }),
+                            ..NetworkPolicyPeer::default()
+                        },
+                        NetworkPolicyPeer {
+                            ip_block: Some(IPBlock {
+                                cidr: "10.0.0.0/8".to_string(),
+                                except: None,
+                            }),
+                            ..NetworkPolicyPeer::default()
+                        },
+                        NetworkPolicyPeer {
+                            ip_block: Some(IPBlock {
+                                cidr: "172.16.0.0/12".to_string(),
+                                except: None,
+                            }),
+                            ..NetworkPolicyPeer::default()
+                        },
+                        NetworkPolicyPeer {
+                            ip_block: Some(IPBlock {
+                                cidr: "192.168.0.0/16".to_string(),
+                                except: None,
+                            }),
+                            ..NetworkPolicyPeer::default()
+                        },
+                    ]),
+                    ports: Some(vec![port(53), port_udp(53)]),
+                },
+                // Same namespace: driver and executor traffic.
+                NetworkPolicyEgressRule {
+                    to: Some(vec![same_namespace]),
+                    ports: None,
+                },
+                // Lakekeeper.
+                NetworkPolicyEgressRule {
+                    to: Some(vec![peer_in_namespace(
+                        platform,
+                        &[("app.kubernetes.io/name", "lakekeeper")],
+                    )]),
+                    ports: Some(vec![port(8181)]),
+                },
+                // Keycloak.
+                NetworkPolicyEgressRule {
+                    to: Some(vec![peer_in_namespace(
+                        platform,
+                        &[("app.kubernetes.io/name", "keycloak")],
+                    )]),
+                    ports: Some(vec![port(8080)]),
+                },
+                // SeaweedFS S3.
+                NetworkPolicyEgressRule {
+                    to: Some(vec![peer_in_namespace(
+                        platform,
+                        &[
+                            ("app.kubernetes.io/name", "seaweedfs"),
+                            ("app.kubernetes.io/component", "s3"),
+                        ],
+                    )]),
+                    ports: Some(vec![port(8333)]),
+                },
+                // Kafka brokers.
+                NetworkPolicyEgressRule {
+                    to: Some(vec![peer_in_namespace(
+                        platform,
+                        &[("app.kubernetes.io/name", "kafka")],
+                    )]),
+                    ports: Some(vec![port(9092)]),
+                },
+                // The Kubernetes API, read from the `kubernetes` Service's ClusterIP.
+                NetworkPolicyEgressRule {
+                    to: Some(vec![NetworkPolicyPeer {
+                        ip_block: Some(IPBlock {
+                            cidr: format!("{kubernetes_service_ip}/32"),
+                            except: None,
+                        }),
+                        ..NetworkPolicyPeer::default()
+                    }]),
+                    ports: Some(vec![port(443)]),
+                },
+                // The public internet, never a private range and never the metadata address.
+                NetworkPolicyEgressRule {
+                    to: Some(vec![NetworkPolicyPeer {
+                        ip_block: Some(IPBlock {
+                            cidr: "0.0.0.0/0".to_string(),
+                            except: Some(
+                                [
+                                    "10.0.0.0/8",
+                                    "172.16.0.0/12",
+                                    "192.168.0.0/16",
+                                    "169.254.0.0/16",
+                                ]
+                                .map(String::from)
+                                .to_vec(),
+                            ),
+                        }),
+                        ..NetworkPolicyPeer::default()
+                    }]),
+                    ports: None,
+                },
+            ]),
+        }),
+    }
+}
+
 /// The public internet for **members'** notebook pods (stardelt-platform#1101). A
 /// public-demo visitor's pod carries `stardelt.io/group.visitors=true` and is not selected,
 /// so it reaches no public address; members' pods are selected and keep the egress the
@@ -1770,6 +1913,230 @@ mod tests {
                     assert!(
                         selector.match_labels.is_some(),
                         "an empty namespaceSelector admits every namespace"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compute_default_denies_all_but_same_namespace_ingress() {
+        let policy = compute_default("data", "10.43.0.1");
+        assert_eq!(
+            policy.metadata.name.as_deref(),
+            Some(COMPUTE_DEFAULT_POLICY)
+        );
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data-compute"));
+        let spec = policy.spec.as_ref().unwrap();
+        let selector = spec.pod_selector.as_ref().unwrap();
+        assert_eq!(selector.match_labels.as_ref().unwrap(), &BTreeMap::new());
+        assert!(selector.match_expressions.is_none());
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string(), "Egress".to_string()]
+        );
+        let ingress = spec.ingress.as_ref().unwrap();
+        assert_eq!(ingress.len(), 1);
+        let from = ingress[0].from.as_ref().unwrap();
+        assert_eq!(from.len(), 1);
+        let only = &from[0];
+        assert_eq!(
+            only.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::new()
+        );
+        assert!(only.namespace_selector.is_none());
+        assert!(only.ip_block.is_none());
+    }
+
+    #[test]
+    fn compute_default_egress_reaches_only_the_listed_peers() {
+        let policy = compute_default("data", "10.43.0.1");
+        let rules = policy.spec.as_ref().unwrap().egress.as_ref().unwrap();
+        assert_eq!(rules.len(), 8);
+
+        // Rule 0: DNS: kube-system and the three private ranges, UDP and TCP 53.
+        let dns = rules[0].to.as_ref().unwrap();
+        assert_eq!(dns.len(), 4);
+        assert_eq!(
+            dns[0]
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap()
+                .get("kubernetes.io/metadata.name")
+                .map(String::as_str),
+            Some("kube-system")
+        );
+        let mut ranges: Vec<String> = dns[1..]
+            .iter()
+            .map(|p| p.ip_block.as_ref().unwrap().cidr.clone())
+            .collect();
+        ranges.sort();
+        assert_eq!(
+            ranges,
+            vec!["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+        );
+        let mut dns_ports: Vec<(i32, String)> = rules[0]
+            .ports
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let number = match &p.port {
+                    Some(IntOrString::Int(n)) => *n,
+                    other => panic!("expected an int port, got {other:?}"),
+                };
+                (number, p.protocol.clone().unwrap())
+            })
+            .collect();
+        dns_ports.sort();
+        assert_eq!(
+            dns_ports,
+            vec![(53, "TCP".to_string()), (53, "UDP".to_string())]
+        );
+
+        // Rule 1: same namespace, any port.
+        let same = rules[1].to.as_ref().unwrap();
+        assert_eq!(same.len(), 1);
+        assert_eq!(
+            same[0]
+                .pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::new()
+        );
+        assert!(same[0].namespace_selector.is_none());
+        assert!(same[0].ip_block.is_none());
+
+        // Rules 2-5: platform pods in namespace `data` on their one port.
+        let expected: [(i32, &[(&str, &str)]); 4] = [
+            (8181, &[("app.kubernetes.io/name", "lakekeeper")]),
+            (8080, &[("app.kubernetes.io/name", "keycloak")]),
+            (
+                8333,
+                &[
+                    ("app.kubernetes.io/name", "seaweedfs"),
+                    ("app.kubernetes.io/component", "s3"),
+                ],
+            ),
+            (9092, &[("app.kubernetes.io/name", "kafka")]),
+        ];
+        for (offset, (number, labels)) in expected.iter().enumerate() {
+            let rule = &rules[2 + offset];
+            let peers = rule.to.as_ref().unwrap();
+            assert_eq!(peers.len(), 1);
+            let peer = &peers[0];
+            assert_eq!(
+                peer.namespace_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_labels
+                    .as_ref()
+                    .unwrap()
+                    .get("kubernetes.io/metadata.name")
+                    .map(String::as_str),
+                Some("data")
+            );
+            let got = peer
+                .pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap();
+            assert_eq!(got.len(), labels.len());
+            for (key, value) in *labels {
+                assert_eq!(got.get(*key).map(String::as_str), Some(*value));
+            }
+            assert_eq!(rule.ports.as_ref().unwrap(), &vec![port(*number)]);
+        }
+
+        // Rule 6: the Kubernetes API ClusterIP on 443.
+        let api = rules[6].to.as_ref().unwrap();
+        assert_eq!(api.len(), 1);
+        let block = api[0].ip_block.as_ref().unwrap();
+        assert_eq!(block.cidr, "10.43.0.1/32");
+        assert!(block.except.is_none());
+        assert_eq!(rules[6].ports.as_ref().unwrap(), &vec![port(443)]);
+
+        // Rule 7: the public internet, never a private range or the metadata address.
+        let public = rules[7].to.as_ref().unwrap();
+        assert_eq!(public.len(), 1);
+        let block = public[0].ip_block.as_ref().unwrap();
+        assert_eq!(block.cidr, "0.0.0.0/0");
+        assert_eq!(
+            block.except.as_ref().unwrap(),
+            &vec![
+                "10.0.0.0/8".to_string(),
+                "172.16.0.0/12".to_string(),
+                "192.168.0.0/16".to_string(),
+                "169.254.0.0/16".to_string(),
+            ]
+        );
+        assert!(rules[7].ports.is_none());
+    }
+
+    #[test]
+    fn compute_default_has_no_unbounded_private_peer() {
+        let policy = compute_default("data", "10.43.0.1");
+        let rules = policy.spec.as_ref().unwrap().egress.as_ref().unwrap();
+        for (index, rule) in rules.iter().enumerate() {
+            for peer in rule.to.as_ref().unwrap() {
+                if let Some(selector) = &peer.namespace_selector {
+                    assert!(
+                        selector
+                            .match_labels
+                            .as_ref()
+                            .is_some_and(|labels| !labels.is_empty()),
+                        "a rule has an empty namespaceSelector: rule {index}"
+                    );
+                }
+                if index != 1
+                    && let Some(selector) = &peer.pod_selector
+                {
+                    let non_empty = selector
+                        .match_labels
+                        .as_ref()
+                        .is_some_and(|labels| !labels.is_empty())
+                        || selector
+                            .match_expressions
+                            .as_ref()
+                            .is_some_and(|expressions| !expressions.is_empty());
+                    assert!(non_empty, "a rule has an empty podSelector: rule {index}");
+                }
+                assert!(
+                    peer.pod_selector.is_some()
+                        || peer.namespace_selector.is_some()
+                        || peer.ip_block.is_some(),
+                    "a rule's peer selects nothing: rule {index}"
+                );
+            }
+            let platform_peer = rule.to.as_ref().unwrap().iter().any(|peer| {
+                peer.namespace_selector
+                    .as_ref()
+                    .and_then(|selector| selector.match_labels.as_ref())
+                    .and_then(|labels| labels.get("kubernetes.io/metadata.name"))
+                    .is_some_and(|namespace| namespace == "data")
+            });
+            if platform_peer {
+                for port in rule.ports.as_ref().unwrap_or(&Vec::new()) {
+                    let number = match &port.port {
+                        Some(IntOrString::Int(n)) => *n,
+                        other => panic!("expected an int port, got {other:?}"),
+                    };
+                    assert!(
+                        [8181, 8080, 8333, 9092].contains(&number),
+                        "a platform rule opens port {number}: rule {index}"
                     );
                 }
             }
