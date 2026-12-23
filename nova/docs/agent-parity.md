@@ -6,7 +6,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 
 | Status | Operations |
 |---|---|
-| cli | 23 |
+| cli | 24 |
 | excluded | 14 |
 | not exposed | 70 |
 | tool | 109 |
@@ -51,6 +51,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `ask_history` | `GET /api/ask/history` | read | yes | askHistory | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
 | `ask_history_delete` | `DELETE /api/ask/history/{id}` | metadata | no | askHistoryDelete | — | yes | not exposed | — |
 | `ask_history_pin` | `PUT /api/ask/history/{id}/pin` | metadata | no | askHistoryPin | — | yes | not exposed | — |
+| `ask_jobs_create` | `POST /api/ask/jobs` | execute | yes | — | — | yes | cli | — |
 | `ask_run_cancel` | `POST /api/ask/runs/{id}/cancel` | execute | no | askRunCancel | — | yes | not exposed | — |
 | `ask_run_events` | `GET /api/ask/runs/{id}/events` | read | no | — | — | yes | not exposed | — |
 | `ask_runs_list` | `GET /api/ask/runs` | read | no | askRuns | — | yes | not exposed | — |

@@ -704,6 +704,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ask/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/ask/jobs` — start one durable, propose-only Agent job in the background.
+         * @description Starts one durable autonomous Agent job in propose-only `agent` mode and answers `202 Accepted` immediately with its `AskRunSummary` (`id`, `state: "running"`, `origin`, `executor`, `startedAt`). The job runs the same Ask/Agent loop as `/api/ask/stream` in a background task, records its `step` and `budget` events in `agent_job_event` with the same heartbeat lease and abort handle, and never auto-approves a write: any plan from `propose_actions` is a normal pending `agent_action` linked to the job's `pendingAction` for a person to review in Nova. `goal` is 1 to 4000 characters after trimming. `endpoint` names the `ModelEndpoint` that answers; absent or `auto` uses auto mode. `origin` is `autonomous` (the default) or `mcp`; any other value is a `400`. The caller must be allowed Agent mode (the same groups and endpoint rules as `/api/ask/stream`), and at most three running Agent questions per person apply: a fourth is a `429` `three Agent questions are already running; wait for one to finish`. Every answer carries `Cache-Control: no-store`.
+         */
+        post: operations["ask_jobs_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ask/runs": {
         parameters: {
             query?: never;
@@ -4028,6 +4048,15 @@ export interface components {
             callId: number;
             /** @description `up` or `down`. */
             vote: string;
+        };
+        /** @description `POST /api/ask/jobs` body: one autonomous Agent job in propose-only `agent` mode. */
+        AskJobRequest: {
+            /** @description The `ModelEndpoint` that answers; absent or `auto` uses auto mode. */
+            endpoint?: string | null;
+            /** @description The goal the Agent works toward, 1 to 4000 characters after trimming. */
+            goal: string;
+            /** @description Where the job came from: `autonomous` (the default) or `mcp`. */
+            origin?: string | null;
         };
         /**
          * @description The answered turn a follow-up refines, as the panel sends it: the earlier question, the
@@ -10179,6 +10208,84 @@ export interface operations {
                 };
             };
             /** @description The conversation was not pinned */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_jobs_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskJobRequest"];
+            };
+        };
+        responses: {
+            /** @description The job was registered and is running in the background */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskRunSummary"];
+                };
+            };
+            /** @description `goal` is empty or longer than 4000 characters, or `origin` is not `autonomous` or `mcp` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not allowed Agent mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller already has three running Agent questions */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The Agent job was not started */
             500: {
                 headers: {
                     [name: string]: unknown;

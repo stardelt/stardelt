@@ -2224,6 +2224,30 @@ async fn answer_question(
     on_step: impl FnMut(&crate::ask_agent::AskStep) + Send + 'static,
     on_budget: impl FnMut(&crate::ask_agent::TaskBudgetStatus) + Send + 'static,
 ) -> Result<AskAnswer, Response> {
+    answer_question_with_limit(
+        state,
+        caller,
+        params,
+        request,
+        MAX_QUESTION_CHARS,
+        on_step,
+        on_budget,
+    )
+    .await
+}
+
+/// [`answer_question`] with the question limit its route allows: 2000 characters for Ask,
+/// and the goal limit for an autonomous job.
+#[allow(clippy::result_large_err)]
+async fn answer_question_with_limit(
+    state: Arc<AppState>,
+    caller: Option<axum::Extension<crate::auth::Principal>>,
+    params: AskQuery,
+    request: AskRequest,
+    max_question_chars: usize,
+    on_step: impl FnMut(&crate::ask_agent::AskStep) + Send + 'static,
+    on_budget: impl FnMut(&crate::ask_agent::TaskBudgetStatus) + Send + 'static,
+) -> Result<AskAnswer, Response> {
     // The sinks are shared because the agent path holds itself shared while it asks the
     // endpoints, and boxed because a question has one callback whatever it reports. The
     // guards never live across an await.
@@ -2236,10 +2260,10 @@ async fn answer_question(
     let on_step: StepSink<'_> = &step_sink;
     let on_budget: BudgetSink<'_> = &budget_sink;
     let question = request.question.trim().to_string();
-    if question.is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
+    if question.is_empty() || question.chars().count() > max_question_chars {
         return refused(
             StatusCode::BAD_REQUEST,
-            "a question is required: 1 to 2000 characters",
+            format!("a question is required: 1 to {max_question_chars} characters"),
         );
     }
     if let Some(refusal) = request.previous.as_ref().and_then(previous_refusal) {
@@ -2939,6 +2963,164 @@ pub(crate) async fn spawn_continuation(
             tracing::warn!(error = %e, "ask: the answered continuation was not stored");
         }
     });
+}
+
+/// The longest goal a `POST /api/ask/jobs` request may carry.
+const MAX_JOB_GOAL_CHARS: usize = 4_000;
+
+/// `POST /api/ask/jobs` body: one autonomous Agent job in propose-only `agent` mode.
+#[derive(Deserialize, utoipa::ToSchema)]
+pub(crate) struct AskJobRequest {
+    /// The goal the Agent works toward, 1 to 4000 characters after trimming.
+    pub goal: String,
+    /// The `ModelEndpoint` that answers; absent or `auto` uses auto mode.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// Where the job came from: `autonomous` (the default) or `mcp`.
+    #[serde(default)]
+    pub origin: Option<String>,
+}
+
+/// `POST /api/ask/jobs` — start one durable, propose-only Agent job in the background.
+#[utoipa::path(
+    post,
+    operation_id = "ask_jobs_create",
+    path = "/api/ask/jobs",
+    tag = "public",
+    description = "Starts one durable autonomous Agent job in propose-only `agent` mode and answers `202 Accepted` immediately with its `AskRunSummary` (`id`, `state: \"running\"`, `origin`, `executor`, `startedAt`). The job runs the same Ask/Agent loop as `/api/ask/stream` in a background task, records its `step` and `budget` events in `agent_job_event` with the same heartbeat lease and abort handle, and never auto-approves a write: any plan from `propose_actions` is a normal pending `agent_action` linked to the job's `pendingAction` for a person to review in Nova. `goal` is 1 to 4000 characters after trimming. `endpoint` names the `ModelEndpoint` that answers; absent or `auto` uses auto mode. `origin` is `autonomous` (the default) or `mcp`; any other value is a `400`. The caller must be allowed Agent mode (the same groups and endpoint rules as `/api/ask/stream`), and at most three running Agent questions per person apply: a fourth is a `429` `three Agent questions are already running; wait for one to finish`. Every answer carries `Cache-Control: no-store`.",
+    request_body = AskJobRequest,
+    responses(
+        (status = 202, description = "The job was registered and is running in the background", body = crate::agent_jobs::AskRunSummary),
+        (status = 400, description = "`goal` is empty or longer than 4000 characters, or `origin` is not `autonomous` or `mcp`", body = crate::openapi::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller is not allowed Agent mode", body = crate::openapi::ErrorResponse),
+        (status = 429, description = "The caller already has three running Agent questions", body = crate::openapi::ErrorResponse),
+        (status = 500, description = "The Agent job was not started", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn ask_jobs_create(
+    State(state): State<Arc<AppState>>,
+    caller: Option<axum::Extension<crate::auth::Principal>>,
+    Json(request): Json<AskJobRequest>,
+) -> Response {
+    let goal = request.goal.trim().to_string();
+    if goal.is_empty() || goal.chars().count() > MAX_JOB_GOAL_CHARS {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            format!("a goal is required: 1 to {MAX_JOB_GOAL_CHARS} characters"),
+        );
+    }
+    let origin = match request.origin.as_deref().unwrap_or("autonomous") {
+        "autonomous" => "autonomous",
+        "mcp" => "mcp",
+        _ => return fail(StatusCode::BAD_REQUEST, "origin must be autonomous or mcp"),
+    };
+    let Some(pool) = state.db.as_ref() else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Ask needs Nova's database, and this installation has none",
+        );
+    };
+    if !state.may_use_agent(caller.as_ref().map(|caller| &caller.0.identity)) {
+        return fail(StatusCode::FORBIDDEN, AGENT_GROUPS_REFUSAL);
+    }
+    let sub = caller_sub(&state, caller.as_ref());
+    let job = match crate::agent_jobs::register_with_origin(
+        pool,
+        &sub,
+        &goal,
+        Some(AskMode::Agent.as_str().to_string()),
+        request.endpoint.clone(),
+        None,
+        origin,
+    )
+    .await
+    {
+        Ok(job) => job,
+        Err(crate::agent_jobs::RegisterError::LimitReached) => {
+            return fail(
+                StatusCode::TOO_MANY_REQUESTS,
+                crate::agent_jobs::LIMIT_REFUSAL,
+            );
+        }
+        Err(crate::agent_jobs::RegisterError::Db(e)) => {
+            tracing::warn!(error = %e, "ask: the autonomous job was not registered");
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the Agent job was not started",
+            );
+        }
+    };
+    let summary = crate::agent_jobs::running_summary(&job, &goal, origin);
+    let pool = pool.clone();
+    let task_state = Arc::clone(&state);
+    let task_id = job.id.clone();
+    let endpoint = request.endpoint;
+    crate::agent_jobs::spawn_tracked(&job.id, None, async move {
+        let _guard = crate::agent_jobs::LiveGuard::new(pool.clone(), task_id.clone());
+        let writer = EventWriter::start(pool.clone(), task_id.clone(), None);
+        let step_writer = writer.clone();
+        let report_step = move |step: &crate::ask_agent::AskStep| {
+            let data = serde_json::to_value(step).unwrap_or(Value::Null);
+            step_writer.step(data);
+        };
+        let budget_writer = writer.clone();
+        let report_budget = move |status: &crate::ask_agent::TaskBudgetStatus| {
+            let data = serde_json::to_value(status).unwrap_or(Value::Null);
+            budget_writer.budget(data);
+        };
+        let ask_request = AskRequest {
+            question: goal,
+            previous: None,
+            thread: Vec::new(),
+            endpoint,
+            mode: Some(AskMode::Agent.as_str().to_string()),
+            conversation: None,
+        };
+        match answer_question_with_limit(
+            task_state,
+            caller,
+            AskQuery::default(),
+            ask_request,
+            MAX_JOB_GOAL_CHARS,
+            report_step,
+            report_budget,
+        )
+        .await
+        {
+            Ok(body) => {
+                writer.flush().await;
+                let payload = serde_json::to_value(&body).unwrap_or(Value::Null);
+                let pending = body.pending_action.as_ref().map(|p| p.id.as_str());
+                if let Err(e) = crate::agent_jobs::complete_answered_with_pending(
+                    &pool,
+                    &task_id,
+                    body.conversation_id,
+                    payload,
+                    pending,
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, "ask: the autonomous job answer was not stored");
+                }
+            }
+            Err(response) => {
+                let (status, body) = body_of(response).await;
+                let sentence = body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the goal was not answered")
+                    .to_string();
+                let payload = json!({
+                    "error": sentence,
+                    "status": status.as_u16(),
+                });
+                fail_job(&pool, &task_id, &writer, payload).await;
+            }
+        }
+    });
+    no_store((StatusCode::ACCEPTED, Json(summary)).into_response())
 }
 
 /// The same question as `/api/ask`, answered as it happens (D1 of stardelt/stardelt#2418):
@@ -3842,6 +4024,67 @@ mod tests {
             .await
             .expect("a refusal body");
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    }
+
+    /// #4003: `POST /api/ask/jobs` refuses an empty or oversized goal and an unknown origin
+    /// with `400`, before touching the database; `autonomous` defaults and `mcp` passes
+    /// validation (the test state has no database, so it reaches the `503`).
+    #[tokio::test]
+    async fn ask_jobs_create_validates_goal_and_origin() {
+        let state = crate::router_tests::test_state();
+        let principal = crate::auth::Principal {
+            identity: identity_in(&[]),
+            via: "session",
+            access_token: None,
+            client_id: None,
+        };
+        let app = Router::new()
+            .route("/api/ask/jobs", post(ask_jobs_create))
+            .with_state(state)
+            .layer(axum::Extension(principal));
+        for (body, expected) in [
+            (json!({"goal": "   "}), StatusCode::BAD_REQUEST),
+            (json!({"goal": "x".repeat(4001)}), StatusCode::BAD_REQUEST),
+            (
+                json!({"goal": "do it", "origin": "ui"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                json!({"goal": "do it", "origin": "other"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                json!({"goal": "x".repeat(4000)}),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                json!({"goal": "do it", "origin": "mcp"}),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/ask/jobs")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{body}");
+            assert_eq!(
+                response.headers().get(axum::http::header::CACHE_CONTROL),
+                Some(&axum::http::HeaderValue::from_static("no-store")),
+                "{body}"
+            );
+            if expected == StatusCode::BAD_REQUEST {
+                let value = refusal_body(response).await;
+                assert!(value["error"].is_string(), "{body}");
+            }
+        }
     }
 
     /// #2879: `NOVA_AGENT_WRITE_GROUPS` names the groups that may use Agent mode. An unset

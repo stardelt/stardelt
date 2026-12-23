@@ -249,6 +249,20 @@ pub(crate) async fn register(
     endpoint: Option<String>,
     conversation: Option<i64>,
 ) -> Result<Job, RegisterError> {
+    register_with_origin(pool, sub, question, mode, endpoint, conversation, "ui").await
+}
+
+/// Registers a running job from a named surface (`ui`, `mcp` or `autonomous`), checking the
+/// same running limit as [`register`].
+pub(crate) async fn register_with_origin(
+    pool: &PgPool,
+    sub: &str,
+    question: &str,
+    mode: Option<String>,
+    endpoint: Option<String>,
+    conversation: Option<i64>,
+    origin: &str,
+) -> Result<Job, RegisterError> {
     sweep_interrupted(pool).await?;
     prune(pool).await?;
     let mut tx = pool.begin().await?;
@@ -268,8 +282,8 @@ pub(crate) async fn register(
     let (id, started_at, stored_conversation): (String, String, Option<i64>) =
         sqlx::query_as(
             "INSERT INTO agent_job \
-             (sub, conversation_id, question, mode, endpoint, owner, heartbeat_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, now()) \
+             (sub, conversation_id, question, mode, endpoint, owner, heartbeat_at, origin) \
+             VALUES ($1, $2, $3, $4, $5, $6, now(), $7) \
              RETURNING id::text, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), conversation_id",
         )
         .bind(sub)
@@ -278,6 +292,7 @@ pub(crate) async fn register(
         .bind(mode)
         .bind(endpoint)
         .bind(process_owner())
+        .bind(origin)
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -286,6 +301,22 @@ pub(crate) async fn register(
         conversation: stored_conversation,
         started_at,
     })
+}
+
+/// The `running` summary a newly registered job answers immediately.
+pub(crate) fn running_summary(job: &Job, question: &str, origin: &str) -> AskRunSummary {
+    AskRunSummary {
+        id: job.id.clone(),
+        conversation: job.conversation,
+        question: cut_question(question),
+        state: RunState::Running.as_str().to_string(),
+        started_at: job.started_at.clone(),
+        ended_at: None,
+        step_count: 0,
+        origin: origin.to_string(),
+        executor: "inline".to_string(),
+        pending_action: None,
+    }
 }
 
 /// Registers a continuation job without the three-running limit: approval continues the task.
@@ -503,6 +534,17 @@ pub(crate) async fn complete_answered(
     conversation: Option<i64>,
     payload: Value,
 ) -> Result<Option<StoredEvent>, sqlx::Error> {
+    complete_answered_with_pending(pool, id, conversation, payload, None).await
+}
+
+/// Marks a running job answered and links the pending plan it proposed, when it proposed one.
+pub(crate) async fn complete_answered_with_pending(
+    pool: &PgPool,
+    id: &str,
+    conversation: Option<i64>,
+    payload: Value,
+    pending_action: Option<&str>,
+) -> Result<Option<StoredEvent>, sqlx::Error> {
     if Uuid::parse_str(id).is_err() {
         return Ok(None);
     }
@@ -510,12 +552,14 @@ pub(crate) async fn complete_answered(
     let updated: Option<String> = sqlx::query_scalar(
         "UPDATE agent_job \
          SET state = 'answered', ended_at = now(), \
-             conversation_id = COALESCE($2, conversation_id) \
+             conversation_id = COALESCE($2, conversation_id), \
+             pending_action = COALESCE($3::uuid, pending_action) \
          WHERE id = $1::uuid AND state = 'running' \
          RETURNING id::text",
     )
     .bind(id)
     .bind(conversation)
+    .bind(pending_action)
     .fetch_optional(&mut *tx)
     .await?;
     if updated.is_none() {
@@ -2982,5 +3026,151 @@ mod tests {
                 .unwrap(),
             "another job's action does not bind"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn complete_answered_with_pending_links_the_plan_and_finishes_answered() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let job = register_with_origin(
+            &pool,
+            "alice",
+            "clean up the pipeline",
+            Some("agent".into()),
+            None,
+            None,
+            "autonomous",
+        )
+        .await
+        .unwrap();
+        let action = new_id();
+        insert_action(&pool, &action, "alice").await;
+        let payload = json!({"pendingAction": {"id": action}});
+        assert!(
+            complete_answered_with_pending(&pool, &job.id, None, payload.clone(), Some(&action),)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let (state, pending, origin): (String, Option<String>, String) = sqlx::query_as(
+            "SELECT state, pending_action::text, origin FROM agent_job WHERE id = $1::uuid",
+        )
+        .bind(&job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "answered");
+        assert_eq!(pending.as_deref(), Some(action.as_str()));
+        assert_eq!(origin, "autonomous");
+        let listed = list_jobs(&pool, "alice").await.unwrap();
+        assert_eq!(listed[0].state, "answered");
+        assert_eq!(listed[0].origin, "autonomous");
+        assert_eq!(listed[0].pending_action.as_deref(), Some(action.as_str()));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn ask_jobs_create_returns_running_origin_enforces_limit_and_lists_the_job() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        for i in 0..MAX_RUNNING {
+            register_with_origin(&pool, "alice", &format!("busy {i}"), None, None, None, "ui")
+                .await
+                .unwrap();
+        }
+        let app = || {
+            Router::new()
+                .route(
+                    "/api/ask/jobs",
+                    axum::routing::post(crate::ask::ask_jobs_create),
+                )
+                .route("/api/ask/runs", get(list))
+                .route("/api/ask/runs/{id}/cancel", axum::routing::post(cancel))
+                .with_state(Arc::clone(&state))
+                .layer(axum::Extension(principal("alice")))
+        };
+        let post_job = |body: Value| {
+            let app = app();
+            async move {
+                app.oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/ask/jobs")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let response = post_job(json!({"goal": "investigate the failed run"})).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(body_json(response).await, json!({"error": LIMIT_REFUSAL}));
+
+        // Free one slot by cancelling a running job through the route.
+        let running = list_jobs(&pool, "alice").await.unwrap();
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/ask/runs/{}/cancel", running[0].id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["state"], json!("cancelled"));
+
+        let response = post_job(json!({"goal": "investigate the failed run"})).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let created = body_json(response).await;
+        let id = created["id"].as_str().expect("an id").to_string();
+        assert_eq!(created["state"], json!("running"));
+        assert_eq!(created["origin"], json!("autonomous"));
+        assert_eq!(created["executor"], json!("inline"));
+        assert!(created["startedAt"].is_string());
+
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ask/runs")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let runs = body_json(response).await;
+        let listed = runs["runs"]
+            .as_array()
+            .expect("a runs array")
+            .iter()
+            .find(|run| run["id"] == json!(id))
+            .expect("the created job is listed");
+        assert_eq!(listed["origin"], json!("autonomous"));
+
+        // An explicit `mcp` origin is accepted and recorded as such.
+        let response = post_job(json!({"goal": "summarise the catalog", "origin": "mcp"})).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let mcp_job = body_json(response).await;
+        assert_eq!(mcp_job["origin"], json!("mcp"));
+        let mcp_id = mcp_job["id"].as_str().expect("an id").to_string();
+        let origin: String = sqlx::query_scalar("SELECT origin FROM agent_job WHERE id = $1::uuid")
+            .bind(&mcp_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(origin, "mcp");
     }
 }

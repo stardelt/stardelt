@@ -907,6 +907,9 @@ fn api_router() -> Router<Arc<AppState>> {
         // The same question as it happens (stardelt/stardelt#2418): each tool call of an
         // agent answer arrives as a `step` event, then the answer, as `text/event-stream`.
         .route("/ask/stream", post(ask::ask_stream))
+        // Start one durable autonomous Agent job in propose-only `agent` mode
+        // (stardelt/stardelt#4003): answers 202 with its running summary and returns.
+        .route("/ask/jobs", post(ask::ask_jobs_create))
         // The caller's running and recently finished Agent runs, reattaching to one and
         // cancelling one (stardelt/stardelt#3723 slice 1, #3729 slice 2); stored in Postgres,
         // another person's run is a 404.
