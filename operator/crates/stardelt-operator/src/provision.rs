@@ -925,6 +925,33 @@ pub async fn ensure_spark(
     {
         return Some(status(NAME, false, e.to_string()));
     }
+    let service = Api::<Service>::namespaced(client.clone(), "default")
+        .get("kubernetes")
+        .await;
+    let kubernetes_ip = match service {
+        Ok(service) => service
+            .spec
+            .and_then(|spec| spec.cluster_ip)
+            .filter(|ip| !ip.is_empty()),
+        Err(e) => return Some(status(NAME, false, e.to_string())),
+    };
+    let Some(kubernetes_ip) = kubernetes_ip else {
+        return Some(status(
+            NAME,
+            false,
+            "the kubernetes Service has no ClusterIP".to_string(),
+        ));
+    };
+    if let Err(e) = apply::<NetworkPolicy>(
+        client,
+        &compute,
+        &network_policy::compute_default(namespace, &kubernetes_ip),
+        dry_run,
+    )
+    .await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
     if let Err(e) = apply::<ServiceAccount>(
         client,
         &compute,
@@ -4113,6 +4140,13 @@ mod tests {
                     } else {
                         (list_status, failure(list_status))
                     }
+                } else if method == "GET"
+                    && path == "/api/v1/namespaces/default/services/kubernetes"
+                {
+                    (
+                        200,
+                        r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"kubernetes","namespace":"default"},"spec":{"clusterIP":"10.43.0.1"}}"#.to_string(),
+                    )
                 } else if secret_present {
                     // base64 of: http://seaweedfs-s3.data.svc.cluster.local:8333 / lakehouse / us-east-1
                     (
@@ -7388,6 +7422,7 @@ mod tests {
             .collect();
         let expected = [
             "/api/v1/namespaces/data-compute",
+            "/apis/networking.k8s.io/v1/namespaces/data-compute/networkpolicies/compute-default",
             "/api/v1/namespaces/data-compute/serviceaccounts/spark-executor",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-stream-executor-pods",
             "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/spark-stream-configmaps",

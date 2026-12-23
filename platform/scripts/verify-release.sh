@@ -57,6 +57,7 @@ declare -A recipe=(
   [verify-spark-group-write]='bash scripts/verify-spark-cluster-write.sh'
   [verify-superset-nova-identity]='bash scripts/verify-superset-nova-identity.sh'
   [verify-compute]='bash scripts/verify-compute.sh'
+  [verify-compute-egress]='bash scripts/verify-compute-egress.sh'
   [verify-deploy-stage]='bash scripts/verify-deploy-stage.sh'
   [verify-secret-annotations]='python3 scripts/verify_secret_annotations.py'
   [verify-trino-system-catalog]='bash scripts/verify-trino-system-catalog.sh'
@@ -93,7 +94,7 @@ verify-crds verify-access-requests verify-access-sync-script verify-pins verify-
 verify-operator-values verify-connections verify-maintenance verify-pod-security verify-cronjobs verify-pod-leftovers
 verify-trino-tls verify-oidc-clients verify-mcp verify-mcp-tools verify-realm-admin verify-images verify-airflow-runs verify-catalog-workload-auth verify-workload-identity
 verify-spark-demo-sandbox verify-spark-demo-query verify-spark-janitor verify-spark-demo-security
-verify-wap verify-product-path verify-usage verify-cli verify-pipeline-validate verify-spark-pipeline verify-spark-no-platform-key verify-spark-guard verify-spark-driver-identity verify-spark-namespace verify-spark-group-read verify-spark-group-write verify-superset-nova-identity verify-compute verify-deploy-stage
+verify-wap verify-product-path verify-usage verify-cli verify-pipeline-validate verify-spark-pipeline verify-spark-no-platform-key verify-spark-guard verify-spark-driver-identity verify-spark-namespace verify-spark-group-read verify-spark-group-write verify-superset-nova-identity verify-compute verify-compute-egress verify-deploy-stage
 verify-secret-annotations verify-trino-system-catalog verify-trusted-engine verify-warehouse-scale verify-cron-schedule verify-metrics verify-seaweedfs-ports verify-s3-sts verify-airflow-actions verify-operator-quiet verify-pod-security-baseline verify-external-secrets verify-storage-capacity verify-perf verify-pegelonline verify-stream-path verify-evals
 verify-chart-upstream demo-inventory-check"
 targets="${VERIFY_RELEASE_TARGETS:-$default_targets}"
