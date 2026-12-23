@@ -75,6 +75,7 @@ CATALOG_LINE = re.compile(r"^\s*Catalog: (shared|playground)\s*$", re.M)
 
 jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+opener.addheaders = [("User-Agent", "stardelt-verify/1.0")]
 
 FORM = re.compile(r"<form[^>]*>.*?</form>", re.S)
 INPUT = re.compile(r'name="([^"]+)" value="([^"]*)"')
