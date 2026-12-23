@@ -43,3 +43,8 @@ def parse_target(text: str) -> tuple[str, str, str]:
     if len(parts) != 3 or any(not part for part in parts):
         raise ValueError("the target must be <catalog>.<namespace>.<table>")
     return parts[0], parts[1], parts[2]
+
+
+def namespace_and_table(target: tuple[str, str, str]) -> tuple[str, str]:
+    """Return the Iceberg (namespace, table) pair; the catalog is not part of it."""
+    return target[1], target[2]

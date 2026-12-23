@@ -29,6 +29,15 @@ ADD --checksum=sha256:f964a956c56eb4f26dc1bc04deb6e82507aa6895973a988725e20385ba
 ADD --checksum=sha256:68f266c4fa37cb20a76e905ad940e241190ce288b7e4a9877f1dd1261cd1a9a7 --chmod=0644 \
     https://repo1.maven.org/maven2/org/scala-lang/modules/scala-parallel-collections_2.13/1.0.4/scala-parallel-collections_2.13-1.0.4.jar \
     /opt/spark/jars/scala-parallel-collections_2.13-1.0.4.jar
+# Hadoop S3A and the AWS SDK v2 it needs (same pins as platform/images/spark/Dockerfile):
+# the base image ships hadoop-client 3.4.2 without hadoop-aws, and the pre-check and Delta
+# reader open s3:// through S3AFileSystem.
+ADD --checksum=sha256:d2d24e6b715b5656b9d238bf13b6682a07e2004dd36aad74a73aeb854319f4d9 --chmod=0644 \
+    https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-aws/3.4.2/hadoop-aws-3.4.2.jar \
+    /opt/spark/jars/hadoop-aws-3.4.2.jar
+ADD --checksum=sha256:62638f33045690c6bc5e496b54b0b2e89a9ad38cbedacdf6e017fea6bc85f55c --chmod=0644 \
+    https://repo1.maven.org/maven2/software/amazon/awssdk/bundle/2.29.52/bundle-2.29.52.jar \
+    /opt/spark/jars/bundle-2.29.52.jar
 
 COPY images/delta-snapshot/precheck.py images/delta-snapshot/snapshot.py /opt/delta-snapshot/
 COPY images/delta-snapshot/stardelt-delta-snapshot /usr/local/bin/stardelt-delta-snapshot

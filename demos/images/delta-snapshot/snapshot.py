@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from precheck import parse_target, protocol_refusal  # noqa: E402
+from precheck import namespace_and_table, parse_target, protocol_refusal  # noqa: E402
 from pyspark.sql import SparkSession  # noqa: E402
 
 
@@ -28,7 +28,7 @@ def main() -> None:
 
     source = args.source.rstrip("/")
     target_identifier = ".".join(args.target)
-    namespace = args.target[1]
+    namespace, table_name = namespace_and_table(args.target)
     target_location = args.target_location.rstrip("/")
 
     catalog_uri = os.environ["CATALOG_URI"]
@@ -119,7 +119,9 @@ def main() -> None:
         )
         sys.exit(4)
 
-    identifier = jvm.org.apache.iceberg.catalog.TableIdentifier.parse(target_identifier)
+    identifier = jvm.org.apache.iceberg.catalog.TableIdentifier.parse(
+        f"{namespace}.{table_name}"
+    )
     provider = (
         jvm.org.apache.iceberg.delta.DeltaLakeToIcebergMigrationActionsProvider.defaultActions()
     )

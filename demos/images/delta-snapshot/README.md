@@ -7,11 +7,14 @@ The platform Spark image stays free of Delta jars; they live only here.
 
 - Base `apache/spark:4.1.4-scala2.13-java17-python3-ubuntu`, pinned by the same digest as
   `platform/images/spark/Dockerfile` (asserted by `tests/test_precheck.py`).
-- Eight jars are added at build time (`ADD --checksum=sha256:…` from Maven Central), never
+- Ten jars are added at build time (`ADD --checksum=sha256:…` from Maven Central), never
   fetched at pod start: `iceberg-spark-runtime-4.1_2.13-1.12.0`, `iceberg-aws-bundle-1.12.0`,
   `iceberg-delta-lake-1.12.0`, `delta-standalone_2.13-0.6.0`, `delta-storage-2.2.0`,
   `scala-collection-compat_2.13-2.4.3`, `shapeless_2.13-2.3.4`,
-  `scala-parallel-collections_2.13-1.0.4`.
+  `scala-parallel-collections_2.13-1.0.4`, `hadoop-aws-3.4.2` and `bundle-2.29.52`. The last
+  two are the S3A filesystem and AWS SDK v2 the platform Spark image also pins: the base
+  image ships hadoop-client without hadoop-aws, and the pre-check reads the Delta log over
+  S3A.
 - The container runs as uid 1000 with `/work` as its working directory.
 
 ## Running
@@ -68,7 +71,8 @@ location must be empty; Lakekeeper refuses a table whose location holds the Delt
 
 Apache-2.0: `iceberg-delta-lake` 1.12.0, `delta-standalone` 0.6.0, `delta-storage` 2.2.0,
 `scala-collection-compat_2.13` 2.4.3, `shapeless_2.13` 2.3.4,
-`scala-parallel-collections_2.13` 1.0.4; Spark 4.1.4 and Iceberg 1.12.0.
+`scala-parallel-collections_2.13` 1.0.4, `hadoop-aws` 3.4.2, AWS SDK v2 bundle 2.29.52;
+Spark 4.1.4 and Iceberg 1.12.0.
 
 ## Build and check
 

@@ -81,6 +81,14 @@ class ParseTargetTest(unittest.TestCase):
         ):
             precheck.parse_target("a.b.c.d")
 
+    def test_namespace_and_table_drops_the_catalog(self):
+        self.assertEqual(
+            precheck.namespace_and_table(
+                precheck.parse_target("warehouse.gold.events")
+            ),
+            ("gold", "events"),
+        )
+
 
 class BaseDigestTwinTest(unittest.TestCase):
     def test_from_digest_matches_platform_spark_image(self):
@@ -101,6 +109,11 @@ class BaseDigestTwinTest(unittest.TestCase):
             self.fail(f"no FROM line in {path}")
 
         self.assertEqual(from_digest(ours), from_digest(platform))
+
+    def test_s3a_jars_are_shipped(self):
+        dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+        self.assertIn("hadoop-aws-3.4.2.jar", dockerfile)
+        self.assertIn("bundle-2.29.52.jar", dockerfile)
 
 
 if __name__ == "__main__":
