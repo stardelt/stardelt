@@ -8,6 +8,17 @@ import ErrorBox from '../components/ErrorBox'
 import { useMe } from '../hooks'
 import { RunStateBadge, formatWhen } from './Pipelines'
 import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
 
 /**
  * Proposals: the changes waiting for a person (stardelt/stardelt#123). A checked publishing run
@@ -188,10 +199,11 @@ export default function Proposals() {
                 key={value}
                 type="button"
                 variant="raised"
+                size="sm"
                 aria-pressed={filter === value}
-                className={`px-2.5 py-1 text-xs ${
+                className={
                   filter === value ? 'border-accent/60 bg-accent/15 text-text' : ''
-                }`}
+                }
                 onClick={() => setFilter(value)}
               >
                 {label}
@@ -219,22 +231,22 @@ export default function Proposals() {
       )}
 
       {visible.length > 0 && (
-        <div className="card overflow-x-auto">
-          <table className="w-full text-sm">
-            <caption className="sr-only">The changes waiting for a person.</caption>
-            <thead className="bg-bg-soft/50">
-              <tr>
-                <th scope="col" className="th px-3 py-2.5">Change</th>
-                <th scope="col" className="th px-3 py-2.5">Run</th>
-                <th scope="col" className="th px-3 py-2.5">Started by</th>
-                <th scope="col" className="th px-3 py-2.5">Status</th>
-                <th scope="col" className="th px-3 py-2.5">Checks</th>
-                <th scope="col" className="th px-3 py-2.5">Tables</th>
-                <th scope="col" className="th px-3 py-2.5">Branch</th>
-                <th scope="col" className="th px-3 py-2.5">Decision</th>
-              </tr>
-            </thead>
-            <tbody>
+        <Card className="overflow-x-auto py-0">
+          <Table className="w-full text-sm">
+            <TableCaption className="sr-only">The changes waiting for a person.</TableCaption>
+            <TableHeader className="bg-bg-soft/50">
+              <TableRow>
+                <TableHead scope="col" className="px-3 py-2.5">Change</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Run</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Started by</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Status</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Checks</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Tables</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Branch</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Decision</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {visible.map(({ row, checks: runChecks, auditBranch, auditedTables, decision }) => {
                 const passed = runChecks.filter((check) => check.passed === true).length
                 const failed = runChecks.filter((check) => check.passed !== true)
@@ -260,42 +272,42 @@ export default function Proposals() {
                       : row.triggeredBy)
                 const key = `${row.namespace}/${row.name}`
                 return (
-                  <tr key={`${key}/${row.runId}`}>
-                    <td className="td px-3">
+                  <TableRow key={`${key}/${row.runId}`}>
+                    <TableCell className="px-3">
                       <Link to={pipelineHref(row)} className="font-mono text-xs break-all underline">
                         {row.name}
                       </Link>
                       <span className="block text-xs text-text-mute">
                         {row.ownerGroup ?? 'administrators'}
                       </span>
-                    </td>
-                    <td className="td px-3 whitespace-nowrap">
+                    </TableCell>
+                    <TableCell className="px-3 whitespace-nowrap">
                       <Link to={runHref(row)} className="underline">
                         {formatWhen(row.startedAt).text}
                       </Link>{' '}
                       <RunStateBadge state={row.state} />
-                    </td>
-                    <td className="td px-3 whitespace-nowrap">{startedBy}</td>
-                    <td
-                      className={`td px-3 whitespace-nowrap ${
+                    </TableCell>
+                    <TableCell className="px-3 whitespace-nowrap">{startedBy}</TableCell>
+                    <TableCell
+                      className={`px-3 whitespace-nowrap ${
                         status === 'Failed checks' ? 'text-bad' : 'text-text-dim'
                       }`}
                     >
                       {status}
-                    </td>
-                    <td
-                      className="td px-3 tabular-nums"
+                    </TableCell>
+                    <TableCell
+                      className="px-3 tabular-nums"
                       title={failed.length > 0 ? failed.map((check) => check.name).join(', ') : undefined}
                     >
                       {passed}/{runChecks.length}
-                    </td>
-                    <td className="td px-3">
+                    </TableCell>
+                    <TableCell className="px-3">
                       {auditedTables.length > 0 ? auditedTables.join(', ') : '—'}
-                    </td>
-                    <td className="td px-3">
+                    </TableCell>
+                    <TableCell className="px-3">
                       <code className="font-mono text-xs">{auditBranch}</code>
-                    </td>
-                    <td className="td px-3">
+                    </TableCell>
+                    <TableCell className="px-3">
                       {decision ? (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Link
@@ -308,9 +320,8 @@ export default function Proposals() {
                         </div>
                       ) : rejecting === `${key}/${row.runId}` ? (
                         <div className="min-w-56 space-y-1.5">
-                          <textarea
+                          <Textarea
                             aria-label="Why are you rejecting this change?"
-                            className="input min-h-[4rem] resize-y text-xs"
                             maxLength={1000}
                             value={rejectReason}
                             onChange={(event) => setRejectReason(event.target.value)}
@@ -319,7 +330,7 @@ export default function Proposals() {
                             <Button
                               type="button"
                               variant="raised"
-                              className="px-2.5 py-1 text-xs"
+                              size="sm"
                               disabled={rejectReason.trim() === '' || reject.isPending}
                               onClick={() =>
                                 reject.mutate({ row, reason: rejectReason.trim() })
@@ -330,7 +341,7 @@ export default function Proposals() {
                             <Button
                               type="button"
                               variant="raised"
-                              className="px-2.5 py-1 text-xs"
+                              size="sm"
                               onClick={() => {
                                 setRejecting(null)
                                 setRejectReason('')
@@ -343,14 +354,14 @@ export default function Proposals() {
                       ) : (
                         <div className="flex flex-wrap items-center gap-1.5">
                           {mayEdit.get(key) !== true ? (
-                            <Button type="button" variant="raised" className="px-2.5 py-1 text-xs" disabled>
+                            <Button type="button" variant="raised" size="sm" disabled>
                               Only the owner group can approve.
                             </Button>
                           ) : failedChecks.length > 0 ? (
                             <Button
                               type="button"
                               variant="raised"
-                              className="px-2.5 py-1 text-xs"
+                              size="sm"
                               disabled
                               title={failedChecks.map((check) => check.name).join(', ')}
                             >
@@ -360,7 +371,7 @@ export default function Proposals() {
                             <Button
                               type="button"
                               variant="raised"
-                              className="px-2.5 py-1 text-xs"
+                              size="sm"
                               onClick={() => approve.mutate(row)}
                             >
                               Approve and publish
@@ -369,7 +380,7 @@ export default function Proposals() {
                           <Button
                             type="button"
                             variant="raised"
-                            className="px-2.5 py-1 text-xs"
+                            size="sm"
                             disabled={mayEdit.get(key) !== true}
                             onClick={() => {
                               setRejecting(`${key}/${row.runId}`)
@@ -380,13 +391,13 @@ export default function Proposals() {
                           </Button>
                         </div>
                       )}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 )
               })}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
+        </Card>
       )}
 
       <section aria-labelledby="agent-plans" className="space-y-2" data-testid="agent-plans">

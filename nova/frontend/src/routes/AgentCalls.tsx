@@ -4,6 +4,19 @@ import { useQuery } from '@tanstack/react-query'
 import { api, type McpCall } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { formatDurationMs, formatTime, relativeTime } from '../format'
+import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 
 // The administrator's view of the hosted MCP endpoint (stardelt-nova#975, design
 // agent-access.md §4 and §9, T7): every `/mcp` tool call, newest first — who, which
@@ -44,11 +57,11 @@ export default function AgentCalls() {
 
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <label htmlFor="agent-calls-person" className="label block mb-1.5">Person</label>
-          <input
+          <Label htmlFor="agent-calls-person" className="block mb-1.5">Person</Label>
+          <Input
             id="agent-calls-person"
             type="search"
-            className="input w-full sm:w-64"
+            className="w-full sm:w-64"
             placeholder="the signed-in subject"
             value={person}
             autoComplete="off"
@@ -57,11 +70,11 @@ export default function AgentCalls() {
           />
         </div>
         <div>
-          <label htmlFor="agent-calls-tool" className="label block mb-1.5">Tool</label>
-          <input
+          <Label htmlFor="agent-calls-tool" className="block mb-1.5">Tool</Label>
+          <Input
             id="agent-calls-tool"
             type="search"
-            className="input w-full sm:w-56"
+            className="w-full sm:w-56"
             placeholder="sql_read"
             value={tool}
             autoComplete="off"
@@ -70,17 +83,17 @@ export default function AgentCalls() {
           />
         </div>
         <div>
-          <label htmlFor="agent-calls-limit" className="label block mb-1.5">Show</label>
-          <select
+          <Label htmlFor="agent-calls-limit" className="block mb-1.5">Show</Label>
+          <NativeSelect
             id="agent-calls-limit"
-            className="input !w-auto"
+            className="w-auto"
             value={limit}
             onChange={(event) => setLimit(Number(event.target.value))}
           >
             {LIMITS.map((value) => (
-              <option key={value} value={value}>{value}</option>
+              <NativeSelectOption key={value} value={value}>{value}</NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
         </div>
       </div>
 
@@ -90,40 +103,40 @@ export default function AgentCalls() {
       )}
 
       {calls.isSuccess && (
-        <div className="card relative overflow-x-auto">
-          <table className="w-full min-w-[44rem] text-sm">
-            <caption className="sr-only">Agent calls, newest first</caption>
-            <thead className="bg-bg-soft/50">
-              <tr>
-                <th scope="col" className="th px-5 py-2.5">When</th>
-                <th scope="col" className="th px-3 py-2.5">Person</th>
-                <th scope="col" className="th px-3 py-2.5">Client</th>
-                <th scope="col" className="th px-3 py-2.5">Tool</th>
-                <th scope="col" className="th px-3 py-2.5">Mode</th>
-                <th scope="col" className="th px-3 py-2.5">Status</th>
-                <th scope="col" className="th px-3 py-2.5 text-right">Duration</th>
-                <th scope="col" className="th px-3 py-2.5">Arguments</th>
-              </tr>
-            </thead>
-            <tbody>
+        <Card className="relative overflow-x-auto py-0">
+          <Table className="min-w-[44rem] text-sm">
+            <TableCaption className="sr-only">Agent calls, newest first</TableCaption>
+            <TableHeader className="bg-bg-soft/50">
+              <TableRow>
+                <TableHead scope="col" className="px-5 py-2.5">When</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Person</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Client</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Tool</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Mode</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Status</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5 text-right">Duration</TableHead>
+                <TableHead scope="col" className="px-3 py-2.5">Arguments</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {rows.length === 0 && (
-                <tr>
-                  <td className="px-5 py-6" colSpan={8}>
+                <TableRow>
+                  <TableCell className="px-5 py-6" colSpan={8}>
                     <p className="font-medium">No agent calls yet.</p>
                     <p className="text-text-mute mt-1 max-w-2xl">
                       Every /mcp tool call is recorded here: who, which client, which tool, the
                       status, the duration and a hash of the arguments — never the arguments
                       themselves.
                     </p>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               )}
               {rows.map((call) => (
                 <Row key={`${call.atMs}-${call.sub}-${call.tool}-${call.argumentsSha256}`} call={call} />
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
+        </Card>
       )}
     </div>
   )
@@ -133,30 +146,30 @@ export default function AgentCalls() {
 function Row({ call }: { call: McpCall }) {
   const bad = call.status !== 'ok'
   return (
-    <tr className="border-t border-border/70">
-      <td
-        className="td px-5 py-3 text-text-dim whitespace-nowrap"
+    <TableRow className="border-t border-border/70">
+      <TableCell
+        className="px-5 py-3 text-text-dim whitespace-nowrap"
         title={formatTime(call.atMs)}
       >
         {relativeTime(call.atMs)}
-      </td>
-      <td className="td px-3 py-3 font-mono text-xs break-words">{call.sub}</td>
-      <td className="td px-3 py-3 text-text-dim break-words">
+      </TableCell>
+      <TableCell className="px-3 py-3 font-mono text-xs break-words">{call.sub}</TableCell>
+      <TableCell className="px-3 py-3 text-text-dim break-words">
         {call.client ?? <span className="text-text-mute">—</span>}
-      </td>
-      <td className="td px-3 py-3 font-mono text-xs break-words">{call.tool}</td>
-      <td className="td px-3 py-3 text-text-dim whitespace-nowrap">
+      </TableCell>
+      <TableCell className="px-3 py-3 font-mono text-xs break-words">{call.tool}</TableCell>
+      <TableCell className="px-3 py-3 text-text-dim whitespace-nowrap">
         {call.mode ?? <span className="text-text-mute">—</span>}
-      </td>
-      <td className={bad ? 'td px-3 py-3 text-bad whitespace-nowrap' : 'td px-3 py-3 whitespace-nowrap'}>
+      </TableCell>
+      <TableCell className={bad ? 'px-3 py-3 text-bad whitespace-nowrap' : 'px-3 py-3 whitespace-nowrap'}>
         {call.status}
-      </td>
-      <td className="td px-3 py-3 text-right text-text-dim whitespace-nowrap">
+      </TableCell>
+      <TableCell className="px-3 py-3 text-right text-text-dim whitespace-nowrap">
         {formatDurationMs(call.durationMs)}
-      </td>
-      <td className="td px-3 py-3 font-mono text-xs text-text-mute whitespace-nowrap" title={call.argumentsSha256}>
+      </TableCell>
+      <TableCell className="px-3 py-3 font-mono text-xs text-text-mute whitespace-nowrap" title={call.argumentsSha256}>
         {call.argumentsSha256.slice(0, 12)}
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   )
 }
