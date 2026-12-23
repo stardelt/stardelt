@@ -7,6 +7,7 @@ import { ApiError, api, errorMessage, formatCell, type ColumnSource, type Iceber
 import { useCatalogs } from '../components/CatalogSelect'
 import CatalogBreadcrumb from '../components/CatalogBreadcrumb'
 import CatalogOverview from '../components/CatalogOverview'
+import CatalogSearchResults from '../components/CatalogSearchResults'
 import CatalogTree from '../components/CatalogTree'
 import ErrorBox from '../components/ErrorBox'
 import { StatusBadge } from '../components/StatusBadge'
@@ -55,6 +56,7 @@ export default function Catalog() {
   // The catalog the person chose. Absent means the API's default, which is what every
   // request did before there were several catalogs.
   const catalog = params.get('catalog') ?? undefined
+  const q = params.get('q')?.trim() ?? ''
   // The schema page: `?catalog=C&ns=S` with no table (stardelt-nova#585). A table opened
   // from the tree lives in this page's state, so its URL still has no `tbl`.
   const nsParam = params.get('ns')
@@ -136,6 +138,8 @@ export default function Catalog() {
           <TableDetail ns={selected.ns} tbl={selected.tbl} catalog={catalog} kind={selected.kind} />
         ) : schema ? (
           <SchemaOverview catalog={catalogName ?? ''} ns={schema} />
+        ) : q.length >= 2 ? (
+          <CatalogSearchResults query={q} />
         ) : currentCatalog ? (
           <CatalogOverview catalog={currentCatalog} />
         ) : (
