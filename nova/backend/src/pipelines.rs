@@ -115,6 +115,22 @@ use crate::connection_routes::SignedIn;
 use crate::deployments::{BundlePlan, PlanChange, PlanFile, PlanIssue};
 use crate::error::Fail;
 use crate::notebooks::{self, NotebookStore};
+#[cfg(test)]
+use crate::pipeline_validate::{
+    DBT_BAD_THREADS, DBT_BAD_VARS, DBT_NEEDS_PROJECT, DBT_NEEDS_SELECT, DBT_PROJECT_PINS,
+    MAX_NOTEBOOK_PARAM_VALUE_CHARS, MAX_NOTEBOOK_PARAMS, MAX_NOTEBOOK_PARAMS_JSON_CHARS,
+    MAX_PARAM_VALUE_CHARS, MAX_STATEMENT_CHARS, NOTEBOOK_NAME_RULE, NOTEBOOK_PARAM_NAMES,
+    NOTEBOOK_PARAM_VALUE, NOTEBOOK_PARAMS_TOO_LONG, NOTEBOOK_TOO_MANY_PARAMS, PARAM_NAMES,
+    PARAM_VALUE_NUL, PARAM_VALUE_TOO_LONG, PYTHON_NAME_RULE, QUALITY_CHECK_AUDIT_TABLE,
+    QUALITY_CHECK_BAD_SEVERITY, QUALITY_CHECK_NAME_TWICE, QUALITY_CHECK_NEEDS_NAME,
+    QUALITY_CHECK_NEEDS_SQL, QUALITY_NEEDS_CHECKS, SPARK_BAD_REFRESH, SPARK_NEEDS_PROJECT,
+    SPARK_PROJECT_RULE, SPARK_REFRESH_TWICE, TOO_MANY_PARAMS, connection_ok, invalid_sql,
+};
+use crate::pipeline_validate::{
+    QualityCheck, agent_config, dbt_config, invalid_name, no_such_dbt_archive_message,
+    python_config, quality_config, spark_graph_problems, spark_pipeline_config, validate_notebook,
+    validate_params, validate_sql,
+};
 
 /// The `Pipeline` resources of the platform namespace: the cluster, or memory in tests.
 pub enum PipelineResources {
@@ -840,20 +856,9 @@ fn created_age_seconds(resource: &Value) -> Option<f64> {
 pub const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
 pub const MANAGED_BY_NOVA: &str = "stardelt-nova";
 
-/// The longest statement a scheduled pipeline may carry.
-const MAX_STATEMENT_CHARS: usize = 20_000;
-
 /// At most this many pipelines created per user per hour (`AppState::pipeline_creates`).
 const CREATES_PER_HOUR: usize = 10;
 const CREATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-
-fn invalid_name() -> &'static str {
-    "name must be 1 to 40 lower-case letters, digits and dashes, starting with a letter"
-}
-
-fn invalid_sql() -> &'static str {
-    "give the statement to run (up to 20,000 characters)"
-}
 
 /// The name rules of the CRD and of `ServicePrincipalSpec::validate`: 1 to 40 lower-case
 /// letters, digits and dashes, starting with a letter and not ending with a dash.
@@ -873,36 +878,10 @@ pub(crate) fn validate_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// `sql`, trimmed: not empty, at most 20,000 characters, no NUL; one trailing `;` is dropped so
-/// the loader does not have to guess. Answers the statement as it is stored.
-fn validate_sql(sql: &str) -> Result<String, String> {
-    let trimmed = sql.trim();
-    let statement = trimmed
-        .strip_suffix(';')
-        .map(str::trim_end)
-        .unwrap_or(trimmed);
-    if statement.is_empty()
-        || statement.chars().count() > MAX_STATEMENT_CHARS
-        || statement.contains('\0')
-    {
-        return Err(invalid_sql().into());
-    }
-    Ok(statement.to_string())
-}
-
 // ---------------------------------------------------------------------------
 // Parameters and advanced options (`Schedule`, #223)
 // ---------------------------------------------------------------------------
 
-/// At most this many `${params.<name>}` values per schedule (#223).
-const MAX_PARAMS: usize = 16;
-/// The longest parameter value the resource may carry.
-const MAX_PARAM_VALUE_CHARS: usize = 256;
-
-const PARAM_NAMES: &str = "parameter names are lower-case letters, digits and underscores";
-const TOO_MANY_PARAMS: &str = "at most 16 parameters";
-const PARAM_VALUE_TOO_LONG: &str = "a parameter value is at most 256 characters";
-const PARAM_VALUE_NUL: &str = "a parameter value cannot contain NUL";
 const RETRIES_RANGE: &str = "retries are 0 to 5";
 const BACKOFF_RANGE: &str = "the wait between retries is 1 to 60 minutes";
 const TIMEOUT_RANGE: &str = "the time limit is 1 to 720 minutes";
@@ -916,296 +895,17 @@ const DEFAULT_BACKOFF_MINUTES: i64 = 5;
 const DEFAULT_TIMEOUT_MINUTES: i64 = 120;
 const DEFAULT_CONCURRENCY: &str = "Forbid";
 
-/// `^[a-z][a-z0-9_]{0,31}$`: the names the loader expands as `${params.<name>}`.
-fn valid_param_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 32
-        && bytes[0].is_ascii_lowercase()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
-}
-
-/// The parameter table a schedule may carry: at most 16 values, lower-case names, short values
-/// without NUL. `Err` is the sentence the caller sees.
-fn validate_params(params: &BTreeMap<String, String>) -> Result<(), String> {
-    if params.len() > MAX_PARAMS {
-        return Err(TOO_MANY_PARAMS.into());
-    }
-    for (name, value) in params {
-        if !valid_param_name(name) {
-            return Err(PARAM_NAMES.into());
-        }
-        if value.contains('\0') {
-            return Err(PARAM_VALUE_NUL.into());
-        }
-        if value.chars().count() > MAX_PARAM_VALUE_CHARS {
-            return Err(PARAM_VALUE_TOO_LONG.into());
-        }
-    }
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // The notebook task (`Schedule`, #237)
 // ---------------------------------------------------------------------------
 
-/// The most parameters one notebook task may pass to papermill — the CRD's
-/// `maxProperties` for `config.params`.
-const MAX_NOTEBOOK_PARAMS: usize = 32;
-/// The longest one notebook parameter value may be, in characters.
-const MAX_NOTEBOOK_PARAM_VALUE_CHARS: usize = 256;
-/// The longest the `params` JSON object string may be — the CRD's CEL limit.
-const MAX_NOTEBOOK_PARAMS_JSON_CHARS: usize = 4096;
-/// The longest a python task's `config.params` JSON object string may be — the CRD's CEL limit.
-const MAX_PYTHON_PARAMS_JSON_CHARS: usize = 4096;
-
 const ONE_OF_STATEMENT_NOTEBOOK_OR_DBT: &str = "give a statement, a notebook, a python task, a dbt run, a quality run or a spark-pipeline graph or an agent task";
-const NOTEBOOK_NAME_RULE: &str = "the notebook name is a .ipynb file name (letters, digits, \
-                                  dots, dashes, underscores and spaces)";
-const PYTHON_NAME_RULE: &str = "a python task names a .py file: a letter or digit, then \
-                                letters, digits, dots, dashes, underscores and spaces, \
-                                ending in .py";
-const PYTHON_NEEDS_VERSION: &str =
-    "a python task needs config.objectVersion (the published version)";
-const PYTHON_PARAMS_TOO_LONG: &str = "the python parameters are too long";
-const NOTEBOOK_PARAM_NAMES: &str = "parameter names are letters, digits and underscores";
-const NOTEBOOK_TOO_MANY_PARAMS: &str = "at most 32 parameters";
-const NOTEBOOK_PARAM_VALUE: &str = "a parameter value is at most 256 characters";
-const NOTEBOOK_PARAMS_TOO_LONG: &str = "the parameters are too long";
-const CONNECTION_RULE: &str = "a connection name is 1 to 40 lower-case letters, digits and \
-                               dashes, starting and ending with a letter or digit";
 /// An update cannot change what a pipeline runs (#237): the kind is the resource's.
 const NOTEBOOK_PIPELINE: &str = "this pipeline runs a notebook";
 const STATEMENT_PIPELINE: &str = "this pipeline runs a statement";
 
-/// `^[A-Za-z_][A-Za-z0-9_]{0,63}$`: the parameter names papermill binds. Notebook names are
-/// valid under the publish route's rule, so a schedule can only name a notebook a publish
-/// accepts (`notebooks::valid_name`, the CRD's own regular expression).
-fn valid_notebook_param_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-}
-
-/// The notebook a schedule pins, checked the way the CRD and the loader check it. `Err` is the
-/// sentence the caller sees; `Ok` is the `config.params` JSON text, keys sorted by
-/// [`BTreeMap`], which is what the task carries.
-fn validate_notebook(notebook: &NotebookRequest) -> Result<String, String> {
-    if !notebooks::valid_name(&notebook.name) {
-        return Err(NOTEBOOK_NAME_RULE.into());
-    }
-    if notebook.params.len() > MAX_NOTEBOOK_PARAMS {
-        return Err(NOTEBOOK_TOO_MANY_PARAMS.into());
-    }
-    for (name, value) in &notebook.params {
-        if !valid_notebook_param_name(name) {
-            return Err(NOTEBOOK_PARAM_NAMES.into());
-        }
-        // The one sentence covers both: a value that would not fit papermill's call.
-        if value.chars().count() > MAX_NOTEBOOK_PARAM_VALUE_CHARS || value.contains('\0') {
-            return Err(NOTEBOOK_PARAM_VALUE.into());
-        }
-    }
-    let params = serde_json::to_string(&notebook.params)
-        .map_err(|_| NOTEBOOK_PARAMS_TOO_LONG.to_string())?;
-    if params.chars().count() > MAX_NOTEBOOK_PARAMS_JSON_CHARS {
-        return Err(NOTEBOOK_PARAMS_TOO_LONG.into());
-    }
-    if let Some(connection) = &notebook.connection
-        && !connection_ok(connection)
-    {
-        return Err(CONNECTION_RULE.into());
-    }
-    Ok(params)
-}
-
-/// `^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.py$`, without a regex dependency — the CRD's rule.
-fn valid_python_name(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".py") else {
-        return false;
-    };
-    if stem.is_empty() || stem.len() > 128 {
-        return false;
-    }
-    let mut chars = stem.chars();
-    if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
-        return false;
-    }
-    stem.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'))
-}
-
-/// The file, version and parameter JSON of a `python` task, or the sentence the caller sees.
-fn python_config(request: &PythonRequest) -> Result<(String, String, String), String> {
-    if !valid_python_name(&request.file) {
-        return Err(PYTHON_NAME_RULE.into());
-    }
-    if request.object_version.is_empty()
-        || request.object_version.len() > 128
-        || request.object_version.chars().any(char::is_whitespace)
-    {
-        return Err(PYTHON_NEEDS_VERSION.into());
-    }
-    let params =
-        serde_json::to_string(&request.params).map_err(|_| PYTHON_PARAMS_TOO_LONG.to_string())?;
-    if params.chars().count() > MAX_PYTHON_PARAMS_JSON_CHARS {
-        return Err(PYTHON_PARAMS_TOO_LONG.into());
-    }
-    Ok((request.file.clone(), request.object_version.clone(), params))
-}
-
-/// `ghcr.io/stardelt/agent` by tag, by digest or both — the CRD's rule and `AgentPod`'s.
-fn agent_image_ok(image: &str) -> bool {
-    const REPOSITORY: &str = "ghcr.io/stardelt/agent";
-    let Some(rest) = image.strip_prefix(REPOSITORY) else {
-        return false;
-    };
-    let (tag, digest) = match rest.split_once('@') {
-        Some((tag, digest)) => (tag, Some(digest)),
-        None => (rest, None),
-    };
-    if let Some(digest) = digest {
-        let Some(hex) = digest.strip_prefix("sha256:") else {
-            return false;
-        };
-        let lower_hex = hex.len() == 64
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if !lower_hex {
-            return false;
-        }
-    }
-    if tag.is_empty() {
-        return digest.is_some();
-    }
-    let Some(tag) = tag.strip_prefix(':') else {
-        return false;
-    };
-    let bytes = tag.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 128
-        && (bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_')
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-/// A `ModelEndpoint` name: 1 to 63 bytes, lower-case letters, digits and dashes, starting and
-/// ending with a letter or digit.
-fn agent_model_ok(model: &str) -> bool {
-    let bytes = model.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 63
-        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-}
-
-/// The default agent tools: `catalog`, `sql_read`, `sql_explain`, `pipeline_logs`, `propose`.
-const AGENT_TOOLS: [&str; 5] = [
-    "catalog",
-    "sql_read",
-    "sql_explain",
-    "pipeline_logs",
-    "propose",
-];
-
-/// The rules of an `agent` task (#26), with the same sentences as the CRD's `validate_agent_task`.
-fn agent_config(agent: &AgentRequest) -> Result<AgentRequest, String> {
-    let goal_len = agent.goal.chars().count();
-    if !(1..=4000).contains(&goal_len) {
-        return Err("an agent goal is 1 to 4000 characters".to_string());
-    }
-    if agent.image != "default" && !agent_image_ok(&agent.image) {
-        return Err(
-            "an agent image is `default` or ghcr.io/stardelt/agent, by tag, by digest, or both"
-                .to_string(),
-        );
-    }
-    if agent.model != "default" && !agent_model_ok(&agent.model) {
-        return Err("an agent model is `default` or the name of a ModelEndpoint".to_string());
-    }
-    if agent.tools.len() > 16 {
-        return Err("an agent task names at most 16 tools".to_string());
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for tool in &agent.tools {
-        if !AGENT_TOOLS.contains(&tool.as_str()) {
-            return Err(format!("an agent task names an unknown tool `{tool}`"));
-        }
-        if !seen.insert(tool.as_str()) {
-            return Err("an agent task names each tool once".to_string());
-        }
-    }
-    if !(1..=10000000).contains(&agent.budget.max_model_tokens) {
-        return Err("an agent budget's maxModelTokens is 1 to 10000000".to_string());
-    }
-    if !(1..=1000).contains(&agent.budget.max_tool_calls) {
-        return Err("an agent budget's maxToolCalls is 1 to 1000".to_string());
-    }
-    if !(1..=1440).contains(&agent.budget.max_minutes) {
-        return Err("an agent budget's maxMinutes is 1 to 1440".to_string());
-    }
-    Ok(agent.clone())
-}
-
-/// The CRD's rule for `tasks[].connection` (`crd.rs`: `^[a-z]([a-z0-9-]*[a-z0-9])?$`, ≤ 40).
-fn connection_ok(name: &str) -> bool {
-    (1..=40).contains(&name.len())
-        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
-        && name
-            .bytes()
-            .last()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-/// The `dbt` task (`#112`): the sentences of `demos/dags/stardelt_pipelines/plan.py`, verbatim,
-/// so Nova refuses exactly what the loader refuses.
-const DBT_NEEDS_PROJECT: &str =
-    "a dbt task needs config.project (a directory under /opt/dbt/projects in the tool image)";
-const DBT_NEEDS_SELECT: &str = "a dbt task needs exactly one of config.select (one dbt selector) \
-                                and config.batches (a JSON array of 1 to 8 selectors, run in order)";
-const DBT_BAD_THREADS: &str = "dbt threads must be a digit string from 1 to 16 (default `4`)";
-const DBT_BAD_VARS: &str = "dbt vars must be a JSON object string of string values";
-const DBT_PROJECT_PINS: &str = "dbt projectVersion and projectSha256 go together: the \
-    archive's object version and its lower-case hex sha256 (64 characters)";
 const DBT_ARCHIVE_CHANGED: &str = "the dbt project archive is not the pinned bytes (its \
     sha256 changed; deploy the bundle again)";
-fn no_such_dbt_archive_message(group: &str) -> String {
-    format!("that dbt project archive version does not exist in group {group}")
-}
-/// At most this many selectors in one `batches` chain (the loader's `MAX_DBT_BATCHES`).
-const MAX_DBT_BATCHES: usize = 8;
-/// At most this many dbt threads (the loader's `MAX_DBT_THREADS`).
-const MAX_DBT_THREADS: u8 = 16;
-/// The longest the `vars` JSON object string may be — the CRD's CEL limit for a `config` value.
-const MAX_DBT_VARS_JSON_CHARS: usize = 4096;
-
-/// The `quality` task (`#114`): the sentences of `demos/dags/stardelt_pipelines/plan.py`'s
-/// `_quality_checks`, verbatim, so Nova refuses exactly what the loader refuses.
-const MAX_QUALITY_CHECKS: usize = 50;
-const MAX_CHECK_SQL_CHARS: usize = 20000;
-const QUALITY_NEEDS_CHECKS: &str = "a quality task needs checks (a list of 1 to 50 SQL assertions)";
-const QUALITY_CHECK_NEEDS_NAME: &str = "a check needs a name (1 to 63 letters, digits, dashes or \
-                                        underscores, starting with a letter or a digit)";
-const QUALITY_CHECK_NAME_TWICE: &str = "the check name is used twice";
-const QUALITY_CHECK_NEEDS_SQL: &str =
-    "a check's sql must be a non-empty string of at most 20000 characters";
-const QUALITY_CHECK_BAD_SEVERITY: &str = "a check's severity must be error or warn";
-const QUALITY_CHECK_AUDIT_TABLE: &str =
-    "`${table}` needs `publish: wap` on the pipeline: it is the audit branch of a wap run";
 
 /// A project is one directory name under the tool image's `/opt/dbt/projects`: the loader's
 /// `^[a-z][a-z0-9-]{0,38}$`.
@@ -1219,144 +919,6 @@ pub(crate) fn valid_dbt_project(project: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-/// The `dbt` task's `config` map as the resource stores it, checked the way `plan.py` checks it:
-/// the project, exactly one of `select` and `batches`, the threads as a digit string, and the
-/// `--vars` text. `Err` is the sentence the caller sees.
-fn dbt_config(request: &DbtRequest) -> Result<BTreeMap<String, String>, String> {
-    if !valid_dbt_project(&request.project) {
-        return Err(DBT_NEEDS_PROJECT.into());
-    }
-    let mut config = BTreeMap::new();
-    config.insert("project".to_string(), request.project.clone());
-    match (request.select.as_deref(), request.batches.as_deref()) {
-        (Some(select), None) => {
-            if select.trim().is_empty() {
-                return Err(DBT_NEEDS_SELECT.into());
-            }
-            config.insert("select".to_string(), select.to_string());
-        }
-        (None, Some(batches)) => {
-            if batches.is_empty()
-                || batches.len() > MAX_DBT_BATCHES
-                || batches.iter().any(|select| select.trim().is_empty())
-            {
-                return Err(DBT_NEEDS_SELECT.into());
-            }
-            let batches =
-                serde_json::to_string(batches).map_err(|_| DBT_NEEDS_SELECT.to_string())?;
-            config.insert("batches".to_string(), batches);
-        }
-        _ => return Err(DBT_NEEDS_SELECT.into()),
-    }
-    let threads = request.threads.unwrap_or(4);
-    if threads == 0 || threads > MAX_DBT_THREADS {
-        return Err(DBT_BAD_THREADS.into());
-    }
-    config.insert("threads".to_string(), threads.to_string());
-    if let Some(vars) = &request.vars {
-        let vars = serde_json::to_string(vars).map_err(|_| DBT_BAD_VARS.to_string())?;
-        if vars.chars().count() > MAX_DBT_VARS_JSON_CHARS {
-            return Err(DBT_BAD_VARS.into());
-        }
-        config.insert("vars".to_string(), vars);
-    }
-    match (&request.project_version, &request.project_sha256) {
-        (None, None) => {}
-        (Some(version), Some(sha256)) => {
-            if !notebooks::object_version_ok(version) || !valid_sha256(sha256) {
-                return Err(DBT_PROJECT_PINS.into());
-            }
-            config.insert("projectVersion".to_string(), version.clone());
-            config.insert("projectSha256".to_string(), sha256.clone());
-        }
-        _ => return Err(DBT_PROJECT_PINS.into()),
-    }
-    Ok(config)
-}
-
-/// `^[0-9a-f]{64}$`: the lower-case hex SHA-256 of a pinned dbt project archive.
-fn valid_sha256(sha256: &str) -> bool {
-    sha256.len() == 64
-        && sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// The `quality` task's `severity` values the loader accepts (`plan.py`'s `SEVERITIES`).
-const QUALITY_SEVERITIES: [&str; 2] = ["error", "warn"];
-
-/// `^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`: the loader's `_CHECK_NAME`.
-fn valid_check_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 63
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
-}
-
-/// One SQL assertion of a `quality` task as the resource stores it: the severity is resolved
-/// (`"error"` when the request gave none).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct QualityCheck {
-    name: String,
-    sql: String,
-    severity: String,
-}
-
-/// The `quality` task's checks, checked the way `plan.py`'s `_quality_checks` checks them: 1 to
-/// 50 assertions, a unique loader-shaped name each, non-empty SQL, with `${table}` only when the
-/// pipeline has `publish: wap` or `publish: proposal` (the audit branch), and `error` or `warn`.
-/// `Err` is the sentence the caller sees.
-fn quality_config(
-    request: &QualityRequest,
-    publish: Option<Publish>,
-) -> Result<Vec<QualityCheck>, String> {
-    if request.checks.is_empty() || request.checks.len() > MAX_QUALITY_CHECKS {
-        return Err(QUALITY_NEEDS_CHECKS.into());
-    }
-    let mut checks: Vec<QualityCheck> = Vec::with_capacity(request.checks.len());
-    for check in &request.checks {
-        if !valid_check_name(&check.name) {
-            return Err(QUALITY_CHECK_NEEDS_NAME.into());
-        }
-        if checks.iter().any(|done| done.name == check.name) {
-            return Err(QUALITY_CHECK_NAME_TWICE.into());
-        }
-        if check.sql.is_empty() || check.sql.chars().count() > MAX_CHECK_SQL_CHARS {
-            return Err(QUALITY_CHECK_NEEDS_SQL.into());
-        }
-        if check.sql.contains("${table}")
-            && !matches!(publish, Some(Publish::Wap | Publish::Proposal))
-        {
-            return Err(QUALITY_CHECK_AUDIT_TABLE.into());
-        }
-        let severity = match check.severity.as_deref() {
-            None => "error",
-            Some(severity) if QUALITY_SEVERITIES.contains(&severity) => severity,
-            Some(_) => return Err(QUALITY_CHECK_BAD_SEVERITY.into()),
-        };
-        checks.push(QualityCheck {
-            name: check.name.clone(),
-            sql: check.sql.clone(),
-            severity: severity.to_string(),
-        });
-    }
-    Ok(checks)
-}
-
-/// `^[A-Za-z0-9][A-Za-z0-9._/-]{1,127}$`: the CRD's `project` pattern with its 128-character
-/// limit, plus the segments a bundle directory may not carry.
-const SPARK_PROJECT_MAX_CHARS: usize = 128;
-const SPARK_NEEDS_PROJECT: &str =
-    "a spark-pipeline task needs project (the bundle directory with spark-pipeline.yml)";
-const SPARK_PROJECT_RULE: &str = "project must be a relative directory inside the bundle";
-const SPARK_BAD_REFRESH: &str = "refresh must be incremental or full";
-const SPARK_BAD_FULL_REFRESH: &str = "fullRefresh is 1 to 32 dataset names of 1 to 128 characters";
-const SPARK_REFRESH_TWICE: &str =
-    "a spark-pipeline task sets refresh: full or fullRefresh, not both";
 /// `plan.py::SPARK_PIPELINE_NEEDS_WRITES`: a graph's catalog and database come from the task's
 /// writes, so a graph without one dies in the pod (#80).
 const SPARK_GRAPH_NEEDS_WRITES: &str = "spark-pipeline task `{task}` needs writes: the catalog and schema the graph writes, as \
@@ -1364,190 +926,16 @@ const SPARK_GRAPH_NEEDS_WRITES: &str = "spark-pipeline task `{task}` needs write
 /// `plan.py::SPARK_PIPELINE_TWO_TARGETS`.
 const SPARK_GRAPH_ONE_TARGET: &str = "spark-pipeline task `{task}` writes into more than one catalog/schema ({targets}): a graph \
      has one target; split the task";
-const SPARK_NEEDS_GRAPH_FILE: &str =
-    "a spark-pipeline task's files must hold spark-pipeline.yml at the project root";
-const SPARK_TOO_MANY_FILES: &str = "a spark-pipeline graph is at most 64 files";
-const SPARK_BAD_FILE_PATH: &str = "a graph file path is relative to the project directory";
-const SPARK_GRAPH_TOO_LARGE: &str = "a spark-pipeline graph is at most 256 KiB";
-/// At most this many files one graph carries (the CRD's `files` `maxProperties`).
-const MAX_GRAPH_FILES: usize = 64;
-/// The longest one graph file may be (the CRD's file `maxLength`).
-const MAX_GRAPH_FILE_BYTES: usize = 65536;
-/// The largest one graph may be over all its files; the CRD caps the count and each file, the
-/// sum is checked here and by the loader.
-const MAX_GRAPH_BYTES: usize = 262144;
-/// At most this many datasets a full refresh rebuilds (the CRD's `fullRefresh` `maxItems`).
-const MAX_FULL_REFRESH: usize = 32;
-/// The longest one dataset name of `fullRefresh` may be (the CRD's item `maxLength`).
-const MAX_FULL_REFRESH_NAME_CHARS: usize = 128;
-
-/// A `spark-pipeline` task's fields checked the way the CRD checks them (#80): a relative
-/// directory inside the bundle, `incremental` or `full`, and 1 to 32 dataset names — never
-/// `refresh: full` together with a `fullRefresh`. `Err` is the sentence the caller sees.
-fn spark_pipeline_config(request: &SparkPipelineRequest) -> Result<SparkPipelineShape, String> {
-    let project = request.project.as_str();
-    if project.is_empty() {
-        return Err(SPARK_NEEDS_PROJECT.into());
-    }
-    let chars: Vec<char> = project.chars().collect();
-    if chars.len() < 2
-        || chars.len() > SPARK_PROJECT_MAX_CHARS
-        || !chars[0].is_ascii_alphanumeric()
-        || !chars
-            .iter()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '_' | '/' | '-'))
-        || project.ends_with('/')
-        || project
-            .split('/')
-            .any(|part| part == ".." || part == ".git")
-    {
-        return Err(SPARK_PROJECT_RULE.into());
-    }
-    if let Some(refresh) = &request.refresh
-        && !matches!(refresh.as_str(), "incremental" | "full")
-    {
-        return Err(SPARK_BAD_REFRESH.into());
-    }
-    let full_refresh = request.full_refresh.clone().unwrap_or_default();
-    if !full_refresh.is_empty() {
-        if full_refresh.len() > MAX_FULL_REFRESH
-            || full_refresh.iter().any(|name| {
-                name.is_empty()
-                    || name.chars().count() > MAX_FULL_REFRESH_NAME_CHARS
-                    || name.chars().any(char::is_whitespace)
-            })
-        {
-            return Err(SPARK_BAD_FULL_REFRESH.into());
-        }
-        if request.refresh.as_deref() == Some("full") {
-            return Err(SPARK_REFRESH_TWICE.into());
-        }
-    }
-    if !request.files.is_empty() {
-        if request.files.len() > MAX_GRAPH_FILES {
-            return Err(SPARK_TOO_MANY_FILES.into());
-        }
-        if !request.files.contains_key("spark-pipeline.yml") {
-            return Err(SPARK_NEEDS_GRAPH_FILE.into());
-        }
-        let mut total = 0usize;
-        for (path, text) in &request.files {
-            if !graph_file_path_ok(path) {
-                return Err(SPARK_BAD_FILE_PATH.into());
-            }
-            if text.len() > MAX_GRAPH_FILE_BYTES {
-                return Err(SPARK_GRAPH_TOO_LARGE.into());
-            }
-            total += text.len();
-        }
-        if total > MAX_GRAPH_BYTES {
-            return Err(SPARK_GRAPH_TOO_LARGE.into());
-        }
-    }
-    Ok(SparkPipelineShape {
-        project: project.to_string(),
-        refresh: request.refresh.clone(),
-        full_refresh,
-        files: request.files.clone(),
-    })
-}
-
-/// The graph's own `spark-pipeline.yml`, checked the way `plan.py::_spark_pipeline_config`
-/// checks it (#80): the three keys stardelt owns, the `libraries` glob form, and the catalog
-/// block the Connect session needs. `None` means it is a graph the loader accepts.
-fn spark_graph_problems(files: &BTreeMap<String, String>, writes: &[String]) -> Option<String> {
-    let text = files.get("spark-pipeline.yml")?;
-    let document: serde_yaml::Value = match serde_yaml::from_str(text) {
-        Ok(document) => document,
-        Err(error) => {
-            return Some(format!(
-                "spark-pipeline.yml is not YAML: {}",
-                error.to_string().lines().next().unwrap_or("")
-            ));
-        }
-    };
-    let Some(map) = document.as_mapping() else {
-        return Some("spark-pipeline.yml is not a YAML map".into());
-    };
-    // `serde_yaml::Mapping::get`/`contains_key` take `str` (its `Index` impl) — never `&Value`.
-    if ["catalog", "database", "storage"]
-        .iter()
-        .any(|key| map.contains_key(*key))
-    {
-        return Some(
-            "spark-pipeline.yml must not set catalog, database or storage — the task's writes \
-             and the group's bucket set them at run time (#80)"
-                .into(),
-        );
-    }
-    if let Some(libraries) = map.get("libraries") {
-        let Some(list) = libraries.as_sequence().filter(|list| !list.is_empty()) else {
-            return Some("spark-pipeline.yml libraries must be a list of glob entries".into());
-        };
-        for entry in list {
-            let include = entry
-                .as_mapping()
-                .and_then(|entry| entry.get("glob"))
-                .and_then(serde_yaml::Value::as_mapping)
-                .and_then(|glob| glob.get("include"))
-                .and_then(serde_yaml::Value::as_str)
-                .filter(|include| !include.is_empty());
-            let Some(include) = include else {
-                return Some(
-                    "spark-pipeline.yml libraries entries need glob.include: <path or pattern>"
-                        .into(),
-                );
-            };
-            let folder = include.ends_with("/**")
-                && include.matches('*').count() == 2
-                && include.len() > "/**".len();
-            if !folder && (include.contains('*') || include.ends_with('/')) {
-                return Some(format!(
-                    "spark-pipeline.yml libraries glob.include must be a file path or a folder \
-                     ending in /**: {include}"
-                ));
-            }
-        }
-    }
-    let catalog = writes
-        .first()
-        .and_then(|table| table.split('.').next())
-        .unwrap_or_default();
-    let block = format!("spark.sql.catalog.{catalog}.type");
-    let known = map
-        .get("configuration")
-        .and_then(serde_yaml::Value::as_mapping)
-        .is_some_and(|configuration| configuration.contains_key(block.as_str()));
-    if !known {
-        return Some(format!(
-            "catalog `{catalog}` has no `{block}` under `configuration:` — the Connect session \
-             would not know the catalog"
-        ));
-    }
-    None
-}
-
-/// A graph file's path is relative to the project directory: segments of letters, digits, `.`,
-/// `_` and `-`, the first character a letter or digit, and no `..` segment.
-fn graph_file_path_ok(path: &str) -> bool {
-    let mut chars = path.chars();
-    match chars.next() {
-        Some(first) if first.is_ascii_alphanumeric() => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
-        && !path.split('/').any(|part| part == "..")
-}
 
 /// A `spark-pipeline` task of a task list as the resource stores it (#80): the bundle directory,
 /// the resolved refresh mode and the datasets a full refresh rebuilds (`full_refresh` stays
 /// empty when the request gave none).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SparkPipelineShape {
-    project: String,
-    refresh: Option<String>,
-    full_refresh: Vec<String>,
-    files: BTreeMap<String, String>,
+pub(crate) struct SparkPipelineShape {
+    pub(crate) project: String,
+    pub(crate) refresh: Option<String>,
+    pub(crate) full_refresh: Vec<String>,
+    pub(crate) files: BTreeMap<String, String>,
 }
 
 /// The `run` task of a Nova-written pipeline as a write stores it (#210, #237): exactly one of a

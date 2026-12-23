@@ -151,6 +151,7 @@ mod openapi;
 mod people;
 mod pipeline_cron;
 mod pipeline_notice;
+mod pipeline_validate;
 mod pipelines;
 mod previews;
 mod token_exchange;
