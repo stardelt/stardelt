@@ -969,7 +969,7 @@ install-spark: deps _context ## Install the Spark runtime catalogue and the piec
 	@kubectl apply -f manifests/spark-compute-rbac.yaml
 	@kubeip="$$(kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')"; \
 	  test -n "$$kubeip" || { echo "cannot read the kubernetes Service ClusterIP" >&2; exit 1; }; \
-	  sed "s/__KUBERNETES_SERVICE_CLUSTER_IP__/$$kubeip/g" manifests/spark-compute-network-policy.yaml | kubectl apply -f -
+	  kubectl get endpoints kubernetes -n default -o json | python3 scripts/render-compute-network-policy.py --cluster-ip "$$kubeip" manifests/spark-compute-network-policy.yaml | kubectl apply -f -
 	@jq '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"stardelt-spark-runtimes"},data:(with_entries(.value |= tojson))}' \
 	  chart/files/spark-runtimes.json | kubectl -n $(NAMESPACE) apply -f -
 	@kubectl apply -f manifests/spark-executor-serviceaccount.yaml

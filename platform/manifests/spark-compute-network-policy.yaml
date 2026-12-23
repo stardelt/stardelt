@@ -84,6 +84,9 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+    # One rule per `default/kubernetes` Endpoints address, replaced by Makefile at apply time
+    # (k3s DNATs the ClusterIP to the node's apiserver endpoint before the policy chain).
+    # __KUBERNETES_API_ENDPOINT_RULES__
     # The public internet: never a private range and never the cloud metadata address.
     - to:
         - ipBlock:
