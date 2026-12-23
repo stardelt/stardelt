@@ -612,6 +612,45 @@ test("your Agent's plans are listed and decidable", async ({ page }) => {
   await expect(cards.first().getByText('Approved')).toBeVisible()
 })
 
+test('a destructive API plan step needs the typed object confirmation', async ({ page }) => {
+  await stub(page, () => ({ checks: [] }))
+  const plan = {
+    action: {
+      id: PENDING_PLAN_ID,
+      statement: '',
+      reason: 'remove my saved query',
+      expiresAt: '2099-01-01T00:00:00Z',
+      steps: [
+        {
+          kind: 'api',
+          tool: 'saved_queries_remove',
+          arguments: { path: { id: '42' }, query: {} },
+          class: 'destructive',
+          target: 'DELETE /api/saved-queries/42',
+          object: '42',
+          argumentsSha256: 'dd',
+        },
+      ],
+    },
+    status: 'pending',
+    result: null,
+    createdAt: '2026-12-09T10:00:00Z',
+  }
+  await page.route('**/api/ask/actions', (route) => json(route, { plans: [plan] }))
+  await page.goto('/proposals')
+
+  const card = page.getByTestId('agent-plans').getByTestId('ask-proposal').first()
+  const approve = card.getByTestId('ask-proposal-approve')
+  await expect(approve).toBeDisabled()
+  const confirm = card.getByTestId('ask-proposal-step-confirm').locator('input')
+  await expect(confirm).toBeVisible()
+
+  await confirm.fill('4')
+  await expect(approve).toBeDisabled()
+  await confirm.fill('42')
+  await expect(approve).toBeEnabled()
+})
+
 test("an empty week of Agent plans says so", async ({ page }) => {
   await stub(page, () => ({ checks: [] }))
   await page.goto('/proposals')

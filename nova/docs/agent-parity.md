@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 23 |
-| excluded | 19 |
+| excluded | 14 |
 | not exposed | 70 |
-| tool | 104 |
+| tool | 109 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -98,7 +98,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `destinations_list` | `GET /api/destinations` | read | yes | destinations | destinations_list | yes | tool | — |
 | `destinations_remove` | `DELETE /api/destinations/{id}` | admin | no | deleteDestination | — | yes | not exposed | — |
 | `destinations_test` | `POST /api/destinations/{id}/test` | execute | yes | testDestination | propose_actions | yes | tool | — |
-| `eval_delete` | `DELETE /api/evals/{id}` | metadata | yes | deleteEval | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `eval_delete` | `DELETE /api/evals/{id}` | destructive | yes | deleteEval | propose_actions | yes | tool | — |
 | `eval_run_create` | `POST /api/evals/{id}/runs` | execute | yes | runEval | propose_actions | yes | tool | — |
 | `eval_run_list` | `GET /api/evals/{id}/runs` | read | yes | — | — | yes | cli | — |
 | `eval_update` | `PUT /api/evals/{id}` | metadata | yes | — | — | yes | cli | — |
@@ -113,7 +113,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `lineage_run_detail` | `GET /api/lineage/runs/{run_id}` | read | yes | — | — | yes | cli | — |
 | `me` | `GET /api/me` | read | yes | me | platform_read | yes | tool | — |
 | `metric_definitions_create` | `POST /api/catalog/tables/{ns}/{tbl}/metrics` | metadata | yes | createMetricDefinition | propose_actions | yes | tool | — |
-| `metric_definitions_delete` | `DELETE /api/metrics/{id}` | metadata | yes | deleteMetricDefinition | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `metric_definitions_delete` | `DELETE /api/metrics/{id}` | destructive | yes | deleteMetricDefinition | propose_actions | yes | tool | — |
 | `metric_definitions_list` | `GET /api/catalog/tables/{ns}/{tbl}/metrics` | read | yes | metricDefinitions | platform_read | yes | tool | — |
 | `migrations_apply` | `POST /api/migrations/apply` | data | yes | — | — | yes | cli | — |
 | `migrations_approve` | `POST /api/migrations/approve` | admin | no | — | — | yes | not exposed | — |
@@ -176,9 +176,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `samples_load` | `POST /api/samples/{name}` | data | yes | loadSample | propose_actions | yes | tool | — |
 | `saved_queries_create` | `POST /api/saved-queries` | metadata | yes | saveQuery | propose_actions | yes | tool | — |
 | `saved_queries_list` | `GET /api/saved-queries` | read | yes | savedQueries | platform_read | yes | tool | — |
-| `saved_queries_remove` | `DELETE /api/saved-queries/{id}` | metadata | yes | deleteSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `saved_queries_remove` | `DELETE /api/saved-queries/{id}` | destructive | yes | deleteSavedQuery | propose_actions | yes | tool | — |
 | `saved_queries_share` | `POST /api/saved-queries/{id}/share` | metadata | yes | shareSavedQuery | propose_actions | yes | tool | — |
-| `saved_queries_unshare` | `DELETE /api/saved-queries/{id}/share/{group}` | metadata | yes | unshareSavedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `saved_queries_unshare` | `DELETE /api/saved-queries/{id}/share/{group}` | destructive | yes | unshareSavedQuery | propose_actions | yes | tool | — |
 | `service_principals_list` | `GET /api/service-principals` | read | yes | servicePrincipals | platform_read | yes | tool | — |
 | `settings_list` | `GET /api/settings` | admin | no | settings | — | no | not exposed | — |
 | `settings_put` | `PUT /api/settings/{key}` | admin | no | putSetting | — | no | not exposed | — |
@@ -212,7 +212,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `verified_queries_check` | `POST /api/verified-queries/{id}/check` | read | yes | checkVerifiedQuery | platform_read | yes | tool | — |
 | `verified_queries_check_all` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` | read | yes | checkAllVerifiedQueries | platform_read | yes | tool | — |
 | `verified_queries_create` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries` | metadata | yes | createVerifiedQuery | propose_actions | yes | tool | — |
-| `verified_queries_delete` | `DELETE /api/verified-queries/{id}` | metadata | yes | deleteVerifiedQuery | — | yes | excluded | write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877) (#3100, until 2027-03-31) |
+| `verified_queries_delete` | `DELETE /api/verified-queries/{id}` | destructive | yes | deleteVerifiedQuery | propose_actions | yes | tool | — |
 | `verified_queries_list` | `GET /api/catalog/tables/{ns}/{tbl}/verified-queries` | read | yes | verifiedQueries | verified_queries | yes | tool | — |
 | `volume_files_delete` | `DELETE /api/volumes/{name}/files/{path}` | destructive | yes | — | — | yes | cli | — |
 | `volume_files_download` | `GET /api/volumes/{name}/files/{path}` | read | yes | — | — | yes | cli | — |

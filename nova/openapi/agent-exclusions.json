@@ -35,16 +35,6 @@
       "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
       "ticket": "#3100"
     },
-    "eval_delete": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "metric_definitions_delete": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
     "pipelines_delete": {
       "expires": "2027-03-31",
       "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
@@ -53,16 +43,6 @@
     "proposals_count": {
       "expires": "2027-03-31",
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
-      "ticket": "#3100"
-    },
-    "saved_queries_remove": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
-      "ticket": "#3100"
-    },
-    "saved_queries_unshare": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
     "stages_compare": {
@@ -83,11 +63,6 @@
     "trino_cluster": {
       "expires": "2027-03-31",
       "reason": "read gap: an administrator page is served by admin_router, outside platform_read (#3512)",
-      "ticket": "#3100"
-    },
-    "verified_queries_delete": {
-      "expires": "2027-03-31",
-      "reason": "write gap: an Agent-mode plan step comes in #3100 slice 4 (#2877)",
       "ticket": "#3100"
     },
     "workloads_list": {
