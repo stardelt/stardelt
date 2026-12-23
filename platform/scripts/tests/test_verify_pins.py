@@ -286,6 +286,14 @@ class VerifyPins(unittest.TestCase):
         self.assertIn("1 image(s) match manifests/spark-confmap-janitor.yaml", done.stdout)
         self.assertIn("matches manifests/keycloak.yaml", done.stdout)
         self.assertNotIn("✗", done.stdout)
+        # #1112 slice 7 / make install-spark applies the janitor in <namespace>-compute.
+        self.assertTrue(
+            any(
+                call.startswith("-n stardelt-compute get cronjob spark-confmap-janitor ")
+                for call in self.calls()
+            ),
+            self.calls(),
+        )
         self.assert_read_only()
 
     def _airflow_worker_json(self, tag: str, groomer: str = "") -> str:

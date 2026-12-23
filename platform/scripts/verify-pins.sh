@@ -69,7 +69,7 @@ rows=(
   "demo-reset|demo-reset|manifests/demo-reset.yaml|manifest-images"
   "lakehouse-backup|lakehouse-backup|manifests/object-store-backup.yaml|manifest-images"
   "openbao-group-policies|openbao-group-policies|manifests/openbao-group-policies.yaml|manifest-images"
-  "spark-confmap-janitor|spark-confmap-janitor|manifests/spark-confmap-janitor.yaml|manifest-images"
+  "spark-confmap-janitor|spark-confmap-janitor|manifests/spark-confmap-janitor.yaml|manifest-images:compute"
   "keycloak|keycloak|manifests/keycloak.yaml|any-image"
   "lakekeeper|lakekeeper|helm-values/lakekeeper.yaml|tag:v0.15.1:make step-lakekeeper"
   "trino|trino-coordinator|helm-values/trino.yaml|tag:484:make step-trino"
@@ -165,12 +165,12 @@ for row in sys.argv[1:]:
             text,
             re.M,
         )
-    elif kind == "manifest-images":
+    elif kind.startswith("manifest-images"):
         found = re.findall(r"^\s*image:\s*(\S+)\s*$", text, re.M)
         if not found or any("@sha256:" not in image for image in found):
             print(f"{app}\t{deploy}\t{path}\tERROR: every image must be pinned by digest in {path}")
             continue
-        print(f"{app}\t{deploy}\t{path}\t{','.join(sorted(found))}\tmanifest-images")
+        print(f"{app}\t{deploy}\t{path}\t{','.join(sorted(found))}\t{kind}")
         continue
     elif kind == "any-image":
         # A Deployment image from any registry (keycloak is quay.io, not ghcr.io/stardelt). The
@@ -203,10 +203,12 @@ while IFS=$'\t' read -r app deploy path digest kind row_hint; do
   if [[ "$digest" == ERROR:* ]]; then
     echo "? $app $digest"; status=3; continue
   fi
-  if [ "$kind" = "manifest-images" ]; then
-    live="$(kubectl -n "$NAMESPACE" get cronjob "$deploy" -o jsonpath='{range .spec.jobTemplate.spec.template.spec.initContainers[*]}{.image}{"\n"}{end}{range .spec.jobTemplate.spec.template.spec.containers[*]}{.image}{"\n"}{end}' 2>/dev/null || true)"
+  if [[ "$kind" == manifest-images* ]]; then
+    ns="$NAMESPACE"
+    [[ "$kind" == manifest-images:* ]] && ns="$NAMESPACE-${kind#manifest-images:}"
+    live="$(kubectl -n "$ns" get cronjob "$deploy" -o jsonpath='{range .spec.jobTemplate.spec.template.spec.initContainers[*]}{.image}{"\n"}{end}{range .spec.jobTemplate.spec.template.spec.containers[*]}{.image}{"\n"}{end}' 2>/dev/null || true)"
     if [ -z "$live" ]; then
-      echo "? $app no CronJob $NAMESPACE/$deploy"; status=3; continue
+      echo "? $app no CronJob $ns/$deploy"; status=3; continue
     fi
     want="$(printf '%s' "$digest" | tr ',' '\n' | sort)"
     got="$(printf '%s\n' "$live" | sed '/^$/d' | sort)"
