@@ -236,6 +236,9 @@ pub(crate) struct PendingContinuation {
     pub(crate) question: String,
     pub(crate) conversation: Option<i64>,
     pub(crate) mode: AskMode,
+    /// The origin of the job that proposed the plan: `ui`, `mcp` or `autonomous`.
+    #[serde(default = "default_continuation_origin")]
+    pub(crate) origin: String,
     pub(crate) endpoint: String,
     pub(crate) messages: Vec<Value>,
     pub(crate) steps: Vec<crate::ask_agent::AskStep>,
@@ -249,6 +252,10 @@ pub(crate) struct PendingContinuation {
     pub(crate) send_rows: bool,
     pub(crate) send_aggregates: bool,
     pub(crate) send_logs: bool,
+}
+
+fn default_continuation_origin() -> String {
+    "ui".to_string()
 }
 
 /// One conversation from a person's History.
@@ -1160,6 +1167,8 @@ struct AgentAsk<'a> {
     principal: Option<&'a crate::auth::Principal>,
     pool: &'a sqlx::PgPool,
     question: &'a str,
+    /// Where this question came from: `ui`, `mcp` or `autonomous`.
+    origin: &'a str,
     previous: Option<&'a AskPrevious>,
     /// The conversation so far; when it is not empty, `previous` is not used (D2).
     thread: &'a [AskTurn],
@@ -1527,6 +1536,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
         question: plan.question.to_string(),
         conversation: None,
         mode: plan.mode,
+        origin: plan.origin.to_string(),
         endpoint: answered.endpoint.clone(),
         messages: messages_after,
         steps: answered.steps.clone(),
@@ -2230,21 +2240,23 @@ async fn answer_question(
         params,
         request,
         MAX_QUESTION_CHARS,
+        "ui",
         on_step,
         on_budget,
     )
     .await
 }
 
-/// [`answer_question`] with the question limit its route allows: 2000 characters for Ask,
-/// and the goal limit for an autonomous job.
-#[allow(clippy::result_large_err)]
+/// [`answer_question`] with the question limit and origin its route allows: 2000 characters
+/// and `ui` for Ask, and the goal limit plus the requested origin for an autonomous job.
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
 async fn answer_question_with_limit(
     state: Arc<AppState>,
     caller: Option<axum::Extension<crate::auth::Principal>>,
     params: AskQuery,
     request: AskRequest,
     max_question_chars: usize,
+    origin: &str,
     on_step: impl FnMut(&crate::ask_agent::AskStep) + Send + 'static,
     on_budget: impl FnMut(&crate::ask_agent::TaskBudgetStatus) + Send + 'static,
 ) -> Result<AskAnswer, Response> {
@@ -2393,6 +2405,7 @@ async fn answer_question_with_limit(
             principal: caller.as_ref().map(|caller| &caller.0),
             pool,
             question: &question,
+            origin,
             previous: request.previous.as_ref(),
             thread: &request.thread,
             endpoints: &endpoints,
@@ -2690,6 +2703,7 @@ pub(crate) async fn spawn_continuation(
         Some(continuation.mode.as_str().to_string()),
         Some(continuation.endpoint.clone()),
         continuation.conversation,
+        &continuation.origin,
     )
     .await
     {
@@ -2878,6 +2892,7 @@ pub(crate) async fn spawn_continuation(
         steps.extend(new_steps);
         let sql = new_last_sql.or(continuation.last_sql.clone());
         let pending_action = new_pending.clone().or_else(|| Some(action.clone()));
+        let next_pending_id = new_pending.as_ref().map(|pending| pending.id.clone());
         let action_outcome = if new_pending.is_some() {
             None
         } else {
@@ -2926,6 +2941,7 @@ pub(crate) async fn spawn_continuation(
                 question: continuation.question.clone(),
                 conversation: body.conversation_id,
                 mode: continuation.mode,
+                origin: continuation.origin.clone(),
                 endpoint: continuation.endpoint.clone(),
                 messages: outcome_messages,
                 steps: body.steps.clone(),
@@ -2956,9 +2972,14 @@ pub(crate) async fn spawn_continuation(
         }
         writer.flush().await;
         let payload = serde_json::to_value(&body).unwrap_or(Value::Null);
-        if let Err(e) =
-            crate::agent_jobs::complete_answered(&pool, &job_id, body.conversation_id, payload)
-                .await
+        if let Err(e) = crate::agent_jobs::complete_answered_with_pending(
+            &pool,
+            &job_id,
+            body.conversation_id,
+            payload,
+            next_pending_id.as_deref(),
+        )
+        .await
         {
             tracing::warn!(error = %e, "ask: the answered continuation was not stored");
         }
@@ -3084,6 +3105,7 @@ pub(crate) async fn ask_jobs_create(
             AskQuery::default(),
             ask_request,
             MAX_JOB_GOAL_CHARS,
+            origin,
             report_step,
             report_budget,
         )
@@ -4085,6 +4107,48 @@ mod tests {
                 assert!(value["error"].is_string(), "{body}");
             }
         }
+    }
+
+    /// #4003: `POST /api/ask/jobs` refuses a caller outside `NOVA_AGENT_WRITE_GROUPS` with
+    /// `403` before registering a job.
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn ask_jobs_create_refuses_a_caller_outside_the_agent_groups() {
+        use crate::db::test_support::migrated_pool;
+
+        let pool = migrated_pool().await;
+        let mut state = crate::router_tests::test_state_with_db(Some(pool));
+        Arc::get_mut(&mut state)
+            .expect("a fresh state")
+            .agent_write_groups = vec!["data-eng".into()];
+        let principal = crate::auth::Principal {
+            identity: identity_in(&["demo"]),
+            via: "session",
+            access_token: None,
+            client_id: None,
+        };
+        let app = Router::new()
+            .route("/api/ask/jobs", post(ask_jobs_create))
+            .with_state(state)
+            .layer(axum::Extension(principal));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ask/jobs")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"goal": "do it"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            response.headers().get(axum::http::header::CACHE_CONTROL),
+            Some(&axum::http::HeaderValue::from_static("no-store"))
+        );
+        let value = refusal_body(response).await;
+        assert_eq!(value["error"], json!(AGENT_GROUPS_REFUSAL));
     }
 
     /// #2879: `NOVA_AGENT_WRITE_GROUPS` names the groups that may use Agent mode. An unset
