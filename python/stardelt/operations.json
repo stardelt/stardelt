@@ -870,7 +870,7 @@
       "query_params": [],
       "body": false,
       "agent": {
-        "class": "metadata",
+        "class": "destructive",
         "exposed": true
       }
     },
@@ -1033,7 +1033,7 @@
       "query_params": [],
       "body": false,
       "agent": {
-        "class": "metadata",
+        "class": "destructive",
         "exposed": true
       }
     },
@@ -1830,7 +1830,7 @@
       "query_params": [],
       "body": false,
       "agent": {
-        "class": "metadata",
+        "class": "destructive",
         "exposed": true
       }
     },
@@ -1857,7 +1857,7 @@
       "query_params": [],
       "body": false,
       "agent": {
-        "class": "metadata",
+        "class": "destructive",
         "exposed": true
       }
     },
@@ -2227,7 +2227,7 @@
       "query_params": [],
       "body": false,
       "agent": {
-        "class": "metadata",
+        "class": "destructive",
         "exposed": true
       }
     },

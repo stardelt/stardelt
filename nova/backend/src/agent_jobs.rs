@@ -166,6 +166,12 @@ pub(crate) struct AskRunSummary {
     pub ended_at: Option<String>,
     /// How many `step` events the run recorded.
     pub step_count: usize,
+    /// Where the job came from: `ui`, `mcp` or `autonomous`.
+    pub origin: String,
+    /// `pod` when a managed pod ran the job, `inline` otherwise.
+    pub executor: String,
+    /// The pending action id while the run awaits approval, `null` when none is recorded.
+    pub pending_action: Option<String>,
 }
 
 /// `GET /api/ask/runs` body.
@@ -183,10 +189,24 @@ type JobRow = (
     String,
     Option<String>,
     i32,
+    String,
+    Option<String>,
+    Option<String>,
 );
 
 fn summary_from_row(row: JobRow) -> AskRunSummary {
-    let (id, conversation, question, state, started_at, ended_at, step_count) = row;
+    let (
+        id,
+        conversation,
+        question,
+        state,
+        started_at,
+        ended_at,
+        step_count,
+        origin,
+        pod,
+        pending_action,
+    ) = row;
     AskRunSummary {
         id,
         conversation,
@@ -195,6 +215,13 @@ fn summary_from_row(row: JobRow) -> AskRunSummary {
         started_at,
         ended_at,
         step_count: step_count.max(0) as usize,
+        origin,
+        executor: if pod.is_some() {
+            "pod".to_string()
+        } else {
+            "inline".to_string()
+        },
+        pending_action,
     }
 }
 
@@ -621,7 +648,7 @@ pub(crate) async fn cancel_job(
     let row: Option<JobRow> = sqlx::query_as(
         "UPDATE agent_job SET state = 'cancelled', ended_at = now() \
          WHERE id = $1::uuid AND sub = $2 AND state = 'running' \
-         RETURNING id::text, conversation_id, question, state, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), step_count",
+         RETURNING id::text, conversation_id, question, state, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), step_count, origin, pod, pending_action::text",
     )
     .bind(&id)
     .bind(sub)
@@ -674,7 +701,7 @@ pub(crate) async fn list_jobs(pool: &PgPool, sub: &str) -> Result<Vec<AskRunSumm
     sweep_interrupted(pool).await?;
     prune(pool).await?;
     let rows: Vec<JobRow> = sqlx::query_as(
-        "SELECT id::text, conversation_id, question, state, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), step_count \
+        "SELECT id::text, conversation_id, question, state, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), step_count, origin, pod, pending_action::text \
          FROM agent_job \
          WHERE sub = $1 \
            AND (state = 'running' OR ended_at >= now() - interval '10 minutes') \
@@ -1202,7 +1229,7 @@ fn no_database() -> Response {
     operation_id = "ask_runs_list",
     path = "/api/ask/runs",
     tag = "public",
-    description = "The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first, read from Nova's Postgres. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed`, `interrupted` or `cancelled`), start and end times in UTC and its `stepCount`. Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. A job is marked `interrupted` when its replica stops heartbeating for 60 seconds, not on every restart. Finished runs are kept for 10 minutes and pruned. Every answer carries `Cache-Control: no-store`.",
+    description = "The caller's own Agent runs still running and those that ended in the last 10 minutes, newest `startedAt` first, read from Nova's Postgres. Each carries its id, conversation (`null` until known), question cut at 120 characters, `state` (`running`, `answered`, `failed`, `interrupted` or `cancelled`), start and end times in UTC, its `stepCount`, its `origin` (`ui`, `mcp` or `autonomous`), its `executor` (`pod` when a managed pod ran it, `inline` otherwise) and `pendingAction` (the pending action id, `null` when none is recorded). Nobody else's runs are listed. A person may have at most three running Agent questions at once: the fourth `POST /api/ask/stream` is a `429` `three Agent questions are already running; wait for one to finish`. A job is marked `interrupted` when its replica stops heartbeating for 60 seconds, not on every restart. Finished runs are kept for 10 minutes and pruned. Every answer carries `Cache-Control: no-store`.",
     responses(
         (status = 200, description = "The caller's running and recently finished runs, newest first", body = AskRunsResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -1658,6 +1685,9 @@ mod tests {
             started_at: "2026-12-21T08:00:00Z".to_string(),
             ended_at: Some("2026-12-21T08:01:00Z".to_string()),
             step_count: 2,
+            origin: "mcp".to_string(),
+            executor: "pod".to_string(),
+            pending_action: Some("action-1".to_string()),
         };
         let value = serde_json::to_value(&summary).unwrap();
         assert_eq!(value["id"], json!("job-1"));
@@ -1666,6 +1696,46 @@ mod tests {
         assert_eq!(value["startedAt"], json!("2026-12-21T08:00:00Z"));
         assert_eq!(value["endedAt"], json!("2026-12-21T08:01:00Z"));
         assert_eq!(value["stepCount"], json!(2));
+        assert_eq!(value["origin"], json!("mcp"));
+        assert_eq!(value["executor"], json!("pod"));
+        assert_eq!(value["pendingAction"], json!("action-1"));
+    }
+
+    #[test]
+    fn summary_maps_pod_to_executor_and_keeps_pending_action() {
+        let row = (
+            "job-1".to_string(),
+            None,
+            "q".to_string(),
+            "running".to_string(),
+            "2026-12-21T08:00:00Z".to_string(),
+            None,
+            0,
+            "autonomous".to_string(),
+            Some("pod-1".to_string()),
+            Some("action-1".to_string()),
+        );
+        let summary = summary_from_row(row);
+        assert_eq!(summary.origin, "autonomous");
+        assert_eq!(summary.executor, "pod");
+        assert_eq!(summary.pending_action.as_deref(), Some("action-1"));
+
+        let inline = (
+            "job-2".to_string(),
+            None,
+            "q".to_string(),
+            "running".to_string(),
+            "2026-12-21T08:00:00Z".to_string(),
+            None,
+            0,
+            "ui".to_string(),
+            None,
+            None,
+        );
+        let summary = summary_from_row(inline);
+        assert_eq!(summary.origin, "ui");
+        assert_eq!(summary.executor, "inline");
+        assert_eq!(summary.pending_action, None);
     }
 
     #[test]
@@ -1695,6 +1765,50 @@ mod tests {
         let back: crate::ask::PendingContinuation = serde_json::from_value(value).unwrap();
         assert_eq!(back.elapsed_seconds, 42);
         assert_eq!(back.mode, crate::ask::AskMode::Agent);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn list_and_cancel_expose_origin_executor_and_pending_action() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let pod_job = new_id();
+        let action_id = new_id();
+        sqlx::query(
+            "INSERT INTO agent_job \
+             (id, sub, question, state, started_at, step_count, origin, pod, pending_action, heartbeat_at) \
+             VALUES ($1::uuid, 'alice', 'run on a pod', 'running', now(), 0, 'autonomous', 'pod-1', $2::uuid, now())",
+        )
+        .bind(&pod_job)
+        .bind(&action_id)
+        .execute(&pool)
+        .await
+        .expect("insert a pod job");
+
+        let listed = list_jobs(&pool, "alice").await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].origin, "autonomous");
+        assert_eq!(listed[0].executor, "pod");
+        assert_eq!(
+            listed[0].pending_action.as_deref(),
+            Some(action_id.as_str())
+        );
+
+        let response = runs_app(Arc::clone(&state), "alice")
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/ask/runs/{pod_job}/cancel"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["origin"], json!("autonomous"));
+        assert_eq!(body["executor"], json!("pod"));
+        assert_eq!(body["pendingAction"], json!(action_id));
     }
 
     #[tokio::test]
@@ -1750,6 +1864,9 @@ mod tests {
         assert_eq!(runs[0]["state"], json!("running"));
         assert_eq!(runs[0]["conversation"], Value::Null);
         assert_eq!(runs[0]["stepCount"], json!(0));
+        assert_eq!(runs[0]["origin"], json!("ui"), "origin defaults to ui");
+        assert_eq!(runs[0]["executor"], json!("inline"));
+        assert_eq!(runs[0]["pendingAction"], Value::Null);
 
         // Bob asking for Alice's run gets the same 404 as an unknown id.
         let response = runs_app(Arc::clone(&state), "bob")

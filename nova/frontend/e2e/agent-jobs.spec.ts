@@ -13,6 +13,9 @@ const RUNNING = {
   startedAt: '2026-12-21T22:00:00Z',
   endedAt: null,
   stepCount: 3,
+  origin: 'ui',
+  executor: 'inline',
+  pendingAction: null,
 }
 
 const ANSWERED = {
@@ -23,6 +26,22 @@ const ANSWERED = {
   startedAt: '2026-12-21T21:00:00Z',
   endedAt: '2026-12-21T21:01:00Z',
   stepCount: 1,
+  origin: 'mcp',
+  executor: 'inline',
+  pendingAction: null,
+}
+
+const AWAITING = {
+  id: 'run-3',
+  conversation: null,
+  question: 'Drop the stale orders table',
+  state: 'running',
+  startedAt: '2026-12-21T22:10:00Z',
+  endedAt: null,
+  stepCount: 2,
+  origin: 'autonomous',
+  executor: 'pod',
+  pendingAction: '00000000-0000-4000-8000-000000000001',
 }
 
 async function stub(
@@ -61,12 +80,29 @@ test('lists running and answered jobs with Open and only a running job can be ca
   await expect(running.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/agent?conversation=7')
   await expect(running.getByRole('button', { name: 'Cancel' })).toBeVisible()
 
+  await expect(running).toContainText('UI')
+  await expect(running).not.toContainText('Pod')
+  await expect(running).not.toContainText('Awaiting approval')
+  await expect(running.getByRole('link', { name: 'Review approval' })).toHaveCount(0)
+
   const answered = rows.nth(1)
   await expect(answered).toContainText(ANSWERED.question)
+  await expect(answered).toContainText('MCP')
   await expect(answered).toContainText('answered')
   await expect(answered).toContainText('1')
   await expect(answered.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/agent')
   await expect(answered.getByRole('button', { name: 'Cancel' })).toHaveCount(0)
+})
+
+test('a pod job awaiting approval shows origin, executor, status and the proposals link', async ({ page }) => {
+  await stub(page, () => [AWAITING])
+  await page.goto('/agent/jobs')
+
+  const row = page.locator('tbody tr').nth(0)
+  await expect(row.getByText('Autonomous', { exact: true })).toBeVisible()
+  await expect(row.getByText('Pod', { exact: true })).toBeVisible()
+  await expect(row.getByText('Awaiting approval', { exact: true })).toBeVisible()
+  await expect(row.getByRole('link', { name: 'Review approval' })).toHaveAttribute('href', '/proposals')
 })
 
 test('Cancel posts to the cancel route and refreshes the job', async ({ page }) => {
