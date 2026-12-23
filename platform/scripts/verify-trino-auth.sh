@@ -47,7 +47,11 @@ rows = list(body.get("data") or [])
 while body.get("nextUri"):
     if body.get("error"):
         sys.exit("ERROR " + json.dumps(body["error"])[:200])
-    with urllib.request.urlopen(urllib.request.Request(body["nextUri"])) as r:
+    with urllib.request.urlopen(
+        urllib.request.Request(
+            body["nextUri"], headers={"User-Agent": "stardelt-verify/1.0"}
+        )
+    ) as r:
         body = json.load(r)
     rows.extend(body.get("data") or [])
 print(rows)
