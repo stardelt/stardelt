@@ -5,6 +5,8 @@
 # Base digest matches platform/images/spark/Dockerfile (asserted by tests/test_precheck.py).
 FROM apache/spark:4.1.4-scala2.13-java17-python3-ubuntu@sha256:c67c7b23fc68fad1d7fd175fa22680722635feccea68dec97afb9f3ff9deeda5
 
+USER root
+
 ADD --checksum=sha256:3123c3798af642dd537230923548e013ef41cc28b6626e5225808cf5670a0f82 --chmod=0644 \
     https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/1.12.0/iceberg-spark-runtime-4.1_2.13-1.12.0.jar \
     /opt/spark/jars/iceberg-spark-runtime-4.1_2.13-1.12.0.jar
