@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 
 import yaml
@@ -145,6 +146,32 @@ SPARK_PIPELINE_NEEDS_BLOCK = (
     "spark-pipeline task `{task}`: catalog `{catalog}` has no `spark.sql.catalog.{catalog}.type` "
     "under `configuration:` — the Connect session would not know the catalog"
 )
+# The `delta-snapshot` task's config: the CRD's three values and sentences, checked here again
+# because a hand-edited resource skips the API's schema check before the DAG is built.
+DELTA_SNAPSHOT_NEEDS_CONFIG = (
+    "a delta-snapshot task needs config.source (s3://<bucket>/<prefix>), config.target "
+    "(<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)"
+)
+DELTA_SNAPSHOT_ONLY_KEYS = (
+    "a delta-snapshot task accepts only config.source, config.target and config.targetLocation"
+)
+DELTA_SNAPSHOT_BAD_LOCATION = (
+    "delta-snapshot config.source and config.targetLocation must be s3://<bucket>/<prefix> "
+    "locations"
+)
+DELTA_SNAPSHOT_BAD_TARGET = (
+    "delta-snapshot config.target must be <catalog>.<namespace>.<table>"
+)
+DELTA_SNAPSHOT_SHARED_LOCATION = (
+    "delta-snapshot config.targetLocation must be a separate empty location, not the source, "
+    "inside it or above it"
+)
+DELTA_SNAPSHOT_NEEDS_PRINCIPAL = (
+    "a delta-snapshot task runs as the group principal of its pipeline: set ownerGroup and runAs"
+)
+# A `source`/`targetLocation`: bucket 3–63 `[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]`, then `/` and 1–440
+# chars with no whitespace or control character (total at most 512).
+S3_LOCATION = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/[^\s\x00-\x1f]{1,440}$")
 # A project is one directory name under the tool image's /opt/dbt/projects.
 _DBT_PROJECT = re.compile(r"^[a-z][a-z0-9-]{0,38}$")
 # A pinned dbt project archive's sha256: 64 lower-case hex digits (`#1894` A).
@@ -272,6 +299,11 @@ class TaskPlan:
     # `spark-pipeline` tasks only: the catalogs the loader configures (the write catalog and
     # every catalog the graph names). Defaults keep every other kind unchanged.
     spark_catalogs: tuple[str, ...] = ()
+    # `delta-snapshot` tasks only: the frozen Delta source, the new Iceberg table and its separate
+    # location. Defaults keep every other kind unchanged.
+    snapshot_source: str | None = None
+    snapshot_target: str | None = None
+    snapshot_target_location: str | None = None
     # `quality` tasks only: the SQL assertions the run is gated on. Defaults keep every other kind
     # unchanged.
     checks: tuple[Check, ...] = ()
@@ -375,10 +407,19 @@ def plan(
             raise PlanError(f"task name `{task_name}` is used twice")
         seen.add(task_name)
         kind = raw.get("kind")
-        if kind not in ("sql", "notebook", "dbt", "quality", "python", "spark-pipeline"):
+        if kind not in (
+            "sql",
+            "notebook",
+            "dbt",
+            "quality",
+            "python",
+            "spark-pipeline",
+            "delta-snapshot",
+        ):
             raise PlanError(
                 f"task `{task_name}` has kind `{kind}`, which has no runtime yet "
-                "(only sql, notebook, dbt, quality, python and spark-pipeline run today)"
+                "(only sql, notebook, dbt, quality, python, spark-pipeline and delta-snapshot "
+                "run today)"
             )
         if kind == "sql" and not raw.get("sql"):
             raise PlanError(f"sql task `{task_name}` needs a sql statement")
@@ -422,6 +463,15 @@ def plan(
         checks: tuple[Check, ...] = ()
         if kind == "quality":
             checks = _quality_checks(task_name, raw.get("checks"), publish)
+        snapshot_source = snapshot_target = snapshot_target_location = None
+        if kind == "delta-snapshot":
+            if not (spec.get("ownerGroup") and spec.get("runAs")):
+                raise PlanError(DELTA_SNAPSHOT_NEEDS_PRINCIPAL)
+            (
+                snapshot_source,
+                snapshot_target,
+                snapshot_target_location,
+            ) = _delta_snapshot_config(task_name, raw.get("config"))
         writes: tuple[str, ...] = ()
         if raw.get("writes"):
             writes = _writes(task_name, kind, raw.get("writes"))
@@ -509,6 +559,9 @@ def plan(
                 refresh=refresh,
                 full_refresh=full_refresh,
                 spark_catalogs=spark_catalogs,
+                snapshot_source=snapshot_source,
+                snapshot_target=snapshot_target,
+                snapshot_target_location=snapshot_target_location,
                 checks=checks,
                 writes=writes,
             )
@@ -681,6 +734,62 @@ def _dbt_config(
         if not isinstance(project_sha256, str) or not _PINNED_SHA256.fullmatch(project_sha256):
             raise PlanError(DBT_PROJECT_PINS)
     return project, selectors, threads, vars_text, project_version, project_sha256
+
+
+def _s3_overlap(a: str, b: str) -> bool:
+    """Whether two s3 locations are equal, one inside the other, or one above the other.
+
+    Identical to `python/stardelt/bundle.py::_s3_overlap`: compare after stripping one trailing
+    `/`, and a prefix counts only at a `/` boundary.
+    """
+    a = a[:-1] if a.endswith("/") else a
+    b = b[:-1] if b.endswith("/") else b
+    return a == b or b.startswith(a + "/") or a.startswith(b + "/")
+
+
+def _delta_snapshot_config(task_name: str, config) -> tuple[str, str, str]:
+    """The source, target and target location of a `delta-snapshot` task, or a `PlanError`.
+
+    The CRD's three values and its five sentences, in the CRD's order: the three keys present as
+    strings, no other key, valid s3 locations for `source` and `targetLocation`, a three-part
+    target, and a target location that does not overlap the source.
+    """
+    if not isinstance(config, dict):
+        raise PlanError(DELTA_SNAPSHOT_NEEDS_CONFIG)
+    if any(
+        not isinstance(config.get(key), str)
+        for key in ("source", "target", "targetLocation")
+    ):
+        raise PlanError(DELTA_SNAPSHOT_NEEDS_CONFIG)
+    for key in config:
+        if key not in ("source", "target", "targetLocation"):
+            raise PlanError(DELTA_SNAPSHOT_ONLY_KEYS)
+    source = config["source"]
+    target = config["target"]
+    target_location = config["targetLocation"]
+    if not _valid_s3_location(source):
+        raise PlanError(DELTA_SNAPSHOT_BAD_LOCATION)
+    parts = target.split(".")
+    if len(target) > 400 or len(parts) != 3 or any(
+        not part
+        or any(
+            char.isspace()
+            or unicodedata.category(char) == "Cc"
+            or char == "."
+            for char in part
+        )
+        for part in parts
+    ):
+        raise PlanError(DELTA_SNAPSHOT_BAD_TARGET)
+    if not _valid_s3_location(target_location):
+        raise PlanError(DELTA_SNAPSHOT_BAD_LOCATION)
+    if _s3_overlap(source, target_location):
+        raise PlanError(DELTA_SNAPSHOT_SHARED_LOCATION)
+    return source, target, target_location
+
+
+def _valid_s3_location(value: str) -> bool:
+    return len(value) <= 512 and S3_LOCATION.fullmatch(value) is not None
 
 
 def _spark_glob_include_problem(include):
