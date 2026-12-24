@@ -2897,7 +2897,8 @@ test.describe('pipelines', () => {
       return url.pathname.endsWith('/logs') && url.searchParams.get('token') === token
     }).length
     expect(logCalls('T')).toBe(0)
-    expect(requests.filter((request) => new URL(request.url).searchParams.get('try') === '1')).toHaveLength(1)
+    // Two first-page reads of try 1: the failed row's inline reason and the opened log itself.
+    expect(requests.filter((request) => new URL(request.url).searchParams.get('try') === '1')).toHaveLength(2)
 
     await page.getByRole('button', { name: 'Load more' }).click()
     await expect(main).toContainText('second page')
