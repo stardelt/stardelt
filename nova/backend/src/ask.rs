@@ -426,7 +426,7 @@ async fn agent_eval_shares(
 /// three runs are the least that says anything.
 fn pass_share(shares: &std::collections::HashMap<String, (i64, i64)>, name: &str) -> Option<f64> {
     let (passed, total) = *shares.get(name)?;
-    (total >= 3).then(|| passed as f64 / total as f64)
+    (total >= 3).then_some(passed as f64 / total as f64)
 }
 
 /// Auto mode's order: the endpoints with at least three eval runs by their pass share,
