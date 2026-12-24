@@ -118,18 +118,20 @@ use crate::notebooks::{self, NotebookStore};
 #[cfg(test)]
 use crate::pipeline_validate::{
     DBT_BAD_THREADS, DBT_BAD_VARS, DBT_NEEDS_PROJECT, DBT_NEEDS_SELECT, DBT_PROJECT_PINS,
-    MAX_NOTEBOOK_PARAM_VALUE_CHARS, MAX_NOTEBOOK_PARAMS, MAX_NOTEBOOK_PARAMS_JSON_CHARS,
-    MAX_PARAM_VALUE_CHARS, MAX_STATEMENT_CHARS, NOTEBOOK_NAME_RULE, NOTEBOOK_PARAM_NAMES,
-    NOTEBOOK_PARAM_VALUE, NOTEBOOK_PARAMS_TOO_LONG, NOTEBOOK_TOO_MANY_PARAMS, PARAM_NAMES,
-    PARAM_VALUE_NUL, PARAM_VALUE_TOO_LONG, PYTHON_NAME_RULE, QUALITY_CHECK_AUDIT_TABLE,
-    QUALITY_CHECK_BAD_SEVERITY, QUALITY_CHECK_NAME_TWICE, QUALITY_CHECK_NEEDS_NAME,
-    QUALITY_CHECK_NEEDS_SQL, QUALITY_NEEDS_CHECKS, SPARK_BAD_REFRESH, SPARK_NEEDS_PROJECT,
-    SPARK_PROJECT_RULE, SPARK_REFRESH_TWICE, TOO_MANY_PARAMS, connection_ok, invalid_sql,
+    DELTA_SNAPSHOT_BAD_LOCATION, DELTA_SNAPSHOT_BAD_TARGET, DELTA_SNAPSHOT_NEEDS_CONFIG,
+    DELTA_SNAPSHOT_ONLY_KEYS, DELTA_SNAPSHOT_SHARED_LOCATION, MAX_NOTEBOOK_PARAM_VALUE_CHARS,
+    MAX_NOTEBOOK_PARAMS, MAX_NOTEBOOK_PARAMS_JSON_CHARS, MAX_PARAM_VALUE_CHARS,
+    MAX_STATEMENT_CHARS, NOTEBOOK_NAME_RULE, NOTEBOOK_PARAM_NAMES, NOTEBOOK_PARAM_VALUE,
+    NOTEBOOK_PARAMS_TOO_LONG, NOTEBOOK_TOO_MANY_PARAMS, PARAM_NAMES, PARAM_VALUE_NUL,
+    PARAM_VALUE_TOO_LONG, PYTHON_NAME_RULE, QUALITY_CHECK_AUDIT_TABLE, QUALITY_CHECK_BAD_SEVERITY,
+    QUALITY_CHECK_NAME_TWICE, QUALITY_CHECK_NEEDS_NAME, QUALITY_CHECK_NEEDS_SQL,
+    QUALITY_NEEDS_CHECKS, SPARK_BAD_REFRESH, SPARK_NEEDS_PROJECT, SPARK_PROJECT_RULE,
+    SPARK_REFRESH_TWICE, TOO_MANY_PARAMS, connection_ok, invalid_sql,
 };
 use crate::pipeline_validate::{
-    QualityCheck, agent_config, dbt_config, invalid_name, no_such_dbt_archive_message,
-    python_config, quality_config, spark_graph_problems, spark_pipeline_config, validate_notebook,
-    validate_params, validate_sql,
+    QualityCheck, agent_config, dbt_config, delta_snapshot_config, invalid_name,
+    no_such_dbt_archive_message, python_config, quality_config, spark_graph_problems,
+    spark_pipeline_config, validate_notebook, validate_params, validate_sql,
 };
 
 /// The `Pipeline` resources of the platform namespace: the cluster, or memory in tests.
@@ -899,7 +901,7 @@ const DEFAULT_CONCURRENCY: &str = "Forbid";
 // The notebook task (`Schedule`, #237)
 // ---------------------------------------------------------------------------
 
-const ONE_OF_STATEMENT_NOTEBOOK_OR_DBT: &str = "give a statement, a notebook, a python task, a dbt run, a quality run or a spark-pipeline graph or an agent task";
+const ONE_OF_STATEMENT_NOTEBOOK_OR_DBT: &str = "give a statement, a notebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task or a delta-snapshot import";
 /// An update cannot change what a pipeline runs (#237): the kind is the resource's.
 const NOTEBOOK_PIPELINE: &str = "this pipeline runs a notebook";
 const STATEMENT_PIPELINE: &str = "this pipeline runs a statement";
@@ -968,6 +970,8 @@ enum Statement {
     SparkPipeline(SparkPipelineShape),
     /// An `agent` task of a task list (#26): goal, image, model, tools and budget, checked.
     Agent(AgentRequest),
+    /// A `delta-snapshot` task of a task list: exactly the CRD's `config` map.
+    DeltaSnapshot(BTreeMap<String, String>),
     /// A whole task list, each task checked (`#905`).
     Tasks(Vec<TaskStatement>),
 }
@@ -976,11 +980,13 @@ enum Statement {
 /// parameters, placeholders), the notebook ones (name, parameters, and a pinned version that
 /// exists in the group), the python ones (the CRD's file and version rules, and a version that
 /// exists in the group), the dbt ones (`plan.py`'s config rules), the quality ones (`plan.py`'s
-/// check rules), the spark-pipeline ones (the CRD's project, refresh and fullRefresh rules), or
-/// the agent ones (#26: goal, image, model, tools and budget).
+/// check rules), the spark-pipeline ones (the CRD's project, refresh and fullRefresh rules), the
+/// agent ones (#26: goal, image, model, tools and budget) or the delta-snapshot ones (the CRD's
+/// source, target and targetLocation rules).
 /// `Err` is the sentence and the audit's reason. A body gives exactly one of a non-empty `sql`,
-/// a `notebook`, a `python` task, a `dbt` run, a `quality` run, a `sparkPipeline` graph and an
-/// `agent` task; two of them or none is the same sentence (#237, #112, #114, #80, #14).
+/// a `notebook`, a `python` task, a `dbt` run, a `quality` run, a `sparkPipeline` graph, an
+/// `agent` task and a `deltaSnapshot` import; two of them or none is the same sentence (#237,
+/// #112, #114, #80, #14).
 #[allow(clippy::too_many_arguments)]
 async fn checked_statement(
     sql: &str,
@@ -993,6 +999,7 @@ async fn checked_statement(
     spark_pipeline: Option<&SparkPipelineRequest>,
     python: Option<&PythonRequest>,
     agent: Option<&AgentRequest>,
+    delta_snapshot: Option<&DeltaSnapshotRequest>,
     publish: Option<Publish>,
 ) -> Result<Statement, ActionError> {
     let refused = |reason: &'static str, message: String| {
@@ -1006,8 +1013,9 @@ async fn checked_statement(
         spark_pipeline,
         python,
         agent,
+        delta_snapshot,
     ) {
-        (true, None, Some(dbt), None, None, None, None) => {
+        (true, None, Some(dbt), None, None, None, None, None) => {
             let config = dbt_config(dbt).map_err(|message| refused("dbt", message))?;
             if let (Some(version), Some(sha256)) = (&dbt.project_version, &dbt.project_sha256) {
                 match notebooks::head_pipeline_file(
@@ -1028,13 +1036,15 @@ async fn checked_statement(
             }
             Ok(Statement::Dbt(config))
         }
-        (true, None, None, Some(quality), None, None, None) => quality_config(quality, publish)
-            .map(Statement::Quality)
-            .map_err(|message| refused("quality", message)),
-        (true, None, None, None, Some(graph), None, None) => spark_pipeline_config(graph)
+        (true, None, None, Some(quality), None, None, None, None) => {
+            quality_config(quality, publish)
+                .map(Statement::Quality)
+                .map_err(|message| refused("quality", message))
+        }
+        (true, None, None, None, Some(graph), None, None, None) => spark_pipeline_config(graph)
             .map(Statement::SparkPipeline)
             .map_err(|message| refused("spark-pipeline", message)),
-        (true, None, None, None, None, Some(python), None) => {
+        (true, None, None, None, None, Some(python), None, None) => {
             let (file, object_version, params) =
                 python_config(python).map_err(|message| refused("python", message))?;
             if !notebooks::object_version_ok(&object_version) {
@@ -1050,14 +1060,14 @@ async fn checked_statement(
                 Err(fail) => Err(ActionError::refused("store", fail)),
             }
         }
-        (false, None, None, None, None, None, None) => {
+        (false, None, None, None, None, None, None, None) => {
             let sql = validate_sql(sql).map_err(|message| refused("sql", message))?;
             validate_params(template_params).map_err(|message| refused("params", message))?;
             check_placeholders(&sql, template_params)
                 .map_err(|message| refused("params", message))?;
             Ok(Statement::Sql(sql))
         }
-        (true, Some(notebook), None, None, None, None, None) => {
+        (true, Some(notebook), None, None, None, None, None, None) => {
             let params =
                 validate_notebook(notebook).map_err(|message| refused("notebook", message))?;
             if !notebooks::object_version_ok(&notebook.object_version) {
@@ -1083,9 +1093,12 @@ async fn checked_statement(
                 Err(fail) => Err(ActionError::refused("store", fail)),
             }
         }
-        (true, None, None, None, None, None, Some(agent)) => agent_config(agent)
+        (true, None, None, None, None, None, Some(agent), None) => agent_config(agent)
             .map(Statement::Agent)
             .map_err(|message| refused("agent", message)),
+        (true, None, None, None, None, None, None, Some(delta)) => delta_snapshot_config(delta)
+            .map(Statement::DeltaSnapshot)
+            .map_err(|message| refused("delta-snapshot", message)),
         _ => Err(refused("body", ONE_OF_STATEMENT_NOTEBOOK_OR_DBT.into())),
     }
 }
@@ -1133,6 +1146,9 @@ fn task_json(task: &TaskStatement) -> Value {
         }
         // `checked_statement` never answers a task list.
         Statement::Dbt(config) => json!({ "name": task.name, "kind": "dbt", "config": config }),
+        Statement::DeltaSnapshot(config) => {
+            json!({ "name": task.name, "kind": "delta-snapshot", "config": config })
+        }
         Statement::Quality(checks) => {
             json!({ "name": task.name, "kind": "quality", "checks": checks })
         }
@@ -1354,6 +1370,7 @@ async fn checked_tasks(
             task.spark_pipeline.as_ref(),
             task.python.as_ref(),
             task.agent.as_ref(),
+            task.delta_snapshot.as_ref(),
             publish,
         )
         .await
@@ -1481,6 +1498,7 @@ async fn checked_run(
                 None,
                 None,
                 None,
+                None,
                 publish,
             )
             .await
@@ -1507,14 +1525,14 @@ enum StoredShape {
     /// The form's single `run` task, of this kind (`sql` or `notebook`).
     Run(&'static str),
     /// A task list: every task is `sql`, `notebook`, `python`, `dbt`, `quality`,
-    /// `spark-pipeline` or `agent`, and it is not the single `run` task.
+    /// `spark-pipeline`, `agent` or `delta-snapshot`, and it is not the single `run` task.
     Tasks,
     /// A shape Nova does not write (another kind, or no tasks at all).
     Other,
 }
 
 /// A task list is a task list whatever each task runs: `sql`, `notebook`, `python`, `dbt`,
-/// `quality`, `spark-pipeline` or `agent`.
+/// `quality`, `spark-pipeline`, `agent` or `delta-snapshot`.
 fn is_task_list(resource: &Value) -> bool {
     if run_task_kind(resource).is_some() {
         return false;
@@ -1531,6 +1549,7 @@ fn is_task_list(resource: &Value) -> bool {
                         Some("sql" | "notebook" | "dbt" | "quality" | "spark-pipeline")
                     ) || is_python_task(task)
                         || is_agent_task(task)
+                        || is_delta_snapshot_task(task)
                 })
         })
 }
@@ -1552,6 +1571,17 @@ fn is_python_task(task: &Value) -> bool {
 fn is_agent_task(task: &Value) -> bool {
     task.get("kind").and_then(Value::as_str) == Some("agent")
         && task.get("agent").is_some_and(Value::is_object)
+}
+
+/// A `delta-snapshot` task the form can read back: `kind: delta-snapshot` with a `config`
+/// holding the three string keys.
+fn is_delta_snapshot_task(task: &Value) -> bool {
+    task.get("kind").and_then(Value::as_str) == Some("delta-snapshot")
+        && task.get("config").is_some_and(|config| {
+            ["source", "target", "targetLocation"]
+                .iter()
+                .all(|key| config.get(*key).and_then(Value::as_str).is_some())
+        })
 }
 
 fn stored_shape(resource: &Value) -> StoredShape {
@@ -1918,6 +1948,10 @@ fn try_pipeline_resource(
         Statement::Tasks(tasks) => Value::Array(tasks.iter().map(task_json).collect()),
         // A top-level body never carries a `dbt` run: only a task list does (#112).
         Statement::Dbt(_) => unreachable!("a dbt run is one task of a task list"),
+        // Nor a delta-snapshot task.
+        Statement::DeltaSnapshot(_) => {
+            unreachable!("a delta-snapshot task is one task of a task list")
+        }
         // Nor a python task (#14).
         Statement::Python { .. } => unreachable!("a python task is one task of a task list"),
         // Nor a `quality` run (#114).
@@ -2066,6 +2100,10 @@ fn updated_resource(
         }
         // An update body never carries a `dbt` run: it names no `dbt` field (#112).
         Statement::Dbt(_) => unreachable!("a dbt run is one task of a task list"),
+        // Nor a delta-snapshot task.
+        Statement::DeltaSnapshot(_) => {
+            unreachable!("a delta-snapshot task is one task of a task list")
+        }
         // Nor a python task (#14).
         Statement::Python { .. } => unreachable!("a python task is one task of a task list"),
         // Nor a `quality` run (#114).
@@ -2495,6 +2533,16 @@ pub struct DbtRequest {
     pub project_sha256: Option<String>,
 }
 
+/// A `delta-snapshot` task of a task list: the frozen Delta `source`, the new Iceberg
+/// `target` (`<catalog>.<namespace>.<table>`) and its separate empty `targetLocation`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeltaSnapshotRequest {
+    pub source: String,
+    pub target: String,
+    pub target_location: String,
+}
+
 /// One SQL assertion of a `quality` task (`#114`): a name the task log shows, the statement that
 /// must return no rows, and how a non-empty answer is treated.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
@@ -2551,38 +2599,42 @@ pub enum Publish {
 }
 
 /// One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a
-/// notebook, a python task, a dbt run, a quality run, a spark-pipeline graph and an agent task,
-/// and the tasks that must succeed first.
+/// notebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task and a
+/// delta-snapshot import, and the tasks that must succeed first.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineTaskRequest {
     /// Unique within the pipeline: `[a-z0-9][a-z0-9_-]{0,62}` (the CRD also accepts capitals).
     pub name: String,
     /// The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,
-    /// `sparkPipeline` and `agent` is given.
+    /// `sparkPipeline`, `agent` and `deltaSnapshot` is given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sql: String,
-    /// A published notebook version to run instead (#237): exactly one of the seven.
+    /// A published notebook version to run instead (#237): exactly one of the eight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notebook: Option<NotebookRequest>,
     /// A published `.py` file to run instead (#14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python: Option<PythonRequest>,
-    /// A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the seven.
+    /// A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the eight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dbt: Option<DbtRequest>,
     /// SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of
-    /// the seven.
+    /// the eight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<QualityRequest>,
     /// A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks
-    /// (#80): exactly one of the seven.
+    /// (#80): exactly one of the eight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spark_pipeline: Option<SparkPipelineRequest>,
     /// An agent task instead of a statement, a notebook, a python task, a dbt run, SQL checks
-    /// or a Spark graph (#26): exactly one of the seven.
+    /// or a Spark graph (#26): exactly one of the eight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentRequest>,
+    /// A `delta-snapshot` import instead of a statement, a notebook, a python task, a dbt run,
+    /// SQL checks, a Spark graph or an agent task: exactly one of the eight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_snapshot: Option<DeltaSnapshotRequest>,
     /// The tables a `sql`, `spark-pipeline` or `notebook` task writes, as `catalog.schema.table`; at most 16.
     /// `spec.publish: wap` audits exactly these tables (#114).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2856,8 +2908,8 @@ pub struct PipelineDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notebook: Option<NotebookRequest>,
     /// The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,
-    /// `spark-pipeline` and `agent` tasks), in the shape `pipelines_validate` accepts; left out
-    /// for a single-task pipeline.
+    /// `spark-pipeline`, `agent` and `delta-snapshot` tasks), in the shape `pipelines_validate`
+    /// accepts; left out for a single-task pipeline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<PipelineTaskRequest>>,
     /// The cron and its zone; a resource without a zone is `UTC`, as the loader reads it.
@@ -2894,8 +2946,8 @@ pub struct PipelineSpecResponse {
     pub managed_by: String,
     /// True when Nova may change it: Nova wrote it and it has the shape the form edits (one
     /// `run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,
-    /// `python`, `dbt`, `quality`, `spark-pipeline` or `agent`), which an update replaces whole.
-    /// A pipeline that is not editable is still shown.
+    /// `python`, `dbt`, `quality`, `spark-pipeline`, `agent` or `delta-snapshot`), which an
+    /// update replaces whole. A pipeline that is not editable is still shown.
     pub editable: bool,
 }
 
@@ -4523,6 +4575,7 @@ fn task_requests_of(spec: &Value) -> Option<Vec<PipelineTaskRequest>> {
             quality: None,
             spark_pipeline: None,
             agent: None,
+            delta_snapshot: None,
             writes,
             depends_on,
         };
@@ -4645,6 +4698,14 @@ fn task_requests_of(spec: &Value) -> Option<Vec<PipelineTaskRequest>> {
             "agent" => {
                 request.agent =
                     Some(serde_json::from_value::<AgentRequest>(task.get("agent")?.clone()).ok()?);
+            }
+            "delta-snapshot" => {
+                let config = task.get("config")?;
+                request.delta_snapshot = Some(DeltaSnapshotRequest {
+                    source: config.get("source")?.as_str()?.to_string(),
+                    target: config.get("target")?.as_str()?.to_string(),
+                    target_location: config.get("targetLocation")?.as_str()?.to_string(),
+                });
             }
             _ => return None,
         }

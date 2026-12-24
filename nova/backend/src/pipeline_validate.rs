@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::notebooks;
 use crate::pipelines::{
-    AgentRequest, DbtRequest, NotebookRequest, Publish, PythonRequest, QualityRequest,
-    SparkPipelineRequest, SparkPipelineShape, valid_dbt_project,
+    AgentRequest, DbtRequest, DeltaSnapshotRequest, NotebookRequest, Publish, PythonRequest,
+    QualityRequest, SparkPipelineRequest, SparkPipelineShape, valid_dbt_project,
 };
 
 /// The longest statement a scheduled pipeline may carry.
@@ -397,6 +397,100 @@ pub(crate) fn valid_sha256(sha256: &str) -> bool {
         && sha256
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The `delta-snapshot` task: the sentences of the CRD (and the loader), verbatim.
+// The typed `DeltaSnapshotRequest` enforces the three keys before validation runs; these are the
+// contract twins.
+#[allow(dead_code)]
+pub(crate) const DELTA_SNAPSHOT_NEEDS_CONFIG: &str = "a delta-snapshot task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)";
+#[allow(dead_code)]
+pub(crate) const DELTA_SNAPSHOT_ONLY_KEYS: &str =
+    "a delta-snapshot task accepts only config.source, config.target and config.targetLocation";
+pub(crate) const DELTA_SNAPSHOT_BAD_LOCATION: &str = "delta-snapshot config.source and config.targetLocation must be s3://<bucket>/<prefix> locations";
+pub(crate) const DELTA_SNAPSHOT_BAD_TARGET: &str =
+    "delta-snapshot config.target must be <catalog>.<namespace>.<table>";
+pub(crate) const DELTA_SNAPSHOT_SHARED_LOCATION: &str = "delta-snapshot config.targetLocation must be a separate empty location, not the source, inside it or above it";
+
+/// `s3://<bucket>/<prefix>`: bucket 3 to 63 chars `[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]`,
+/// then `/` and a non-empty prefix of at most 440 chars with no whitespace or control char.
+pub(crate) fn valid_s3_location(value: &str) -> bool {
+    if value.chars().count() > 512 {
+        return false;
+    }
+    let Some(rest) = value.strip_prefix("s3://") else {
+        return false;
+    };
+    let Some((bucket, prefix)) = rest.split_once('/') else {
+        return false;
+    };
+    let bucket = bucket.as_bytes();
+    let first = bucket.first();
+    let last = bucket.last();
+    if !(3..=63).contains(&bucket.len())
+        || !first.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        || !last.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        || !bucket
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
+    let prefix_len = prefix.chars().count();
+    (1..=440).contains(&prefix_len) && !prefix.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// `<catalog>.<namespace>.<table>`: three non-empty parts, no part with whitespace, a dot
+/// or a control character; total at most 400 chars.
+pub(crate) fn valid_snapshot_target(value: &str) -> bool {
+    value.chars().count() <= 400
+        && value.split('.').count() == 3
+        && value.split('.').all(|part| {
+            !part.is_empty()
+                && !part
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '.')
+        })
+}
+
+/// Whether two s3 locations are the same, one inside the other, or one above the other:
+/// compare after stripping one trailing `/`, and a prefix counts only at a `/` boundary.
+pub(crate) fn s3_locations_overlap(a: &str, b: &str) -> bool {
+    fn nested(above: &str, below: &str) -> bool {
+        below
+            .strip_prefix(above)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+    let a = a.strip_suffix('/').unwrap_or(a);
+    let b = b.strip_suffix('/').unwrap_or(b);
+    a == b || nested(a, b) || nested(b, a)
+}
+
+/// The `delta-snapshot` task's `config` map as the resource stores it, checked the way the CRD
+/// and the loader check it. `Err` is the sentence the caller sees.
+pub(crate) fn delta_snapshot_config(
+    request: &DeltaSnapshotRequest,
+) -> Result<BTreeMap<String, String>, String> {
+    if !valid_s3_location(&request.source) {
+        return Err(DELTA_SNAPSHOT_BAD_LOCATION.into());
+    }
+    if !valid_snapshot_target(&request.target) {
+        return Err(DELTA_SNAPSHOT_BAD_TARGET.into());
+    }
+    if !valid_s3_location(&request.target_location) {
+        return Err(DELTA_SNAPSHOT_BAD_LOCATION.into());
+    }
+    if s3_locations_overlap(&request.source, &request.target_location) {
+        return Err(DELTA_SNAPSHOT_SHARED_LOCATION.into());
+    }
+    Ok(BTreeMap::from([
+        ("source".to_string(), request.source.clone()),
+        ("target".to_string(), request.target.clone()),
+        (
+            "targetLocation".to_string(),
+            request.target_location.clone(),
+        ),
+    ]))
 }
 
 /// The `quality` task's `severity` values the loader accepts (`plan.py`'s `SEVERITIES`).

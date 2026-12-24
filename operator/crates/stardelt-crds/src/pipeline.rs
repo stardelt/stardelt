@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 
 /// What a pipeline task does — the task contract behind `Pipeline`
 /// (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
-/// phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`
-/// and `spark-pipeline` run today; `agent` (#26) declares its contract here and
-/// runs in a later slice.
+/// phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`,
+/// `spark-pipeline` run today; `agent` (#26) and `delta-snapshot` (#81) declare their
+/// contracts here and run in later slices.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -42,6 +42,11 @@ pub enum TaskKind {
     /// An agent task (#26): its contract is declared here (`PipelineTask.agent`); execution
     /// lands in a later slice.
     Agent,
+    /// The zero-copy Delta Lake snapshot: `config.source`, `config.target` and
+    /// `config.targetLocation` name the frozen source, the new Iceberg table and its separate
+    /// empty location; a later slice runs it.
+    #[serde(rename = "delta-snapshot")]
+    DeltaSnapshot,
 }
 
 /// How a pipeline's writes reach the tables people read (WAP, nova#628).
@@ -221,6 +226,14 @@ fn default_agent_model() -> String {
     {
         "rule": r"self.kind != 'notebook' || !has(self.config) || !('params' in self.config) || self.config['params'].size() <= 4096",
         "message": "notebook params must be a JSON object string of at most 4096 characters"
+    },
+    {
+        "rule": r"self.kind != 'delta-snapshot' || (has(self.config) && 'source' in self.config && 'target' in self.config && 'targetLocation' in self.config && self.config['source'].matches('^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/\\S{1,440}$') && self.config['targetLocation'].matches('^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/\\S{1,440}$') && self.config['target'].matches('^[^\\s.]+\\.[^\\s.]+\\.[^\\s.]+$'))",
+        "message": "a delta-snapshot task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)"
+    },
+    {
+        "rule": r"self.kind != 'delta-snapshot' || !has(self.config) || self.config.all(k, k in ['source', 'target', 'targetLocation'])",
+        "message": "a delta-snapshot task accepts only config.source, config.target and config.targetLocation"
     },
     {
         "rule": r"self.kind != 'sql' || !has(self.connection)",
@@ -573,6 +586,102 @@ const PYTHON_CONFIG_KEYS: [&str; 3] = ["file", "objectVersion", "params"];
 /// Most characters of a python task's `params` JSON object string.
 const MAX_PYTHON_PARAMS_CHARS: usize = 4096;
 
+pub(crate) const DELTA_SNAPSHOT_NEEDS_CONFIG: &str = "a delta-snapshot task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)";
+pub(crate) const DELTA_SNAPSHOT_ONLY_KEYS: &str =
+    "a delta-snapshot task accepts only config.source, config.target and config.targetLocation";
+pub(crate) const DELTA_SNAPSHOT_BAD_LOCATION: &str = "delta-snapshot config.source and config.targetLocation must be s3://<bucket>/<prefix> locations";
+pub(crate) const DELTA_SNAPSHOT_BAD_TARGET: &str =
+    "delta-snapshot config.target must be <catalog>.<namespace>.<table>";
+pub(crate) const DELTA_SNAPSHOT_SHARED_LOCATION: &str = "delta-snapshot config.targetLocation must be a separate empty location, not the source, inside it or above it";
+
+/// `s3://<bucket>/<prefix>`: bucket 3 to 63 chars `[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]`,
+/// then `/` and a non-empty prefix of at most 440 chars with no whitespace or control char.
+fn s3_location_ok(location: &str) -> bool {
+    if location.chars().count() > 512 {
+        return false;
+    }
+    let Some(rest) = location.strip_prefix("s3://") else {
+        return false;
+    };
+    let Some((bucket, prefix)) = rest.split_once('/') else {
+        return false;
+    };
+    let bucket = bucket.as_bytes();
+    let first = bucket.first();
+    let last = bucket.last();
+    if !(3..=63).contains(&bucket.len())
+        || !first.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        || !last.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        || !bucket
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
+    let prefix_len = prefix.chars().count();
+    (1..=440).contains(&prefix_len) && !prefix.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// `<catalog>.<namespace>.<table>`: three non-empty parts, no part with whitespace, a dot
+/// or a control character; total at most 400 chars.
+fn snapshot_target_ok(target: &str) -> bool {
+    target.chars().count() <= 400
+        && target.split('.').count() == 3
+        && target.split('.').all(|part| {
+            !part.is_empty()
+                && !part
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '.')
+        })
+}
+
+/// Whether two s3 locations are the same, one inside the other, or one above the other:
+/// compare after stripping one trailing `/`, and a prefix counts only at a `/` boundary.
+fn s3_locations_overlap(a: &str, b: &str) -> bool {
+    fn nested(above: &str, below: &str) -> bool {
+        below
+            .strip_prefix(above)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+    let a = a.strip_suffix('/').unwrap_or(a);
+    let b = b.strip_suffix('/').unwrap_or(b);
+    a == b || nested(a, b) || nested(b, a)
+}
+
+/// The `delta-snapshot` rules of [`PipelineSpec::validate`], with the same sentences as the
+/// CEL messages.
+fn validate_delta_snapshot_task(task: &PipelineTask) -> Result<(), String> {
+    if !["source", "target", "targetLocation"]
+        .iter()
+        .all(|key| task.config.contains_key(*key))
+    {
+        return Err(DELTA_SNAPSHOT_NEEDS_CONFIG.to_string());
+    }
+    if task
+        .config
+        .keys()
+        .any(|key| !matches!(key.as_str(), "source" | "target" | "targetLocation"))
+    {
+        return Err(DELTA_SNAPSHOT_ONLY_KEYS.to_string());
+    }
+    let source = task.config.get("source").expect("checked above");
+    let target = task.config.get("target").expect("checked above");
+    let target_location = task.config.get("targetLocation").expect("checked above");
+    if !s3_location_ok(source) {
+        return Err(DELTA_SNAPSHOT_BAD_LOCATION.to_string());
+    }
+    if !snapshot_target_ok(target) {
+        return Err(DELTA_SNAPSHOT_BAD_TARGET.to_string());
+    }
+    if !s3_location_ok(target_location) {
+        return Err(DELTA_SNAPSHOT_BAD_LOCATION.to_string());
+    }
+    if s3_locations_overlap(source, target_location) {
+        return Err(DELTA_SNAPSHOT_SHARED_LOCATION.to_string());
+    }
+    Ok(())
+}
+
 /// A notebook file name: 1 to 128 characters from `[A-Za-z0-9._ -]`, starting
 /// with a letter or digit and ending in `.ipynb`. The task's CEL rule spells the
 /// same regular expression for admission.
@@ -789,6 +898,9 @@ impl PipelineSpec {
             }
             if task.kind == TaskKind::Python {
                 validate_python_task(task)?;
+            }
+            if task.kind == TaskKind::DeltaSnapshot {
+                validate_delta_snapshot_task(task)?;
             }
             validate_agent_task(task)?;
             if let Some(connection) = &task.connection {
