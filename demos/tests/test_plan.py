@@ -1,7 +1,15 @@
 import json
+import sys
+from pathlib import Path
 
 import pytest
 from stardelt_pipelines.plan import (
+    DELTA_SNAPSHOT_BAD_LOCATION,
+    DELTA_SNAPSHOT_BAD_TARGET,
+    DELTA_SNAPSHOT_NEEDS_CONFIG,
+    DELTA_SNAPSHOT_NEEDS_PRINCIPAL,
+    DELTA_SNAPSHOT_ONLY_KEYS,
+    DELTA_SNAPSHOT_SHARED_LOCATION,
     PlanError,
     PrincipalRef,
     asset_uri,
@@ -722,3 +730,133 @@ def test_a_pipeline_cannot_trigger_on_its_own_output():
 
 def test_the_asset_uri_is_the_same_for_a_trigger_and_an_outlet():
     assert asset_uri("mobility.bronze.trips") == "stardelt://mobility/bronze/trips"
+
+
+# --- the delta-snapshot task: three config values, run as the group's principal ---------------
+
+
+def delta_snapshot(
+    name="snap",
+    source="s3://lake/delta/events",
+    target="warehouse.gold.events",
+    target_location="s3://lake/iceberg/events",
+    **extra,
+):
+    task = {
+        "name": name,
+        "kind": "delta-snapshot",
+        "config": {
+            "source": source,
+            "target": target,
+            "targetLocation": target_location,
+        },
+    }
+    task.update(extra)
+    return task
+
+
+def test_plan_accepts_a_delta_snapshot_task():
+    p = plan(*owned(delta_snapshot()))
+    (snap,) = p.tasks
+    assert snap.kind == "delta-snapshot"
+    assert snap.snapshot_source == "s3://lake/delta/events"
+    assert snap.snapshot_target == "warehouse.gold.events"
+    assert snap.snapshot_target_location == "s3://lake/iceberg/events"
+    assert snap.writes == ()
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"tasks": [delta_snapshot()]},
+        {"tasks": [delta_snapshot()], "ownerGroup": "analytics"},
+        {"tasks": [delta_snapshot()], "runAs": "pipeline-analytics"},
+    ],
+)
+def test_a_delta_snapshot_task_needs_its_principal(spec):
+    with pytest.raises(PlanError) as error:
+        plan(resource(**spec), "team", {"pipeline-analytics": principal()})
+    assert str(error.value) == DELTA_SNAPSHOT_NEEDS_PRINCIPAL
+
+
+def test_delta_snapshot_config_refuses_missing_and_extra_keys():
+    task = delta_snapshot()
+    task["config"].pop("targetLocation")
+    with pytest.raises(PlanError) as error:
+        plan(*owned(task))
+    assert str(error.value) == DELTA_SNAPSHOT_NEEDS_CONFIG
+
+    task = delta_snapshot()
+    task["config"]["extra"] = "x"
+    with pytest.raises(PlanError) as error:
+        plan(*owned(task))
+    assert str(error.value) == DELTA_SNAPSHOT_ONLY_KEYS
+
+
+def test_delta_snapshot_config_refuses_a_bad_source_and_target():
+    with pytest.raises(PlanError) as error:
+        plan(*owned(delta_snapshot(source="http://169.254.169.254/latest/meta-data")))
+    assert str(error.value) == DELTA_SNAPSHOT_BAD_LOCATION
+
+    with pytest.raises(PlanError) as error:
+        plan(*owned(delta_snapshot(target="gold.events")))
+    assert str(error.value) == DELTA_SNAPSHOT_BAD_TARGET
+
+
+@pytest.mark.parametrize(
+    "source, target_location",
+    [
+        ("s3://lake/delta/events", "s3://lake/delta/events"),
+        ("s3://lake/delta", "s3://lake/delta/iceberg"),
+        ("s3://lake/delta/events", "s3://lake/delta"),
+    ],
+)
+def test_delta_snapshot_config_refuses_a_shared_location(source, target_location):
+    with pytest.raises(PlanError) as error:
+        plan(
+            *owned(
+                delta_snapshot(
+                    source=source,
+                    target_location=target_location,
+                )
+            )
+        )
+    assert str(error.value) == DELTA_SNAPSHOT_SHARED_LOCATION
+
+
+def test_a_frontend_cli_bundle_with_a_delta_snapshot_task_still_validates(tmp_path):
+    python_dir = str(Path(__file__).resolve().parents[2] / "python")
+    if python_dir not in sys.path:
+        sys.path.insert(0, python_dir)
+    bundle = pytest.importorskip(
+        "stardelt.bundle",
+        reason="the stardelt package is not installed in this test environment",
+    )
+    (tmp_path / "bundle.yaml").write_text(
+        "bundle: {name: snapshots, ownerGroup: analytics}\n"
+        "include: [resources/*.yaml]\n"
+        "targets:\n"
+        "  prod: {mode: production, runAs: pipeline-analytics}\n"
+    )
+    (tmp_path / "resources").mkdir()
+    (tmp_path / "resources" / "snapshot.yaml").write_text(
+        "name: delta\n"
+        "tasks:\n"
+        "  - name: snap\n"
+        "    delta-snapshot:\n"
+        "      source: s3://lake/delta/events\n"
+        "      target: warehouse.gold.events\n"
+        "      targetLocation: s3://lake/iceberg/events\n"
+    )
+    problems, mode, specs = bundle.render(tmp_path, "prod")
+    assert (problems, mode) == ([], "production")
+    assert specs[0]["tasks"] == [
+        {
+            "name": "snap",
+            "deltaSnapshot": {
+                "source": "s3://lake/delta/events",
+                "target": "warehouse.gold.events",
+                "targetLocation": "s3://lake/iceberg/events",
+            },
+        }
+    ]
