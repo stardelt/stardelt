@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, type LogLine, type RunQueryView, type TaskView } from '../api'
@@ -37,13 +37,14 @@ export default function RunTaskTable({
   taskRefresh?: Record<string, string | null>
 }) {
   const [log, setLog] = useState<{ taskId: string; tryNumber: number } | null>(null)
+  const hasWrites = tasks.some((task) => (taskWrites?.[task.taskId]?.length ?? 0) > 0)
 
   return (
     <div className="space-y-3">
       {tasks.length === 0 ? (
         <p className="text-sm text-text-mute">This run has no tasks yet.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full text-sm">
             <caption className="sr-only">Task instances of this run.</caption>
             <thead>
@@ -54,7 +55,7 @@ export default function RunTaskTable({
                 <th scope="col" className="th px-3 py-2">Started</th>
                 <th scope="col" className="th px-3 py-2">Duration</th>
                 <th scope="col" className="th px-3 py-2">Kind</th>
-                <th scope="col" className="th px-3 py-2">Tables</th>
+                {hasWrites && <th scope="col" className="th px-3 py-2">Tables</th>}
                 <th scope="col" className="th px-3 py-2">
                   <span className="sr-only">Log</span>
                 </th>
@@ -65,7 +66,18 @@ export default function RunTaskTable({
                 const started = formatWhen(task.startedAt)
                 return (
                   <tr key={`${task.taskId}-${task.tryNumber}`} className="border-t border-border/70">
-                    <td className="td px-3"><span className="font-mono text-xs whitespace-nowrap">{task.taskId}</span></td>
+                    <td className="td px-3">
+                      <span className="font-mono text-xs whitespace-nowrap">{task.taskId}</span>
+                      {task.state === 'failed' && (
+                        <TaskFailure
+                          namespace={namespace}
+                          name={name}
+                          runId={runId}
+                          taskId={task.taskId}
+                          tryNumber={task.tryNumber}
+                        />
+                      )}
+                    </td>
                     <td className="td px-3"><RunStateBadge state={task.state} /></td>
                     <td className="td px-3 text-text-dim">{task.tryNumber}</td>
                     <td className="td px-3 text-text-dim text-xs whitespace-nowrap">
@@ -75,21 +87,23 @@ export default function RunTaskTable({
                       {runDuration(task.durationSeconds)}
                     </td>
                     <td className="td px-3 text-text-dim">{taskKinds[task.taskId] ?? '—'}</td>
-                    <td className="td px-3">
-                      {(() => {
-                        const writes = taskWrites?.[task.taskId] ?? []
-                        if (writes.length === 0) return <span className="text-text-dim">—</span>
-                        const refresh = taskRefresh?.[task.taskId]
-                        return (
-                          <div className="space-y-0.5" title="The tables this task declares; row counts are not reported yet.">
-                            {writes.map((table) => (
-                              <div key={table} className="font-mono text-xs whitespace-nowrap">{table}</div>
-                            ))}
-                            {refresh && <div className="text-[11px] text-text-dim">{refresh} refresh</div>}
-                          </div>
-                        )
-                      })()}
-                    </td>
+                    {hasWrites && (
+                      <td className="td px-3">
+                        {(() => {
+                          const writes = taskWrites?.[task.taskId] ?? []
+                          if (writes.length === 0) return <span className="text-text-dim">—</span>
+                          const refresh = taskRefresh?.[task.taskId]
+                          return (
+                            <div className="space-y-0.5" title="The tables this task declares; row counts are not reported yet.">
+                              {writes.map((table) => (
+                                <div key={table} className="font-mono text-xs whitespace-nowrap">{table}</div>
+                              ))}
+                              {refresh && <div className="text-[11px] text-text-dim">{refresh} refresh</div>}
+                            </div>
+                          )
+                        })()}
+                      </td>
+                    )}
                     <td className="td px-3">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Button
@@ -167,6 +181,39 @@ export default function RunTaskTable({
         />
       )}
     </div>
+  )
+}
+
+/** The failed task's own reason: the first error-level `<Type>: <message>` log line, as text. */
+function TaskFailure({
+  namespace,
+  name,
+  runId,
+  taskId,
+  tryNumber,
+}: {
+  namespace: string
+  name: string
+  runId: string
+  taskId: string
+  tryNumber: number
+}) {
+  const log = useQuery({
+    queryKey: ['pipeline-task-failure', namespace, name, runId, taskId, tryNumber],
+    queryFn: () => api.pipelineLog(namespace, name, runId, taskId, { tryNumber }),
+    retry: false,
+  })
+  const line = (log.data?.lines ?? []).find(
+    (l) => l.level?.toLowerCase() === 'error' && /^[A-Za-z_][A-Za-z0-9_.]*: /.test(l.text),
+  )
+  if (!line) return null
+  return (
+    <p
+      className="mt-0.5 max-w-[24rem] text-xs text-bad line-clamp-2 break-words"
+      title={line.text}
+    >
+      {line.text}
+    </p>
   )
 }
 

@@ -133,6 +133,7 @@ export default function PipelineDetail() {
   }
 
   const audited = pipeline.tasks.flatMap((task) => task.writes ?? [])
+  const hasNotes = pipeline.runs.some((run) => (run.note ?? '').trim() !== '')
 
   return (
     <div className="max-w-6xl space-y-5">
@@ -454,7 +455,7 @@ export default function PipelineDetail() {
               <th scope="col" className="th px-3 py-2.5">Started</th>
               <th scope="col" className="th px-3 py-2.5">Duration</th>
               <th scope="col" className="th px-3 py-2.5">Triggered by</th>
-              <th scope="col" className="th px-3 py-2.5">Note</th>
+              {hasNotes && <th scope="col" className="th px-3 py-2.5">Note</th>}
               <th scope="col" className="th px-3 py-2.5">
                 <span className="sr-only">Actions</span>
               </th>
@@ -463,7 +464,7 @@ export default function PipelineDetail() {
           <tbody>
             {pipeline.runs.length === 0 && (
               <tr>
-                <td colSpan={8}><EmptyState icon="clock" title="No runs yet">{null}</EmptyState></td>
+                <td colSpan={hasNotes ? 8 : 7}><EmptyState icon="clock" title="No runs yet">{null}</EmptyState></td>
               </tr>
             )}
             {pipeline.runs.map((run, index) => {
@@ -484,6 +485,7 @@ export default function PipelineDetail() {
                   onStop={() => setStopping(run)}
                   onRetry={() => void actions.retry(pipeline, run.runId)}
                   retrying={actions.pending === `retry:${run.runId}`}
+                  showNote={hasNotes}
                 />
               )
             })}
@@ -619,6 +621,7 @@ function RunRow({
   onStop,
   onRetry,
   retrying,
+  showNote,
 }: {
   pipeline: PipelineDetailView
   run: RunView
@@ -630,6 +633,7 @@ function RunRow({
   onStop: () => void
   onRetry: () => void
   retrying: boolean
+  showNote: boolean
 }) {
   return (
     <>
@@ -654,9 +658,15 @@ function RunRow({
         </td>
         <td className="td px-3 text-text-dim text-xs whitespace-nowrap">{runDuration(run.durationSeconds)}</td>
         <td className="td px-3 text-text-dim">{triggerWord(run.triggeredBy)}</td>
-        <td className="td px-3">
-          {run.note ? <span className="break-words">{run.note}</span> : <span className="text-text-mute">—</span>}
-        </td>
+        {showNote && (
+          <td className="td px-3">
+            {run.note ? (
+              <span className="break-words" title={run.note ?? undefined}>{run.note}</span>
+            ) : (
+              <span className="text-text-mute">—</span>
+            )}
+          </td>
+        )}
         <td className="td px-3">
           <Link
             className={cn(buttonVariants({ variant: 'raised', className: 'py-1 px-2 text-xs whitespace-nowrap' }))}
@@ -692,7 +702,7 @@ function RunRow({
       </tr>
       {open && (
         <tr id={panelId} className="bg-bg-soft/20">
-          <td colSpan={8} className="px-4 py-4">
+          <td colSpan={showNote ? 8 : 7} className="px-4 py-4">
             {/* Sticky and no wider than the card, so the panel stays in view when the runs table scrolls sideways. */}
             <div className="sticky left-0 max-w-[calc(100cqw-2.5rem)]">
               <RunTasks
