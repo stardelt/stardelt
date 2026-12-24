@@ -1057,7 +1057,9 @@ pub(crate) async fn finish_proposal_for_action(
     let mut tx = pool.begin().await?;
     let job: Option<(String, bool)> = sqlx::query_as(
         "SELECT id::text, (state = 'running' AND pod IS NOT NULL) \
-         FROM agent_job WHERE pending_action = $1::uuid FOR UPDATE",
+         FROM agent_job WHERE pending_action = $1::uuid \
+           AND (state = 'answered' OR (state = 'running' AND pod IS NOT NULL)) \
+         FOR UPDATE",
     )
     .bind(action_id)
     .fetch_optional(&mut *tx)
@@ -3121,9 +3123,68 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs NOVA_TEST_DATABASE_URL"]
+    async fn finish_proposal_leaves_a_cancelled_jobs_pending_action_alone() {
+        let pool = crate::db::test_support::migrated_pool().await;
+        let job = register_with_origin(
+            &pool,
+            "alice",
+            "cancelled plan",
+            Some("agent".into()),
+            None,
+            None,
+            "autonomous",
+        )
+        .await
+        .unwrap();
+        let action = new_id();
+        insert_action(&pool, &action, "alice").await;
+        sqlx::query(
+            "UPDATE agent_job SET state = 'cancelled', ended_at = now(), \
+             pending_action = $2::uuid WHERE id = $1::uuid",
+        )
+        .bind(&job.id)
+        .bind(&action)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !finish_proposal_for_action(&pool, &action, true, "late")
+                .await
+                .unwrap(),
+            "an ended job has no observation to record"
+        );
+        let pending: Option<String> =
+            sqlx::query_scalar("SELECT pending_action::text FROM agent_job WHERE id = $1::uuid")
+                .bind(&job.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            pending.as_deref(),
+            Some(action.as_str()),
+            "an ended job's row is not touched"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
     async fn ask_jobs_create_returns_running_origin_enforces_limit_and_lists_the_job() {
         let pool = crate::db::test_support::migrated_pool().await;
-        let state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        let mut state = crate::router_tests::test_state_with_db(Some(pool.clone()));
+        crate::router_tests::enable_mcp(&mut state);
+        let kube = crate::router_tests::fake_model_endpoints(vec![json!({
+            "metadata": {"name": "default"},
+            "spec": {
+                "url": "http://127.0.0.1:1/v1",
+                "model": "qwen3-4b",
+                "purposes": ["ask"],
+                "agentWrites": true,
+                "keyRef": {"name": "llm-key", "key": "api-key"}
+            },
+            "status": {"reachable": true, "toolCalling": true, "jsonOutput": true}
+        })])
+        .await;
+        Arc::get_mut(&mut state).expect("a fresh state").kube = Some(kube);
         for i in 0..MAX_RUNNING {
             let origin = if i == 0 { "autonomous" } else { "ui" };
             register_with_origin(
@@ -3226,10 +3287,10 @@ mod tests {
             .expect("the created job is listed");
         assert_eq!(listed["origin"], json!("autonomous"));
 
-        // The background task runs the loop and records a terminal event: the test state has
-        // no cluster, so the job fails cleanly with the 503 refusal.
+        // The background task runs the loop and records a terminal event: its fake model
+        // endpoint refuses the connection, so the job fails cleanly.
         let mut current = Some(RunState::Running);
-        for _ in 0..200 {
+        for _ in 0..500 {
             current = job_state(&pool, &id, "alice").await.unwrap();
             if current != Some(RunState::Running) {
                 break;
@@ -3250,8 +3311,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(event, "error");
-        assert_eq!(data["status"], json!(503));
-        assert_eq!(data["error"], json!("no model endpoint is connected"));
+        assert!(data["error"].is_string(), "{data}");
+        assert!(data["status"].is_number(), "{data}");
 
         // An explicit `mcp` origin is accepted and recorded as such.
         let response = post_job(json!({"goal": "summarise the catalog", "origin": "mcp"})).await;

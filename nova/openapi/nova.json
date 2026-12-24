@@ -2938,7 +2938,7 @@
             }
           },
           "400": {
-            "description": "`goal` is empty or longer than 4000 characters, or `origin` is not `autonomous` or `mcp`",
+            "description": "`goal` is empty or longer than 4000 characters, `origin` is not `autonomous` or `mcp`, the named endpoint cannot answer Ask now, the model cannot use tools, or Nova's MCP endpoint is off",
             "content": {
               "application/json": {
                 "schema": {
@@ -2958,7 +2958,7 @@
             }
           },
           "403": {
-            "description": "The caller is not allowed Agent mode",
+            "description": "The caller or the named endpoint is not allowed Agent mode",
             "content": {
               "application/json": {
                 "schema": {
@@ -2988,7 +2988,7 @@
             }
           },
           "503": {
-            "description": "No state store",
+            "description": "No state store, or no model endpoint is connected",
             "content": {
               "application/json": {
                 "schema": {

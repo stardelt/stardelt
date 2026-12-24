@@ -483,6 +483,59 @@ fn choose_endpoints(
     }
 }
 
+/// The synchronous Agent-mode preflight `POST /api/ask/jobs` runs before registering a job:
+/// the same endpoint rules `/api/ask/stream` applies — Nova's MCP endpoint on, a ready
+/// endpoint that uses tools, and (named or auto) one with `spec.agentWrites`.
+#[allow(clippy::result_large_err)]
+async fn job_agent_endpoints(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    requested: Option<&str>,
+) -> Result<(), Response> {
+    let Some(kube) = state.kube.clone() else {
+        return Err(fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no model endpoint is connected",
+        ));
+    };
+    let objects: Vec<ModelEndpoint> = match crate::model_endpoints::endpoints_api(kube)
+        .list(&kube::api::ListParams::default())
+        .await
+    {
+        Ok(list) => list.items,
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: model endpoint list failed");
+            return Err(fail(StatusCode::BAD_GATEWAY, "the cluster did not answer"));
+        }
+    };
+    let ready = ready_ask_endpoints(&objects);
+    if ready.is_empty() {
+        return Err(fail(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT));
+    }
+    let shares = if requested_endpoint(requested).is_some() {
+        std::collections::HashMap::new()
+    } else {
+        match agent_eval_shares(pool).await {
+            Ok(shares) => shares,
+            Err(e) => {
+                tracing::warn!(error = %e, "ask: the eval shares were not read");
+                std::collections::HashMap::new()
+            }
+        }
+    };
+    let endpoints = choose_endpoints(ready, requested, &shares)?;
+    let Some((_, first_object)) = endpoints.first() else {
+        return Err(fail(StatusCode::SERVICE_UNAVAILABLE, NO_ENDPOINT));
+    };
+    let mcp_on = state.mcp.is_some();
+    let can_use_tools =
+        mcp_on && crate::model_endpoints::row(first_object).tool_calling == Some(true);
+    ask_mode(Some(AskMode::Agent.as_str()), can_use_tools, !mcp_on)
+        .map_err(|message| fail(StatusCode::BAD_REQUEST, message))?;
+    agent_endpoints(endpoints, requested_endpoint(requested).is_some())?;
+    Ok(())
+}
+
 /// Whether a question is short enough for the every-word catalog search. A longer one goes
 /// straight to `search_any_word`: the search refuses `q` over its 100 characters.
 fn every_word_search(question: &str) -> bool {
@@ -3012,12 +3065,12 @@ pub(crate) struct AskJobRequest {
     request_body = AskJobRequest,
     responses(
         (status = 202, description = "The job was registered and is running in the background", body = crate::agent_jobs::AskRunSummary),
-        (status = 400, description = "`goal` is empty or longer than 4000 characters, or `origin` is not `autonomous` or `mcp`", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "`goal` is empty or longer than 4000 characters, `origin` is not `autonomous` or `mcp`, the named endpoint cannot answer Ask now, the model cannot use tools, or Nova's MCP endpoint is off", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "The caller is not allowed Agent mode", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller or the named endpoint is not allowed Agent mode", body = crate::openapi::ErrorResponse),
         (status = 429, description = "The caller already has three running Agent questions", body = crate::openapi::ErrorResponse),
         (status = 500, description = "The Agent job was not started", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "No state store", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No state store, or no model endpoint is connected", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn ask_jobs_create(
@@ -3045,6 +3098,9 @@ pub(crate) async fn ask_jobs_create(
     };
     if !state.may_use_agent(caller.as_ref().map(|caller| &caller.0.identity)) {
         return fail(StatusCode::FORBIDDEN, AGENT_GROUPS_REFUSAL);
+    }
+    if let Err(response) = job_agent_endpoints(&state, pool, request.endpoint.as_deref()).await {
+        return response;
     }
     let sub = caller_sub(&state, caller.as_ref());
     let job = match crate::agent_jobs::register_with_origin(
@@ -4010,6 +4066,21 @@ mod tests {
         .expect("a ModelEndpoint")
     }
 
+    /// One ModelEndpoint as the API server lists it, for the fake kube client.
+    fn endpoint_json(name: &str, agent_writes: bool) -> Value {
+        json!({
+            "metadata": {"name": name},
+            "spec": {
+                "url": "http://127.0.0.1:1/v1",
+                "model": "qwen3-4b",
+                "purposes": ["ask"],
+                "agentWrites": agent_writes,
+                "keyRef": {"name": "llm-key", "key": "api-key"}
+            },
+            "status": {"reachable": true, "toolCalling": true, "jsonOutput": true}
+        })
+    }
+
     #[test]
     fn ready_lists_every_ask_endpoint_that_is_reachable_with_json_in_name_order() {
         let objects = vec![
@@ -4107,6 +4178,48 @@ mod tests {
                 assert!(value["error"].is_string(), "{body}");
             }
         }
+    }
+
+    /// #4003: the endpoint rules of Agent mode are checked synchronously, before a durable
+    /// job is registered: an endpoint that may not act is a `403`, not a `202` that fails later.
+    #[tokio::test]
+    async fn ask_jobs_create_refuses_an_endpoint_that_may_not_act() {
+        let kube =
+            crate::router_tests::fake_model_endpoints(vec![endpoint_json("default", false)]).await;
+        let mut state = crate::router_tests::test_state_with_kube(kube);
+        crate::router_tests::enable_mcp(&mut state);
+        Arc::get_mut(&mut state).expect("a fresh state").db =
+            Some(sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap());
+        let principal = crate::auth::Principal {
+            identity: identity_in(&[]),
+            via: "session",
+            access_token: None,
+            client_id: None,
+        };
+        let app = Router::new()
+            .route("/api/ask/jobs", post(ask_jobs_create))
+            .with_state(state)
+            .layer(axum::Extension(principal));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ask/jobs")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"goal": "do it", "endpoint": "default"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            response.headers().get(axum::http::header::CACHE_CONTROL),
+            Some(&axum::http::HeaderValue::from_static("no-store"))
+        );
+        let value = refusal_body(response).await;
+        assert_eq!(value["error"], json!(AGENT_WRITES_REFUSAL));
     }
 
     /// #4003: `POST /api/ask/jobs` refuses a caller outside `NOVA_AGENT_WRITE_GROUPS` with

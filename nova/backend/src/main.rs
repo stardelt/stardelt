@@ -1790,6 +1790,55 @@ mod router_tests {
         )
     }
 
+    /// A kube client whose API server answers ModelEndpoint lists with `items`.
+    pub(crate) async fn fake_model_endpoints(items: Vec<serde_json::Value>) -> kube::Client {
+        use std::sync::Arc;
+
+        use axum::{Json, Router, extract::State, routing::get};
+
+        async fn list(State(items): State<Arc<Vec<serde_json::Value>>>) -> Json<serde_json::Value> {
+            Json(serde_json::json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "ModelEndpointList",
+                "metadata": { "resourceVersion": "1" },
+                "items": *items
+            }))
+        }
+        let app = Router::new()
+            .route(
+                "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/modelendpoints",
+                get(list),
+            )
+            .with_state(Arc::new(items));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the fake API");
+        let addr = listener.local_addr().expect("the fake API address");
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve the fake API");
+        });
+        let url = format!("http://{addr}").parse().expect("a URL");
+        kube::Client::try_from(kube::Config::new(url)).expect("a client for the fake API")
+    }
+
+    /// Turns Nova's MCP endpoint on in a test state so Agent mode is reachable.
+    pub(crate) fn enable_mcp(state: &mut Arc<AppState>) {
+        let s = Arc::get_mut(state).expect("a fresh state");
+        s.mcp = Some(mcp::McpConfig {
+            audience: "stardelt-mcp".into(),
+            max_rows: 200,
+            query_timeout: std::time::Duration::from_secs(60),
+            allowed_clients: vec![],
+            allowed_groups: vec![],
+            calls_per_minute: 60,
+            calls: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            writes_per_hour: 20,
+            writes: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        });
+    }
+
     /// An `AppState` with a cluster client and an agent image (`agent_pods.rs` tests).
     pub(crate) fn test_state_with_kube_and_image(
         kube: kube::Client,

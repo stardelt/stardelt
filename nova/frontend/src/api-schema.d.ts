@@ -10249,7 +10249,7 @@ export interface operations {
                     "application/json": components["schemas"]["AskRunSummary"];
                 };
             };
-            /** @description `goal` is empty or longer than 4000 characters, or `origin` is not `autonomous` or `mcp` */
+            /** @description `goal` is empty or longer than 4000 characters, `origin` is not `autonomous` or `mcp`, the named endpoint cannot answer Ask now, the model cannot use tools, or Nova's MCP endpoint is off */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10267,7 +10267,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The caller is not allowed Agent mode */
+            /** @description The caller or the named endpoint is not allowed Agent mode */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10294,7 +10294,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description No state store */
+            /** @description No state store, or no model endpoint is connected */
             503: {
                 headers: {
                     [name: string]: unknown;
