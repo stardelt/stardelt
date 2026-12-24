@@ -5009,6 +5009,15 @@ export interface components {
             /** @description The tables, sorted by name. */
             items: components["schemas"]["DeltaSharingTable"][];
         };
+        /**
+         * @description A `delta-snapshot` task of a task list: the frozen Delta `source`, the new Iceberg
+         *     `target` (`<catalog>.<namespace>.<table>`) and its separate empty `targetLocation`.
+         */
+        DeltaSnapshotRequest: {
+            source: string;
+            target: string;
+            targetLocation: string;
+        };
         /** @description A row as the API returns it. `created_at` is RFC 3339 in UTC. */
         Deployment: {
             /** @description The `sub` of the person who recorded the deploy. */
@@ -6145,8 +6154,8 @@ export interface components {
             sql?: string | null;
             /**
              * @description The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,
-             *     `spark-pipeline` and `agent` tasks), in the shape `pipelines_validate` accepts; left out
-             *     for a single-task pipeline.
+             *     `spark-pipeline`, `agent` and `delta-snapshot` tasks), in the shape `pipelines_validate`
+             *     accepts; left out for a single-task pipeline.
              */
             tasks?: components["schemas"]["PipelineTaskRequest"][] | null;
             /**
@@ -6212,8 +6221,8 @@ export interface components {
             /**
              * @description True when Nova may change it: Nova wrote it and it has the shape the form edits (one
              *     `run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,
-             *     `python`, `dbt`, `quality`, `spark-pipeline` or `agent`), which an update replaces whole.
-             *     A pipeline that is not editable is still shown.
+             *     `python`, `dbt`, `quality`, `spark-pipeline`, `agent` or `delta-snapshot`), which an
+             *     update replaces whole. A pipeline that is not editable is still shown.
              */
             editable: boolean;
             /** @description `nova` when Nova wrote the pipeline, `other` for one made with kubectl or by GitOps. */
@@ -6223,12 +6232,13 @@ export interface components {
         };
         /**
          * @description One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a
-         *     notebook, a python task, a dbt run, a quality run, a spark-pipeline graph and an agent task,
-         *     and the tasks that must succeed first.
+         *     notebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task and a
+         *     delta-snapshot import, and the tasks that must succeed first.
          */
         PipelineTaskRequest: {
             agent?: components["schemas"]["AgentRequest"] | null;
             dbt?: components["schemas"]["DbtRequest"] | null;
+            deltaSnapshot?: components["schemas"]["DeltaSnapshotRequest"] | null;
             /** @description Names of the tasks that must succeed first; at most 8, each a task of this list. */
             dependsOn?: string[];
             /** @description Unique within the pipeline: `[a-z0-9][a-z0-9_-]{0,62}` (the CRD also accepts capitals). */
@@ -6239,7 +6249,7 @@ export interface components {
             sparkPipeline?: components["schemas"]["SparkPipelineRequest"] | null;
             /**
              * @description The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,
-             *     `sparkPipeline` and `agent` is given.
+             *     `sparkPipeline`, `agent` and `deltaSnapshot` is given.
              */
             sql?: string;
             /**

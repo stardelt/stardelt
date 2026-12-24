@@ -21447,6 +21447,27 @@
           }
         }
       },
+      "DeltaSnapshotRequest": {
+        "type": "object",
+        "description": "A `delta-snapshot` task of a task list: the frozen Delta `source`, the new Iceberg\n`target` (`<catalog>.<namespace>.<table>`) and its separate empty `targetLocation`.",
+        "required": [
+          "source",
+          "target",
+          "targetLocation"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "targetLocation": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "Deployment": {
         "type": "object",
         "description": "A row as the API returns it. `created_at` is RFC 3339 in UTC.",
@@ -24383,7 +24404,7 @@
             "items": {
               "$ref": "#/components/schemas/PipelineTaskRequest"
             },
-            "description": "The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,\n`spark-pipeline` and `agent` tasks), in the shape `pipelines_validate` accepts; left out\nfor a single-task pipeline."
+            "description": "The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,\n`spark-pipeline`, `agent` and `delta-snapshot` tasks), in the shape `pipelines_validate`\naccepts; left out for a single-task pipeline."
           },
           "triggers": {
             "type": [
@@ -24523,7 +24544,7 @@
           },
           "editable": {
             "type": "boolean",
-            "description": "True when Nova may change it: Nova wrote it and it has the shape the form edits (one\n`run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,\n`python`, `dbt`, `quality`, `spark-pipeline` or `agent`), which an update replaces whole.\nA pipeline that is not editable is still shown."
+            "description": "True when Nova may change it: Nova wrote it and it has the shape the form edits (one\n`run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,\n`python`, `dbt`, `quality`, `spark-pipeline`, `agent` or `delta-snapshot`), which an\nupdate replaces whole. A pipeline that is not editable is still shown."
           },
           "managedBy": {
             "type": "string",
@@ -24540,7 +24561,7 @@
       },
       "PipelineTaskRequest": {
         "type": "object",
-        "description": "One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a\nnotebook, a python task, a dbt run, a quality run, a spark-pipeline graph and an agent task,\nand the tasks that must succeed first.",
+        "description": "One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a\nnotebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task and a\ndelta-snapshot import, and the tasks that must succeed first.",
         "required": [
           "name"
         ],
@@ -24549,7 +24570,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/AgentRequest",
-                "description": "An agent task instead of a statement, a notebook, a python task, a dbt run, SQL checks\nor a Spark graph (#26): exactly one of the seven."
+                "description": "An agent task instead of a statement, a notebook, a python task, a dbt run, SQL checks\nor a Spark graph (#26): exactly one of the eight."
               },
               {
                 "type": "null"
@@ -24560,7 +24581,18 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DbtRequest",
-                "description": "A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the seven."
+                "description": "A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the eight."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deltaSnapshot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeltaSnapshotRequest",
+                "description": "A `delta-snapshot` import instead of a statement, a notebook, a python task, a dbt run,\nSQL checks, a Spark graph or an agent task: exactly one of the eight."
               },
               {
                 "type": "null"
@@ -24582,7 +24614,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/NotebookRequest",
-                "description": "A published notebook version to run instead (#237): exactly one of the seven."
+                "description": "A published notebook version to run instead (#237): exactly one of the eight."
               },
               {
                 "type": "null"
@@ -24604,7 +24636,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/QualityRequest",
-                "description": "SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of\nthe seven."
+                "description": "SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of\nthe eight."
               },
               {
                 "type": "null"
@@ -24615,7 +24647,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SparkPipelineRequest",
-                "description": "A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks\n(#80): exactly one of the seven."
+                "description": "A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks\n(#80): exactly one of the eight."
               },
               {
                 "type": "null"
@@ -24624,7 +24656,7 @@
           },
           "sql": {
             "type": "string",
-            "description": "The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,\n`sparkPipeline` and `agent` is given."
+            "description": "The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,\n`sparkPipeline`, `agent` and `deltaSnapshot` is given."
           },
           "writes": {
             "type": "array",

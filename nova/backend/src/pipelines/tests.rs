@@ -6505,6 +6505,7 @@ fn pipeline_task(name: &str, sql: &str, depends_on: &[&str]) -> PipelineTaskRequ
         quality: None,
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6521,6 +6522,34 @@ fn dbt_task(name: &str, dbt: DbtRequest, depends_on: &[&str]) -> PipelineTaskReq
         quality: None,
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
+        writes: Vec::new(),
+        depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
+    }
+}
+
+/// A `delta-snapshot` task entry for the tests.
+fn delta_snapshot_task(
+    name: &str,
+    source: &str,
+    target: &str,
+    target_location: &str,
+    depends_on: &[&str],
+) -> PipelineTaskRequest {
+    PipelineTaskRequest {
+        name: name.into(),
+        sql: String::new(),
+        notebook: None,
+        python: None,
+        dbt: None,
+        quality: None,
+        spark_pipeline: None,
+        agent: None,
+        delta_snapshot: Some(DeltaSnapshotRequest {
+            source: source.into(),
+            target: target.into(),
+            target_location: target_location.into(),
+        }),
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6541,6 +6570,7 @@ fn quality_task(
         quality: Some(QualityRequest { checks }),
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6578,6 +6608,7 @@ fn spark_pipeline_task(
             files: BTreeMap::new(),
         }),
         agent: None,
+        delta_snapshot: None,
         writes: vec!["gold.shop.t".into()],
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6673,6 +6704,7 @@ fn a_notebook_task_list_is_a_notebook_body() {
             quality: None,
             spark_pipeline: None,
             agent: None,
+            delta_snapshot: None,
             writes: Vec::new(),
             depends_on: vec!["load".into()],
         },
@@ -7557,6 +7589,7 @@ async fn create_with_tasks_accepts_a_notebook_task() {
             quality: None,
             spark_pipeline: None,
             agent: None,
+            delta_snapshot: None,
             writes: Vec::new(),
             depends_on: vec!["load".into()],
         },
@@ -7609,6 +7642,7 @@ async fn a_notebook_task_keeps_its_connection() {
         quality: None,
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -7709,6 +7743,244 @@ async fn a_dbt_task_list_is_checked_and_stored() {
             }
         })
     );
+}
+
+#[tokio::test]
+async fn a_delta_snapshot_task_list_is_checked_and_stored() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let mut body = create_body("events-snapshot", "analytics", "");
+    body.tasks = Some(vec![delta_snapshot_task(
+        "snapshot",
+        "s3://lake/delta/events",
+        "warehouse.gold.events",
+        "s3://lake/iceberg/events",
+        &[],
+    )]);
+    create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect("a delta-snapshot task list");
+    let stored = stored_pipeline(&resources, "events-snapshot")
+        .await
+        .expect("written");
+    assert_eq!(
+        stored["spec"]["tasks"][0],
+        json!({
+            "name": "snapshot",
+            "kind": "delta-snapshot",
+            "config": {
+                "source": "s3://lake/delta/events",
+                "target": "warehouse.gold.events",
+                "targetLocation": "s3://lake/iceberg/events"
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_delta_snapshot_task_refuses_bad_values() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let refused = |task: PipelineTaskRequest| {
+        let resources = &resources;
+        let ada = &ada;
+        async move {
+            let mut body = create_body("events-snapshot", "analytics", "");
+            body.tasks = Some(vec![task]);
+            create_pipeline(Some(resources), None, None, &create_limiter(), ada, body)
+                .await
+                .expect_err("refused")
+                .message()
+                .to_string()
+        }
+    };
+    let task = |source: &str, target: &str, target_location: &str| {
+        delta_snapshot_task("snapshot", source, target, target_location, &[])
+    };
+    let source = "s3://lake/delta/events";
+    let target = "warehouse.gold.events";
+    let target_location = "s3://lake/iceberg/events";
+    assert_eq!(
+        refused(task(
+            "http://169.254.169.254/latest",
+            target,
+            target_location
+        ))
+        .await,
+        format!("task `snapshot`: {DELTA_SNAPSHOT_BAD_LOCATION}")
+    );
+    assert_eq!(
+        refused(task("s3://lake/a b", target, target_location)).await,
+        format!("task `snapshot`: {DELTA_SNAPSHOT_BAD_LOCATION}")
+    );
+    assert_eq!(
+        refused(task("s3://lake/a\0b", target, target_location)).await,
+        format!("task `snapshot`: {DELTA_SNAPSHOT_BAD_LOCATION}")
+    );
+    assert_eq!(
+        refused(task(source, "gold.events", target_location)).await,
+        format!("task `snapshot`: {DELTA_SNAPSHOT_BAD_TARGET}")
+    );
+    assert_eq!(
+        refused(task(source, "a.b.c.d", target_location)).await,
+        format!("task `snapshot`: {DELTA_SNAPSHOT_BAD_TARGET}")
+    );
+    assert_eq!(
+        refused(task(source, target, source)).await,
+        format!("task `snapshot`: {DELTA_SNAPSHOT_SHARED_LOCATION}")
+    );
+    assert_eq!(
+        refused(task(source, target, "s3://lake/delta/events/iceberg")).await,
+        format!("task `snapshot`: {DELTA_SNAPSHOT_SHARED_LOCATION}")
+    );
+    assert_eq!(
+        refused(task(source, target, "s3://lake/delta")).await,
+        format!("task `snapshot`: {DELTA_SNAPSHOT_SHARED_LOCATION}")
+    );
+    assert!(
+        stored_pipeline(&resources, "events-snapshot")
+            .await
+            .is_none()
+    );
+}
+
+#[test]
+fn a_delta_snapshot_request_refuses_bad_shapes() {
+    let typed = |body: Value| serde_json::from_value::<CreatePipelineRequest>(body);
+    let base = |delta: Value| {
+        json!({
+            "name": "events-snapshot",
+            "ownerGroup": "analytics",
+            "tasks": [{ "name": "snapshot", "deltaSnapshot": delta }]
+        })
+    };
+    let valid = json!({
+        "source": "s3://lake/delta/events",
+        "target": "warehouse.gold.events",
+        "targetLocation": "s3://lake/iceberg/events"
+    });
+    assert!(typed(base(valid)).is_ok());
+    assert!(
+        typed(base(json!("s3://lake/x"))).is_err(),
+        "deltaSnapshot must be an object"
+    );
+    let mut extra = json!({
+        "source": "s3://lake/delta/events",
+        "target": "warehouse.gold.events",
+        "targetLocation": "s3://lake/iceberg/events",
+        "extra": "x"
+    });
+    assert!(
+        typed(base(extra.clone())).is_err(),
+        "deltaSnapshot refuses an extra key"
+    );
+    extra.as_object_mut().unwrap().remove("targetLocation");
+    assert!(
+        typed(base(extra)).is_err(),
+        "deltaSnapshot needs targetLocation"
+    );
+}
+
+#[tokio::test]
+async fn a_delta_snapshot_wrong_shape_is_refused_400() {
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let state = test_state(None, airflow, store);
+    let app = router().with_state(state).layer(Extension(principal(who(
+        "sub-ada",
+        &["analytics"],
+        false,
+    ))));
+    let post = |delta: Value| {
+        let body = json!({
+            "name": "events-snapshot",
+            "ownerGroup": "analytics",
+            "tasks": [{ "name": "snapshot", "deltaSnapshot": delta }]
+        });
+        Request::builder()
+            .method("POST")
+            .uri("/pipelines")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    for delta in [
+        json!("s3://lake/x"),
+        json!({
+            "source": "s3://lake/delta/events",
+            "target": "warehouse.gold.events",
+            "targetLocation": "s3://lake/iceberg/events",
+            "extra": "x"
+        }),
+        json!({
+            "source": "s3://lake/delta/events",
+            "target": "warehouse.gold.events"
+        }),
+    ] {
+        let response = app.clone().oneshot(post(delta)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[test]
+fn delta_snapshot_sentences_match_the_contract() {
+    assert_eq!(
+        DELTA_SNAPSHOT_NEEDS_CONFIG,
+        "a delta-snapshot task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)"
+    );
+    assert_eq!(
+        DELTA_SNAPSHOT_ONLY_KEYS,
+        "a delta-snapshot task accepts only config.source, config.target and config.targetLocation"
+    );
+}
+
+#[test]
+fn a_delta_snapshot_task_needs_its_three_config_keys_to_be_a_task_list() {
+    let incomplete = json!({
+        "spec": {
+            "tasks": [{ "name": "snapshot", "kind": "delta-snapshot",
+                        "config": { "source": "s3://lake/delta/events" } }]
+        }
+    });
+    assert_eq!(stored_shape(&incomplete), StoredShape::Other);
+    let complete = json!({
+        "spec": {
+            "tasks": [{ "name": "snapshot", "kind": "delta-snapshot",
+                        "config": {
+                            "source": "s3://lake/delta/events",
+                            "target": "warehouse.gold.events",
+                            "targetLocation": "s3://lake/iceberg/events"
+                        } }]
+        }
+    });
+    assert_eq!(stored_shape(&complete), StoredShape::Tasks);
+}
+
+#[test]
+fn a_stored_delta_snapshot_task_list_is_read_back() {
+    let mut stored = nova_pipeline("events-snapshot", "analytics");
+    stored["spec"]["tasks"] = json!([{
+        "name": "snapshot",
+        "kind": "delta-snapshot",
+        "config": {
+            "source": "s3://lake/delta/events",
+            "target": "warehouse.gold.events",
+            "targetLocation": "s3://lake/iceberg/events"
+        }
+    }]);
+    let document = spec_response(&stored).document;
+    assert_eq!(
+        serde_json::to_value(&document).unwrap()["tasks"],
+        json!([{
+            "name": "snapshot",
+            "deltaSnapshot": {
+                "source": "s3://lake/delta/events",
+                "target": "warehouse.gold.events",
+                "targetLocation": "s3://lake/iceberg/events"
+            }
+        }])
+    );
+    assert_eq!(stored_shape(&stored), StoredShape::Tasks);
 }
 
 #[tokio::test]
@@ -7934,6 +8206,7 @@ async fn a_dbt_task_cannot_also_carry_a_statement() {
         quality: None,
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: vec![],
     }]);
@@ -8069,6 +8342,7 @@ async fn a_quality_task_cannot_also_carry_a_statement() {
         }),
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: vec![],
     }]);
@@ -8884,6 +9158,7 @@ async fn create_with_tasks_accepts_a_python_task() {
         quality: None,
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -8975,6 +9250,7 @@ async fn update_replaces_a_python_task_list() {
         quality: None,
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     };
@@ -9033,6 +9309,7 @@ async fn a_python_task_refuses_a_non_py_file_name() {
         quality: None,
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -9069,6 +9346,7 @@ async fn a_python_task_refuses_a_version_the_store_does_not_hold() {
         quality: None,
         spark_pipeline: None,
         agent: None,
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -14264,6 +14542,7 @@ fn agent_task(name: &str, goal: &str, depends_on: &[&str]) -> PipelineTaskReques
                 max_minutes: 20,
             },
         }),
+        delta_snapshot: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -14403,7 +14682,7 @@ async fn an_agent_task_cannot_also_carry_a_statement() {
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         error.message(),
-        "task `diagnose`: give a statement, a notebook, a python task, a dbt run, a quality run or a spark-pipeline graph or an agent task"
+        "task `diagnose`: give a statement, a notebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task or a delta-snapshot import"
     );
     assert!(stored_pipeline(&resources, "nightly-agent").await.is_none());
 }

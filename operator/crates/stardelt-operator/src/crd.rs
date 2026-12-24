@@ -3140,6 +3140,85 @@ spec:
     }
 
     #[test]
+    fn a_delta_snapshot_task_validates_and_round_trips() {
+        let yaml = r#"
+apiVersion: stardelt.io/v1alpha1
+kind: Pipeline
+metadata:
+  name: events-snapshot
+spec:
+  tasks:
+    - name: snapshot
+      kind: delta-snapshot
+      config:
+        source: "s3://lake/delta/events"
+        target: "warehouse.gold.events"
+        targetLocation: "s3://lake/iceberg/events"
+"#;
+        let pipeline: Pipeline =
+            serde_yaml::from_str(yaml).expect("parse the delta-snapshot pipeline");
+        assert_eq!(pipeline.spec.validate(), Ok(()));
+        let serialized = serde_json::to_value(&pipeline).expect("serializes");
+        assert_eq!(serialized["spec"]["tasks"][0]["kind"], "delta-snapshot");
+        assert_eq!(
+            serde_json::to_value(TaskKind::DeltaSnapshot).unwrap(),
+            "delta-snapshot"
+        );
+        let refused = |changed: &str| {
+            let parsed: Pipeline = serde_yaml::from_str(
+                &yaml.replace("        source: \"s3://lake/delta/events\"\n", changed),
+            )
+            .expect("parse the changed pipeline");
+            parsed.spec.validate().unwrap_err()
+        };
+        // A missing key names the needed config.
+        let missing = yaml.replace("        targetLocation: \"s3://lake/iceberg/events\"\n", "");
+        let parsed: Pipeline = serde_yaml::from_str(&missing).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "a delta-snapshot task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)"
+        );
+        // An extra key names the only accepted keys.
+        let extra = yaml.replace(
+            "        targetLocation: \"s3://lake/iceberg/events\"",
+            "        targetLocation: \"s3://lake/iceberg/events\"\n        extra: \"x\"",
+        );
+        let parsed: Pipeline = serde_yaml::from_str(&extra).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "a delta-snapshot task accepts only config.source, config.target and config.targetLocation"
+        );
+        // A hostile source scheme is refused.
+        assert_eq!(
+            refused("        source: \"http://169.254.169.254/x\"\n"),
+            "delta-snapshot config.source and config.targetLocation must be s3://<bucket>/<prefix> locations"
+        );
+        // A target that is not three parts is refused.
+        let bad_target = yaml.replace("warehouse.gold.events", "gold.events");
+        let parsed: Pipeline = serde_yaml::from_str(&bad_target).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "delta-snapshot config.target must be <catalog>.<namespace>.<table>"
+        );
+        // A targetLocation equal to the source, inside it or above it is refused.
+        for target_location in [
+            "s3://lake/delta/events",
+            "s3://lake/delta/events/iceberg",
+            "s3://lake/delta",
+        ] {
+            let shared = yaml.replace(
+                "targetLocation: \"s3://lake/iceberg/events\"",
+                &format!("targetLocation: \"{target_location}\""),
+            );
+            let parsed: Pipeline = serde_yaml::from_str(&shared).expect("parse");
+            assert_eq!(
+                parsed.spec.validate().unwrap_err(),
+                "delta-snapshot config.targetLocation must be a separate empty location, not the source, inside it or above it"
+            );
+        }
+    }
+
+    #[test]
     fn an_agent_task_defaults_image_model_and_tools() {
         let yaml = r#"
 apiVersion: stardelt.io/v1alpha1

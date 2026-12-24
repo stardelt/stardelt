@@ -425,7 +425,66 @@ def test_quality_task_rules_are_reported(tmp_path):
 
 def test_a_quality_task_cannot_also_give_sql(tmp_path):
     task_bundle(tmp_path, ["{name: gate, sql: select 1, quality: {checks: [{name: c, sql: 'select 2'}]}}"])
-    assert "task 'gate': give exactly one of sql, sqlFile, notebook, dbt, quality, python or spark-pipeline" in said(bundle.validate(tmp_path)[0])
+    assert "task 'gate': give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline or delta-snapshot" in said(bundle.validate(tmp_path)[0])
+
+
+def test_a_delta_snapshot_task_validates_and_renders(tmp_path):
+    """A `delta-snapshot` task carries its three config values into the deploy body."""
+    task_bundle(
+        tmp_path,
+        [
+            "{name: snap, delta-snapshot: {source: 's3://lake/delta/events', target: warehouse.gold.events, targetLocation: 's3://lake/iceberg/events'}}"
+        ],
+    )
+    assert bundle.validate(tmp_path)[0] == []
+    problems, mode, specs = bundle.render(tmp_path, "prod", "alice")
+    assert (problems, mode) == ([], "production")
+    assert specs[0]["tasks"] == [
+        {
+            "name": "snap",
+            "deltaSnapshot": {
+                "source": "s3://lake/delta/events",
+                "target": "warehouse.gold.events",
+                "targetLocation": "s3://lake/iceberg/events",
+            },
+        }
+    ]
+
+
+def test_delta_snapshot_task_rules_are_reported(tmp_path):
+    rows = [
+        (
+            ["{name: snap, delta-snapshot: s3://lake/x}"],
+            "delta-snapshot must be a mapping with source, target and targetLocation",
+        ),
+        (
+            ["{name: snap, delta-snapshot: {source: 's3://lake/delta/events', target: warehouse.gold.events}}"],
+            "a delta-snapshot task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)",
+        ),
+        (
+            ["{name: snap, delta-snapshot: {source: 's3://lake/delta/events', target: warehouse.gold.events, targetLocation: 's3://lake/iceberg/events', extra: x}}"],
+            "a delta-snapshot task accepts only config.source, config.target and config.targetLocation",
+        ),
+        (
+            ["{name: snap, delta-snapshot: {source: 'http://169.254.169.254/x', target: warehouse.gold.events, targetLocation: 's3://lake/iceberg/events'}}"],
+            "delta-snapshot config.source and config.targetLocation must be s3://<bucket>/<prefix> locations",
+        ),
+        (
+            ["{name: snap, delta-snapshot: {source: 's3://lake/delta/events', target: gold.events, targetLocation: 's3://lake/iceberg/events'}}"],
+            "delta-snapshot config.target must be <catalog>.<namespace>.<table>",
+        ),
+        (
+            ["{name: snap, delta-snapshot: {source: 's3://lake/delta/events', target: warehouse.gold.events, targetLocation: 's3://lake/delta/events'}}"],
+            "delta-snapshot config.targetLocation must be a separate empty location, not the source, inside it or above it",
+        ),
+    ]
+    for index, (tasks, expected) in enumerate(rows):
+        directory = tmp_path / f"row{index}"
+        directory.mkdir()
+        task_bundle(directory, tasks)
+        problems = bundle.validate(directory)[0]
+        assert problems[0][0] == "resources/gold.yaml (dev), task 'snap'", problems
+        assert expected in said(problems), problems
 
 
 def test_a_spark_pipeline_task_validates_and_renders(tmp_path):
@@ -862,12 +921,12 @@ def test_a_task_problem_names_the_file_and_the_task(tmp_path):
     task_bundle(tmp_path, ["{name: customer_ltv, sql: select 1, sqlFile: sql/schema.sql}"])
     problems, _, _ = bundle.validate(tmp_path, "prod")
     assert problems[0][0] == "resources/gold.yaml (prod), task 'customer_ltv'"
-    assert problems[0][1] == "give exactly one of sql, sqlFile, notebook, dbt, quality, python or spark-pipeline"
+    assert problems[0][1] == "give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline or delta-snapshot"
 
 
 def test_task_rules_are_reported(tmp_path):
     rows = [
-        (["{name: x, sql: select 1, sqlFile: sql/schema.sql}"], "task 'x': give exactly one of sql, sqlFile, notebook, dbt, quality, python or spark-pipeline"),
+        (["{name: x, sql: select 1, sqlFile: sql/schema.sql}"], "task 'x': give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline or delta-snapshot"),
         (["{name: x, sql: select 1}", "{name: x, sql: select 2}"], "the name is used twice"),
         (["{name: x, sql: select 1, dependsOn: [nope]}"], "dependsOn names 'nope'"),
         (["{name: a, sql: select 1, dependsOn: [b]}", "{name: b, sql: select 2, dependsOn: [a]}"], "dependsOn is a cycle"),
