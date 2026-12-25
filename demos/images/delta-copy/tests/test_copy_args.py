@@ -73,6 +73,8 @@ class ParseLocationTest(unittest.TestCase):
             "s3://bucket/a;b",
             "s3://bucket/a\n",
             "s3://bucket/a\r\n",
+            "s3://bucket/a\\b",
+            "s3://bucket/a\\",
             "s3://bucket/" + "a" * 441,
         ):
             with self.subTest(value=value):
@@ -90,6 +92,34 @@ class ParseLocationTest(unittest.TestCase):
                     r"^the location must be an s3://<bucket>/<prefix> URI$",
                 ):
                     copy_args.parse_location(value)
+
+
+class OverlapTest(unittest.TestCase):
+    def test_s3_overlap_true(self):
+        for a, b in (
+            ("s3://b/x", "s3://b/x"),
+            ("s3://b/x", "s3://b/x/y"),
+            ("s3://b/x/y", "s3://b/x"),
+            ("s3://b/x/", "s3://b/x"),
+        ):
+            with self.subTest(a=a, b=b):
+                self.assertTrue(copy_args.s3_overlap(a, b))
+
+    def test_s3_overlap_false(self):
+        for a, b in (
+            ("s3://b/x", "s3://b/xy"),
+            ("s3://b/x", "s3://b/y"),
+        ):
+            with self.subTest(a=a, b=b):
+                self.assertFalse(copy_args.s3_overlap(a, b))
+
+    def test_overlap_refusal(self):
+        self.assertEqual(
+            copy_args.overlap_refusal("s3://b/x", "s3://b/x/y"),
+            "the target location must be a separate empty location, "
+            "not the source, inside it or above it",
+        )
+        self.assertIsNone(copy_args.overlap_refusal("s3://b/x", "s3://b/y"))
 
 
 class HelpersTest(unittest.TestCase):

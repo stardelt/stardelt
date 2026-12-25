@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from copy_args import (  # noqa: E402
+    overlap_refusal,
     parse_location,
     parse_target,
     quoted_target,
@@ -37,6 +38,11 @@ def main() -> None:
     target_identifier = ".".join(target)
     catalog_name, namespace, _table = target
     target_location = args.target_location
+
+    refusal = overlap_refusal(source, target_location)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        sys.exit(6)
 
     catalog_uri = os.environ["CATALOG_URI"]
     catalog_token = os.environ["CATALOG_TOKEN"]

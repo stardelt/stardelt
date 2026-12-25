@@ -40,6 +40,8 @@ Arguments are passed on the command line (never the environment):
 | `--target` | the Iceberg table as `<catalog>.<namespace>.<table>` |
 | `--target-location` | the `s3://<bucket>/<prefix>` location for the new Iceberg table |
 
+A backslash is refused in either location.
+
 ```console
 $ docker run --rm -e CATALOG_URI=… -e CATALOG_TOKEN=… -e WAREHOUSE=… \
     -e S3_ENDPOINT=… -e S3_REGION=… -e S3_ACCESS_KEY=… -e S3_SECRET_KEY=… \
@@ -59,6 +61,7 @@ Exit codes:
 | 3 | no Delta log at the source location |
 | 4 | the target namespace does not exist in the catalog (never created) |
 | 5 | the row count of the copied table differs from the source; the table is left for inspection |
+| 6 | the target location equals, is inside, or is above the source |
 
 On success it prints:
 
