@@ -4,6 +4,12 @@ from pathlib import Path
 
 import pytest
 from stardelt_pipelines.plan import (
+    DELTA_COPY_BAD_LOCATION,
+    DELTA_COPY_BAD_TARGET,
+    DELTA_COPY_NEEDS_CONFIG,
+    DELTA_COPY_NEEDS_PRINCIPAL,
+    DELTA_COPY_ONLY_KEYS,
+    DELTA_COPY_SHARED_LOCATION,
     DELTA_SNAPSHOT_BAD_LOCATION,
     DELTA_SNAPSHOT_BAD_TARGET,
     DELTA_SNAPSHOT_NEEDS_CONFIG,
@@ -860,3 +866,110 @@ def test_a_frontend_cli_bundle_with_a_delta_snapshot_task_still_validates(tmp_pa
             },
         }
     ]
+
+
+# --- the delta-copy task: the same three values with the delta-copy sentences -----------------
+
+
+def delta_copy(
+    name="copy",
+    source="s3://lake/delta/events",
+    target="warehouse.gold.events",
+    target_location="s3://lake/iceberg/events",
+    **extra,
+):
+    task = {
+        "name": name,
+        "kind": "delta-copy",
+        "config": {
+            "source": source,
+            "target": target,
+            "targetLocation": target_location,
+        },
+    }
+    task.update(extra)
+    return task
+
+
+def test_plan_accepts_a_delta_copy_task():
+    p = plan(*owned(delta_copy()))
+    (copy,) = p.tasks
+    assert copy.kind == "delta-copy"
+    assert copy.snapshot_source == "s3://lake/delta/events"
+    assert copy.snapshot_target == "warehouse.gold.events"
+    assert copy.snapshot_target_location == "s3://lake/iceberg/events"
+    assert copy.writes == ()
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"tasks": [delta_copy()]},
+        {"tasks": [delta_copy()], "ownerGroup": "analytics"},
+        {"tasks": [delta_copy()], "runAs": "pipeline-analytics"},
+    ],
+)
+def test_a_delta_copy_task_needs_its_principal(spec):
+    with pytest.raises(PlanError) as error:
+        plan(resource(**spec), "team", {"pipeline-analytics": principal()})
+    assert str(error.value) == DELTA_COPY_NEEDS_PRINCIPAL
+
+
+def test_delta_copy_config_refuses_missing_and_extra_keys():
+    task = delta_copy()
+    task["config"].pop("targetLocation")
+    with pytest.raises(PlanError) as error:
+        plan(*owned(task))
+    assert str(error.value) == DELTA_COPY_NEEDS_CONFIG
+
+    task = delta_copy()
+    task["config"]["extra"] = "x"
+    with pytest.raises(PlanError) as error:
+        plan(*owned(task))
+    assert str(error.value) == DELTA_COPY_ONLY_KEYS
+
+
+def test_delta_copy_config_refuses_a_bad_source_and_target():
+    with pytest.raises(PlanError) as error:
+        plan(*owned(delta_copy(source="http://169.254.169.254/latest/meta-data")))
+    assert str(error.value) == DELTA_COPY_BAD_LOCATION
+
+    with pytest.raises(PlanError) as error:
+        plan(*owned(delta_copy(target="gold.events")))
+    assert str(error.value) == DELTA_COPY_BAD_TARGET
+
+
+@pytest.mark.parametrize(
+    "source, target_location",
+    [
+        ("s3://lake/delta/events", "s3://lake/delta/events"),
+        ("s3://lake/delta", "s3://lake/delta/iceberg"),
+        ("s3://lake/delta/events", "s3://lake/delta"),
+    ],
+)
+def test_delta_copy_config_refuses_a_shared_location(source, target_location):
+    with pytest.raises(PlanError) as error:
+        plan(
+            *owned(
+                delta_copy(
+                    source=source,
+                    target_location=target_location,
+                )
+            )
+        )
+    assert str(error.value) == DELTA_COPY_SHARED_LOCATION
+
+
+def test_delta_snapshot_and_delta_copy_keep_their_own_sentences():
+    with pytest.raises(PlanError) as error:
+        plan(*owned(delta_snapshot(source="http://169.254.169.254/latest/meta-data")))
+    assert str(error.value) == DELTA_SNAPSHOT_BAD_LOCATION
+    with pytest.raises(PlanError) as error:
+        plan(*owned(delta_snapshot(target="gold.events")))
+    assert str(error.value) == DELTA_SNAPSHOT_BAD_TARGET
+    with pytest.raises(PlanError) as error:
+        plan(*owned(delta_snapshot(source="s3://lake/delta/events", target_location="s3://lake/delta/events")))
+    assert str(error.value) == DELTA_SNAPSHOT_SHARED_LOCATION
+    with pytest.raises(PlanError) as error:
+        plan(resource(tasks=[delta_snapshot()]), "team", {"pipeline-analytics": principal()})
+    assert str(error.value) == DELTA_SNAPSHOT_NEEDS_PRINCIPAL

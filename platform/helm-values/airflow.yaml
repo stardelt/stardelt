@@ -484,6 +484,12 @@ extraEnv: |
   # both install paths (and its operator golden twin) lands with a later slice.
   - name: PIPELINE_DELTA_SNAPSHOT_IMAGE
     value: ghcr.io/stardelt/delta-snapshot:demo
+  # delta-copy tasks (#81 slice 3c): the DAG that runs them
+  # (demos/dags/stardelt_pipelines/delta_copy.py) gives a `delta-copy` task a pod of its own,
+  # because the tool image has no Airflow. This is a moving `:demo` tag; the digest pin on both
+  # install paths (and its operator golden twin) lands with a later slice.
+  - name: PIPELINE_DELTA_COPY_IMAGE
+    value: ghcr.io/stardelt/delta-copy:demo
 
 # The internal CA that signs the query engine's certificate (Secret trino-ca, manifests/trino-tls.yaml),
 # mounted into every Airflow container, task pods included, so the pipeline loader can verify

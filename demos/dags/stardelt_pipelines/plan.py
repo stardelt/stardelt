@@ -169,6 +169,50 @@ DELTA_SNAPSHOT_SHARED_LOCATION = (
 DELTA_SNAPSHOT_NEEDS_PRINCIPAL = (
     "a delta-snapshot task runs as the group principal of its pipeline: set ownerGroup and runAs"
 )
+# The `delta-copy` task has the same three config values and rules; only the kind word in the
+# sentences differs from `delta-snapshot`.
+DELTA_COPY_NEEDS_CONFIG = (
+    "a delta-copy task needs config.source (s3://<bucket>/<prefix>), config.target "
+    "(<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)"
+)
+DELTA_COPY_ONLY_KEYS = (
+    "a delta-copy task accepts only config.source, config.target and config.targetLocation"
+)
+DELTA_COPY_BAD_LOCATION = (
+    "delta-copy config.source and config.targetLocation must be s3://<bucket>/<prefix> "
+    "locations"
+)
+DELTA_COPY_BAD_TARGET = (
+    "delta-copy config.target must be <catalog>.<namespace>.<table>"
+)
+DELTA_COPY_SHARED_LOCATION = (
+    "delta-copy config.targetLocation must be a separate empty location, not the source, "
+    "inside it or above it"
+)
+DELTA_COPY_NEEDS_PRINCIPAL = (
+    "a delta-copy task runs as the group principal of its pipeline: set ownerGroup and runAs"
+)
+# The five config sentences per delta kind, in the CRD's order.
+_DELTA_CONFIG_SENTENCES = {
+    "delta-snapshot": (
+        DELTA_SNAPSHOT_NEEDS_CONFIG,
+        DELTA_SNAPSHOT_ONLY_KEYS,
+        DELTA_SNAPSHOT_BAD_LOCATION,
+        DELTA_SNAPSHOT_BAD_TARGET,
+        DELTA_SNAPSHOT_SHARED_LOCATION,
+    ),
+    "delta-copy": (
+        DELTA_COPY_NEEDS_CONFIG,
+        DELTA_COPY_ONLY_KEYS,
+        DELTA_COPY_BAD_LOCATION,
+        DELTA_COPY_BAD_TARGET,
+        DELTA_COPY_SHARED_LOCATION,
+    ),
+}
+_DELTA_NEEDS_PRINCIPAL = {
+    "delta-snapshot": DELTA_SNAPSHOT_NEEDS_PRINCIPAL,
+    "delta-copy": DELTA_COPY_NEEDS_PRINCIPAL,
+}
 # A `source`/`targetLocation`: bucket 3–63 `[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]`, then `/` and 1–440
 # chars with no whitespace or control character (total at most 512).
 S3_LOCATION = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/[^\s\x00-\x1f]{1,440}$")
@@ -299,8 +343,8 @@ class TaskPlan:
     # `spark-pipeline` tasks only: the catalogs the loader configures (the write catalog and
     # every catalog the graph names). Defaults keep every other kind unchanged.
     spark_catalogs: tuple[str, ...] = ()
-    # `delta-snapshot` tasks only: the frozen Delta source, the new Iceberg table and its separate
-    # location. Defaults keep every other kind unchanged.
+    # `delta-snapshot` and `delta-copy` tasks only: the frozen Delta source, the new Iceberg table
+    # and its separate location. Defaults keep every other kind unchanged.
     snapshot_source: str | None = None
     snapshot_target: str | None = None
     snapshot_target_location: str | None = None
@@ -415,11 +459,12 @@ def plan(
             "python",
             "spark-pipeline",
             "delta-snapshot",
+            "delta-copy",
         ):
             raise PlanError(
                 f"task `{task_name}` has kind `{kind}`, which has no runtime yet "
-                "(only sql, notebook, dbt, quality, python, spark-pipeline and delta-snapshot "
-                "run today)"
+                "(only sql, notebook, dbt, quality, python, spark-pipeline, delta-snapshot and "
+                "delta-copy run today)"
             )
         if kind == "sql" and not raw.get("sql"):
             raise PlanError(f"sql task `{task_name}` needs a sql statement")
@@ -464,14 +509,14 @@ def plan(
         if kind == "quality":
             checks = _quality_checks(task_name, raw.get("checks"), publish)
         snapshot_source = snapshot_target = snapshot_target_location = None
-        if kind == "delta-snapshot":
+        if kind in ("delta-snapshot", "delta-copy"):
             if not (spec.get("ownerGroup") and spec.get("runAs")):
-                raise PlanError(DELTA_SNAPSHOT_NEEDS_PRINCIPAL)
+                raise PlanError(_DELTA_NEEDS_PRINCIPAL[kind])
             (
                 snapshot_source,
                 snapshot_target,
                 snapshot_target_location,
-            ) = _delta_snapshot_config(task_name, raw.get("config"))
+            ) = _delta_config(kind, raw.get("config"))
         writes: tuple[str, ...] = ()
         if raw.get("writes"):
             writes = _writes(task_name, kind, raw.get("writes"))
@@ -747,28 +792,32 @@ def _s3_overlap(a: str, b: str) -> bool:
     return a == b or b.startswith(a + "/") or a.startswith(b + "/")
 
 
-def _delta_snapshot_config(task_name: str, config) -> tuple[str, str, str]:
-    """The source, target and target location of a `delta-snapshot` task, or a `PlanError`.
+def _delta_config(kind: str, config) -> tuple[str, str, str]:
+    """The source, target and target location of a delta task, or a `PlanError`.
 
-    The CRD's three values and its five sentences, in the CRD's order: the three keys present as
-    strings, no other key, valid s3 locations for `source` and `targetLocation`, a three-part
-    target, and a target location that does not overlap the source.
+    The CRD's three values and its five sentences for `kind` (`delta-snapshot` or `delta-copy`),
+    in the CRD's order: the three keys present as strings, no other key, valid s3 locations for
+    `source` and `targetLocation`, a three-part target, and a target location that does not
+    overlap the source.
     """
+    needs_config, only_keys, bad_location, bad_target, shared_location = (
+        _DELTA_CONFIG_SENTENCES[kind]
+    )
     if not isinstance(config, dict):
-        raise PlanError(DELTA_SNAPSHOT_NEEDS_CONFIG)
+        raise PlanError(needs_config)
     if any(
         not isinstance(config.get(key), str)
         for key in ("source", "target", "targetLocation")
     ):
-        raise PlanError(DELTA_SNAPSHOT_NEEDS_CONFIG)
+        raise PlanError(needs_config)
     for key in config:
         if key not in ("source", "target", "targetLocation"):
-            raise PlanError(DELTA_SNAPSHOT_ONLY_KEYS)
+            raise PlanError(only_keys)
     source = config["source"]
     target = config["target"]
     target_location = config["targetLocation"]
     if not _valid_s3_location(source):
-        raise PlanError(DELTA_SNAPSHOT_BAD_LOCATION)
+        raise PlanError(bad_location)
     parts = target.split(".")
     if len(target) > 400 or len(parts) != 3 or any(
         not part
@@ -780,11 +829,11 @@ def _delta_snapshot_config(task_name: str, config) -> tuple[str, str, str]:
         )
         for part in parts
     ):
-        raise PlanError(DELTA_SNAPSHOT_BAD_TARGET)
+        raise PlanError(bad_target)
     if not _valid_s3_location(target_location):
-        raise PlanError(DELTA_SNAPSHOT_BAD_LOCATION)
+        raise PlanError(bad_location)
     if _s3_overlap(source, target_location):
-        raise PlanError(DELTA_SNAPSHOT_SHARED_LOCATION)
+        raise PlanError(shared_location)
     return source, target, target_location
 
 

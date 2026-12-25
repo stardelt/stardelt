@@ -37,6 +37,8 @@ Environment of the dag-processor and the task pods:
   PIPELINE_SPARK_PULL_SECRET the image pull secret of that pod (default `ghcr-creds`)
   PIPELINE_DELTA_SNAPSHOT_IMAGE the tool image a `delta-snapshot` task's own pod runs
                             (default `ghcr.io/stardelt/delta-snapshot:demo`)
+  PIPELINE_DELTA_COPY_IMAGE  the tool image a `delta-copy` task's own pod runs
+                            (default `ghcr.io/stardelt/delta-copy:demo`)
   PIPELINE_API_GROUP / PIPELINE_API_PLURAL   defaults `stardelt.io` / `pipelines` (tests override)
 """
 from __future__ import annotations
@@ -64,11 +66,13 @@ from stardelt_pipelines.approve import (
     reject_conf,
 )  # noqa: E402
 from stardelt_pipelines.dbt import DbtPodOperator  # noqa: E402
+from stardelt_pipelines.delta_copy import DeltaCopyPodOperator  # noqa: E402
 from stardelt_pipelines.delta_snapshot import DeltaSnapshotPodOperator  # noqa: E402
 from stardelt_pipelines.expand import expand, run_values  # noqa: E402
 from stardelt_pipelines.notebook import NotebookPodOperator  # noqa: E402
 from stardelt_pipelines.plan import (  # noqa: E402
     DEFAULT_PRINCIPAL,
+    DELTA_COPY_NEEDS_PRINCIPAL,
     PlanError,
     asset_uri,
     plan,
@@ -563,6 +567,21 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
             if p.principal is None:  # the plan refuses this; a silent default would run as nobody
                 raise PlanError(f"delta-snapshot task `{t.name}` has no principal")
             operators[t.name] = DeltaSnapshotPodOperator(
+                task_id=t.name,
+                pipeline=p.name,
+                owner_group=p.owner_group,
+                source=t.snapshot_source,
+                target=t.snapshot_target,
+                target_location=t.snapshot_target_location,
+                principal_sa=f"sp-{p.principal.name}",
+                namespace=namespace,
+                dag=dag,
+            )
+            continue
+        if t.kind == "delta-copy":
+            if p.principal is None:  # the plan refuses this; a silent default would run as nobody
+                raise PlanError(DELTA_COPY_NEEDS_PRINCIPAL)
+            operators[t.name] = DeltaCopyPodOperator(
                 task_id=t.name,
                 pipeline=p.name,
                 owner_group=p.owner_group,
