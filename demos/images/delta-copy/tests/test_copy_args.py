@@ -33,7 +33,7 @@ class ParseTargetTest(unittest.TestCase):
                     copy_args.parse_target(value)
 
     def test_refuses_hostile_values(self):
-        for value in ("a.b.`c`", "a.b.c;DROP TABLE x", "a.b.c DROP", "a.b.c'"):
+        for value in ("a.b.`c`", "a.b.c;DROP TABLE x", "a.b.c DROP", "a.b.c'", "a.b.c\n"):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(
                     ValueError,
@@ -71,6 +71,8 @@ class ParseLocationTest(unittest.TestCase):
             "s3://bucket/a b",
             "s3://bucket/a'b",
             "s3://bucket/a;b",
+            "s3://bucket/a\n",
+            "s3://bucket/a\r\n",
             "s3://bucket/" + "a" * 441,
         ):
             with self.subTest(value=value):

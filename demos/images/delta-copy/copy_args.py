@@ -16,7 +16,7 @@ def parse_target(text) -> tuple[str, str, str]:
     if len(parts) != 3 or any(not part for part in parts):
         raise ValueError(message)
     for part in parts:
-        if not IDENTIFIER.match(part):
+        if not IDENTIFIER.fullmatch(part):
             raise ValueError("target names may only be letters, digits, underscore or dash")
     return parts[0], parts[1], parts[2]
 
@@ -28,7 +28,7 @@ def parse_location(text) -> str:
         raise ValueError(message)
     if text.endswith("/"):
         text = text[:-1]
-    if len(text) > MAX_LOCATION or not S3_LOCATION.match(text):
+    if len(text) > MAX_LOCATION or not S3_LOCATION.fullmatch(text):
         raise ValueError(message)
     return text
 
