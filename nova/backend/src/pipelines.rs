@@ -2667,7 +2667,7 @@ pub struct PipelineTaskRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dbt: Option<DbtRequest>,
     /// SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of
-    /// the eight.
+    /// the nine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<QualityRequest>,
     /// A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks
