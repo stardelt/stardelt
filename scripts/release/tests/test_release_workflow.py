@@ -94,7 +94,7 @@ class ReleaseSigningTest(unittest.TestCase):
         "nova-image.yml": 1,
         "operator-image.yml": 1,
         "platform-image.yml": 3,
-        "demos-ci.yml": 3,  # airflow, dbt and delta-snapshot (#4034)
+        "demos-ci.yml": 4,  # airflow, dbt, delta-snapshot (#4034) and delta-copy (#4052)
         "python-ci.yml": 2,  # CLI and the agent harness image (#2398)
     }
 
