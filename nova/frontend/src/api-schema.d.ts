@@ -4813,8 +4813,9 @@ export interface components {
             sql?: string;
             /**
              * @description A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a
-             *     pinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with
-             *     dependencies. Exclusive with `sql` and `notebook`.
+             *     pinned notebook, a python, dbt or agent task, SQL checks, a Spark graph, a
+             *     delta-snapshot import or a delta-copy import, with dependencies. Exclusive with `sql`
+             *     and `notebook`.
              */
             tasks?: components["schemas"]["PipelineTaskRequest"][] | null;
             /**
@@ -7546,8 +7547,9 @@ export interface components {
             sql?: string;
             /**
              * @description A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a
-             *     pinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with
-             *     dependencies. Exclusive with `sql` and `notebook`.
+             *     pinned notebook, a python, dbt or agent task, SQL checks, a Spark graph, a
+             *     delta-snapshot import or a delta-copy import, with dependencies. Exclusive with `sql`
+             *     and `notebook`.
              */
             tasks?: components["schemas"]["PipelineTaskRequest"][] | null;
             /**

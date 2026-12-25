@@ -2657,13 +2657,13 @@ pub struct PipelineTaskRequest {
     /// `sparkPipeline`, `agent`, `deltaSnapshot` and `deltaCopy` is given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sql: String,
-    /// A published notebook version to run instead (#237): exactly one of the eight.
+    /// A published notebook version to run instead (#237): exactly one of the nine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notebook: Option<NotebookRequest>,
     /// A published `.py` file to run instead (#14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python: Option<PythonRequest>,
-    /// A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the eight.
+    /// A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the nine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dbt: Option<DbtRequest>,
     /// SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of
@@ -2671,15 +2671,16 @@ pub struct PipelineTaskRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<QualityRequest>,
     /// A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks
-    /// (#80): exactly one of the eight.
+    /// (#80): exactly one of the nine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spark_pipeline: Option<SparkPipelineRequest>,
     /// An agent task instead of a statement, a notebook, a python task, a dbt run, SQL checks
-    /// or a Spark graph (#26): exactly one of the eight.
+    /// or a Spark graph (#26): exactly one of the nine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentRequest>,
     /// A `delta-snapshot` import instead of a statement, a notebook, a python task, a dbt run,
-    /// SQL checks, a Spark graph or an agent task: exactly one of the nine.
+    /// SQL checks, a Spark graph, an agent task or a delta-copy import: exactly one of the
+    /// nine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta_snapshot: Option<DeltaSnapshotRequest>,
     /// A `delta-copy` import instead of a statement, a notebook, a python task, a dbt run,
@@ -2713,8 +2714,9 @@ pub struct CreatePipelineRequest {
     #[serde(default)]
     pub notebook: Option<NotebookRequest>,
     /// A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a
-    /// pinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with
-    /// dependencies. Exclusive with `sql` and `notebook`.
+    /// pinned notebook, a python, dbt or agent task, SQL checks, a Spark graph, a
+    /// delta-snapshot import or a delta-copy import, with dependencies. Exclusive with `sql`
+    /// and `notebook`.
     #[serde(default)]
     pub tasks: Option<Vec<PipelineTaskRequest>>,
     #[serde(default)]
@@ -2768,8 +2770,9 @@ pub struct UpdatePipelineRequest {
     #[serde(default)]
     pub notebook: Option<NotebookRequest>,
     /// A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a
-    /// pinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with
-    /// dependencies. Exclusive with `sql` and `notebook`.
+    /// pinned notebook, a python, dbt or agent task, SQL checks, a Spark graph, a
+    /// delta-snapshot import or a delta-copy import, with dependencies. Exclusive with `sql`
+    /// and `notebook`.
     #[serde(default)]
     pub tasks: Option<Vec<PipelineTaskRequest>>,
     /// Omitted means no schedule: the pipeline then runs on demand only.
