@@ -6506,6 +6506,7 @@ fn pipeline_task(name: &str, sql: &str, depends_on: &[&str]) -> PipelineTaskRequ
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6523,6 +6524,7 @@ fn dbt_task(name: &str, dbt: DbtRequest, depends_on: &[&str]) -> PipelineTaskReq
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6550,6 +6552,35 @@ fn delta_snapshot_task(
             target: target.into(),
             target_location: target_location.into(),
         }),
+        delta_copy: None,
+        writes: Vec::new(),
+        depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
+    }
+}
+
+/// A `delta-copy` task entry for the tests.
+fn delta_copy_task(
+    name: &str,
+    source: &str,
+    target: &str,
+    target_location: &str,
+    depends_on: &[&str],
+) -> PipelineTaskRequest {
+    PipelineTaskRequest {
+        name: name.into(),
+        sql: String::new(),
+        notebook: None,
+        python: None,
+        dbt: None,
+        quality: None,
+        spark_pipeline: None,
+        agent: None,
+        delta_snapshot: None,
+        delta_copy: Some(DeltaCopyRequest {
+            source: source.into(),
+            target: target.into(),
+            target_location: target_location.into(),
+        }),
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6571,6 +6602,7 @@ fn quality_task(
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6609,6 +6641,7 @@ fn spark_pipeline_task(
         }),
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: vec!["gold.shop.t".into()],
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -6705,6 +6738,7 @@ fn a_notebook_task_list_is_a_notebook_body() {
             spark_pipeline: None,
             agent: None,
             delta_snapshot: None,
+            delta_copy: None,
             writes: Vec::new(),
             depends_on: vec!["load".into()],
         },
@@ -7590,6 +7624,7 @@ async fn create_with_tasks_accepts_a_notebook_task() {
             spark_pipeline: None,
             agent: None,
             delta_snapshot: None,
+            delta_copy: None,
             writes: Vec::new(),
             depends_on: vec!["load".into()],
         },
@@ -7643,6 +7678,7 @@ async fn a_notebook_task_keeps_its_connection() {
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -7984,6 +8020,228 @@ fn a_stored_delta_snapshot_task_list_is_read_back() {
 }
 
 #[tokio::test]
+async fn a_delta_copy_task_list_is_checked_and_stored() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let mut body = create_body("events-copy", "analytics", "");
+    body.tasks = Some(vec![delta_copy_task(
+        "copy",
+        "s3://lake/delta/events",
+        "warehouse.gold.events_copy",
+        "s3://lake/iceberg/events_copy",
+        &[],
+    )]);
+    create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect("a delta-copy task list");
+    let stored = stored_pipeline(&resources, "events-copy")
+        .await
+        .expect("written");
+    assert_eq!(
+        stored["spec"]["tasks"][0],
+        json!({
+            "name": "copy",
+            "kind": "delta-copy",
+            "config": {
+                "source": "s3://lake/delta/events",
+                "target": "warehouse.gold.events_copy",
+                "targetLocation": "s3://lake/iceberg/events_copy"
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_delta_copy_task_refuses_bad_values() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let refused = |task: PipelineTaskRequest| {
+        let resources = &resources;
+        let ada = &ada;
+        async move {
+            let mut body = create_body("events-copy", "analytics", "");
+            body.tasks = Some(vec![task]);
+            create_pipeline(Some(resources), None, None, &create_limiter(), ada, body)
+                .await
+                .expect_err("refused")
+                .message()
+                .to_string()
+        }
+    };
+    let task = |source: &str, target: &str, target_location: &str| {
+        delta_copy_task("copy", source, target, target_location, &[])
+    };
+    let source = "s3://lake/delta/events";
+    let target = "warehouse.gold.events_copy";
+    let target_location = "s3://lake/iceberg/events_copy";
+    assert_eq!(
+        refused(task(
+            "http://169.254.169.254/latest",
+            target,
+            target_location
+        ))
+        .await,
+        "task `copy`: delta-copy config.source and config.targetLocation must be s3://<bucket>/<prefix> locations"
+    );
+    assert_eq!(
+        refused(task("s3://lake/a b", target, target_location)).await,
+        "task `copy`: delta-copy config.source and config.targetLocation must be s3://<bucket>/<prefix> locations"
+    );
+    assert_eq!(
+        refused(task("s3://lake/a\0b", target, target_location)).await,
+        "task `copy`: delta-copy config.source and config.targetLocation must be s3://<bucket>/<prefix> locations"
+    );
+    assert_eq!(
+        refused(task(source, "gold.events", target_location)).await,
+        "task `copy`: delta-copy config.target must be <catalog>.<namespace>.<table>"
+    );
+    assert_eq!(
+        refused(task(source, "a.b.c.d", target_location)).await,
+        "task `copy`: delta-copy config.target must be <catalog>.<namespace>.<table>"
+    );
+    assert_eq!(
+        refused(task(source, target, source)).await,
+        "task `copy`: delta-copy config.targetLocation must be a separate empty location, not the source, inside it or above it"
+    );
+    assert_eq!(
+        refused(task(source, target, "s3://lake/delta/events/iceberg")).await,
+        "task `copy`: delta-copy config.targetLocation must be a separate empty location, not the source, inside it or above it"
+    );
+    assert_eq!(
+        refused(task(source, target, "s3://lake/delta")).await,
+        "task `copy`: delta-copy config.targetLocation must be a separate empty location, not the source, inside it or above it"
+    );
+    assert!(stored_pipeline(&resources, "events-copy").await.is_none());
+}
+
+#[test]
+fn a_delta_copy_request_refuses_bad_shapes() {
+    let typed = |body: Value| serde_json::from_value::<CreatePipelineRequest>(body);
+    let base = |delta: Value| {
+        json!({
+            "name": "events-copy",
+            "ownerGroup": "analytics",
+            "tasks": [{ "name": "copy", "deltaCopy": delta }]
+        })
+    };
+    let valid = json!({
+        "source": "s3://lake/delta/events",
+        "target": "warehouse.gold.events_copy",
+        "targetLocation": "s3://lake/iceberg/events_copy"
+    });
+    assert!(typed(base(valid)).is_ok());
+    assert!(
+        typed(base(json!("s3://lake/x"))).is_err(),
+        "deltaCopy must be an object"
+    );
+    let mut extra = json!({
+        "source": "s3://lake/delta/events",
+        "target": "warehouse.gold.events_copy",
+        "targetLocation": "s3://lake/iceberg/events_copy",
+        "extra": "x"
+    });
+    assert!(
+        typed(base(extra.clone())).is_err(),
+        "deltaCopy refuses an extra key"
+    );
+    extra.as_object_mut().unwrap().remove("targetLocation");
+    assert!(
+        typed(base(extra)).is_err(),
+        "deltaCopy needs targetLocation"
+    );
+}
+
+#[tokio::test]
+async fn a_delta_copy_wrong_shape_is_refused_400() {
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let state = test_state(None, airflow, store);
+    let app = router().with_state(state).layer(Extension(principal(who(
+        "sub-ada",
+        &["analytics"],
+        false,
+    ))));
+    let post = |delta: Value| {
+        let body = json!({
+            "name": "events-copy",
+            "ownerGroup": "analytics",
+            "tasks": [{ "name": "copy", "deltaCopy": delta }]
+        });
+        Request::builder()
+            .method("POST")
+            .uri("/pipelines")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    for delta in [
+        json!("s3://lake/x"),
+        json!({
+            "source": "s3://lake/delta/events",
+            "target": "warehouse.gold.events_copy",
+            "targetLocation": "s3://lake/iceberg/events_copy",
+            "extra": "x"
+        }),
+        json!({
+            "source": "s3://lake/delta/events",
+            "target": "warehouse.gold.events_copy"
+        }),
+    ] {
+        let response = app.clone().oneshot(post(delta)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[test]
+fn a_delta_copy_task_needs_its_three_config_keys_to_be_a_task_list() {
+    let incomplete = json!({
+        "spec": {
+            "tasks": [{ "name": "copy", "kind": "delta-copy",
+                        "config": { "source": "s3://lake/delta/events" } }]
+        }
+    });
+    assert_eq!(stored_shape(&incomplete), StoredShape::Other);
+    let complete = json!({
+        "spec": {
+            "tasks": [{ "name": "copy", "kind": "delta-copy",
+                        "config": {
+                            "source": "s3://lake/delta/events",
+                            "target": "warehouse.gold.events_copy",
+                            "targetLocation": "s3://lake/iceberg/events_copy"
+                        } }]
+        }
+    });
+    assert_eq!(stored_shape(&complete), StoredShape::Tasks);
+}
+
+#[test]
+fn a_stored_delta_copy_task_list_is_read_back() {
+    let mut stored = nova_pipeline("events-copy", "analytics");
+    stored["spec"]["tasks"] = json!([{
+        "name": "copy",
+        "kind": "delta-copy",
+        "config": {
+            "source": "s3://lake/delta/events",
+            "target": "warehouse.gold.events_copy",
+            "targetLocation": "s3://lake/iceberg/events_copy"
+        }
+    }]);
+    let document = spec_response(&stored).document;
+    assert_eq!(
+        serde_json::to_value(&document).unwrap()["tasks"],
+        json!([{
+            "name": "copy",
+            "deltaCopy": {
+                "source": "s3://lake/delta/events",
+                "target": "warehouse.gold.events_copy",
+                "targetLocation": "s3://lake/iceberg/events_copy"
+            }
+        }])
+    );
+    assert_eq!(stored_shape(&stored), StoredShape::Tasks);
+}
+
+#[tokio::test]
 async fn a_dbt_task_pins_its_archive() {
     let resources = analytics_ready();
     let s3 = FakeS3::start().await;
@@ -8207,6 +8465,7 @@ async fn a_dbt_task_cannot_also_carry_a_statement() {
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: vec![],
     }]);
@@ -8343,6 +8602,7 @@ async fn a_quality_task_cannot_also_carry_a_statement() {
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: vec![],
     }]);
@@ -9159,6 +9419,7 @@ async fn create_with_tasks_accepts_a_python_task() {
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -9251,6 +9512,7 @@ async fn update_replaces_a_python_task_list() {
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     };
@@ -9310,6 +9572,7 @@ async fn a_python_task_refuses_a_non_py_file_name() {
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -9347,6 +9610,7 @@ async fn a_python_task_refuses_a_version_the_store_does_not_hold() {
         spark_pipeline: None,
         agent: None,
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: Vec::new(),
     }]);
@@ -14543,6 +14807,7 @@ fn agent_task(name: &str, goal: &str, depends_on: &[&str]) -> PipelineTaskReques
             },
         }),
         delta_snapshot: None,
+        delta_copy: None,
         writes: Vec::new(),
         depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
     }
@@ -14682,7 +14947,7 @@ async fn an_agent_task_cannot_also_carry_a_statement() {
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         error.message(),
-        "task `diagnose`: give a statement, a notebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task or a delta-snapshot import"
+        "task `diagnose`: give a statement, a notebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task, a delta-snapshot import or a delta-copy import"
     );
     assert!(stored_pipeline(&resources, "nightly-agent").await.is_none());
 }

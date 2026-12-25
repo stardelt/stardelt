@@ -302,8 +302,8 @@ spec:
                         What a pipeline task does — the task contract behind `Pipeline`
                         (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
                         phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`,
-                        `spark-pipeline` run today; `agent` (#26) and `delta-snapshot` (#81) declare their
-                        contracts here and run in later slices.
+                        `spark-pipeline` run today; `agent` (#26), `delta-snapshot` (#81, slice 3) and `delta-copy`
+                        (#81, slice 3b) declare their contracts here.
                       enum:
                       - sql
                       - notebook
@@ -313,6 +313,7 @@ spec:
                       - spark-pipeline
                       - agent
                       - delta-snapshot
+                      - delta-copy
                       type: string
                     name:
                       description: Unique within the pipeline; becomes the task id in the engine.
@@ -382,6 +383,10 @@ spec:
                     rule: self.kind != 'delta-snapshot' || (has(self.config) && 'source' in self.config && 'target' in self.config && 'targetLocation' in self.config && self.config['source'].matches('^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/\\S{1,440}$') && self.config['targetLocation'].matches('^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/\\S{1,440}$') && self.config['target'].matches('^[^\\s.]+\\.[^\\s.]+\\.[^\\s.]+$'))
                   - message: a delta-snapshot task accepts only config.source, config.target and config.targetLocation
                     rule: self.kind != 'delta-snapshot' || !has(self.config) || self.config.all(k, k in ['source', 'target', 'targetLocation'])
+                  - message: a delta-copy task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)
+                    rule: self.kind != 'delta-copy' || (has(self.config) && 'source' in self.config && 'target' in self.config && 'targetLocation' in self.config && self.config['source'].matches('^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/\\S{1,440}$') && self.config['targetLocation'].matches('^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/\\S{1,440}$') && self.config['target'].matches('^[^\\s.]+\\.[^\\s.]+\\.[^\\s.]+$'))
+                  - message: a delta-copy task accepts only config.source, config.target and config.targetLocation
+                    rule: self.kind != 'delta-copy' || !has(self.config) || self.config.all(k, k in ['source', 'target', 'targetLocation'])
                   - message: 'a sql task cannot name a connection: it runs inside the engine'
                     rule: self.kind != 'sql' || !has(self.connection)
                   - message: only a sql, notebook or spark-pipeline task declares writes

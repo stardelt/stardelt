@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::notebooks;
 use crate::pipelines::{
-    AgentRequest, DbtRequest, DeltaSnapshotRequest, NotebookRequest, Publish, PythonRequest,
-    QualityRequest, SparkPipelineRequest, SparkPipelineShape, valid_dbt_project,
+    AgentRequest, DbtRequest, DeltaCopyRequest, DeltaSnapshotRequest, NotebookRequest, Publish,
+    PythonRequest, QualityRequest, SparkPipelineRequest, SparkPipelineShape, valid_dbt_project,
 };
 
 /// The longest statement a scheduled pipeline may carry.
@@ -466,31 +466,73 @@ pub(crate) fn s3_locations_overlap(a: &str, b: &str) -> bool {
     a == b || nested(a, b) || nested(b, a)
 }
 
-/// The `delta-snapshot` task's `config` map as the resource stores it, checked the way the CRD
-/// and the loader check it. `Err` is the sentence the caller sees.
+/// A `delta-snapshot` or `delta-copy` task's `config` map as the resource stores it, checked the
+/// way the CRD and the loader check it, with the sentences of `word`. `Err` is the sentence the
+/// caller sees.
+pub(crate) fn delta_task_config(
+    word: &str,
+    source: &str,
+    target: &str,
+    target_location: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let (bad_location, bad_target, shared_location) = if word == "delta-snapshot" {
+        (
+            DELTA_SNAPSHOT_BAD_LOCATION.to_string(),
+            DELTA_SNAPSHOT_BAD_TARGET.to_string(),
+            DELTA_SNAPSHOT_SHARED_LOCATION.to_string(),
+        )
+    } else {
+        (
+            format!(
+                "{word} config.source and config.targetLocation must be s3://<bucket>/<prefix> locations"
+            ),
+            format!("{word} config.target must be <catalog>.<namespace>.<table>"),
+            format!(
+                "{word} config.targetLocation must be a separate empty location, not the source, inside it or above it"
+            ),
+        )
+    };
+    if !valid_s3_location(source) {
+        return Err(bad_location);
+    }
+    if !valid_snapshot_target(target) {
+        return Err(bad_target);
+    }
+    if !valid_s3_location(target_location) {
+        return Err(bad_location);
+    }
+    if s3_locations_overlap(source, target_location) {
+        return Err(shared_location);
+    }
+    Ok(BTreeMap::from([
+        ("source".to_string(), source.to_string()),
+        ("target".to_string(), target.to_string()),
+        ("targetLocation".to_string(), target_location.to_string()),
+    ]))
+}
+
+/// The `delta-snapshot` task's `config` map as the resource stores it.
 pub(crate) fn delta_snapshot_config(
     request: &DeltaSnapshotRequest,
 ) -> Result<BTreeMap<String, String>, String> {
-    if !valid_s3_location(&request.source) {
-        return Err(DELTA_SNAPSHOT_BAD_LOCATION.into());
-    }
-    if !valid_snapshot_target(&request.target) {
-        return Err(DELTA_SNAPSHOT_BAD_TARGET.into());
-    }
-    if !valid_s3_location(&request.target_location) {
-        return Err(DELTA_SNAPSHOT_BAD_LOCATION.into());
-    }
-    if s3_locations_overlap(&request.source, &request.target_location) {
-        return Err(DELTA_SNAPSHOT_SHARED_LOCATION.into());
-    }
-    Ok(BTreeMap::from([
-        ("source".to_string(), request.source.clone()),
-        ("target".to_string(), request.target.clone()),
-        (
-            "targetLocation".to_string(),
-            request.target_location.clone(),
-        ),
-    ]))
+    delta_task_config(
+        "delta-snapshot",
+        &request.source,
+        &request.target,
+        &request.target_location,
+    )
+}
+
+/// The `delta-copy` task's `config` map as the resource stores it.
+pub(crate) fn delta_copy_config(
+    request: &DeltaCopyRequest,
+) -> Result<BTreeMap<String, String>, String> {
+    delta_task_config(
+        "delta-copy",
+        &request.source,
+        &request.target,
+        &request.target_location,
+    )
 }
 
 /// The `quality` task's `severity` values the loader accepts (`plan.py`'s `SEVERITIES`).

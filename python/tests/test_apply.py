@@ -76,6 +76,37 @@ def test_a_delta_snapshot_task_is_sent_as_the_body_nova_takes(tmp_path):
     ]
 
 
+def test_a_delta_copy_task_is_sent_as_the_body_nova_takes(tmp_path):
+    spec = {
+        "name": "gold",
+        "ownerGroup": "etl",
+        "tasks": [
+            {
+                "name": "copy",
+                "delta-copy": {
+                    "source": "s3://lake/delta/events",
+                    "target": "warehouse.gold.events_copy",
+                    "targetLocation": "s3://lake/iceberg/events_copy",
+                },
+            }
+        ],
+    }
+    code, _, _, session = run(
+        ["apply", "-f", write(tmp_path, spec)], FakeResponse(payload={"pipelines": []}), FakeResponse(201, {"name": "gold"})
+    )
+    assert code == 0
+    assert session.calls[1][2]["json"]["tasks"] == [
+        {
+            "name": "copy",
+            "deltaCopy": {
+                "source": "s3://lake/delta/events",
+                "target": "warehouse.gold.events_copy",
+                "targetLocation": "s3://lake/iceberg/events_copy",
+            },
+        }
+    ]
+
+
 def test_an_existing_name_is_updated_without_the_name_and_the_group(tmp_path):
     code, out, _, session = run(
         ["apply", "-f", write(tmp_path, SPEC)], FakeResponse(payload=EXISTING), FakeResponse(payload={"name": "daily"})

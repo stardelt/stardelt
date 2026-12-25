@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 /// What a pipeline task does — the task contract behind `Pipeline`
 /// (master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs
 /// phases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`,
-/// `spark-pipeline` run today; `agent` (#26) and `delta-snapshot` (#81) declare their
-/// contracts here and run in later slices.
+/// `spark-pipeline` run today; `agent` (#26), `delta-snapshot` (#81, slice 3) and `delta-copy`
+/// (#81, slice 3b) declare their contracts here.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -47,6 +47,11 @@ pub enum TaskKind {
     /// empty location; a later slice runs it.
     #[serde(rename = "delta-snapshot")]
     DeltaSnapshot,
+    /// The copy fallback for a Delta table the snapshot refuses (`#81` slice 3b): reads the Delta
+    /// source with Delta Spark and writes a self-contained Iceberg table; `config.source`,
+    /// `config.target` and `config.targetLocation`.
+    #[serde(rename = "delta-copy")]
+    DeltaCopy,
 }
 
 /// How a pipeline's writes reach the tables people read (WAP, nova#628).
@@ -234,6 +239,14 @@ fn default_agent_model() -> String {
     {
         "rule": r"self.kind != 'delta-snapshot' || !has(self.config) || self.config.all(k, k in ['source', 'target', 'targetLocation'])",
         "message": "a delta-snapshot task accepts only config.source, config.target and config.targetLocation"
+    },
+    {
+        "rule": r"self.kind != 'delta-copy' || (has(self.config) && 'source' in self.config && 'target' in self.config && 'targetLocation' in self.config && self.config['source'].matches('^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/\\S{1,440}$') && self.config['targetLocation'].matches('^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/\\S{1,440}$') && self.config['target'].matches('^[^\\s.]+\\.[^\\s.]+\\.[^\\s.]+$'))",
+        "message": "a delta-copy task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)"
+    },
+    {
+        "rule": r"self.kind != 'delta-copy' || !has(self.config) || self.config.all(k, k in ['source', 'target', 'targetLocation'])",
+        "message": "a delta-copy task accepts only config.source, config.target and config.targetLocation"
     },
     {
         "rule": r"self.kind != 'sql' || !has(self.connection)",
@@ -648,36 +661,63 @@ fn s3_locations_overlap(a: &str, b: &str) -> bool {
     a == b || nested(a, b) || nested(b, a)
 }
 
-/// The `delta-snapshot` rules of [`PipelineSpec::validate`], with the same sentences as the
-/// CEL messages.
-fn validate_delta_snapshot_task(task: &PipelineTask) -> Result<(), String> {
+/// The `delta-snapshot` and `delta-copy` rules of [`PipelineSpec::validate`], with the same
+/// sentences as the CEL messages, keyed by the kind word.
+fn delta_task_config(word: &str, config: Option<&BTreeMap<String, String>>) -> Result<(), String> {
+    let (needs_config, only_keys, bad_location, bad_target, shared_location) = if word
+        == "delta-snapshot"
+    {
+        (
+            DELTA_SNAPSHOT_NEEDS_CONFIG.to_string(),
+            DELTA_SNAPSHOT_ONLY_KEYS.to_string(),
+            DELTA_SNAPSHOT_BAD_LOCATION.to_string(),
+            DELTA_SNAPSHOT_BAD_TARGET.to_string(),
+            DELTA_SNAPSHOT_SHARED_LOCATION.to_string(),
+        )
+    } else {
+        (
+            format!(
+                "a {word} task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)"
+            ),
+            format!(
+                "a {word} task accepts only config.source, config.target and config.targetLocation"
+            ),
+            format!(
+                "{word} config.source and config.targetLocation must be s3://<bucket>/<prefix> locations"
+            ),
+            format!("{word} config.target must be <catalog>.<namespace>.<table>"),
+            format!(
+                "{word} config.targetLocation must be a separate empty location, not the source, inside it or above it"
+            ),
+        )
+    };
+    let config = config.ok_or_else(|| needs_config.clone())?;
     if !["source", "target", "targetLocation"]
         .iter()
-        .all(|key| task.config.contains_key(*key))
+        .all(|key| config.contains_key(*key))
     {
-        return Err(DELTA_SNAPSHOT_NEEDS_CONFIG.to_string());
+        return Err(needs_config);
     }
-    if task
-        .config
+    if config
         .keys()
         .any(|key| !matches!(key.as_str(), "source" | "target" | "targetLocation"))
     {
-        return Err(DELTA_SNAPSHOT_ONLY_KEYS.to_string());
+        return Err(only_keys);
     }
-    let source = task.config.get("source").expect("checked above");
-    let target = task.config.get("target").expect("checked above");
-    let target_location = task.config.get("targetLocation").expect("checked above");
+    let source = config.get("source").expect("checked above");
+    let target = config.get("target").expect("checked above");
+    let target_location = config.get("targetLocation").expect("checked above");
     if !s3_location_ok(source) {
-        return Err(DELTA_SNAPSHOT_BAD_LOCATION.to_string());
+        return Err(bad_location);
     }
     if !snapshot_target_ok(target) {
-        return Err(DELTA_SNAPSHOT_BAD_TARGET.to_string());
+        return Err(bad_target);
     }
     if !s3_location_ok(target_location) {
-        return Err(DELTA_SNAPSHOT_BAD_LOCATION.to_string());
+        return Err(bad_location);
     }
     if s3_locations_overlap(source, target_location) {
-        return Err(DELTA_SNAPSHOT_SHARED_LOCATION.to_string());
+        return Err(shared_location);
     }
     Ok(())
 }
@@ -900,7 +940,10 @@ impl PipelineSpec {
                 validate_python_task(task)?;
             }
             if task.kind == TaskKind::DeltaSnapshot {
-                validate_delta_snapshot_task(task)?;
+                delta_task_config("delta-snapshot", Some(&task.config))?;
+            }
+            if task.kind == TaskKind::DeltaCopy {
+                delta_task_config("delta-copy", Some(&task.config))?;
             }
             validate_agent_task(task)?;
             if let Some(connection) = &task.connection {
@@ -1141,4 +1184,113 @@ pub fn connection_name_ok(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_delta_copy_task_uses_its_own_sentences() {
+        let valid = config(&[
+            ("source", "s3://lake/delta/events"),
+            ("target", "warehouse.gold.events_copy"),
+            ("targetLocation", "s3://lake/iceberg/events_copy"),
+        ]);
+        assert_eq!(delta_task_config("delta-copy", Some(&valid)), Ok(()));
+        assert_eq!(
+            delta_task_config("delta-copy", Some(&config(&[("source", "s3://lake/delta/events")]))),
+            Err("a delta-copy task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)".to_string())
+        );
+        let mut extra = valid.clone();
+        extra.insert("extra".to_string(), "x".to_string());
+        assert_eq!(
+            delta_task_config("delta-copy", Some(&extra)),
+            Err("a delta-copy task accepts only config.source, config.target and config.targetLocation".to_string())
+        );
+        let bad_location = config(&[
+            ("source", "http://169.254.169.254/x"),
+            ("target", "warehouse.gold.events_copy"),
+            ("targetLocation", "s3://lake/iceberg/events_copy"),
+        ]);
+        assert_eq!(
+            delta_task_config("delta-copy", Some(&bad_location)),
+            Err("delta-copy config.source and config.targetLocation must be s3://<bucket>/<prefix> locations".to_string())
+        );
+        let bad_target = config(&[
+            ("source", "s3://lake/delta/events"),
+            ("target", "gold.events_copy"),
+            ("targetLocation", "s3://lake/iceberg/events_copy"),
+        ]);
+        assert_eq!(
+            delta_task_config("delta-copy", Some(&bad_target)),
+            Err("delta-copy config.target must be <catalog>.<namespace>.<table>".to_string())
+        );
+        for location in [
+            "s3://lake/delta/events",
+            "s3://lake/delta/events/iceberg",
+            "s3://lake/delta",
+        ] {
+            let shared = config(&[
+                ("source", "s3://lake/delta/events"),
+                ("target", "warehouse.gold.events_copy"),
+                ("targetLocation", location),
+            ]);
+            assert_eq!(
+                delta_task_config("delta-copy", Some(&shared)),
+                Err("delta-copy config.targetLocation must be a separate empty location, not the source, inside it or above it".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn a_delta_snapshot_task_keeps_its_sentences() {
+        let valid = config(&[
+            ("source", "s3://lake/delta/events"),
+            ("target", "warehouse.gold.events"),
+            ("targetLocation", "s3://lake/iceberg/events"),
+        ]);
+        assert_eq!(delta_task_config("delta-snapshot", Some(&valid)), Ok(()));
+        assert_eq!(
+            delta_task_config(
+                "delta-snapshot",
+                Some(&config(&[("source", "s3://lake/delta/events")]))
+            ),
+            Err(DELTA_SNAPSHOT_NEEDS_CONFIG.to_string())
+        );
+        let bad_location = config(&[
+            ("source", "http://169.254.169.254/x"),
+            ("target", "warehouse.gold.events"),
+            ("targetLocation", "s3://lake/iceberg/events"),
+        ]);
+        assert_eq!(
+            delta_task_config("delta-snapshot", Some(&bad_location)),
+            Err(DELTA_SNAPSHOT_BAD_LOCATION.to_string())
+        );
+        let bad_target = config(&[
+            ("source", "s3://lake/delta/events"),
+            ("target", "gold.events"),
+            ("targetLocation", "s3://lake/iceberg/events"),
+        ]);
+        assert_eq!(
+            delta_task_config("delta-snapshot", Some(&bad_target)),
+            Err(DELTA_SNAPSHOT_BAD_TARGET.to_string())
+        );
+        let shared = config(&[
+            ("source", "s3://lake/delta/events"),
+            ("target", "warehouse.gold.events"),
+            ("targetLocation", "s3://lake/delta/events"),
+        ]);
+        assert_eq!(
+            delta_task_config("delta-snapshot", Some(&shared)),
+            Err(DELTA_SNAPSHOT_SHARED_LOCATION.to_string())
+        );
+    }
 }
