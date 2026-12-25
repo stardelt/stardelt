@@ -2987,6 +2987,16 @@
               }
             }
           },
+          "502": {
+            "description": "The cluster did not answer the ModelEndpoint list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "No state store, or no model endpoint is connected",
             "content": {

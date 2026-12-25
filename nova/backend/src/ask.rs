@@ -3070,6 +3070,7 @@ pub(crate) struct AskJobRequest {
         (status = 403, description = "The caller or the named endpoint is not allowed Agent mode", body = crate::openapi::ErrorResponse),
         (status = 429, description = "The caller already has three running Agent questions", body = crate::openapi::ErrorResponse),
         (status = 500, description = "The Agent job was not started", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The cluster did not answer the ModelEndpoint list", body = crate::openapi::ErrorResponse),
         (status = 503, description = "No state store, or no model endpoint is connected", body = crate::openapi::ErrorResponse),
     )
 )]
@@ -4117,6 +4118,106 @@ mod tests {
             .await
             .expect("a refusal body");
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    }
+
+    /// The synchronous Agent-mode preflight: the refusal status and sentence.
+    async fn job_preflight(state: &Arc<AppState>, endpoint: Option<&str>) -> (StatusCode, Value) {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(100))
+            .connect_lazy("postgres://127.0.0.1:1/none")
+            .expect("a lazy pool");
+        match job_agent_endpoints(state, &pool, endpoint).await {
+            Ok(()) => (StatusCode::OK, Value::Null),
+            Err(response) => {
+                let status = response.status();
+                (status, refusal_body(response).await)
+            }
+        }
+    }
+
+    /// #4003: the preflight needs a cluster client and reports its list failure as a `502`.
+    #[tokio::test]
+    async fn job_agent_endpoints_needs_a_cluster_and_reports_a_list_error() {
+        let state = crate::router_tests::test_state();
+        let (status, body) = job_preflight(&state, None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], json!("no model endpoint is connected"));
+
+        let kube = kube::Client::try_from(kube::Config::new(
+            "http://127.0.0.1:1".parse().expect("a URL"),
+        ))
+        .expect("a client");
+        let state = crate::router_tests::test_state_with_kube(kube);
+        let (status, body) = job_preflight(&state, None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["error"], json!("the cluster did not answer"));
+    }
+
+    /// #4003: the preflight requires Nova's MCP endpoint and a model that can use tools.
+    #[tokio::test]
+    async fn job_agent_endpoints_requires_mcp_and_tool_calling() {
+        let kube =
+            crate::router_tests::fake_model_endpoints(vec![endpoint_json("default", true)]).await;
+        let state = crate::router_tests::test_state_with_kube(kube);
+        let (status, body) = job_preflight(&state, Some("default")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], json!(MCP_OFF_AGENT));
+
+        let mut no_tools = endpoint_json("default", true);
+        no_tools["status"]["toolCalling"] = json!(false);
+        let kube = crate::router_tests::fake_model_endpoints(vec![no_tools]).await;
+        let mut state = crate::router_tests::test_state_with_kube(kube);
+        crate::router_tests::enable_mcp(&mut state);
+        let (status, body) = job_preflight(&state, Some("default")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], json!(NO_TOOLS));
+    }
+
+    /// #4003: a named endpoint must be ready and allowed to act; auto mode drops the rest.
+    #[tokio::test]
+    async fn job_agent_endpoints_preflights_named_and_auto_endpoints() {
+        let mut cold = endpoint_json("cold", true);
+        cold["status"]["reachable"] = json!(false);
+        let kube = crate::router_tests::fake_model_endpoints(vec![
+            cold.clone(),
+            endpoint_json("acting", true),
+            endpoint_json("plain", false),
+        ])
+        .await;
+        let mut state = crate::router_tests::test_state_with_kube(kube);
+        crate::router_tests::enable_mcp(&mut state);
+
+        let (status, body) = job_preflight(&state, Some("cold")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["error"],
+            json!("endpoint `cold` cannot answer Ask now")
+        );
+
+        let (status, body) = job_preflight(&state, Some("plain")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], json!(AGENT_WRITES_REFUSAL));
+
+        let (status, _) = job_preflight(&state, Some("acting")).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _) = job_preflight(&state, None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let kube =
+            crate::router_tests::fake_model_endpoints(vec![endpoint_json("plain", false)]).await;
+        let mut state = crate::router_tests::test_state_with_kube(kube);
+        crate::router_tests::enable_mcp(&mut state);
+        let (status, body) = job_preflight(&state, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], json!(AGENT_WRITES_REFUSAL));
+
+        let kube = crate::router_tests::fake_model_endpoints(vec![cold]).await;
+        let mut state = crate::router_tests::test_state_with_kube(kube);
+        crate::router_tests::enable_mcp(&mut state);
+        let (status, body) = job_preflight(&state, None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], json!(NO_ENDPOINT));
     }
 
     /// #4003: `POST /api/ask/jobs` refuses an empty or oversized goal and an unknown origin
