@@ -3040,17 +3040,17 @@ pub(crate) async fn spawn_continuation(
 }
 
 /// The longest goal a `POST /api/ask/jobs` request may carry.
-const MAX_JOB_GOAL_CHARS: usize = 4_000;
+const MAX_JOB_GOAL_CHARS: usize = MAX_QUESTION_CHARS;
 
 /// `POST /api/ask/jobs` body: one autonomous Agent job in propose-only `agent` mode.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct AskJobRequest {
-    /// The goal the Agent works toward, 1 to 4000 characters after trimming.
+    /// The goal the Agent works toward, 1 to 2000 characters after trimming.
     pub goal: String,
     /// The `ModelEndpoint` that answers; absent or `auto` uses auto mode.
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Where the job came from: `autonomous` (the default) or `mcp`.
+    /// Where the job came from: `autonomous` (the default) or `mcp`. Caller-declared attribution, not verified by Nova.
     #[serde(default)]
     pub origin: Option<String>,
 }
@@ -3061,11 +3061,11 @@ pub(crate) struct AskJobRequest {
     operation_id = "ask_jobs_create",
     path = "/api/ask/jobs",
     tag = "public",
-    description = "Starts one durable autonomous Agent job in propose-only `agent` mode and answers `202 Accepted` immediately with its `AskRunSummary` (`id`, `state: \"running\"`, `origin`, `executor`, `startedAt`). The job runs the same Ask/Agent loop as `/api/ask/stream` in a background task, records its `step` and `budget` events in `agent_job_event` with the same heartbeat lease and abort handle, and never auto-approves a write: any plan from `propose_actions` is a normal pending `agent_action` linked to the job's `pendingAction` for a person to review in Nova. `goal` is 1 to 4000 characters after trimming. `endpoint` names the `ModelEndpoint` that answers; absent or `auto` uses auto mode. `origin` is `autonomous` (the default) or `mcp`; any other value is a `400`. The caller must be allowed Agent mode (the same groups and endpoint rules as `/api/ask/stream`), and at most three running Agent questions per person apply: a fourth is a `429` `three Agent questions are already running; wait for one to finish`. Every answer carries `Cache-Control: no-store`.",
+    description = "Starts one durable autonomous Agent job in propose-only `agent` mode and answers `202 Accepted` immediately with its `AskRunSummary` (`id`, `state: \"running\"`, `origin`, `executor`, `startedAt`). The job runs the same Ask/Agent loop as `/api/ask/stream` in a background task, records its `step` and `budget` events in `agent_job_event` with the same heartbeat lease and abort handle, and never auto-approves a write: any plan from `propose_actions` is a normal pending `agent_action` linked to the job's `pendingAction` for a person to review in Nova. `goal` is 1 to 2000 characters after trimming. `endpoint` names the `ModelEndpoint` that answers; absent or `auto` uses auto mode. `origin` is `autonomous` (the default) or `mcp`; any other value is a `400`. `origin` is caller-declared (advisory) attribution, not verified by Nova. The caller must be allowed Agent mode (the same groups and endpoint rules as `/api/ask/stream`), and at most three running Agent questions per person apply: a fourth is a `429` `three Agent questions are already running; wait for one to finish`. Every answer carries `Cache-Control: no-store`.",
     request_body = AskJobRequest,
     responses(
         (status = 202, description = "The job was registered and is running in the background", body = crate::agent_jobs::AskRunSummary),
-        (status = 400, description = "`goal` is empty or longer than 4000 characters, `origin` is not `autonomous` or `mcp`, the named endpoint cannot answer Ask now, the model cannot use tools, or Nova's MCP endpoint is off", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "`goal` is empty or longer than 2000 characters, `origin` is not `autonomous` or `mcp`, the named endpoint cannot answer Ask now, the model cannot use tools, or Nova's MCP endpoint is off", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The caller or the named endpoint is not allowed Agent mode", body = crate::openapi::ErrorResponse),
         (status = 429, description = "The caller already has three running Agent questions", body = crate::openapi::ErrorResponse),
@@ -4137,7 +4137,7 @@ mod tests {
             .layer(axum::Extension(principal));
         for (body, expected) in [
             (json!({"goal": "   "}), StatusCode::BAD_REQUEST),
-            (json!({"goal": "x".repeat(4001)}), StatusCode::BAD_REQUEST),
+            (json!({"goal": "x".repeat(2001)}), StatusCode::BAD_REQUEST),
             (
                 json!({"goal": "do it", "origin": "ui"}),
                 StatusCode::BAD_REQUEST,
@@ -4147,7 +4147,7 @@ mod tests {
                 StatusCode::BAD_REQUEST,
             ),
             (
-                json!({"goal": "x".repeat(4000)}),
+                json!({"goal": "x".repeat(2000)}),
                 StatusCode::SERVICE_UNAVAILABLE,
             ),
             (
@@ -4225,12 +4225,10 @@ mod tests {
     /// #4003: `POST /api/ask/jobs` refuses a caller outside `NOVA_AGENT_WRITE_GROUPS` with
     /// `403` before registering a job.
     #[tokio::test]
-    #[ignore = "needs NOVA_TEST_DATABASE_URL"]
     async fn ask_jobs_create_refuses_a_caller_outside_the_agent_groups() {
-        use crate::db::test_support::migrated_pool;
-
-        let pool = migrated_pool().await;
-        let mut state = crate::router_tests::test_state_with_db(Some(pool));
+        let mut state = crate::router_tests::test_state_with_db(Some(
+            sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap(),
+        ));
         Arc::get_mut(&mut state)
             .expect("a fresh state")
             .agent_write_groups = vec!["data-eng".into()];

@@ -715,7 +715,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/ask/jobs` — start one durable, propose-only Agent job in the background.
-         * @description Starts one durable autonomous Agent job in propose-only `agent` mode and answers `202 Accepted` immediately with its `AskRunSummary` (`id`, `state: "running"`, `origin`, `executor`, `startedAt`). The job runs the same Ask/Agent loop as `/api/ask/stream` in a background task, records its `step` and `budget` events in `agent_job_event` with the same heartbeat lease and abort handle, and never auto-approves a write: any plan from `propose_actions` is a normal pending `agent_action` linked to the job's `pendingAction` for a person to review in Nova. `goal` is 1 to 4000 characters after trimming. `endpoint` names the `ModelEndpoint` that answers; absent or `auto` uses auto mode. `origin` is `autonomous` (the default) or `mcp`; any other value is a `400`. The caller must be allowed Agent mode (the same groups and endpoint rules as `/api/ask/stream`), and at most three running Agent questions per person apply: a fourth is a `429` `three Agent questions are already running; wait for one to finish`. Every answer carries `Cache-Control: no-store`.
+         * @description Starts one durable autonomous Agent job in propose-only `agent` mode and answers `202 Accepted` immediately with its `AskRunSummary` (`id`, `state: "running"`, `origin`, `executor`, `startedAt`). The job runs the same Ask/Agent loop as `/api/ask/stream` in a background task, records its `step` and `budget` events in `agent_job_event` with the same heartbeat lease and abort handle, and never auto-approves a write: any plan from `propose_actions` is a normal pending `agent_action` linked to the job's `pendingAction` for a person to review in Nova. `goal` is 1 to 2000 characters after trimming. `endpoint` names the `ModelEndpoint` that answers; absent or `auto` uses auto mode. `origin` is `autonomous` (the default) or `mcp`; any other value is a `400`. `origin` is caller-declared (advisory) attribution, not verified by Nova. The caller must be allowed Agent mode (the same groups and endpoint rules as `/api/ask/stream`), and at most three running Agent questions per person apply: a fourth is a `429` `three Agent questions are already running; wait for one to finish`. Every answer carries `Cache-Control: no-store`.
          */
         post: operations["ask_jobs_create"];
         delete?: never;
@@ -4053,9 +4053,9 @@ export interface components {
         AskJobRequest: {
             /** @description The `ModelEndpoint` that answers; absent or `auto` uses auto mode. */
             endpoint?: string | null;
-            /** @description The goal the Agent works toward, 1 to 4000 characters after trimming. */
+            /** @description The goal the Agent works toward, 1 to 2000 characters after trimming. */
             goal: string;
-            /** @description Where the job came from: `autonomous` (the default) or `mcp`. */
+            /** @description Where the job came from: `autonomous` (the default) or `mcp`. Caller-declared attribution, not verified by Nova. */
             origin?: string | null;
         };
         /**
@@ -10249,7 +10249,7 @@ export interface operations {
                     "application/json": components["schemas"]["AskRunSummary"];
                 };
             };
-            /** @description `goal` is empty or longer than 4000 characters, `origin` is not `autonomous` or `mcp`, the named endpoint cannot answer Ask now, the model cannot use tools, or Nova's MCP endpoint is off */
+            /** @description `goal` is empty or longer than 2000 characters, `origin` is not `autonomous` or `mcp`, the named endpoint cannot answer Ask now, the model cannot use tools, or Nova's MCP endpoint is off */
             400: {
                 headers: {
                     [name: string]: unknown;
