@@ -20927,7 +20927,7 @@
             "items": {
               "$ref": "#/components/schemas/PipelineTaskRequest"
             },
-            "description": "A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a\npinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with\ndependencies. Exclusive with `sql` and `notebook`."
+            "description": "A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a\npinned notebook, a python, dbt or agent task, SQL checks, a Spark graph, a\ndelta-snapshot import or a delta-copy import, with dependencies. Exclusive with `sql`\nand `notebook`."
           },
           "triggers": {
             "type": [
@@ -21326,6 +21326,27 @@
             "type": "string"
           }
         }
+      },
+      "DeltaCopyRequest": {
+        "type": "object",
+        "description": "A `delta-copy` task of a task list: the Delta `source`, the self-contained Iceberg `target`\n(`<catalog>.<namespace>.<table>`) and its separate empty `targetLocation`.",
+        "required": [
+          "source",
+          "target",
+          "targetLocation"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "targetLocation": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "DeltaSharingError": {
         "type": "object",
@@ -24404,7 +24425,7 @@
             "items": {
               "$ref": "#/components/schemas/PipelineTaskRequest"
             },
-            "description": "The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,\n`spark-pipeline`, `agent` and `delta-snapshot` tasks), in the shape `pipelines_validate`\naccepts; left out for a single-task pipeline."
+            "description": "The tasks of a task-list pipeline (`sql`, `notebook`, `python`, `dbt`, `quality`,\n`spark-pipeline`, `agent`, `delta-snapshot` and `delta-copy` tasks), in the shape\n`pipelines_validate` accepts; left out for a single-task pipeline."
           },
           "triggers": {
             "type": [
@@ -24544,7 +24565,7 @@
           },
           "editable": {
             "type": "boolean",
-            "description": "True when Nova may change it: Nova wrote it and it has the shape the form edits (one\n`run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,\n`python`, `dbt`, `quality`, `spark-pipeline`, `agent` or `delta-snapshot`), which an\nupdate replaces whole. A pipeline that is not editable is still shown."
+            "description": "True when Nova may change it: Nova wrote it and it has the shape the form edits (one\n`run` task, a statement or a notebook) or a task list (every task `sql`, `notebook`,\n`python`, `dbt`, `quality`, `spark-pipeline`, `agent`, `delta-snapshot` or `delta-copy`),\nwhich an update replaces whole. A pipeline that is not editable is still shown."
           },
           "managedBy": {
             "type": "string",
@@ -24561,7 +24582,7 @@
       },
       "PipelineTaskRequest": {
         "type": "object",
-        "description": "One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a\nnotebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task and a\ndelta-snapshot import, and the tasks that must succeed first.",
+        "description": "One task of a task-list body (`#905`): the name the engine uses, exactly one of a statement, a\nnotebook, a python task, a dbt run, a quality run, a spark-pipeline graph, an agent task, a\ndelta-snapshot import and a delta-copy import, and the tasks that must succeed first.",
         "required": [
           "name"
         ],
@@ -24570,7 +24591,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/AgentRequest",
-                "description": "An agent task instead of a statement, a notebook, a python task, a dbt run, SQL checks\nor a Spark graph (#26): exactly one of the eight."
+                "description": "An agent task instead of a statement, a notebook, a python task, a dbt run, SQL checks\nor a Spark graph (#26): exactly one of the nine."
               },
               {
                 "type": "null"
@@ -24581,7 +24602,18 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DbtRequest",
-                "description": "A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the eight."
+                "description": "A `dbt` run instead of a statement or a notebook (`#112`): exactly one of the nine."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deltaCopy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeltaCopyRequest",
+                "description": "A `delta-copy` import instead of a statement, a notebook, a python task, a dbt run,\nSQL checks, a Spark graph, an agent task or a delta-snapshot import: exactly one of the\nnine."
               },
               {
                 "type": "null"
@@ -24592,7 +24624,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DeltaSnapshotRequest",
-                "description": "A `delta-snapshot` import instead of a statement, a notebook, a python task, a dbt run,\nSQL checks, a Spark graph or an agent task: exactly one of the eight."
+                "description": "A `delta-snapshot` import instead of a statement, a notebook, a python task, a dbt run,\nSQL checks, a Spark graph, an agent task or a delta-copy import: exactly one of the\nnine."
               },
               {
                 "type": "null"
@@ -24614,7 +24646,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/NotebookRequest",
-                "description": "A published notebook version to run instead (#237): exactly one of the eight."
+                "description": "A published notebook version to run instead (#237): exactly one of the nine."
               },
               {
                 "type": "null"
@@ -24636,7 +24668,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/QualityRequest",
-                "description": "SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of\nthe eight."
+                "description": "SQL assertions instead of a statement, a notebook or a dbt run (`#114`): exactly one of\nthe nine."
               },
               {
                 "type": "null"
@@ -24647,7 +24679,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SparkPipelineRequest",
-                "description": "A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks\n(#80): exactly one of the eight."
+                "description": "A declared Spark graph instead of a statement, a notebook, a dbt run or SQL checks\n(#80): exactly one of the nine."
               },
               {
                 "type": "null"
@@ -24656,7 +24688,7 @@
           },
           "sql": {
             "type": "string",
-            "description": "The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,\n`sparkPipeline`, `agent` and `deltaSnapshot` is given."
+            "description": "The statement to run; exactly one of this, `notebook`, `python`, `dbt`, `quality`,\n`sparkPipeline`, `agent`, `deltaSnapshot` and `deltaCopy` is given."
           },
           "writes": {
             "type": "array",
@@ -28319,7 +28351,7 @@
             "items": {
               "$ref": "#/components/schemas/PipelineTaskRequest"
             },
-            "description": "A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a\npinned notebook, a python, dbt or agent task, SQL checks or a Spark graph, with\ndependencies. Exclusive with `sql` and `notebook`."
+            "description": "A whole task list instead of one `run` task (`#905`): 1 to 30 tasks, each a statement, a\npinned notebook, a python, dbt or agent task, SQL checks, a Spark graph, a\ndelta-snapshot import or a delta-copy import, with dependencies. Exclusive with `sql`\nand `notebook`."
           },
           "triggers": {
             "type": [

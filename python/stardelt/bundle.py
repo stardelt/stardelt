@@ -519,32 +519,44 @@ def _s3_overlap(a, b):
     return a == b or b.startswith(a + "/") or a.startswith(b + "/")
 
 
-def _delta_snapshot_problems(where, task):
-    """What a ``delta-snapshot`` task must say, offline — the CRD's three config values."""
-    if "delta-snapshot" not in task:
+def _delta_problems(where, task, kind):
+    """What a ``delta-snapshot`` or ``delta-copy`` task must say, offline — the CRD's three config values."""
+    if kind not in task:
         return []
-    snapshot = task["delta-snapshot"]
-    if not isinstance(snapshot, dict):
-        return [(where, "delta-snapshot must be a mapping with source, target and targetLocation")]
+    values = task[kind]
+    if kind == "delta-snapshot":
+        needs_config = DELTA_SNAPSHOT_NEEDS_CONFIG
+        only_keys = DELTA_SNAPSHOT_ONLY_KEYS
+        bad_location = DELTA_SNAPSHOT_BAD_LOCATION
+        bad_target = DELTA_SNAPSHOT_BAD_TARGET
+        shared_location = DELTA_SNAPSHOT_SHARED_LOCATION
+    else:
+        needs_config = f"a {kind} task needs config.source (s3://<bucket>/<prefix>), config.target (<catalog>.<namespace>.<table>) and config.targetLocation (s3://<bucket>/<prefix>)"
+        only_keys = f"a {kind} task accepts only config.source, config.target and config.targetLocation"
+        bad_location = f"{kind} config.source and config.targetLocation must be s3://<bucket>/<prefix> locations"
+        bad_target = f"{kind} config.target must be <catalog>.<namespace>.<table>"
+        shared_location = f"{kind} config.targetLocation must be a separate empty location, not the source, inside it or above it"
+    if not isinstance(values, dict):
+        return [(where, f"{kind} must be a mapping with source, target and targetLocation")]
     problems = []
     if any(
-        key not in snapshot or not isinstance(snapshot.get(key), str)
+        key not in values or not isinstance(values.get(key), str)
         for key in DELTA_SNAPSHOT_KEYS
     ):
-        problems.append((where, DELTA_SNAPSHOT_NEEDS_CONFIG))
-    for key in snapshot:
+        problems.append((where, needs_config))
+    for key in values:
         if key not in DELTA_SNAPSHOT_KEYS:
-            problems.append((where, DELTA_SNAPSHOT_ONLY_KEYS))
+            problems.append((where, only_keys))
             break
-    source = snapshot.get("source")
-    target = snapshot.get("target")
-    target_location = snapshot.get("targetLocation")
+    source = values.get("source")
+    target = values.get("target")
+    target_location = values.get("targetLocation")
     if isinstance(source, str) and not S3_LOCATION.match(source):
-        problems.append((where, DELTA_SNAPSHOT_BAD_LOCATION))
+        problems.append((where, bad_location))
     if isinstance(target_location, str) and not S3_LOCATION.match(target_location):
-        problems.append((where, DELTA_SNAPSHOT_BAD_LOCATION))
+        problems.append((where, bad_location))
     if isinstance(target, str) and not (len(target) <= 400 and TABLE.match(target)):
-        problems.append((where, DELTA_SNAPSHOT_BAD_TARGET))
+        problems.append((where, bad_target))
     if (
         isinstance(source, str)
         and isinstance(target_location, str)
@@ -552,8 +564,16 @@ def _delta_snapshot_problems(where, task):
         and S3_LOCATION.match(target_location)
         and _s3_overlap(source, target_location)
     ):
-        problems.append((where, DELTA_SNAPSHOT_SHARED_LOCATION))
+        problems.append((where, shared_location))
     return problems
+
+
+def _delta_snapshot_problems(where, task):
+    return _delta_problems(where, task, "delta-snapshot")
+
+
+def _delta_copy_problems(where, task):
+    return _delta_problems(where, task, "delta-copy")
 
 
 def _quality_problems(where, quality):
@@ -789,7 +809,7 @@ def _statement_count_problem(at, text):
 
 def _task_problems(where, tasks, files, root):
     """What a ``tasks`` list must say, offline: names, one source each (``sql``, ``sqlFile``, ``notebook``,
-    ``python``, ``dbt``, ``quality``, ``spark-pipeline`` or ``delta-snapshot``), and the dependency graph."""
+    ``python``, ``dbt``, ``quality``, ``spark-pipeline``, ``delta-snapshot`` or ``delta-copy``), and the dependency graph."""
     problems = []
     if not isinstance(tasks, list) or not tasks:
         return [(where, "tasks must be a non-empty list")]
@@ -808,13 +828,14 @@ def _task_problems(where, tasks, files, root):
         if name in names:
             problems.append((at, "the name is used twice"))
         names.append(name)
-        given = [k for k in ("sql", "sqlFile", "notebook", "python", "dbt", "quality", "spark-pipeline", "delta-snapshot") if k in task]
+        given = [k for k in ("sql", "sqlFile", "notebook", "python", "dbt", "quality", "spark-pipeline", "delta-snapshot", "delta-copy") if k in task]
         if len(given) != 1:
-            problems.append((at, "give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline or delta-snapshot"))
+            problems.append((at, "give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot or delta-copy"))
         problems.extend(_dbt_problems(at, task.get("dbt"), root))
         problems.extend(_quality_problems(at, task.get("quality")))
         problems.extend(_spark_pipeline_problems(at, task, root))
         problems.extend(_delta_snapshot_problems(at, task))
+        problems.extend(_delta_copy_problems(at, task))
         if "sqlFile" in task and task["sqlFile"] not in files:
             problems.append((at, f"sqlFile {task['sqlFile']!r} is not among the bundle's files"))
         if isinstance(task.get("sql"), str):
