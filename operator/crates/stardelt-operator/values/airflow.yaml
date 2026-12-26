@@ -422,6 +422,14 @@ extraEnv: |
     value: ghcr.io/stardelt/dbt:demo@sha256:23342e30fd4c5da38b5534cd68d1c8b344b839b4b64d9703425105d06d02bd5f
   - name: PIPELINE_DBT_TRINO_CA_SECRET
     value: trino-ca
+  # delta-snapshot tasks (#81 slice 2c): the same variable as the platform's helm-values/airflow.yaml;
+  # the digest is the release's pin, and the image is digest-pinned on both install paths.
+  - name: PIPELINE_DELTA_SNAPSHOT_IMAGE
+    value: ghcr.io/stardelt/delta-snapshot:demo@sha256:c0e4b1d628eca4b4884dbfa6d3d2c6fa800bc38d1732d0ce00a194d10feaf233
+  # delta-copy tasks (#81 slice 3c): the same variable as the platform's helm-values/airflow.yaml;
+  # the digest is the release's pin, and the image is digest-pinned on both install paths.
+  - name: PIPELINE_DELTA_COPY_IMAGE
+    value: ghcr.io/stardelt/delta-copy:demo@sha256:ae6f379a8057cbe1f670fffb69b6cd48e977efd75bc107c4fce03d140be59bc4
   # spark-pipeline tasks (#80 S2c-2): the same three variables as the platform's
   # helm-values/airflow.yaml — PIPELINE_SPARK_REMOTE is not set, so the loader uses the
   # owner group's SparkCluster. Short names, like every address in this file: the operator

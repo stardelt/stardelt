@@ -48,6 +48,9 @@ rows=(
   "spark-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|spark:dev@sha256:"
   # The dbt image's second copy: PIPELINE_DBT_IMAGE in the airflow values, on both paths.
   "dbt-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|dbt:demo@sha256:"
+  # The delta-snapshot and delta-copy image copies in the airflow values, on both paths.
+  "delta-snapshot-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|delta-snapshot:demo@sha256:"
+  "delta-copy-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|delta-copy:demo@sha256:"
 )
 
 changed=""
@@ -91,7 +94,7 @@ PY
 done
 
 if [ -z "$changed" ]; then
-  echo "sync-operator-goldens: no drift (nova, loader, spark, superset, notebook, notebook-airflow, spark-airflow, dbt-airflow)"
+  echo "sync-operator-goldens: no drift (nova, loader, spark, superset, notebook, notebook-airflow, spark-airflow, dbt-airflow, delta-snapshot-airflow, delta-copy-airflow)"
   exit 0
 fi
 echo "sync-operator-goldens: moved${changed}; proving it with check-operator-pins.sh"
