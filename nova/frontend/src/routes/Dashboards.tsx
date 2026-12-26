@@ -49,7 +49,7 @@ export default function Dashboards() {
             {deployed
               // The embed uses the platform IdP; the superset-admin Secret is the API/administrator
               // account, not a UI login.
-              ? <> Sign in with your platform account.</>
+              ? <> Sign in inside Superset with your platform account.</>
               : apps.isLoading
                 ? <> Checking whether it is deployed…</>
                 : apps.isError
@@ -64,6 +64,16 @@ export default function Dashboards() {
             tone={deployed ? 'ok' : 'neutral'}
             label={statusLabel(superset?.status ?? 'unknown')}
           />
+          {deployed && base && (
+            <a
+              href={`${base.replace(/\/+$/, '')}/login/?next=%2Fsuperset%2Fwelcome%2F`}
+              target="_blank"
+              rel="noreferrer"
+              className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}
+            >
+              Sign in ↗
+            </a>
+          )}
           {src && <a href={src} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5' }))}>Open in new tab ↗</a>}
         </div>
       </header>
