@@ -2,7 +2,7 @@
 | module | area | production lines | test lines | routes | talks to |
 |---|---|---:|---:|---:|---|
 | `pipelines.rs` ⚠ | Pipelines & delivery | 9594 | 15085 | 29 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, S3 (SeaweedFS), Trino |
-| `ask.rs` ⚠ | AI (Ask, MCP, models) | 3779 | 2452 | 11 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
+| `ask.rs` ⚠ | AI (Ask, MCP, models) | 4040 | 2710 | 12 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2998 | 2967 | 4 | Airflow REST, Superset, Trino |
 | `auth.rs` ⚠ | Core & identity | 2891 | 2815 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog_docs.rs` ⚠ | Catalog | 2792 | 2336 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
@@ -12,10 +12,10 @@
 | `agent_actions.rs` ⚠ | AI (Ask, MCP, models) | 1915 | 2196 | 5 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, Trino |
 | `sharing.rs` ⚠ | Catalog | 1797 | 2287 | 9 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `superset.rs` ⚠ | Pipelines & delivery | 1787 | 1612 | 5 | Superset |
-| `main.rs` ⚠ | Core & identity | 1744 | 1713 | 3 | - |
+| `main.rs` ⚠ | Core & identity | 1747 | 1762 | 3 | - |
 | `query_log_api.rs` ⚠ | SQL & query log | 1726 | 587 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog.rs` ⚠ | Catalog | 1575 | 1268 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
-| `agent_jobs.rs` | AI (Ask, MCP, models) | 1444 | 1542 | 3 | PostgreSQL state store |
+| `agent_jobs.rs` | AI (Ask, MCP, models) | 1495 | 1835 | 3 | PostgreSQL state store |
 | `agent_pods.rs` | AI (Ask, MCP, models) | 1330 | 1706 | 6 | Kubernetes API (CRDs), PostgreSQL state store |
 | `volume_files.rs` | Catalog | 1322 | 1337 | 7 | Kubernetes API (CRDs), S3 (SeaweedFS) |
 | `compute.rs` | Notebooks & compute | 1317 | 1126 | 6 | Kubernetes API (CRDs) |
@@ -39,7 +39,7 @@
 | `query_log_collector.rs` | SQL & query log | 656 | 633 | 3 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `destinations.rs` | Pipelines & delivery | 642 | 354 | 4 | PostgreSQL state store |
 | `superset_person.rs` | Pipelines & delivery | 633 | 442 | 2 | Superset |
-| `openapi.rs` | Core & identity | 616 | 801 | 1 | - |
+| `openapi.rs` | Core & identity | 618 | 801 | 1 | - |
 | `model_probe.rs` | AI (Ask, MCP, models) | 599 | 495 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `trino.rs` | SQL & query log | 562 | 435 | 1 | Trino |
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
@@ -91,4 +91,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (90 files)** | | **75625** | **72270** | **229** | |
+| **total (90 files)** | | **75942** | **72870** | **230** | |

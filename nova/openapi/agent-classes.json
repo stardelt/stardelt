@@ -153,6 +153,10 @@
       "class": "metadata",
       "exposed": false
     },
+    "ask_jobs_create": {
+      "class": "execute",
+      "exposed": true
+    },
     "ask_run_cancel": {
       "class": "execute",
       "exposed": false

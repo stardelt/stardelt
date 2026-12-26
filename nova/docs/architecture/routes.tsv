@@ -147,6 +147,7 @@ POST	/api/ask	ask	main	signed-in
 POST	/api/ask/actions/{id}/approve	agent_actions	main	signed-in
 POST	/api/ask/actions/{id}/reject	agent_actions	main	signed-in
 POST	/api/ask/feedback	ask	main	signed-in
+POST	/api/ask/jobs	ask	main	signed-in
 POST	/api/ask/runs/{id}/cancel	agent_jobs	main	signed-in
 POST	/api/ask/stream	ask	main	signed-in
 POST	/api/auth/logout	auth	auth	sign-in
