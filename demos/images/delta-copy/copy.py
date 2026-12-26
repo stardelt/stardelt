@@ -14,6 +14,7 @@ from copy_args import (  # noqa: E402
     quoted_target,
     row_count_refusal,
 )
+from delta_lineage import MIGRATED_FROM, sql_string_literal  # noqa: E402
 from pyspark.sql import SparkSession  # noqa: E402
 
 
@@ -124,6 +125,10 @@ def main() -> None:
     spark.sql(
         f"CREATE TABLE {quoted_target(target)} USING iceberg "
         f"LOCATION '{target_location}' AS SELECT * FROM delta_copy_source"
+    )
+    spark.sql(
+        f"ALTER TABLE {quoted_target(target)} SET TBLPROPERTIES "
+        f"({sql_string_literal(MIGRATED_FROM)} = {sql_string_literal(source)})"
     )
 
     copied_rows = spark.sql(

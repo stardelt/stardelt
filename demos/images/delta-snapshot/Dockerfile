@@ -41,7 +41,7 @@ ADD --checksum=sha256:62638f33045690c6bc5e496b54b0b2e89a9ad38cbedacdf6e017fea6bc
     https://repo1.maven.org/maven2/software/amazon/awssdk/bundle/2.29.52/bundle-2.29.52.jar \
     /opt/spark/jars/bundle-2.29.52.jar
 
-COPY images/delta-snapshot/precheck.py images/delta-snapshot/snapshot.py /opt/delta-snapshot/
+COPY images/delta-snapshot/precheck.py images/delta-snapshot/snapshot.py images/delta_lineage.py /opt/delta-snapshot/
 COPY images/delta-snapshot/stardelt-delta-snapshot /usr/local/bin/stardelt-delta-snapshot
 RUN chmod 0755 /usr/local/bin/stardelt-delta-snapshot
 USER 1000

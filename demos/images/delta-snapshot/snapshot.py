@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from delta_lineage import MIGRATED_FROM  # noqa: E402
 from precheck import namespace_and_table, parse_target, protocol_refusal  # noqa: E402
 from pyspark.sql import SparkSession  # noqa: E402
 
@@ -134,6 +135,7 @@ def main() -> None:
 
     imported_files_count = int(result.snapshotDataFilesCount())
     table = catalog.loadTable(identifier)
+    table.updateProperties().set(MIGRATED_FROM, source).commit()
     snapshots = 0
     iterator = table.snapshots().iterator()
     while iterator.hasNext():

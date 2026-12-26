@@ -76,6 +76,9 @@ jobs:
       - name: delta-copy argument tests
         run: python3 -m unittest discover -s images/delta-copy/tests -v
 
+      - name: delta lineage tests
+        run: python3 -m unittest discover -s images/tests -v
+
   bundle-validate:
     name: The shop bundle passes the released validator
     runs-on: ubuntu-latest

@@ -39,7 +39,7 @@ ADD --checksum=sha256:a288342b7e53da34a608a1a227c8109aa4681fcb582da499ed19347f21
     https://repo1.maven.org/maven2/io/delta/delta-kernel-unitycatalog/4.3.1/delta-kernel-unitycatalog-4.3.1.jar \
     /opt/spark/jars/delta-kernel-unitycatalog-4.3.1.jar
 
-COPY images/delta-copy/copy.py images/delta-copy/copy_args.py /opt/delta-copy/
+COPY images/delta-copy/copy.py images/delta-copy/copy_args.py images/delta_lineage.py /opt/delta-copy/
 COPY images/delta-copy/stardelt-delta-copy /usr/local/bin/stardelt-delta-copy
 RUN chmod 0755 /usr/local/bin/stardelt-delta-copy
 USER 1000
