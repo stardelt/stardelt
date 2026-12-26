@@ -54,6 +54,26 @@
       ],
       "commands": [
         {
+          "name": "run",
+          "help": "start a propose-only autonomous Agent job in the background",
+          "arguments": [
+            {
+              "name": "goal",
+              "help": "the goal the Agent works toward (1 to 2000 characters)"
+            }
+          ],
+          "options": [
+            {
+              "flags": [
+                "--wait"
+              ],
+              "help": "follow the job's events until it answers or fails",
+              "flag": true
+            }
+          ],
+          "commands": []
+        },
+        {
           "name": "serve",
           "help": "serve /v1/ask and /v1/jobs over HTTP for the managed pod (no terminal)",
           "arguments": [],
