@@ -160,6 +160,24 @@ class CheckOperatorPins(unittest.TestCase):
         self.assertIn(f"check-operator-pins: reading {op} (working tree; one repository since D49)",
                       done.stdout)
 
+    def test_a_moved_delta_copy_pin_is_caught(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            op = fake_operator(tmp)
+            ok = self.run_script(op)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            airflow = op / "crates/stardelt-operator/values/airflow.yaml"
+            text = airflow.read_text()
+            self.assertIn("delta-copy:demo@sha256:", text)
+            moved = text.replace(
+                "delta-copy:demo@sha256:ae6f379a8057cbe1f670fffb69b6cd48e977efd75bc107c4fce03d140be59bc4",
+                "delta-copy:demo@sha256:" + "0" * 64,
+            )
+            self.assertNotEqual(moved, text)
+            airflow.write_text(moved)
+            done = self.run_script(op)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("delta-copy-airflow", done.stderr)
+
     def test_a_failure_names_the_revision_and_the_fetch(self):
         with tempfile.TemporaryDirectory() as tmp:
             op = fake_operator(tmp)
