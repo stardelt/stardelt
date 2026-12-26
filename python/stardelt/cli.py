@@ -25,7 +25,7 @@ from pathlib import Path
 
 import requests
 
-from stardelt import __version__, agent, agent_serve, api, apply, bundle, lineage, login, maintenance, mcp, runs, shortcuts, skill, statements, useragent
+from stardelt import __version__, agent, agent_run, agent_serve, api, apply, bundle, lineage, login, maintenance, mcp, runs, shortcuts, skill, statements, useragent
 
 OK, ERROR, USAGE, AUTH = 0, 1, 2, 3
 
@@ -76,6 +76,11 @@ def _parser():
         "--max-steps", type=int, default=None, help="model calls per question (default: the harness_config inline budget)"
     )
     agent_commands = assistant.add_subparsers(dest="agent_command")
+    run = agent_commands.add_parser(
+        "run", help="start a propose-only autonomous Agent job in the background"
+    )
+    run.add_argument("goal", help="the goal the Agent works toward (1 to 2000 characters)")
+    run.add_argument("--wait", action="store_true", help="follow the job's events until it answers or fails")
     served = agent_commands.add_parser(
         "serve", help="serve /v1/ask and /v1/jobs over HTTP for the managed pod (no terminal)"
     )
@@ -1200,6 +1205,10 @@ def main(argv=None, environ=None, stdout=None, stderr=None, session=None, stdin=
                 return ERROR
             return OK
         if args.command == "agent":
+            if args.agent_command == "run":
+                return agent_run.run(
+                    nova, args.goal, endpoint=args.endpoint, wait=args.wait, out=stdout, err=stderr
+                )
             pinned = args.endpoint or environ.get("STARDELT_AGENT_ENDPOINT", "").strip()
             try:
                 endpoint_rows = nova.call("model_endpoints_list") or []

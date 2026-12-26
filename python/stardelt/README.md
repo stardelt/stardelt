@@ -253,7 +253,13 @@ stardelt dashboards export 42 -o dashboards/shop   # inside a bundle: a dashboar
 stardelt bundle dashboards pipelines/ -t prod     # import the `dashboards:` folders for that target
 stardelt classify columns gold.shop.customers   # suggest a class for each unclassed column; --apply writes it
 stardelt agent --once "what is in silver.shop.stg_customers?"   # an agent in the terminal: the read-only tools as you, the platform's model
+stardelt agent run "what changed in shop.orders?" [--endpoint NAME] [--wait]   # start a propose-only autonomous job; --wait follows it
 ```
+
+`stardelt agent run "<goal>" [--endpoint NAME] [--wait]` starts a propose-only autonomous Agent job in the background (`POST /api/ask/jobs`)
+and prints its job id. With `--wait` it follows the job's events: steps, budget and a pending proposal go to stderr, the answer to stdout,
+and the command exits `1` on an error event or when the stream ends before an answer. A proposed write stays pending in Nova for a person
+to approve.
 
 `bundle plan` and `bundle deploy` (which also takes `--dry-run`, the same as `plan`) work on one target. Every pipeline file gets
 the target's variables, its `sqlFile` read into `sql` and the bundle's group as `ownerGroup`; then Nova checks each one
