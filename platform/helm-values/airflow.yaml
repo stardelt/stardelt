@@ -488,6 +488,11 @@ extraEnv: |
   # because the tool image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_DELTA_COPY_IMAGE
     value: ghcr.io/stardelt/delta-copy:demo@sha256:ae6f379a8057cbe1f670fffb69b6cd48e977efd75bc107c4fce03d140be59bc4
+  # agent tasks (#3794 slice 3b-ii): the DAG that runs them
+  # (demos/dags/stardelt_pipelines/agent.py) gives an `agent` task a pod of its own, because the
+  # agent image has no Airflow. The image is a moving tag until the later pin slice.
+  - name: PIPELINE_AGENT_IMAGE
+    value: ghcr.io/stardelt/agent:dev
 
 # The internal CA that signs the query engine's certificate (Secret trino-ca, manifests/trino-tls.yaml),
 # mounted into every Airflow container, task pods included, so the pipeline loader can verify

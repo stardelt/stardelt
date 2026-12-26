@@ -39,6 +39,8 @@ Environment of the dag-processor and the task pods:
                             (default `ghcr.io/stardelt/delta-snapshot:demo`)
   PIPELINE_DELTA_COPY_IMAGE  the tool image a `delta-copy` task's own pod runs
                             (default `ghcr.io/stardelt/delta-copy:demo`)
+  PIPELINE_AGENT_IMAGE      the agent image an `agent` task's own pod runs
+                            (default `ghcr.io/stardelt/agent:dev`)
   PIPELINE_API_GROUP / PIPELINE_API_PLURAL   defaults `stardelt.io` / `pipelines` (tests override)
 """
 from __future__ import annotations
@@ -58,6 +60,7 @@ from airflow.timetables.trigger import CronTriggerTimetable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from stardelt_pipelines import quality, trino, wap  # noqa: E402
 from stardelt_pipelines.access import dag_access  # noqa: E402
+from stardelt_pipelines.agent import AgentPodOperator  # noqa: E402
 from stardelt_pipelines.approve import (
     APPROVE_SUFFIX,
     REJECT_SUFFIX,
@@ -589,6 +592,27 @@ def _build_dag(p, provenance: dict[str, str] | None = None) -> DAG:
                 target=t.snapshot_target,
                 target_location=t.snapshot_target_location,
                 principal_sa=f"sp-{p.principal.name}",
+                namespace=namespace,
+                dag=dag,
+            )
+            continue
+        if t.kind == "agent":
+            # An agent task is a pod of its own: the agent image has no Airflow, and the pod
+            # mints its own Nova token from the principal's Secret, so the worker's pod override
+            # is not this task's business.
+            if p.principal is None:  # the plan refuses this; a silent default would run as nobody
+                raise PlanError(
+                    "an agent task runs as the group principal of its pipeline: set "
+                    "ownerGroup and runAs"
+                )
+            operators[t.name] = AgentPodOperator(
+                task_id=t.name,
+                pipeline=p.name,
+                owner_group=p.owner_group,
+                goal=t.agent_goal,
+                endpoint=t.agent_model,
+                image=t.agent_image,
+                principal_secret=p.principal.secret_name,
                 namespace=namespace,
                 dag=dag,
             )

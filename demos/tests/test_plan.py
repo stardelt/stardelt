@@ -111,10 +111,28 @@ def test_a_resource_without_a_name_is_rejected():
 
 
 def test_an_unknown_kind_is_refused_at_parse_time():
-    # Every kind the API accepts has a runtime now (#2711 moved `python` into the plan); a kind
-    # the loader does not know must still fail at parse time, not when the schedule fires.
+    # Every kind the API accepts has a runtime now (#2711 moved `python` into the plan, #4071
+    # `agent`); a kind the loader does not know must still fail at parse time, not when the
+    # schedule fires.
     with pytest.raises(PlanError, match="has no runtime yet"):
-        plan(resource(tasks=[{"name": "a", "kind": "spark"}]), "t")
+        plan(resource(tasks=[{"name": "a", "kind": "bogus"}]), "t")
+
+
+def test_a_kind_agent_task_is_no_longer_refused_as_unknown():
+    task = {
+        "name": "diagnose",
+        "kind": "agent",
+        "agent": {
+            "goal": "find the cause",
+            "budget": {"maxModelTokens": 1000, "maxToolCalls": 5, "maxMinutes": 2},
+        },
+    }
+    p = plan(
+        resource(tasks=[task], ownerGroup="analytics", runAs="pipeline-analytics"),
+        "team",
+        {"pipeline-analytics": principal()},
+    )
+    assert [t.kind for t in p.tasks] == ["agent"]
 
 
 @pytest.mark.parametrize("text, seconds", [("30s", 30), ("5m", 300), ("2h", 7200), ("1d", 86400)])

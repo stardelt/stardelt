@@ -169,6 +169,43 @@ DELTA_SNAPSHOT_SHARED_LOCATION = (
 DELTA_SNAPSHOT_NEEDS_PRINCIPAL = (
     "a delta-snapshot task runs as the group principal of its pipeline: set ownerGroup and runAs"
 )
+# The `agent` task's agent block and budget: the CRD's words and sentences (#26 / #3794 slice
+# 3b-ii). The block carries the goal, the image, the ModelEndpoint name, the allowed tools and
+# the hard budget ceilings; the plan repeats the rules because a hand-edited resource skips the
+# API's schema check before the DAG is built.
+AGENT_CONFIG_KEYS = ("goal", "image", "model", "tools", "budget")
+AGENT_ONLY_KEYS = (
+    "an agent task accepts only agent.goal, agent.image, agent.model, agent.tools and "
+    "agent.budget"
+)
+AGENT_NEEDS_PRINCIPAL = (
+    "an agent task runs as the group principal of its pipeline: set ownerGroup and runAs"
+)
+AGENT_NEEDS_BLOCK = "an agent task needs an agent block"
+AGENT_ONLY_BLOCK = "only an agent task has an agent block"
+AGENT_NO_CONNECTION = "an agent task cannot name a connection: its pod reaches only Nova"
+AGENT_BAD_GOAL = "an agent goal is 1 to 4000 characters"
+AGENT_BAD_IMAGE = (
+    "an agent image is `default` or ghcr.io/stardelt/agent, by tag, by digest, or both"
+)
+AGENT_BAD_MODEL = "an agent model is `default` or the name of a ModelEndpoint"
+AGENT_MAX_TOOLS = 16
+AGENT_TOOLS = ("catalog", "sql_read", "sql_explain", "pipeline_logs", "propose")
+AGENT_UNKNOWN_TOOL = "an agent task names an unknown tool `{tool}`"
+AGENT_TOO_MANY_TOOLS = "an agent task names at most 16 tools"
+AGENT_DUPLICATE_TOOL = "an agent task names each tool once"
+AGENT_BUDGET_KEYS = ("maxModelTokens", "maxToolCalls", "maxMinutes")
+AGENT_BUDGET_ONLY_KEYS = (
+    "an agent budget accepts only maxModelTokens, maxToolCalls and maxMinutes"
+)
+AGENT_BAD_MAX_MODEL_TOKENS = "an agent budget's maxModelTokens is 1 to 10000000"
+AGENT_BAD_MAX_TOOL_CALLS = "an agent budget's maxToolCalls is 1 to 1000"
+AGENT_BAD_MAX_MINUTES = "an agent budget's maxMinutes is 1 to 1440"
+_AGENT_IMAGE = re.compile(
+    r"^ghcr[.]io/stardelt/agent(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(@sha256:[0-9a-f]{64})?"
+    r"|@sha256:[0-9a-f]{64})$"
+)
+_AGENT_MODEL = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 # The `delta-copy` task has the same three config values and rules; only the kind word in the
 # sentences differs from `delta-snapshot`.
 DELTA_COPY_NEEDS_CONFIG = (
@@ -351,6 +388,11 @@ class TaskPlan:
     # `quality` tasks only: the SQL assertions the run is gated on. Defaults keep every other kind
     # unchanged.
     checks: tuple[Check, ...] = ()
+    # `agent` tasks only: the goal, image and ModelEndpoint name of the agent block. Defaults
+    # keep every other kind unchanged.
+    agent_goal: str | None = None
+    agent_image: str | None = None
+    agent_model: str | None = None
     # The tables a `notebook` task writes, as `catalog.schema.table`; the audit branch of WAP
     # (`publish: wap`) is cut for each of them.
     writes: tuple[str, ...] = ()
@@ -460,12 +502,25 @@ def plan(
             "spark-pipeline",
             "delta-snapshot",
             "delta-copy",
+            "agent",
         ):
             raise PlanError(
                 f"task `{task_name}` has kind `{kind}`, which has no runtime yet "
-                "(only sql, notebook, dbt, quality, python, spark-pipeline, delta-snapshot and "
-                "delta-copy run today)"
+                "(only sql, notebook, dbt, quality, python, spark-pipeline, delta-snapshot, "
+                "delta-copy and agent run today)"
             )
+        if kind != "agent" and raw.get("agent") is not None:
+            raise PlanError(AGENT_ONLY_BLOCK)
+        agent_goal = agent_image = agent_model = None
+        if kind == "agent":
+            if not (spec.get("ownerGroup") and spec.get("runAs")):
+                raise PlanError(AGENT_NEEDS_PRINCIPAL)
+            agent_block = raw.get("agent")
+            if not isinstance(agent_block, dict):
+                raise PlanError(AGENT_NEEDS_BLOCK)
+            if raw.get("connection") is not None:
+                raise PlanError(AGENT_NO_CONNECTION)
+            agent_goal, agent_image, agent_model = _agent_config(agent_block)
         if kind == "sql" and not raw.get("sql"):
             raise PlanError(f"sql task `{task_name}` needs a sql statement")
         notebook = object_version = python_file = None
@@ -608,6 +663,9 @@ def plan(
                 snapshot_target=snapshot_target,
                 snapshot_target_location=snapshot_target_location,
                 checks=checks,
+                agent_goal=agent_goal,
+                agent_image=agent_image,
+                agent_model=agent_model,
                 writes=writes,
             )
         )
@@ -779,6 +837,60 @@ def _dbt_config(
         if not isinstance(project_sha256, str) or not _PINNED_SHA256.fullmatch(project_sha256):
             raise PlanError(DBT_PROJECT_PINS)
     return project, selectors, threads, vars_text, project_version, project_sha256
+
+
+def _agent_config(agent: dict) -> tuple[str, str, str]:
+    """The goal, image and model of a `kind: agent` task, or a `PlanError`.
+
+    The same rules and sentences as the CRD's `validate_agent_task` / the Nova agent request:
+    only `goal`, `image`, `model`, `tools` and `budget`; the goal 1 to 4000 characters after
+    trimming, the image `default` or `ghcr.io/stardelt/agent` by tag or digest, the model
+    `default` or a ModelEndpoint name, the tools among the five AgentTool names and each at most
+    once, and the three bounded budget integers.
+    """
+    for key in agent:
+        if key not in AGENT_CONFIG_KEYS:
+            raise PlanError(AGENT_ONLY_KEYS)
+    goal = agent.get("goal")
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
+        raise PlanError(AGENT_BAD_GOAL)
+    image = agent.get("image", "default")
+    if not isinstance(image, str) or (
+        image != "default" and _AGENT_IMAGE.fullmatch(image) is None
+    ):
+        raise PlanError(AGENT_BAD_IMAGE)
+    model = agent.get("model", "default")
+    if (
+        not isinstance(model, str)
+        or len(model) > 63
+        or (model != "default" and _AGENT_MODEL.fullmatch(model) is None)
+    ):
+        raise PlanError(AGENT_BAD_MODEL)
+    tools = agent.get("tools")
+    if tools is None:
+        tools = []
+    if not isinstance(tools, list) or len(tools) > AGENT_MAX_TOOLS:
+        raise PlanError(AGENT_TOO_MANY_TOOLS)
+    for index, tool in enumerate(tools):
+        if not isinstance(tool, str) or tool not in AGENT_TOOLS:
+            raise PlanError(AGENT_UNKNOWN_TOOL.format(tool=tool))
+        if tool in tools[:index]:
+            raise PlanError(AGENT_DUPLICATE_TOOL)
+    budget = agent.get("budget")
+    if not isinstance(budget, dict):
+        raise PlanError(AGENT_BAD_MAX_MODEL_TOKENS)
+    for key in budget:
+        if key not in AGENT_BUDGET_KEYS:
+            raise PlanError(AGENT_BUDGET_ONLY_KEYS)
+    for key, low, high, sentence in (
+        ("maxModelTokens", 1, 10000000, AGENT_BAD_MAX_MODEL_TOKENS),
+        ("maxToolCalls", 1, 1000, AGENT_BAD_MAX_TOOL_CALLS),
+        ("maxMinutes", 1, 1440, AGENT_BAD_MAX_MINUTES),
+    ):
+        value = budget.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise PlanError(sentence)
+    return goal, image, model
 
 
 def _s3_overlap(a: str, b: str) -> bool:
