@@ -417,11 +417,50 @@ impl CatalogDomainSpec {
             }
         }
         if self.source == CatalogSource::External {
-            match &self.external {
-                Some(external) if external.read_only => {}
-                _ => {
+            let Some(external) = &self.external else {
+                return Err(
+                    "external catalogs must set spec.external with readOnly: true in v1"
+                        .to_string(),
+                );
+            };
+            if !external.read_only {
+                return Err(
+                    "external catalogs must set spec.external with readOnly: true in v1"
+                        .to_string(),
+                );
+            }
+            // Mirrors the `connectionRef` schema rule: 1 to 63 lower-case letters, digits or
+            // dashes, starting and ending with a letter or digit.
+            let reference = external.connection_ref.as_bytes();
+            let reference_ok = !reference.is_empty()
+                && reference.len() <= 63
+                && reference
+                    .iter()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+                && (reference[0].is_ascii_lowercase() || reference[0].is_ascii_digit())
+                && (reference[reference.len() - 1].is_ascii_lowercase()
+                    || reference[reference.len() - 1].is_ascii_digit());
+            if !reference_ok {
+                return Err(
+                    "external.connectionRef must be 1 to 63 lower-case letters, digits or dashes, starting and ending with a letter or digit"
+                        .to_string(),
+                );
+            }
+            // Mirrors the `environment` schema rule: 1 to 40 lower-case letters, digits, `.`,
+            // `_` or `-`, starting with a letter or digit.
+            if let Some(environment) = &external.environment {
+                let value = environment.as_bytes();
+                let environment_ok = !value.is_empty()
+                    && value.len() <= 40
+                    && (value[0].is_ascii_lowercase() || value[0].is_ascii_digit())
+                    && value.iter().all(|b| {
+                        b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(*b, b'.' | b'_' | b'-')
+                    });
+                if !environment_ok {
                     return Err(
-                        "external catalogs must set spec.external with readOnly: true in v1"
+                        "external.environment must be 1 to 40 lower-case letters, digits, `.`, `_` or `-`, starting with a letter or digit"
                             .to_string(),
                     );
                 }

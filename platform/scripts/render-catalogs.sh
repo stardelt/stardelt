@@ -54,6 +54,10 @@
 # relative path, so the checkout is the only state — a stale file for a deleted
 # Catalog is never referenced.
 #
+# `spec.source: external` (#71 slice 1) is not a local Trino catalog: it reads a remote
+# Iceberg REST catalog and is rendered by slice 2, so it is excluded from every mode here.
+# An absent `spec.source` means internal.
+#
 # A name that the operator's CatalogDomainSpec::validate would reject
 # (`^[a-z][a-z0-9]{0,39}$`, also the rule access-sync applies) is skipped with a
 # warning on stderr, never rendered. Such a Catalog cannot be Ready, so this is a
@@ -117,7 +121,7 @@ names() {
       echo "render-catalogs: skipping Catalog '$name' — not a catalog name ($NAME_RE)" >&2
     fi
   done < <(jq -r --arg keep "$PLATFORM_CATALOG" \
-             '.items[]? | select(.status.phase == "Ready") | .metadata.name | select(. != $keep)' \
+             '.items[]? | select(.status.phase == "Ready") | select((.spec.source // "internal") != "external") | .metadata.name | select(. != $keep)' \
              "$tmp/catalogs.json" | sort)
 }
 

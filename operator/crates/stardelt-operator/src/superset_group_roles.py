@@ -1,6 +1,3 @@
-# Copy of stardelt-platform/scripts/superset-group-roles.py (platform#494/#508/#513/#515),
-# embedded by crates/stardelt-operator/src/superset.rs and mounted at /opt/scripts/sync.py.
-# Edit the platform file first, then re-copy.
 #!/usr/bin/env python3
 """Create an Superset role per Catalog grant group (platform#494).
 
@@ -169,6 +166,10 @@ def main():
             spec = cat.get("spec") or {}
             cat_name = meta.get("name")
             if not cat_name:
+                continue
+            if str(spec.get("source") or "internal") == "external":
+                # #71 slice 1: an external catalog is a remote read-only catalog, not a local
+                # Trino database; no Superset database or group role is created for it.
                 continue
             db_obj = db_by_catalog.get(cat_name)
             if not db_obj:

@@ -7163,6 +7163,50 @@ metadata:
     }
 
     #[tokio::test]
+    async fn an_external_catalog_renders_no_trino_catalog() {
+        let mut catalog =
+            ready_catalog("mobility", json!([{"group": "readers", "verb": "select"}]));
+        catalog["spec"]["source"] = json!("external");
+        catalog["spec"]["external"] =
+            json!({"connectionRef": "prod-iceberg", "readOnly": true, "environment": "prod"});
+        let catalogs = serde_json::to_string(&vec![catalog]).unwrap();
+        let (client, _requests) = mock_client_with("[]", "[]", "[]", &catalogs);
+        let ctx = Context::new(client, helm_stub());
+        let values = ComponentValues::default();
+        let mut overrides = overrides_context(&values);
+        overrides.identity = true;
+        let trino = resolve_component_values(&ctx, &overrides, "trino")
+            .await
+            .expect("values");
+        let catalogs = trino["catalogs"].as_object().expect("catalogs");
+        assert!(
+            !catalogs.contains_key("mobility"),
+            "an external catalog must not become a local Trino catalog in slice 1"
+        );
+        let rules_text = trino["accessControl"]["rules"]["rules.json"]
+            .as_str()
+            .expect("rules");
+        let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+        assert!(
+            !rules["catalogs"]
+                .as_array()
+                .expect("catalog rules")
+                .iter()
+                .any(|r| r["catalog"] == "mobility"),
+            "an external catalog must render no file access-control rule in slice 1"
+        );
+        let (client2, _) = mock_client_with("[]", "[]", "[]", "[]");
+        let ctx2 = Context::new(client2, helm_stub());
+        let trino2 = resolve_component_values(&ctx2, &overrides, "trino")
+            .await
+            .expect("values");
+        assert_eq!(
+            trino["catalogs"], trino2["catalogs"],
+            "external catalogs leave the Trino catalog map equal to the no-catalog values"
+        );
+    }
+
+    #[tokio::test]
     async fn warehouse_invalid_and_reserved_catalog_names_are_skipped() {
         let catalogs = serde_json::to_string(&vec![
             ready_catalog("warehouse", json!([{"group": "readers", "verb": "select"}])),

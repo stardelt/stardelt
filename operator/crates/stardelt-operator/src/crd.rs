@@ -4717,6 +4717,46 @@ spec:
                 }),
                 "spec.external is only valid when spec.source is external",
             ),
+            (
+                "connectionRef too long",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "a".repeat(64) }
+                }),
+                "external.connectionRef must be 1 to 63 lower-case letters, digits or dashes",
+            ),
+            (
+                "connectionRef bad characters",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "prod_upper" }
+                }),
+                "external.connectionRef must be 1 to 63 lower-case letters, digits or dashes",
+            ),
+            (
+                "connectionRef ends with a dash",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "prod-" }
+                }),
+                "external.connectionRef must be 1 to 63 lower-case letters, digits or dashes",
+            ),
+            (
+                "environment too long",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "prod", "environment": "e".repeat(41) }
+                }),
+                "external.environment must be 1 to 40 lower-case letters, digits, `.`, `_` or `-`",
+            ),
+            (
+                "environment bad start",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "prod", "environment": ".prod" }
+                }),
+                "external.environment must be 1 to 40 lower-case letters, digits, `.`, `_` or `-`",
+            ),
         ];
         for (label, patch, expected) in cases {
             let c = catalog(finance(patch));

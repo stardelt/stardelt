@@ -578,8 +578,9 @@ spec:
 `spec.source` is `internal` (default) or `external`. An external catalog reads another environment's
 Iceberg REST catalog through an `iceberg-rest` `Connection` in the same namespace; v1 is read-only:
 `readOnly: true` and `grants` may grant only `browse`, `select` and `manage`. External catalogs must
-not set `storage`. Slice 1 (`#71`) only admits the schema; the operator rendering and Nova routes
-follow in slice 2.
+not set `storage`. Slice 1 (`#71`) admits the schema and keeps external catalogs out of the local
+Trino, Lakekeeper, maintenance and Superset role paths; rendering the remote catalog in Trino and
+the Nova routes follow in slice 2.
 
 ```yaml
 spec:
