@@ -746,6 +746,36 @@
         "exposed": false
       }
     },
+    "delta_sharing_table_metadata": {
+      "method": "GET",
+      "path": "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata",
+      "path_params": [
+        "share",
+        "schema",
+        "table"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
+    "delta_sharing_table_version": {
+      "method": "GET",
+      "path": "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version",
+      "path_params": [
+        "share",
+        "schema",
+        "table"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": false
+      }
+    },
     "delta_sharing_tables": {
       "method": "GET",
       "path": "/api/delta-sharing/shares/{share}/schemas/{schema}/tables",
