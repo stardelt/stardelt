@@ -33,7 +33,7 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
   const switchable = peers.length > 0
 
   const dotColour =
-    kind === 'prod' ? 'bg-amber-500' : kind === 'test' ? 'bg-accent' : 'bg-text-mute'
+    kind === 'prod' ? 'bg-warn' : kind === 'test' ? 'bg-accent' : 'bg-text-mute'
 
   // A peer opens another deployment: same page, other host.
   const here = window.location.pathname + window.location.search

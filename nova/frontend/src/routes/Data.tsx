@@ -177,7 +177,7 @@ function LoadForm() {
 
         {error && <FormError text={error} />}
         {result && (
-          <div className="rounded-[10px] border border-emerald-400/30 bg-emerald-400/10 p-4 text-sm">
+          <div className="rounded-[10px] border border-ok/30 bg-ok/10 p-4 text-sm">
             <div className="font-medium text-ok">
               Loaded {rowsLabel(result.rows_loaded)} into {(result.catalog ? result.catalog + '.' : '') + result.namespace}.{result.table}
             </div>
@@ -293,7 +293,7 @@ function TransferForm() {
 
         {error && <FormError text={error} />}
         {result && (
-          <div className="rounded-[10px] border border-emerald-400/30 bg-emerald-400/10 p-4 text-sm">
+          <div className="rounded-[10px] border border-ok/30 bg-ok/10 p-4 text-sm">
             <div className="font-medium text-ok">
               Transferred {rowsLabel(result.rows)} → {(result.target_catalog ? result.target_catalog + '.' : result.source_catalog ? result.source_catalog + '.' : '') + result.target}
             </div>
@@ -334,7 +334,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 /** A failed upload or transfer: the sentence from the API, without a retry (the form holds the input). */
 function FormError({ text }: { text: string }) {
   return (
-    <div className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad font-mono whitespace-pre-wrap break-words">
+    <div className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad font-mono whitespace-pre-wrap break-words">
       {text}
     </div>
   )

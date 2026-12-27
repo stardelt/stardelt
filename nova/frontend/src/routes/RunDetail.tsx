@@ -242,7 +242,7 @@ function RunCheckTable({
   return (
     <div className="space-y-2">
       {wap && blocking.length > 0 ? (
-        <p className="rounded-md border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-warn">
+        <p className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">
           Not published: {blocking.length === 1 ? '1 check failed' : `${blocking.length} checks failed`}. Production data is unchanged.
         </p>
       ) : null}
