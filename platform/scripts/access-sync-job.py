@@ -926,7 +926,10 @@ def managed_groups(catalogs):
     """Every group the sync owns a role for: owners, grant groups, the admin group."""
     groups = {ADMIN_GROUP}
     for item in catalogs:
-        groups |= declared_groups(item.get("spec") or {})
+        spec = item.get("spec") or {}
+        if spec.get("source") == "external":
+            continue
+        groups |= declared_groups(spec)
     return groups
 
 
@@ -1156,6 +1159,14 @@ def catalog_problem(name, spec):
         )
     if name in RESERVED_NAMES:
         return ("ReservedName", "catalog name `%s` is reserved" % name)
+    if (spec or {}).get("source") == "external":
+        # #71 slice 1 admits `source: external` in the CRD; the operator and this job do
+        # not build the remote read-only catalog until slice 2, and must never create a
+        # local Lakekeeper warehouse for it.
+        return (
+            "ExternalNotBuilt",
+            "external catalogs are not built yet (#71 slice 2)",
+        )
     bucket = ((spec or {}).get("storage") or {}).get("bucket")
     if bucket and bucket != PLATFORM_BUCKET:
         # Only prefix mode is built: one bucket, one key prefix per catalog.

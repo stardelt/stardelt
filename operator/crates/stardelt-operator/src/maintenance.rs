@@ -22,8 +22,8 @@ use kube::runtime::controller::Action;
 use crate::conditions::{merge_condition, set_condition};
 use crate::controller::{Context, delete_ignoring_not_found, now_rfc3339};
 use crate::crd::{
-    Catalog, CatalogDomainStatus, MaintenanceSpec, MaintenanceStatus, ServicePrincipal,
-    principal_client_id,
+    Catalog, CatalogDomainStatus, CatalogSource, MaintenanceSpec, MaintenanceStatus,
+    ServicePrincipal, principal_client_id,
 };
 use crate::identity::PLATFORM_REALM;
 use crate::objects::FIELD_MANAGER;
@@ -460,11 +460,6 @@ pub async fn reconcile_catalog(
     let owner = catalog.spec.owner.clone();
     let principal = format!("pipeline-{owner}");
 
-    let identity: Option<ConfigMap> = Api::namespaced(ctx.client.clone(), &namespace)
-        .get_opt("stardelt-identity")
-        .await?;
-
-    let principals: Api<ServicePrincipal> = Api::namespaced(ctx.client.clone(), &namespace);
     let cron_jobs: Api<CronJob> = Api::namespaced(ctx.client.clone(), &namespace);
     let existing = catalog
         .status
@@ -472,56 +467,75 @@ pub async fn reconcile_catalog(
         .map(|s| s.conditions.clone())
         .unwrap_or_default();
     let now = now_rfc3339();
-    let condition = match principals.get_opt(&principal).await? {
-        None => {
-            delete_ignoring_not_found(&cron_jobs, &job_name(&name)).await?;
-            set_condition(
-                &existing,
-                "MaintenanceReady",
-                "False",
-                "NoRunner",
-                Some(format!(
-                    "create ServicePrincipal {principal} to run maintenance"
-                )),
-                catalog.metadata.generation,
-                &now,
-            )
-        }
-        Some(sp) if !sp.status.as_ref().is_some_and(|status| status.ready) => {
-            delete_ignoring_not_found(&cron_jobs, &job_name(&name)).await?;
-            set_condition(
-                &existing,
-                "MaintenanceReady",
-                "False",
-                "RunnerNotReady",
-                Some(principal_not_ready_detail(&principal, &sp)),
-                catalog.metadata.generation,
-                &now,
-            )
-        }
-        Some(_) => {
-            let job = cron_job(
-                &namespace,
-                &name,
-                &owner,
-                &catalog.spec.maintenance,
-                &token_endpoint(identity.as_ref()),
-                &catalog_owner(&catalog),
-            );
-            crate::objects::apply(&ctx.client, &namespace, &job, false).await?;
-            set_condition(
-                &existing,
-                "MaintenanceReady",
-                "True",
-                "Scheduled",
-                Some(format!(
-                    "{} on {}",
-                    job_name(&name),
-                    effective_schedule(&name, &catalog.spec.maintenance)
-                )),
-                catalog.metadata.generation,
-                &now,
-            )
+    let condition = if catalog.spec.source == CatalogSource::External {
+        // #71 slice 1 admits `source: external` in the CRD; the local maintenance job is
+        // not built for a remote read-only catalog yet (slice 2).
+        delete_ignoring_not_found(&cron_jobs, &job_name(&name)).await?;
+        set_condition(
+            &existing,
+            "MaintenanceReady",
+            "False",
+            "ExternalCatalog",
+            Some("external catalogs have no local maintenance".to_string()),
+            catalog.metadata.generation,
+            &now,
+        )
+    } else {
+        let identity: Option<ConfigMap> = Api::namespaced(ctx.client.clone(), &namespace)
+            .get_opt("stardelt-identity")
+            .await?;
+        let principals: Api<ServicePrincipal> = Api::namespaced(ctx.client.clone(), &namespace);
+        match principals.get_opt(&principal).await? {
+            None => {
+                delete_ignoring_not_found(&cron_jobs, &job_name(&name)).await?;
+                set_condition(
+                    &existing,
+                    "MaintenanceReady",
+                    "False",
+                    "NoRunner",
+                    Some(format!(
+                        "create ServicePrincipal {principal} to run maintenance"
+                    )),
+                    catalog.metadata.generation,
+                    &now,
+                )
+            }
+            Some(sp) if !sp.status.as_ref().is_some_and(|status| status.ready) => {
+                delete_ignoring_not_found(&cron_jobs, &job_name(&name)).await?;
+                set_condition(
+                    &existing,
+                    "MaintenanceReady",
+                    "False",
+                    "RunnerNotReady",
+                    Some(principal_not_ready_detail(&principal, &sp)),
+                    catalog.metadata.generation,
+                    &now,
+                )
+            }
+            Some(_) => {
+                let job = cron_job(
+                    &namespace,
+                    &name,
+                    &owner,
+                    &catalog.spec.maintenance,
+                    &token_endpoint(identity.as_ref()),
+                    &catalog_owner(&catalog),
+                );
+                crate::objects::apply(&ctx.client, &namespace, &job, false).await?;
+                set_condition(
+                    &existing,
+                    "MaintenanceReady",
+                    "True",
+                    "Scheduled",
+                    Some(format!(
+                        "{} on {}",
+                        job_name(&name),
+                        effective_schedule(&name, &catalog.spec.maintenance)
+                    )),
+                    catalog.metadata.generation,
+                    &now,
+                )
+            }
         }
     };
 
@@ -610,7 +624,7 @@ pub fn error_policy<K>(_object: Arc<K>, error: &kube::Error, _ctx: Arc<Context>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crd::{CatalogDomainStatus, Condition, MaintenanceSpec};
+    use crate::crd::{CatalogDomainStatus, Condition, ExternalCatalogSpec, MaintenanceSpec};
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
     use kube::Client;
     use std::sync::Mutex;
@@ -862,6 +876,61 @@ mod tests {
             .unwrap_or_else(|| panic!("no status patch\n{log}"));
         assert!(status.contains("\"RunnerNotReady\""), "{status}");
         assert!(status.contains("ClientNotSetUp"), "{status}");
+        assert!(!status.contains("\"Scheduled\""), "{status}");
+    }
+
+    /// An external catalog gets no local maintenance CronJob (and a left-over one is removed).
+    #[tokio::test]
+    async fn an_external_catalog_has_no_maintenance_job() {
+        let (client, requests) = mock_client(|method, path, _body| {
+            if method == "DELETE" && path.ends_with("/cronjobs/maint-mobility") {
+                return (
+                    200,
+                    r#"{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"maint-mobility","namespace":"data"}}"#.into(),
+                );
+            }
+            if method == "GET" && path.ends_with("/jobs") {
+                return (
+                    200,
+                    r#"{"apiVersion":"batch/v1","kind":"JobList","items":[]}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.ends_with("/status") {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"Catalog","metadata":{"name":"mobility","namespace":"data"},"spec":{"lakehouseRef":{"name":"main"},"owner":"analytics","source":"external","external":{"connectionRef":"prod"}},"status":{"conditions":[]}}"#.into(),
+                );
+            }
+            (
+                200,
+                r#"{"kind":"Status","apiVersion":"v1","status":"Success"}"#.into(),
+            )
+        });
+        let mut external = catalog();
+        external.spec.source = CatalogSource::External;
+        external.spec.external = Some(ExternalCatalogSpec {
+            connection_ref: "prod".to_string(),
+            read_only: true,
+            environment: None,
+        });
+        reconcile_catalog(Arc::new(external), ctx(client))
+            .await
+            .expect("reconcile");
+        let log = requests.lock().expect("requests").join("\n");
+        assert!(
+            log.contains("DELETE /apis/batch/v1/namespaces/data/cronjobs/maint-mobility"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("PATCH /apis/batch/v1/namespaces/data/cronjobs/"),
+            "{log}"
+        );
+        let status = log
+            .lines()
+            .find(|line| line.contains("/status"))
+            .unwrap_or_else(|| panic!("no status patch\n{log}"));
+        assert!(status.contains("\"ExternalCatalog\""), "{status}");
+        assert!(status.contains("\"MaintenanceReady\""), "{status}");
         assert!(!status.contains("\"Scheduled\""), "{status}");
     }
 

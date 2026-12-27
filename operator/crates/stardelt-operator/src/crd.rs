@@ -4728,14 +4728,23 @@ spec:
         }
 
         let yaml = serde_yaml::to_string(&Catalog::crd()).unwrap();
-        for rule in [
-            "external catalogs must set spec.external with readOnly: true in v1",
-            "spec.external is only valid when spec.source is external",
-            "external catalogs must not set spec.storage",
-            "external read-only catalogs cannot grant write or create",
+        for text in [
+            "message: 'external catalogs must set spec.external with readOnly: true in v1'",
+            "rule: self.source != 'external' || (has(self.external) && self.external.readOnly == true)",
+            "message: spec.external is only valid when spec.source is external",
+            "rule: self.source == 'external' || !has(self.external)",
+            "message: external catalogs must not set spec.storage",
+            "rule: self.source != 'external' || !has(self.storage)",
+            "message: external read-only catalogs cannot grant write or create",
+            "rule: self.source != 'external' || self.grants.all(g, g.verb != 'write' && g.verb != 'create')",
         ] {
-            assert!(yaml.contains(rule), "the CRD rule must carry `{rule}`");
+            assert!(yaml.contains(text), "the CRD must carry `{text}`");
         }
+        assert!(
+            yaml.contains("default: internal"),
+            "source defaults to internal"
+        );
+        assert!(yaml.contains("readOnly:\n                    default: true"));
     }
 
     #[test]

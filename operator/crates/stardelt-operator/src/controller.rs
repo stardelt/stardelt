@@ -42,8 +42,8 @@ use serde_json::json;
 use crate::connection::reconcile_connection;
 use crate::crd::Profile;
 use crate::crd::{
-    AgentPod, Catalog, CatalogGrant, ComponentStatus, ComponentValues, Condition, Connection,
-    ConnectionType, DataVerb, DeletionPolicy, DeployStage, IdentityMode, Lakehouse,
+    AgentPod, Catalog, CatalogGrant, CatalogSource, ComponentStatus, ComponentValues, Condition,
+    Connection, ConnectionType, DataVerb, DeletionPolicy, DeployStage, IdentityMode, Lakehouse,
     LakehouseStatus, Pipeline, PlatformInstance, PlatformInstanceSpec, PlatformInstanceStatus,
     SecretsMode, ServicePrincipal, SparkCluster, StorageImpl, StreamApp, ValuesSource,
 };
@@ -709,6 +709,13 @@ async fn catalog_domains(
             continue;
         }
         if name == "warehouse" {
+            continue;
+        }
+        if catalog.spec.source == CatalogSource::External {
+            tracing::debug!(
+                catalog = %name,
+                "external catalog; not rendered into the local Trino engine yet"
+            );
             continue;
         }
         if let Err(message) = catalog.spec.validate(&name) {
