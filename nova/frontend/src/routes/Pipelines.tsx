@@ -223,7 +223,7 @@ export function PipelineFeedback({ notice, error }: { notice: string | null; err
     <>
       {notice && <p role="status" className="text-sm text-ok break-words">{notice}</p>}
       {error && (
-        <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words">
+        <div role="alert" className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad break-words">
           {error}
         </div>
       )}

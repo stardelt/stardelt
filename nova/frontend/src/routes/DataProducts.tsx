@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 const BADGE: Record<string, string> = {
   published: 'badge border-accent/40 bg-accent/10 text-accent',
   draft: 'badge border-border bg-bg-soft text-text-dim',
-  deprecated: 'badge border-amber-400/40 bg-amber-400/10 text-warn',
+  deprecated: 'badge border-warn/40 bg-warn/10 text-warn',
 }
 
 /** The table page's words and ink (`TableFreshness.tsx`), so the two screens cannot drift. */

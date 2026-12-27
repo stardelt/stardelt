@@ -168,7 +168,7 @@ export default function Profile() {
             {data.groups_overage && (
               <div
                 role="status"
-                className="mt-3 rounded-[10px] border border-amber-400/40 bg-amber-400/10 p-3 text-sm text-text-dim break-words"
+                className="mt-3 rounded-[10px] border border-warn/40 bg-warn/10 p-3 text-sm text-text-dim break-words"
               >
                 {GROUPS_OVERAGE}
               </div>
