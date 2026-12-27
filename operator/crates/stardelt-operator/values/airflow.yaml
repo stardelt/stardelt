@@ -433,7 +433,7 @@ extraEnv: |
   # agent tasks (#3794 slice 3b-ii): the same variable as the platform's helm-values/airflow.yaml;
   # the digest is the release's pin, and the image is digest-pinned on both install paths.
   - name: PIPELINE_AGENT_IMAGE
-    value: ghcr.io/stardelt/agent:dev@sha256:921d0fb88d356c879ffcd1e5b081f35274467096c508f134f1d2efa6b031d876
+    value: ghcr.io/stardelt/agent:dev@sha256:5c8fcf8b37fa766e938944c8f0032d563e1d95524123d2f243f40458b5ebea48
   # spark-pipeline tasks (#80 S2c-2): the same three variables as the platform's
   # helm-values/airflow.yaml — PIPELINE_SPARK_REMOTE is not set, so the loader uses the
   # owner group's SparkCluster. Short names, like every address in this file: the operator
