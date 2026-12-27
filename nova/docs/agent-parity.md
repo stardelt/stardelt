@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 24 |
-| excluded | 14 |
+| excluded | 13 |
 | not exposed | 70 |
-| tool | 109 |
+| tool | 110 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -163,7 +163,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipelines_spec` | `GET /api/pipelines/{namespace}/{name}/spec` | read | yes | pipelineSpec | platform_read | yes | tool | — |
 | `pipelines_update` | `PUT /api/pipelines/{namespace}/{name}` | data | yes | updatePipeline | propose_actions | yes | tool | — |
 | `pipelines_validate` | `POST /api/pipelines/validate` | read | yes | validatePipeline | platform_read | yes | tool | — |
-| `proposals_count` | `GET /api/proposals/count` | read | yes | proposalCount | — | yes | excluded | read gap: an MCP tool comes in #3100 slice 4 (#3100, until 2027-03-31) |
+| `proposals_count` | `GET /api/proposals/count` | read | yes | proposalCount | platform_read | yes | tool | — |
 | `query_log_detail` | `GET /api/query-log/{id}` | read | yes | queryLogDetail | platform_read | yes | tool | — |
 | `query_log_export` | `GET /api/admin/query-log/export` | admin | no | — | — | yes | not exposed | — |
 | `query_log_history` | `GET /api/query-log/{id}/history` | read | yes | queryLogHistory | query_log_history | yes | tool | — |
