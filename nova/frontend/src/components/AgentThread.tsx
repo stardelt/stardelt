@@ -49,7 +49,7 @@ export function AgentThread({ turns, busy, variant, onAskAgain, onContinueInWork
             {turn.stopped && (
               <div className="flex items-center gap-3">
                 <p className="text-xs text-text-mute" data-testid={variant === 'page' ? 'agent-stopped' : 'ask-stopped'}>Stopped</p>
-                <Button type="button" variant="raised" className="px-2 py-1 text-xs" onClick={() => onAskAgain(turn.question)}>
+                <Button type="button" variant="raised" size="xs" onClick={() => onAskAgain(turn.question)}>
                   Ask again
                 </Button>
               </div>

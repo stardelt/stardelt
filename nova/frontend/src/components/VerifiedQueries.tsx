@@ -242,7 +242,7 @@ export default function VerifiedQueries({
       )}
 
       {canEdit && !formOpen && (
-        <Button type="button" variant="raised" className="mt-3 py-1 px-2.5 text-xs" onClick={() => setFormOpen(true)}>
+        <Button type="button" variant="raised" size="xs" className="mt-3" onClick={() => setFormOpen(true)}>
           + Add a verified query
         </Button>
       )}

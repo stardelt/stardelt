@@ -163,11 +163,11 @@ export default function TableFreshness({
                   placeholder="on-call"
                 />
               </label>
-              <Button type="submit" className="py-1.5" disabled={pending}>
+              <Button type="submit" size="sm" disabled={pending}>
                 Set
               </Button>
               {promise && (
-                <Button variant="raised" type="button" className="py-1.5" disabled={pending} onClick={onRemove}>
+                <Button variant="raised" type="button" size="sm" disabled={pending} onClick={onRemove}>
                   Remove
                 </Button>
               )}

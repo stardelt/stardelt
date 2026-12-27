@@ -101,7 +101,7 @@ export function SqlRunBlock({ sql, statementTestId }: { sql: string; statementTe
       </pre>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="raised" className="py-0.5 px-2 text-xs" onClick={() => void copy()}>
+        <Button type="button" variant="raised" size="xs" onClick={() => void copy()}>
           Copy
         </Button>
         {reading && (
