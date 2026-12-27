@@ -1156,9 +1156,9 @@ pub fn connection_env_prefix(name: &str) -> String {
 
 pub use stardelt_crds::agent_pod::{AgentPod, AgentPodSpec, AgentPodStatus};
 pub use stardelt_crds::catalog::{
-    Catalog, CatalogDomainSpec, CatalogDomainStatus, CatalogGrant, CatalogStorage, DataVerb,
-    ExpireSnapshotsSpec, MaintenanceSpec, MaintenanceStatus, OptimizeSpec, RemoveOrphanFilesSpec,
-    SecretKeySelector,
+    Catalog, CatalogDomainSpec, CatalogDomainStatus, CatalogGrant, CatalogSource, CatalogStorage,
+    DataVerb, ExpireSnapshotsSpec, ExternalCatalogSpec, MaintenanceSpec, MaintenanceStatus,
+    OptimizeSpec, RemoveOrphanFilesSpec, SecretKeySelector,
 };
 pub use stardelt_crds::condition::Condition;
 pub use stardelt_crds::connection::{
@@ -4634,6 +4634,108 @@ spec:
             yaml.contains("maxLength: 65"),
             "the tags item must bound its length so the CEL uniqueness rule fits the API server's cost budget"
         );
+    }
+
+    #[test]
+    fn catalog_source_defaults_to_internal_and_validates_unchanged() {
+        let c = catalog(finance(serde_json::json!({})));
+        assert_eq!(c.spec.source, CatalogSource::Internal);
+        assert!(c.spec.external.is_none());
+        assert!(c.spec.validate("finance").is_ok());
+    }
+
+    #[test]
+    fn an_external_read_only_catalog_validates_with_read_grants() {
+        let c = catalog(finance(serde_json::json!({
+            "source": "external",
+            "external": { "connectionRef": "prod-iceberg", "environment": "prod" },
+            "grants": [
+                { "group": "stardelt-analytics", "verb": "browse" },
+                { "group": "stardelt-analytics", "verb": "select" },
+                { "group": "stardelt-finops", "verb": "manage" }
+            ]
+        })));
+        assert_eq!(c.spec.source, CatalogSource::External);
+        let external = c.spec.external.as_ref().unwrap();
+        assert_eq!(external.connection_ref, "prod-iceberg");
+        assert!(external.read_only, "readOnly defaults to true");
+        assert_eq!(external.environment.as_deref(), Some("prod"));
+        assert!(c.spec.validate("finance").is_ok());
+    }
+
+    #[test]
+    fn external_catalog_rules_are_refused() {
+        let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+            (
+                "missing external",
+                serde_json::json!({ "source": "external" }),
+                "external catalogs must set spec.external with readOnly: true in v1",
+            ),
+            (
+                "readOnly false",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "prod", "readOnly": false }
+                }),
+                "external catalogs must set spec.external with readOnly: true in v1",
+            ),
+            (
+                "storage present",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "prod" },
+                    "storage": { "bucket": "finance" }
+                }),
+                "external catalogs must not set spec.storage",
+            ),
+            (
+                "write grant",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "prod" },
+                    "grants": [
+                        { "group": "stardelt-analytics", "verb": "browse" },
+                        { "group": "stardelt-analytics", "verb": "write" }
+                    ]
+                }),
+                "external read-only catalogs cannot grant write or create",
+            ),
+            (
+                "create grant",
+                serde_json::json!({
+                    "source": "external",
+                    "external": { "connectionRef": "prod" },
+                    "grants": [ { "group": "stardelt-analytics", "verb": "create" } ]
+                }),
+                "external read-only catalogs cannot grant write or create",
+            ),
+            (
+                "internal with external",
+                serde_json::json!({
+                    "source": "internal",
+                    "external": { "connectionRef": "prod" }
+                }),
+                "spec.external is only valid when spec.source is external",
+            ),
+        ];
+        for (label, patch, expected) in cases {
+            let c = catalog(finance(patch));
+            let err = c.spec.validate("finance").unwrap_err();
+            assert!(
+                err.contains(expected),
+                "{label}: expected `{expected}`, got `{err}`"
+            );
+        }
+
+        let yaml = serde_yaml::to_string(&Catalog::crd()).unwrap();
+        for rule in [
+            "external catalogs must set spec.external with readOnly: true in v1",
+            "spec.external is only valid when spec.source is external",
+            "external catalogs must not set spec.storage",
+            "external read-only catalogs cannot grant write or create",
+        ] {
+            assert!(yaml.contains(rule), "the CRD rule must carry `{rule}`");
+        }
     }
 
     #[test]

@@ -76,6 +76,40 @@ pub struct CatalogStorage {
     pub credential_secret_ref: Option<SecretKeySelector>,
 }
 
+/// Where a catalog's data comes from: this environment (`internal`, the default) or another
+/// stardelt environment's Iceberg REST catalog (`external`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CatalogSource {
+    #[default]
+    Internal,
+    External,
+}
+
+/// The remote Iceberg REST catalog an external `Catalog` reads (#71 Option A: read-only in v1).
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq, Eq)]
+pub struct ExternalCatalogSpec {
+    /// Name of a group `iceberg-rest` `Connection` in the same namespace that holds
+    /// the remote catalog URI, warehouse name, and OIDC/token credentials.
+    #[serde(rename = "connectionRef")]
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+    )]
+    pub connection_ref: String,
+    /// Read-only in v1 (#71 Option A).
+    #[serde(default = "default_external_read_only", rename = "readOnly")]
+    pub read_only: bool,
+    /// Optional source environment label shown in Nova (e.g. `prod`, `eu-central`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 40), regex(pattern = r"^[a-z0-9][a-z0-9._-]*$"))]
+    pub environment: Option<String>,
+}
+
+fn default_external_read_only() -> bool {
+    true
+}
+
 /// `Catalog.spec.maintenance`: the automatic Iceberg table maintenance policy (platform#129).
 /// On by default and conservative; `excludeTables` opts a table out.
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq, Eq)]
@@ -238,6 +272,22 @@ impl Default for RemoveOrphanFilesSpec {
     {
         "rule": "!has(self.tags) || self.tags.all(t, self.tags.exists_one(u, u == t))",
         "message": "spec.tags names each tag once"
+    },
+    {
+        "rule": "self.source != 'external' || (has(self.external) && self.external.readOnly == true)",
+        "message": "external catalogs must set spec.external with readOnly: true in v1"
+    },
+    {
+        "rule": "self.source == 'external' || !has(self.external)",
+        "message": "spec.external is only valid when spec.source is external"
+    },
+    {
+        "rule": "self.source != 'external' || !has(self.storage)",
+        "message": "external catalogs must not set spec.storage"
+    },
+    {
+        "rule": "self.source != 'external' || self.grants.all(g, g.verb != 'write' && g.verb != 'create')",
+        "message": "external read-only catalogs cannot grant write or create"
     }
 ]))]
 pub struct CatalogDomainSpec {
@@ -261,6 +311,12 @@ pub struct CatalogDomainSpec {
     pub owner: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<CatalogStorage>,
+    /// Where the catalog's data comes from: `internal` (the default) or `external`.
+    #[serde(default)]
+    pub source: CatalogSource,
+    /// The remote Iceberg REST catalog to read; only valid with `source: external`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalCatalogSpec>,
     #[serde(default)]
     #[schemars(length(max = 50))]
     pub grants: Vec<CatalogGrant>,
@@ -359,6 +415,29 @@ impl CatalogDomainSpec {
             if !tags.insert(tag.as_str()) {
                 return Err(format!("tags must be unique: `{tag}` appears twice"));
             }
+        }
+        if self.source == CatalogSource::External {
+            match &self.external {
+                Some(external) if external.read_only => {}
+                _ => {
+                    return Err(
+                        "external catalogs must set spec.external with readOnly: true in v1"
+                            .to_string(),
+                    );
+                }
+            }
+            if self.storage.is_some() {
+                return Err("external catalogs must not set spec.storage".to_string());
+            }
+            if self
+                .grants
+                .iter()
+                .any(|g| matches!(g.verb, DataVerb::Write | DataVerb::Create))
+            {
+                return Err("external read-only catalogs cannot grant write or create".to_string());
+            }
+        } else if self.external.is_some() {
+            return Err("spec.external is only valid when spec.source is external".to_string());
         }
         self.maintenance.validate()?;
         Ok(())
