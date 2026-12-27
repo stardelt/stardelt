@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 /** A `type="date"` value for a day relative to the person's own clock. */
 function daysAgo(n: number): string {
@@ -118,16 +119,16 @@ export default function BackfillDialog({
               <label htmlFor={`${id}-reprocess`} className="block text-xs font-medium text-text-dim">
                 Dates that already ran
               </label>
-              <select
+              <NativeSelect
                 id={`${id}-reprocess`}
-                className="input w-full"
+                className="w-full"
                 value={reprocess}
                 onChange={(event) => setReprocess(event.target.value as 'none' | 'failed' | 'completed')}
               >
-                <option value="none">Skip them</option>
-                <option value="failed">Redo failed</option>
-                <option value="completed">Redo all</option>
-              </select>
+                <NativeSelectOption value="none">Skip them</NativeSelectOption>
+                <NativeSelectOption value="failed">Redo failed</NativeSelectOption>
+                <NativeSelectOption value="completed">Redo all</NativeSelectOption>
+              </NativeSelect>
             </div>
             {declared.length > 0 && (
               <div className="space-y-2">

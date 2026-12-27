@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 /**
  * The create dialog of the Streams page (stardelt/stardelt#1977).
@@ -245,19 +246,19 @@ export function NewStreamDialog({
         </Field>
 
         <Field id={`${prefix}-group`} label="Owner group">
-          <select
+          <NativeSelect
             id={`${prefix}-group`}
-            className="input"
+            className="w-full"
             value={ownerGroup}
             onChange={(event) => setOwnerGroup(event.target.value)}
           >
-            {!ownerGroup && <option value="">Choose a group</option>}
+            {!ownerGroup && <NativeSelectOption value="">Choose a group</NativeSelectOption>}
             {groups.map((group) => (
-              <option key={group.group} value={group.group} disabled={!group.ready}>
+              <NativeSelectOption key={group.group} value={group.group} disabled={!group.ready}>
                 {group.group}
-              </option>
+              </NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
           {unusable.length > 0 && (
             <ul className="mt-1 space-y-0.5 text-xs text-text-dim">
               {unusable.map((group) => (
@@ -284,30 +285,30 @@ export function NewStreamDialog({
         </Field>
 
         <Field id={`${prefix}-source`} label="Source connection">
-          <select
+          <NativeSelect
             id={`${prefix}-source`}
-            className="input"
+            className="w-full"
             value={connectionRef}
             onChange={(event) => setConnectionRef(event.target.value)}
           >
-            <option value="">the platform's own bus</option>
+            <NativeSelectOption value="">the platform's own bus</NativeSelectOption>
             {kafkaConnections.map((connection) => (
-              <option key={connection.name} value={connection.name}>{connection.name}</option>
+              <NativeSelectOption key={connection.name} value={connection.name}>{connection.name}</NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
         </Field>
 
         <Field id={`${prefix}-catalog`} label="Catalog">
-          <select
+          <NativeSelect
             id={`${prefix}-catalog`}
-            className="input"
+            className="w-full"
             value={catalog}
             onChange={(event) => setCatalog(event.target.value)}
           >
             {catalogNames.map((catalogName) => (
-              <option key={catalogName} value={catalogName}>{catalogName}</option>
+              <NativeSelectOption key={catalogName} value={catalogName}>{catalogName}</NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
         </Field>
 
         <Field id={`${prefix}-table`} label="Table" hint={TABLE_RULE}>
@@ -324,15 +325,15 @@ export function NewStreamDialog({
         </Field>
 
         <Field id={`${prefix}-mode`} label="Write mode">
-          <select
+          <NativeSelect
             id={`${prefix}-mode`}
-            className="input"
+            className="w-full"
             value={mode}
             onChange={(event) => setMode(event.target.value)}
           >
-            <option value="merge">merge</option>
-            <option value="append">append</option>
-          </select>
+            <NativeSelectOption value="merge">merge</NativeSelectOption>
+            <NativeSelectOption value="append">append</NativeSelectOption>
+          </NativeSelect>
         </Field>
 
         {mode === 'merge' && (
@@ -355,15 +356,15 @@ export function NewStreamDialog({
         )}
 
         <Field id={`${prefix}-restart`} label="Restart policy">
-          <select
+          <NativeSelect
             id={`${prefix}-restart`}
-            className="input"
+            className="w-full"
             value={restartPolicy}
             onChange={(event) => setRestartPolicy(event.target.value)}
           >
-            <option value="always">always</option>
-            <option value="on-failure">on-failure</option>
-          </select>
+            <NativeSelectOption value="always">always</NativeSelectOption>
+            <NativeSelectOption value="on-failure">on-failure</NativeSelectOption>
+          </NativeSelect>
         </Field>
 
         <Field

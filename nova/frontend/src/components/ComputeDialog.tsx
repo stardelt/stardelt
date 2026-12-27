@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 /** The same rules the API enforces (`backend/src/compute.rs`), so a refusal is rare. */
 const NAME_RE = /^[a-z][a-z0-9-]{0,39}$/
@@ -334,15 +335,15 @@ export default function ComputeDialog({
           <div>
             <label htmlFor={ownerKindId} className="label block mb-1.5">Owner</label>
             <div className="flex gap-2">
-              <select
+              <NativeSelect
                 id={ownerKindId}
-                className="input"
+                className="w-full"
                 value={ownerKind}
                 onChange={(event) => setOwnerKind(event.target.value === 'user' ? 'user' : 'group')}
               >
-                <option value="group">group</option>
-                <option value="user">user</option>
-              </select>
+                <NativeSelectOption value="group">group</NativeSelectOption>
+                <NativeSelectOption value="user">user</NativeSelectOption>
+              </NativeSelect>
               <input
                 id={ownerId}
                 className="input flex-1"
@@ -378,18 +379,18 @@ export default function ComputeDialog({
 
           <div>
             <label htmlFor={sizeId} className="label block mb-1.5">Size</label>
-            <select
+            <NativeSelect
               id={sizeId}
-              className="input"
+              className="w-full"
               value={size}
               onChange={(event) =>
                 setSize(event.target.value === 'large' ? 'large' : event.target.value === 'medium' ? 'medium' : 'small')
               }
             >
-              <option value="small">small</option>
-              <option value="medium">medium</option>
-              <option value="large">large</option>
-            </select>
+              <NativeSelectOption value="small">small</NativeSelectOption>
+              <NativeSelectOption value="medium">medium</NativeSelectOption>
+              <NativeSelectOption value="large">large</NativeSelectOption>
+            </NativeSelect>
             <p className={hintClass}>the preset of driver, executor and executor count</p>
           </div>
 
