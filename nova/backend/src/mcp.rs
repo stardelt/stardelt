@@ -2380,6 +2380,7 @@ pub(crate) const PLATFORM_READ_OPERATIONS: &[&str] = &[
     "pipelines_run_queries",
     "pipelines_spec",
     "pipelines_validate",
+    "proposals_count",
     "query_log_detail",
     "query_log_repeated",
     "query_log_usage",

@@ -40,11 +40,6 @@
       "reason": "destructive: a plan step with a typed confirmation after the parity eval (#3100)",
       "ticket": "#3100"
     },
-    "proposals_count": {
-      "expires": "2027-03-31",
-      "reason": "read gap: an MCP tool comes in #3100 slice 4",
-      "ticket": "#3100"
-    },
     "stages_compare": {
       "expires": "2027-03-31",
       "reason": "read gap: an MCP tool comes in #3100 slice 4",
