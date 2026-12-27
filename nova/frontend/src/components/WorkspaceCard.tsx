@@ -181,13 +181,13 @@ export default function WorkspaceCard({
                 Start
               </a>
             ) : (
-              <Button type="button" className="py-1.5" disabled={pending} onClick={() => start.mutate()}>
+              <Button type="button" size="sm" disabled={pending} onClick={() => start.mutate()}>
                 Start
               </Button>
             )
           )}
           {(state === 'running' || state === 'starting') && (
-            <Button type="button" variant="raised" className="py-1.5 text-xs" disabled={pending} onClick={() => stop.mutate()}>
+            <Button type="button" variant="raised" size="sm" disabled={pending} onClick={() => stop.mutate()}>
               Stop
             </Button>
           )}

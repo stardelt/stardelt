@@ -155,10 +155,10 @@ export default function DefinitionEditor({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <Button type="button" className="py-1.5 text-xs" disabled={!canApply} onClick={() => void apply()}>
+        <Button type="button" size="sm" disabled={!canApply} onClick={() => void apply()}>
           {saving ? 'Applying…' : 'Apply changes'}
         </Button>
-        <Button variant="raised" type="button" className="py-1.5 text-xs" onClick={onClose}>
+        <Button variant="raised" type="button" size="sm" onClick={onClose}>
           Cancel
         </Button>
       </div>

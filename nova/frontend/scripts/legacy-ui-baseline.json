@@ -245,16 +245,6 @@
     "routes/Settings.tsx": 1
   },
   "Button with px-/py-": {
-    "components/AgentComposer.tsx": 2,
-    "components/AgentHistory.tsx": 2,
-    "components/AgentThread.tsx": 1,
-    "components/DefinitionEditor.tsx": 2,
-    "components/ErrorBox.tsx": 1,
-    "components/MetricDefinitions.tsx": 1,
-    "components/SqlRunBlock.tsx": 1,
-    "components/TableFreshness.tsx": 2,
-    "components/VerifiedQueries.tsx": 1,
-    "components/WorkspaceCard.tsx": 2,
     "routes/Destinations.tsx": 2,
     "routes/Evals.tsx": 1,
     "routes/Overview.tsx": 3,

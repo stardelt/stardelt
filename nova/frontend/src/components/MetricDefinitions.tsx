@@ -193,7 +193,7 @@ export default function MetricDefinitions({
       )}
 
       {canEdit && !formOpen && (
-        <Button variant="raised" type="button" className="mt-3 py-1 px-2.5 text-xs" onClick={() => setFormOpen(true)}>
+        <Button variant="raised" type="button" size="xs" className="mt-3" onClick={() => setFormOpen(true)}>
           + Add a metric
         </Button>
       )}

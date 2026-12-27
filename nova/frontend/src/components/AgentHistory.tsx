@@ -169,8 +169,8 @@ export function AgentHistory({ conversations, error, onOpen, currentId, runs = [
         {confirmId === c.id && (
           <span className="flex items-center gap-1 py-1 pl-2">
             <span className="text-xs text-text-dim">Delete this conversation?</span>
-            <Button type="button" variant="raised" className="px-2 py-1 text-xs" onClick={() => remove.mutate(c.id)}>Delete</Button>
-            <Button type="button" variant="raised" className="px-2 py-1 text-xs" onClick={() => setConfirmId(null)}>Cancel</Button>
+            <Button type="button" variant="raised" size="xs" onClick={() => remove.mutate(c.id)}>Delete</Button>
+            <Button type="button" variant="raised" size="xs" onClick={() => setConfirmId(null)}>Cancel</Button>
           </span>
         )}
       </div>

@@ -165,9 +165,9 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
           }}
         />
         {busy ? (
-          <Button variant="raised" type="button" className="px-2.5 py-2" aria-label="Stop" onClick={onStop}>Stop</Button>
+          <Button variant="raised" size="sm" type="button" aria-label="Stop" onClick={onStop}>Stop</Button>
         ) : (
-          <Button type="submit" className="px-2.5 py-2" aria-label="Send the question">↵</Button>
+          <Button type="submit" size="sm" aria-label="Send the question">↵</Button>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-2 px-1">
@@ -190,10 +190,9 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
                     // be read. The click and Alt+M below are the refusal.
                     <Button
                       type="button"
+                      size="xs"
                       variant={mode === option.mode ? 'default' : 'raised'}
-                      className={blocked
-                        ? 'cursor-not-allowed px-2 py-0.5 text-xs opacity-50'
-                        : 'px-2 py-0.5 text-xs'}
+                      className={blocked ? 'cursor-not-allowed opacity-50' : undefined}
                       aria-pressed={mode === option.mode}
                       aria-disabled={blocked ? true : undefined}
                       onClick={() => { if (!blocked) onMode(option.mode) }}
