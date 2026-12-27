@@ -3,7 +3,7 @@
 |---|---|---:|---:|---:|---|
 | `pipelines.rs` ⚠ | Pipelines & delivery | 9594 | 15085 | 29 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, S3 (SeaweedFS), Trino |
 | `ask.rs` ⚠ | AI (Ask, MCP, models) | 4040 | 2710 | 12 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
-| `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2998 | 2967 | 4 | Airflow REST, Superset, Trino |
+| `mcp.rs` ⚠ | AI (Ask, MCP, models) | 2999 | 2967 | 4 | Airflow REST, Superset, Trino |
 | `auth.rs` ⚠ | Core & identity | 2891 | 2815 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog_docs.rs` ⚠ | Catalog | 2792 | 2336 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2744 | 2766 | 8 | S3 (SeaweedFS) |
@@ -91,4 +91,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (90 files)** | | **75942** | **72870** | **230** | |
+| **total (90 files)** | | **75943** | **72870** | **230** | |
