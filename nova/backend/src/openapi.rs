@@ -248,6 +248,8 @@ pub struct ErrorResponse {
         crate::sharing::list_schemas,
         crate::sharing::list_tables,
         crate::sharing::query_table,
+        crate::sharing::table_version,
+        crate::sharing::table_metadata,
         crate::superset::export_dashboard,
         crate::superset::import_dashboard,
         crate::superset::delete_dashboard,
@@ -576,6 +578,8 @@ pub fn document() -> utoipa::openapi::OpenApi {
         "delta_sharing_schemas",
         "delta_sharing_tables",
         "delta_sharing_query",
+        "delta_sharing_table_version",
+        "delta_sharing_table_metadata",
     ] {
         for item in doc.paths.paths.values_mut() {
             for op in [&mut item.get, &mut item.put, &mut item.post]
@@ -792,8 +796,6 @@ mod tests {
         "/mcp",
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-protected-resource/mcp",
-        "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version",
-        "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata",
     ];
 
     /// The `.route("<path>"` literals inside the router function that starts
@@ -1274,6 +1276,14 @@ mod tests {
                 "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query",
                 "post",
             ),
+            (
+                "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version",
+                "get",
+            ),
+            (
+                "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata",
+                "get",
+            ),
         ];
         let value = serde_json::to_value(document()).expect("the document is JSON");
         let mut bad = Vec::new();
@@ -1371,6 +1381,8 @@ mod tests {
             "delta_sharing_schemas",
             "delta_sharing_tables",
             "delta_sharing_query",
+            "delta_sharing_table_version",
+            "delta_sharing_table_metadata",
         ] {
             let op = ops.get(id).unwrap_or_else(|| panic!("{id} is documented"));
             assert_eq!(

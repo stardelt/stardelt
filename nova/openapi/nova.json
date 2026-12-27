@@ -7729,6 +7729,106 @@
         "security": []
       }
     },
+    "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata`: the\ntable's protocol and metadata as newline-delimited JSON.",
+        "description": "Delta Sharing metadata: answer the table as `application/x-ndjson`: a `protocol` line and a `metaData` line, with the current version in the `Delta-Table-Version` header. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+        "operationId": "delta_sharing_table_metadata",
+        "parameters": [
+          {
+            "name": "share",
+            "in": "path",
+            "description": "Share name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schema",
+            "in": "path",
+            "description": "Schema name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "description": "Table name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The protocol and metadata lines as newline-delimited JSON",
+            "headers": {
+              "Delta-Table-Version": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The current table version"
+              }
+            },
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or unknown recipient token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such share or table",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection or state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
     "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query": {
       "post": {
         "tags": [
@@ -7852,6 +7952,99 @@
           },
           "503": {
             "description": "Nova has no cluster connection, state store or share storage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version`: the\ntable's current version in the `Delta-Table-Version` header.",
+        "description": "Delta Sharing version: answer the current table version in the `Delta-Table-Version` header with an empty body. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+        "operationId": "delta_sharing_table_version",
+        "parameters": [
+          {
+            "name": "share",
+            "in": "path",
+            "description": "Share name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schema",
+            "in": "path",
+            "description": "Schema name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "path",
+            "description": "Table name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The current table version in the `Delta-Table-Version` header and an empty body",
+            "headers": {
+              "Delta-Table-Version": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The current table version"
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or unknown recipient token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such share or table",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeltaSharingError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no cluster connection or state store",
             "content": {
               "application/json": {
                 "schema": {
