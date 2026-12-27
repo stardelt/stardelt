@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 24 |
 | excluded | 13 |
-| not exposed | 70 |
+| not exposed | 72 |
 | tool | 110 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -89,6 +89,8 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `delta_sharing_query` | `POST /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query` | read | no | — | — | yes | not exposed | — |
 | `delta_sharing_schemas` | `GET /api/delta-sharing/shares/{share}/schemas` | read | no | — | — | yes | not exposed | — |
 | `delta_sharing_shares` | `GET /api/delta-sharing/shares` | read | no | — | — | yes | not exposed | — |
+| `delta_sharing_table_metadata` | `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata` | read | no | — | — | yes | not exposed | — |
+| `delta_sharing_table_version` | `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version` | read | no | — | — | yes | not exposed | — |
 | `delta_sharing_tables` | `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables` | read | no | — | — | yes | not exposed | — |
 | `deployments_get` | `GET /api/deployments/{id}` | read | yes | deployment | platform_read | yes | tool | — |
 | `deployments_list` | `GET /api/deployments` | read | yes | deploymentRecords | platform_read | yes | tool | — |

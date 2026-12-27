@@ -1092,7 +1092,28 @@ async fn loaded_table(
     }
 }
 
-async fn table_version(
+/// `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version`: the
+/// table's current version in the `Delta-Table-Version` header.
+#[utoipa::path(
+    get,
+    operation_id = "delta_sharing_table_version",
+    path = "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version",
+    tag = "public",
+    params(
+        ("share" = String, Path, description = "Share name"),
+        ("schema" = String, Path, description = "Schema name"),
+        ("table" = String, Path, description = "Table name"),
+    ),
+    description = "Delta Sharing version: answer the current table version in the `Delta-Table-Version` header with an empty body. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+    responses(
+        (status = 200, description = "The current table version in the `Delta-Table-Version` header and an empty body", headers(("Delta-Table-Version" = String, description = "The current table version"))),
+        (status = 401, description = "Missing or unknown recipient token", body = DeltaSharingError),
+        (status = 403, description = "The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient", body = DeltaSharingError),
+        (status = 404, description = "No such share or table", body = DeltaSharingError),
+        (status = 503, description = "Nova has no cluster connection or state store", body = DeltaSharingError),
+    )
+)]
+pub(crate) async fn table_version(
     State(state): State<Arc<AppState>>,
     Path((share, schema, table)): Path<(String, String, String)>,
     headers: HeaderMap,
@@ -1112,7 +1133,28 @@ async fn table_version(
     response
 }
 
-async fn table_metadata(
+/// `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata`: the
+/// table's protocol and metadata as newline-delimited JSON.
+#[utoipa::path(
+    get,
+    operation_id = "delta_sharing_table_metadata",
+    path = "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata",
+    tag = "public",
+    params(
+        ("share" = String, Path, description = "Share name"),
+        ("schema" = String, Path, description = "Schema name"),
+        ("table" = String, Path, description = "Table name"),
+    ),
+    description = "Delta Sharing metadata: answer the table as `application/x-ndjson`: a `protocol` line and a `metaData` line, with the current version in the `Delta-Table-Version` header. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).",
+    responses(
+        (status = 200, description = "The protocol and metadata lines as newline-delimited JSON", body = String, content_type = "application/x-ndjson", headers(("Delta-Table-Version" = String, description = "The current table version"))),
+        (status = 401, description = "Missing or unknown recipient token", body = DeltaSharingError),
+        (status = 403, description = "The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient", body = DeltaSharingError),
+        (status = 404, description = "No such share or table", body = DeltaSharingError),
+        (status = 503, description = "Nova has no cluster connection or state store", body = DeltaSharingError),
+    )
+)]
+pub(crate) async fn table_metadata(
     State(state): State<Arc<AppState>>,
     Path((share, schema, table)): Path<(String, String, String)>,
     headers: HeaderMap,

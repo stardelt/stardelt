@@ -305,6 +305,14 @@
       "class": "read",
       "exposed": false
     },
+    "delta_sharing_table_metadata": {
+      "class": "read",
+      "exposed": false
+    },
+    "delta_sharing_table_version": {
+      "class": "read",
+      "exposed": false
+    },
     "delta_sharing_tables": {
       "class": "read",
       "exposed": false

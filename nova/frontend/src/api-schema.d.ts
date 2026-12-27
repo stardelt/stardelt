@@ -1587,6 +1587,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/metadata`: the
+         *     table's protocol and metadata as newline-delimited JSON.
+         * @description Delta Sharing metadata: answer the table as `application/x-ndjson`: a `protocol` line and a `metaData` line, with the current version in the `Delta-Table-Version` header. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).
+         */
+        get: operations["delta_sharing_table_metadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/query": {
         parameters: {
             query?: never;
@@ -1603,6 +1624,27 @@ export interface paths {
          * @description Delta Sharing query: answer the current snapshot of one table as `application/x-ndjson`: a `protocol` line, a `metaData` line and one `{"file": …}` line per data file, each with a presigned GET URL. A table that carries Iceberg v2 delete files is refused with 409 `DELETE_FILES_UNSUPPORTED` before any URL is minted. Request-body hints are ignored. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).
          */
         post: operations["delta_sharing_query"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/delta-sharing/shares/{share}/schemas/{schema}/tables/{table}/version`: the
+         *     table's current version in the `Delta-Table-Version` header.
+         * @description Delta Sharing version: answer the current table version in the `Delta-Table-Version` header with an empty body. The caller sends the recipient's `stsh_` bearer token (`Authorization: Bearer <recipient token>`, never the platform token).
+         */
+        get: operations["delta_sharing_table_version"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -13971,6 +14013,71 @@ export interface operations {
             };
         };
     };
+    delta_sharing_table_metadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Share name */
+                share: string;
+                /** @description Schema name */
+                schema: string;
+                /** @description Table name */
+                table: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The protocol and metadata lines as newline-delimited JSON */
+            200: {
+                headers: {
+                    /** @description The current table version */
+                    "Delta-Table-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            /** @description Missing or unknown recipient token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description No such share or table */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description Nova has no cluster connection or state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+        };
+    };
     delta_sharing_query: {
         parameters: {
             query?: never;
@@ -14056,6 +14163,69 @@ export interface operations {
                 };
             };
             /** @description Nova has no cluster connection, state store or share storage */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+        };
+    };
+    delta_sharing_table_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Share name */
+                share: string;
+                /** @description Schema name */
+                schema: string;
+                /** @description Table name */
+                table: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The current table version in the `Delta-Table-Version` header and an empty body */
+            200: {
+                headers: {
+                    /** @description The current table version */
+                    "Delta-Table-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or unknown recipient token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description The recipient is expired, the caller's address is not allowed or the share is not granted to the recipient */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description No such share or table */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeltaSharingError"];
+                };
+            };
+            /** @description Nova has no cluster connection or state store */
             503: {
                 headers: {
                     [name: string]: unknown;
