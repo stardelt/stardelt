@@ -575,6 +575,26 @@ spec:
   managedAccess: false          # true: only platform administrators can grant on this catalog
 ```
 
+`spec.source` is `internal` (default) or `external`. An external catalog reads another environment's
+Iceberg REST catalog through an `iceberg-rest` `Connection` in the same namespace; v1 is read-only:
+`readOnly: true` and `grants` may grant only `browse`, `select` and `manage`. External catalogs must
+not set `storage`. Slice 1 (`#71`) admits the schema and keeps external catalogs out of the local
+Trino, Lakekeeper, maintenance and Superset role paths; rendering the remote catalog in Trino and
+the Nova routes follow in slice 2.
+
+```yaml
+spec:
+  lakehouseRef: { name: default }
+  owner: stardelt-finops
+  source: external
+  external:
+    connectionRef: prod-iceberg
+    readOnly: true
+    environment: prod
+  grants:
+    - { group: stardelt-analytics, verb: select }
+```
+
 ## SqlWarehouse
 
 A `SqlWarehouse` is a compute class for SQL inside the engine of a `Lakehouse`: a size (`xs`, `small`, `medium`, `large`),

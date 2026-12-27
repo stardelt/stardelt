@@ -167,6 +167,10 @@ def main():
             cat_name = meta.get("name")
             if not cat_name:
                 continue
+            if str(spec.get("source") or "internal") == "external":
+                # #71 slice 1: an external catalog is a remote read-only catalog, not a local
+                # Trino database; no Superset database or group role is created for it.
+                continue
             db_obj = db_by_catalog.get(cat_name)
             if not db_obj:
                 if not trino_dbs:

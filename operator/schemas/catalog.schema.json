@@ -15,6 +15,36 @@
           "nullable": true,
           "type": "string"
         },
+        "external": {
+          "description": "The remote Iceberg REST catalog to read; only valid with `source: external`.",
+          "nullable": true,
+          "properties": {
+            "connectionRef": {
+              "description": "Name of a group `iceberg-rest` `Connection` in the same namespace that holds\nthe remote catalog URI, warehouse name, and OIDC/token credentials.",
+              "maxLength": 63,
+              "minLength": 1,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "environment": {
+              "description": "Optional source environment label shown in Nova (e.g. `prod`, `eu-central`).",
+              "maxLength": 40,
+              "minLength": 1,
+              "nullable": true,
+              "pattern": "^[a-z0-9][a-z0-9._-]*$",
+              "type": "string"
+            },
+            "readOnly": {
+              "default": true,
+              "description": "Read-only in v1 (#71 Option A).",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "connectionRef"
+          ],
+          "type": "object"
+        },
         "grants": {
           "default": [],
           "items": {
@@ -158,6 +188,15 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
           "type": "string"
         },
+        "source": {
+          "default": "internal",
+          "description": "Where the catalog's data comes from: `internal` (the default) or `external`.",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "type": "string"
+        },
         "storage": {
           "description": "Where a catalog's data files live. Omitted: the `Lakehouse`'s storage defaults.",
           "nullable": true,
@@ -231,6 +270,22 @@
         {
           "message": "spec.tags names each tag once",
           "rule": "!has(self.tags) || self.tags.all(t, self.tags.exists_one(u, u == t))"
+        },
+        {
+          "message": "external catalogs must set spec.external with readOnly: true in v1",
+          "rule": "self.source != 'external' || (has(self.external) && self.external.readOnly == true)"
+        },
+        {
+          "message": "spec.external is only valid when spec.source is external",
+          "rule": "self.source == 'external' || !has(self.external)"
+        },
+        {
+          "message": "external catalogs must not set spec.storage",
+          "rule": "self.source != 'external' || !has(self.storage)"
+        },
+        {
+          "message": "external read-only catalogs cannot grant write or create",
+          "rule": "self.source != 'external' || self.grants.all(g, g.verb != 'write' && g.verb != 'create')"
         }
       ]
     },

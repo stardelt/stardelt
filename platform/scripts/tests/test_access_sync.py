@@ -785,6 +785,23 @@ class CatalogProblemTest(JobTestCase):
         self.assertIn("per-catalog buckets", message)
         self.assertIn("finance", message)
 
+    def test_external_catalog_is_not_built_as_a_local_warehouse(self):
+        spec = {"source": "external", "external": {"connectionRef": "prod"}}
+        reason, message = access_sync.catalog_problem("finance", spec)
+        self.assertEqual(reason, "ExternalNotBuilt")
+        self.assertIn("slice 2", message)
+
+    def test_external_catalog_owns_no_local_roles(self):
+        catalogs = [
+            {"spec": {"source": "external", "owner": "remote-owner",
+                      "grants": [{"group": "remote-readers", "verb": "select"}]}},
+            {"spec": {"owner": "local-owner"}},
+        ]
+        self.assertEqual(
+            access_sync.managed_groups(catalogs),
+            {"stardelt-admins", "local-owner"},
+        )
+
 
 class WarehouseBodyTest(JobTestCase):
     def test_carries_the_prefix_and_the_platform_storage(self):
