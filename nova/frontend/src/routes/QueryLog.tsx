@@ -442,7 +442,7 @@ function Details({ id }: { id: string }) {
       <div>
         <div className="flex items-center gap-2 mb-1.5">
           <span className="label">Statement</span>
-          <Button type="button" variant="raised" className="py-0.5 px-2 text-xs" onClick={() => copy(q.sql)}>
+          <Button type="button" variant="raised" size="xs" onClick={() => copy(q.sql)}>
             Copy
           </Button>
           <Link className={cn(buttonVariants({ variant: 'raised', className: 'py-0.5 px-2 text-xs' }))} to={`/query?sql=${encodeURIComponent(q.sql)}`}>

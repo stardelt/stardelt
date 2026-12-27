@@ -244,15 +244,7 @@
     "routes/RunDetail.tsx": 2,
     "routes/Settings.tsx": 1
   },
-  "Button with px-/py-": {
-    "routes/Destinations.tsx": 2,
-    "routes/Evals.tsx": 1,
-    "routes/Overview.tsx": 3,
-    "routes/PipelineDetail.tsx": 4,
-    "routes/QueryLog.tsx": 1,
-    "routes/RunNotebook.tsx": 2,
-    "routes/Settings.tsx": 1
-  },
+  "Button with px-/py-": {},
   "text-[10px]": {
     "components/PulseCharts.tsx": 4,
     "components/StageCard.tsx": 1

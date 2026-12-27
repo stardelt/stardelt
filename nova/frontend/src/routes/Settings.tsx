@@ -133,7 +133,7 @@ export default function Settings() {
             : 'Nothing is fetched until you ask; Nova never calls the release feed on its own.'}
         </p>
         <div className="flex gap-2 mt-4 items-center">
-          <Button type="button" variant="raised" className="py-1.5 px-3 text-xs" onClick={checkForUpdates} disabled={checking}>
+          <Button type="button" variant="raised" size="sm" onClick={checkForUpdates} disabled={checking}>
             {checking ? 'Checking…' : 'Check for updates'}
           </Button>
           {checkError && <span className="text-xs text-red-500">{checkError}</span>}

@@ -177,12 +177,12 @@ export default function PipelineDetail() {
             error={actions.error}
           />
           {pipeline.canEdit && pipeline.schedule && (
-            <Button type="button" variant="raised" className="py-1.5 text-xs" onClick={() => setBackfillOpen(true)}>
+            <Button type="button" variant="raised" size="sm" onClick={() => setBackfillOpen(true)}>
               Run for a range
             </Button>
           )}
           {pipeline.canEdit && (
-            <Button type="button" variant="raised" className="py-1.5 text-xs" onClick={() => setEditing(true)}>
+            <Button type="button" variant="raised" size="sm" onClick={() => setEditing(true)}>
               Edit schedule
             </Button>
           )}
@@ -427,7 +427,7 @@ export default function PipelineDetail() {
                     {toYaml(definition.data.document)}
                   </pre>
                   {definition.data.editable && (
-                    <Button type="button" variant="raised" className="py-1.5 text-xs" onClick={() => setEditingDefinition(true)}>
+                    <Button type="button" variant="raised" size="sm" onClick={() => setEditingDefinition(true)}>
                       Edit definition
                     </Button>
                   )}
@@ -602,7 +602,7 @@ function BackfillBanner({
           Cancel backfill
         </Button>
       )}
-      <Button type="button" variant="raised" className="px-2.5 py-1 text-xs" onClick={onDone}>
+      <Button type="button" variant="raised" size="xs" onClick={onDone}>
         Dismiss
       </Button>
       {cancel.error && <span className="text-xs text-bad break-words">{errorMessage(cancel.error)}</span>}
