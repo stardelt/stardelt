@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 /**
  * The four dialogs of the Connections page: create, rotate, delete and break-glass read.
@@ -555,14 +556,14 @@ export function NewConnectionDialog({
             ) : (
               <label htmlFor={`${prefix}-owner`} className="block">
                 <span className="label block mb-1.5">Owner group</span>
-                <select
+                <NativeSelect
                   id={`${prefix}-owner`}
-                  className="input"
+                  className="w-full"
                   value={ownerGroup}
                   onChange={(event) => setOwnerGroup(event.target.value)}
                 >
-                  {groups.map((group) => <option key={group} value={group}>{group}</option>)}
-                </select>
+                  {groups.map((group) => <NativeSelectOption key={group} value={group}>{group}</NativeSelectOption>)}
+                </NativeSelect>
               </label>
             )}
           </div>
@@ -617,17 +618,17 @@ export function NewConnectionDialog({
           <div>
             <label htmlFor={`${prefix}-type`} className="block">
               <span className="label block mb-1.5">Type</span>
-              <select
+              <NativeSelect
                 id={`${prefix}-type`}
-                className="input"
+                className="w-full"
                 value={type}
                 aria-describedby={generic ? `${prefix}-type-hint` : undefined}
                 onChange={(event) => changeType(event.target.value)}
               >
                 {Object.entries(CONNECTION_TYPES).map(([id, typeSpec]) => (
-                  <option key={id} value={id}>{typeSpec.label}</option>
+                  <NativeSelectOption key={id} value={id}>{typeSpec.label}</NativeSelectOption>
                 ))}
-              </select>
+              </NativeSelect>
             </label>
             {generic && (
               <p id={`${prefix}-type-hint`} className="mt-1 text-xs text-text-mute">{GENERIC_HINT}</p>
