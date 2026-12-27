@@ -461,7 +461,7 @@ extraEnv: |
   # project (demos/examples/shop) and is rebuilt by `demos / CI` on main; the digest below is the
   # release's pin (stardelt/stardelt#1893). The Secret is the one the pod mounts for the engine's CA.
   - name: PIPELINE_DBT_IMAGE
-    value: ghcr.io/stardelt/dbt:demo@sha256:23342e30fd4c5da38b5534cd68d1c8b344b839b4b64d9703425105d06d02bd5f
+    value: ghcr.io/stardelt/dbt:demo@sha256:f0fd90f286ca03dd3841aa5f5410eb73b0fc9a04684b034ff28f3468189339a1
   - name: PIPELINE_DBT_TRINO_CA_SECRET
     value: trino-ca
   # spark-pipeline tasks (#80 S2c-2): the graph runs in a pod of the pinned Spark image as a
@@ -482,17 +482,17 @@ extraEnv: |
   # (demos/dags/stardelt_pipelines/delta_snapshot.py) gives a `delta-snapshot` task a pod of its
   # own, because the tool image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_DELTA_SNAPSHOT_IMAGE
-    value: ghcr.io/stardelt/delta-snapshot:demo@sha256:c0e4b1d628eca4b4884dbfa6d3d2c6fa800bc38d1732d0ce00a194d10feaf233
+    value: ghcr.io/stardelt/delta-snapshot:demo@sha256:9ddd98e053d9f29438ba71371cc034c834c91ec97703dfa17553bc63859c6477
   # delta-copy tasks (#81 slice 3c): the DAG that runs them
   # (demos/dags/stardelt_pipelines/delta_copy.py) gives a `delta-copy` task a pod of its own,
   # because the tool image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_DELTA_COPY_IMAGE
-    value: ghcr.io/stardelt/delta-copy:demo@sha256:ae6f379a8057cbe1f670fffb69b6cd48e977efd75bc107c4fce03d140be59bc4
+    value: ghcr.io/stardelt/delta-copy:demo@sha256:3e5a8eb44d4a51ce3b85f96b0205f35a020a20ea7bbe7550f540c9b94f9067f5
   # agent tasks (#3794 slice 3b-ii): the DAG that runs them
   # (demos/dags/stardelt_pipelines/agent.py) gives an `agent` task a pod of its own, because the
-  # agent image has no Airflow. The image is a moving tag until the later pin slice.
+  # agent image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_AGENT_IMAGE
-    value: ghcr.io/stardelt/agent:dev
+    value: ghcr.io/stardelt/agent:dev@sha256:921d0fb88d356c879ffcd1e5b081f35274467096c508f134f1d2efa6b031d876
 
 # The internal CA that signs the query engine's certificate (Secret trino-ca, manifests/trino-tls.yaml),
 # mounted into every Airflow container, task pods included, so the pipeline loader can verify

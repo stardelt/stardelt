@@ -26,6 +26,10 @@ APPS = [
     ("stardelt-operator", "helm-values/operator.yaml", "tag", "dev"),
     ("superset", "helm-values/superset.yaml", "tag", "dev"),
     ("airflow", "helm-values/airflow.yaml", "digest", "demo"),
+    ("delta-snapshot", "helm-values/airflow.yaml", "value:delta-snapshot:demo@", "demo"),
+    ("delta-copy", "helm-values/airflow.yaml", "value:delta-copy:demo@", "demo"),
+    ("dbt", "helm-values/airflow.yaml", "value:dbt:demo@", "demo"),
+    ("agent", "helm-values/airflow.yaml", "value:agent:dev@", "dev"),
     ("jupyter", "helm-values/jupyterhub.yaml", "tag", "dev"),
     ("jupyter", "helm-values/airflow.yaml", "notebook", "dev"),
     ("jupyter", "chart/values.yaml", "tag", "dev"),
@@ -57,7 +61,17 @@ def parse_pins(text: str, kind: str) -> list[str]:
     (helm-values/airflow.yaml); anything but exactly one is "no pin".
     kind="notebook": the single `value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:<digest>`
     line (PIPELINE_NOTEBOOK_IMAGE in helm-values/airflow.yaml); exactly one, like "digest".
+    kind="value:<image>:<tag>@": the single `value: ghcr.io/stardelt/<image>:<tag>@sha256:<digest>`
+    line; exactly one, like "digest".
     """
+    if kind.startswith("value:"):
+        spec = kind[len("value:"):]
+        pattern = re.compile(
+            rf"^\s*value: ghcr\.io/stardelt/{re.escape(spec)}(sha256:[0-9a-f]{{64}})\s*$",
+            re.M,
+        )
+        found = pattern.findall(text)
+        return found if len(found) == 1 else []
     if kind == "image":
         pattern = re.compile(
             r"^\s*(?:image:\s+ghcr\.io/stardelt/(?:nova|spark):dev@"

@@ -83,6 +83,16 @@ class ParsePinsTest(unittest.TestCase):
             [],
         )
 
+    def test_parse_a_value_pin(self):
+        digest = "sha256:" + "a" * 64
+        text = "  - name: PIPELINE_DELTA_SNAPSHOT_IMAGE\n    value: ghcr.io/stardelt/delta-snapshot:demo@{}\n".format(digest)
+        self.assertEqual(
+            parse_pins(text, "value:delta-snapshot:demo@"), [digest]
+        )
+        self.assertEqual(
+            parse_pins(text + text, "value:delta-snapshot:demo@"), []
+        )
+
     def test_parse_chart_notebook_tag(self):
         text = (REPO / "chart/values.yaml").read_text()
         pins = parse_pins(text, "tag")

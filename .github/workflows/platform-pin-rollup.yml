@@ -4,10 +4,10 @@ on:
   # GitHub's scheduler on this repository fires the */30 cron about every eight hours
   # (measured 2026-11-09..11). A push to main that rebuilds a pinned image must roll its pin
   # now, not eight hours later; the cron stays as a backstop. Since D49 the pinned images come
-  # from four workflows: platform / Image, operator / Image, nova / Image and demos / CI
-  # (which pushes the Airflow loader, `ghcr.io/stardelt/airflow:demo`).
+  # from the platform / Image, operator / Image, nova / Image, demos / CI (the Airflow loader
+  # and demo tool images) and python / CI (the agent image).
   workflow_run:
-    workflows: ["platform / Image", "operator / Image", "nova / Image", "demos / CI"]
+    workflows: ["platform / Image", "operator / Image", "nova / Image", "demos / CI", "python / CI"]
     types: [completed]
   workflow_dispatch:
 permissions:
