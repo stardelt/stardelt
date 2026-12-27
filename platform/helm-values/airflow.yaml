@@ -57,7 +57,7 @@ images:
     # would silently redeploy a different DAG image.
     repository: ghcr.io/stardelt/airflow
     tag: demo
-    digest: sha256:067767441aac64eb48030a72e400084707612ed6530e2194387ea1d25d58acc2
+    digest: sha256:1a17141b6935592bbcf2a2fd36c4da5fa255c282de811c0ffe1614881eafe358
     pullPolicy: IfNotPresent
 
 # No secrets in this file: scripts/app-secrets.sh generates them per cluster
@@ -335,7 +335,7 @@ env:
   - name: AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY
     value: ghcr.io/stardelt/airflow
   - name: AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG
-    value: "demo@sha256:067767441aac64eb48030a72e400084707612ed6530e2194387ea1d25d58acc2"
+    value: "demo@sha256:1a17141b6935592bbcf2a2fd36c4da5fa255c282de811c0ffe1614881eafe358"
 
 # Secret-backed envs use extraEnv (templated string accepting valueFrom).
 extraEnv: |
@@ -455,13 +455,13 @@ extraEnv: |
   - name: PIPELINE_NOTEBOOK_TRINO_CA_SECRET
     value: trino-ca
   - name: PIPELINE_NOTEBOOK_IMAGE
-    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:98152ef4bd803c31fab2e06f3c40833ee6d549bfe9020bed4abd3bd2b6797ffb
+    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:08a9b94421ffea0f4c44ef7578db3f0ca8c36754ab7c13798ad6d2809fd68e78
   # dbt tasks (#11): the DAG that runs them (demos/dags/stardelt_pipelines/dbt.py) gives a `dbt`
   # task a pod of its own, because the tool image has no Airflow. The image contains the sample
   # project (demos/examples/shop) and is rebuilt by `demos / CI` on main; the digest below is the
   # release's pin (stardelt/stardelt#1893). The Secret is the one the pod mounts for the engine's CA.
   - name: PIPELINE_DBT_IMAGE
-    value: ghcr.io/stardelt/dbt:demo@sha256:f0fd90f286ca03dd3841aa5f5410eb73b0fc9a04684b034ff28f3468189339a1
+    value: ghcr.io/stardelt/dbt:demo@sha256:5941530193043097accc85bb76266bea75e15133000e7a3e680be751435b0aa0
   - name: PIPELINE_DBT_TRINO_CA_SECRET
     value: trino-ca
   # spark-pipeline tasks (#80 S2c-2): the graph runs in a pod of the pinned Spark image as a
@@ -482,17 +482,17 @@ extraEnv: |
   # (demos/dags/stardelt_pipelines/delta_snapshot.py) gives a `delta-snapshot` task a pod of its
   # own, because the tool image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_DELTA_SNAPSHOT_IMAGE
-    value: ghcr.io/stardelt/delta-snapshot:demo@sha256:9ddd98e053d9f29438ba71371cc034c834c91ec97703dfa17553bc63859c6477
+    value: ghcr.io/stardelt/delta-snapshot:demo@sha256:5bcee5f6665b1ad54137d9bbdae70f11a3169e5de02e0fa5311b85ff1ec1c4ca
   # delta-copy tasks (#81 slice 3c): the DAG that runs them
   # (demos/dags/stardelt_pipelines/delta_copy.py) gives a `delta-copy` task a pod of its own,
   # because the tool image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_DELTA_COPY_IMAGE
-    value: ghcr.io/stardelt/delta-copy:demo@sha256:3e5a8eb44d4a51ce3b85f96b0205f35a020a20ea7bbe7550f540c9b94f9067f5
+    value: ghcr.io/stardelt/delta-copy:demo@sha256:74ad6349811c2baa980ded5b561791d873d51eebcbbd8b31950b8700359e3e3a
   # agent tasks (#3794 slice 3b-ii): the DAG that runs them
   # (demos/dags/stardelt_pipelines/agent.py) gives an `agent` task a pod of its own, because the
   # agent image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_AGENT_IMAGE
-    value: ghcr.io/stardelt/agent:dev@sha256:5c8fcf8b37fa766e938944c8f0032d563e1d95524123d2f243f40458b5ebea48
+    value: ghcr.io/stardelt/agent:dev@sha256:e9f50c746c11d8d3f45497eec9c6d6b2593db6eb2929f49d8e9c3b2265f579a6
 
 # The internal CA that signs the query engine's certificate (Secret trino-ca, manifests/trino-tls.yaml),
 # mounted into every Airflow container, task pods included, so the pipeline loader can verify
