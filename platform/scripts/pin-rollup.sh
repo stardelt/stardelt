@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Roll the seven image pins (operator, nova, spark, loader, superset, notebook) to the digests
-# their tags resolve to right now, in one PR.
-# The fourth is the pipeline loader, `ghcr.io/stardelt/airflow:demo` (tag `demo`, not `dev`);
-# the fifth is the BI image, `ghcr.io/stardelt/superset:dev` (two files); the sixth is the
-# notebook image, `ghcr.io/stardelt/jupyter-singleuser:dev`, pinned in three files
+# Roll the ten image pins (operator, nova, spark, loader, superset, notebook and the four
+# demo tool images: delta-snapshot, delta-copy, dbt, agent) to the digests their tags
+# resolve to right now, in one PR.
+# The loader and the demo tool images use tag `demo` and are pinned in helm-values/airflow.yaml;
+# the BI image is `ghcr.io/stardelt/superset:dev` (two files); the notebook image is
+# `ghcr.io/stardelt/jupyter-singleuser:dev`, pinned in three files
 # (helm-values/jupyterhub.yaml, helm-values/airflow.yaml, chart/values.yaml).
 #   bash scripts/pin-rollup.sh            # local: rewrite the files, no git
 #   OPEN_PR=1 bash scripts/pin-rollup.sh  # CI: commit, force-push branch, open/refresh the PR

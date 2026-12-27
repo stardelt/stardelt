@@ -167,11 +167,9 @@ class CheckOperatorPins(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
             airflow = op / "crates/stardelt-operator/values/airflow.yaml"
             text = airflow.read_text()
-            self.assertIn("delta-copy:demo@sha256:", text)
-            moved = text.replace(
-                "delta-copy:demo@sha256:3e5a8eb44d4a51ce3b85f96b0205f35a020a20ea7bbe7550f540c9b94f9067f5",
-                "delta-copy:demo@sha256:" + "0" * 64,
-            )
+            match = re.search(r"delta-copy:demo@sha256:[0-9a-f]{64}", text)
+            self.assertIsNotNone(match)
+            moved = text.replace(match.group(0), "delta-copy:demo@sha256:" + "0" * 64)
             self.assertNotEqual(moved, text)
             airflow.write_text(moved)
             done = self.run_script(op)
