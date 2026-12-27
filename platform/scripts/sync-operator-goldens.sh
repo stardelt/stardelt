@@ -51,6 +51,7 @@ rows=(
   # The delta-snapshot and delta-copy image copies in the airflow values, on both paths.
   "delta-snapshot-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|delta-snapshot:demo@sha256:"
   "delta-copy-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|delta-copy:demo@sha256:"
+  "agent-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|agent:dev@sha256:"
 )
 
 changed=""
@@ -94,7 +95,7 @@ PY
 done
 
 if [ -z "$changed" ]; then
-  echo "sync-operator-goldens: no drift (nova, loader, spark, superset, notebook, notebook-airflow, spark-airflow, dbt-airflow, delta-snapshot-airflow, delta-copy-airflow)"
+  echo "sync-operator-goldens: no drift (nova, loader, spark, superset, notebook, notebook-airflow, spark-airflow, dbt-airflow, delta-snapshot-airflow, delta-copy-airflow, agent-airflow)"
   exit 0
 fi
 echo "sync-operator-goldens: moved${changed}; proving it with check-operator-pins.sh"

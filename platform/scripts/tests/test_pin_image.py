@@ -365,6 +365,53 @@ class PinImageTest(unittest.TestCase):
                 matching[0],
             )
 
+    def test_tool_image_pin_rewrites_only_its_own_value_line(self):
+        digests = {
+            "delta-snapshot": "11" * 32,
+            "delta-copy": "22" * 32,
+            "dbt": "33" * 32,
+            "agent": "44" * 32,
+        }
+        markers = {
+            "delta-snapshot": ("PIPELINE_DELTA_SNAPSHOT_IMAGE", "demo"),
+            "delta-copy": ("PIPELINE_DELTA_COPY_IMAGE", "demo"),
+            "dbt": ("PIPELINE_DBT_IMAGE", "demo"),
+            "agent": ("PIPELINE_AGENT_IMAGE", "dev"),
+        }
+        loader_digest = "ee" * 32
+        for app, (marker, tag) in markers.items():
+            block = (
+                "images:\n"
+                "  airflow:\n"
+                "    digest: sha256:" + loader_digest + "\n"
+                "env:\n"
+                + "".join(
+                    "  - name: {}\n".format(m)
+                    + "    value: ghcr.io/stardelt/{}:{}@sha256:{}\n".format(
+                        name, t, digests[name]
+                    )
+                    for name, (m, t) in markers.items()
+                )
+            )
+            values = self.fixture("helm-values/airflow.yaml", block)
+            proc = self.run_pin(app)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            text = values.read_text()
+            self.assertIn(
+                "ghcr.io/stardelt/{}:{}@".format(app, tag) + DIGEST, text
+            )
+            for other, (other_marker, other_tag) in markers.items():
+                if other == app:
+                    continue
+                self.assertIn(
+                    "ghcr.io/stardelt/{}:{}@sha256:{}".format(
+                        other, other_tag, digests[other]
+                    ),
+                    text,
+                )
+            self.assertIn("digest: sha256:" + loader_digest, text)
+            self.assertEqual(self.calls(), "")
+
     def test_superset_moves_the_worker_and_the_group_roles_job(self):
         zero = "00" * 32
         values = self.fixture(

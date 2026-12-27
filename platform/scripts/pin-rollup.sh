@@ -40,6 +40,11 @@ elif kind == 'jupyter':
     # scripts/check-notebook-image-pin.sh's digest_after applies).
     m = re.search(r'name: ghcr\.io/stardelt/jupyter-singleuser\n'
                   r'(?:\s*#[^\n]*\n)*\s+tag: "dev@(sha256:[0-9a-f]{64})"', text)
+elif kind.startswith('value:'):
+    # `value:` pins in helm-values/airflow.yaml (`value:<image>:<tag>@`).
+    spec = kind[len('value:'):]
+    m = re.search(r'^\s*value:\s*ghcr\.io/stardelt/' + re.escape(spec)
+                  + r'(sha256:[0-9a-f]{64})\s*$', text, re.M)
 else:
     sys.exit(f'unknown kind {kind}')
 if not m:
@@ -92,6 +97,10 @@ old_operator="$(extract_digest "$OP_FILE" operator)"
 old_nova="$(extract_digest "$NOVA_FILE" nova)"
 old_spark="$(extract_digest "$SPARK_FILE" spark)"
 old_airflow="$(extract_digest "$AIRFLOW_FILE" airflow)"
+old_delta_snapshot="$(extract_digest "$AIRFLOW_FILE" "value:delta-snapshot:demo@")"
+old_delta_copy="$(extract_digest "$AIRFLOW_FILE" "value:delta-copy:demo@")"
+old_dbt="$(extract_digest "$AIRFLOW_FILE" "value:dbt:demo@")"
+old_agent="$(extract_digest "$AIRFLOW_FILE" "value:agent:dev@")"
 old_superset="$(extract_digest "$SUPERSET_FILE" superset)"
 old_jupyter="$(extract_digest "$JUPYTER_FILE" jupyter)"
 
@@ -99,6 +108,10 @@ operator_digest="$(pin stardelt-operator)"
 nova_digest="$(pin nova)"
 spark_digest="$(pin spark)"
 airflow_digest="$(pin airflow)"
+delta_snapshot_digest="$(pin delta-snapshot)"
+delta_copy_digest="$(pin delta-copy)"
+dbt_digest="$(pin dbt)"
+agent_digest="$(pin agent)"
 superset_digest="$(pin superset)"
 jupyter_digest="$(pin jupyter)"
 
@@ -107,6 +120,10 @@ operator_digest="$(printf '%s' "$operator_digest" | tr -d '[:space:]')"
 nova_digest="$(printf '%s' "$nova_digest" | tr -d '[:space:]')"
 spark_digest="$(printf '%s' "$spark_digest" | tr -d '[:space:]')"
 airflow_digest="$(printf '%s' "$airflow_digest" | tr -d '[:space:]')"
+delta_snapshot_digest="$(printf '%s' "$delta_snapshot_digest" | tr -d '[:space:]')"
+delta_copy_digest="$(printf '%s' "$delta_copy_digest" | tr -d '[:space:]')"
+dbt_digest="$(printf '%s' "$dbt_digest" | tr -d '[:space:]')"
+agent_digest="$(printf '%s' "$agent_digest" | tr -d '[:space:]')"
 superset_digest="$(printf '%s' "$superset_digest" | tr -d '[:space:]')"
 jupyter_digest="$(printf '%s' "$jupyter_digest" | tr -d '[:space:]')"
 
@@ -115,6 +132,10 @@ changes=()
 [ "$old_nova" != "$nova_digest" ] && changes+=("nova $(short "$old_nova") → $(short "$nova_digest")")
 [ "$old_spark" != "$spark_digest" ] && changes+=("spark $(short "$old_spark") → $(short "$spark_digest")")
 [ "$old_airflow" != "$airflow_digest" ] && changes+=("airflow $(short "$old_airflow") → $(short "$airflow_digest")")
+[ "$old_delta_snapshot" != "$delta_snapshot_digest" ] && changes+=("delta-snapshot $(short "$old_delta_snapshot") → $(short "$delta_snapshot_digest")")
+[ "$old_delta_copy" != "$delta_copy_digest" ] && changes+=("delta-copy $(short "$old_delta_copy") → $(short "$delta_copy_digest")")
+[ "$old_dbt" != "$dbt_digest" ] && changes+=("dbt $(short "$old_dbt") → $(short "$dbt_digest")")
+[ "$old_agent" != "$agent_digest" ] && changes+=("agent $(short "$old_agent") → $(short "$agent_digest")")
 [ "$old_superset" != "$superset_digest" ] && changes+=("superset $(short "$old_superset") → $(short "$superset_digest")")
 [ "$old_jupyter" != "$jupyter_digest" ] && changes+=("jupyter $(short "$old_jupyter") → $(short "$jupyter_digest")")
 
@@ -124,7 +145,7 @@ changes=()
 # squash commit is pinned by the next roll, one cycle later (stardelt/stardelt#1789, option B).
 
 if [ "${#changes[@]}" -eq 0 ]; then
-  echo "pins current (operator $(short "$operator_digest"), nova $(short "$nova_digest"), spark $(short "$spark_digest"), superset $(short "$superset_digest"), airflow $(short "$airflow_digest"), jupyter $(short "$jupyter_digest"))"
+  echo "pins current (operator $(short "$operator_digest"), nova $(short "$nova_digest"), spark $(short "$spark_digest"), superset $(short "$superset_digest"), airflow $(short "$airflow_digest"), delta-snapshot $(short "$delta_snapshot_digest"), delta-copy $(short "$delta_copy_digest"), dbt $(short "$dbt_digest"), agent $(short "$agent_digest"), jupyter $(short "$jupyter_digest"))"
   exit 0
 fi
 
@@ -141,6 +162,21 @@ fi
 # cluster call — this script runs on a GitHub runner with no kubeconfig.
 if [ "$old_airflow" != "$airflow_digest" ]; then
   APP=airflow WRITE_MANIFEST_ONLY=1 ./scripts/pin-image.sh >/dev/null
+fi
+
+# The demo tool images are pinned once each in helm-values/airflow.yaml; their writer
+# lives in pin-image.sh so the rollup and a manual pin cannot drift.
+if [ "$old_delta_snapshot" != "$delta_snapshot_digest" ]; then
+  APP=delta-snapshot WRITE_MANIFEST_ONLY=1 ./scripts/pin-image.sh >/dev/null
+fi
+if [ "$old_delta_copy" != "$delta_copy_digest" ]; then
+  APP=delta-copy WRITE_MANIFEST_ONLY=1 ./scripts/pin-image.sh >/dev/null
+fi
+if [ "$old_dbt" != "$dbt_digest" ]; then
+  APP=dbt WRITE_MANIFEST_ONLY=1 ./scripts/pin-image.sh >/dev/null
+fi
+if [ "$old_agent" != "$agent_digest" ]; then
+  APP=agent WRITE_MANIFEST_ONLY=1 ./scripts/pin-image.sh >/dev/null
 fi
 
 # Superset is pinned in two files; its writer lives in pin-image.sh so the manual and

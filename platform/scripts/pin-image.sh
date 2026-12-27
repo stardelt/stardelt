@@ -32,6 +32,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 deployment_for() {
   case "$1" in
     spark)   echo "" ;;
+    delta-snapshot|delta-copy|dbt|agent) echo "" ;;
     airflow) echo "airflow-api-server" ;;
     jupyter) echo "" ;;
     *)       echo "$1" ;;
@@ -39,10 +40,11 @@ deployment_for() {
 }
 
 # The tag an app publishes, when it is not `dev`: the Airflow loader is built by
-# stardelt-demos and published as `demo`. `TAG=` still overrides it.
+# stardelt-demos and published as `demo`, as are the demo tool images. `TAG=` still
+# overrides it.
 default_tag() {
   case "$1" in
-    airflow) echo "demo" ;;
+    airflow|delta-snapshot|delta-copy|dbt) echo "demo" ;;
     *)       echo "dev" ;;
   esac
 }
@@ -496,6 +498,57 @@ rewrite("helm-values/jupyterhub.yaml", r"name: ghcr\.io/stardelt/jupyter-singleu
 rewrite("helm-values/airflow.yaml", r"name: PIPELINE_NOTEBOOK_IMAGE$", r"^\s*value:")
 rewrite("chart/values.yaml", r"name: ghcr\.io/stardelt/jupyter-singleuser$", r"^\s*tag:")
 PYEOF
+fi
+
+if [ "${WRITE_MANIFEST:-1}" = "1" ]; then
+  case "$APP" in
+    delta-snapshot|delta-copy|dbt|agent)
+      # The demo tool images are pinned once each in helm-values/airflow.yaml, under a
+      # `PIPELINE_*_IMAGE` marker and its `value:` line. Find the marker, then the value
+      # line after it; keep the `ghcr.io/stardelt/<app>:<tag>@` prefix and fail unless
+      # both the marker and its value line are present exactly once.
+      python3 - "$APP" "$REGISTRY/$REPO" "$TAG" "$digest" <<'PYEOF'
+import re, sys
+app, repo, tag, digest = sys.argv[1:5]
+markers = {
+    "delta-snapshot": "PIPELINE_DELTA_SNAPSHOT_IMAGE",
+    "delta-copy": "PIPELINE_DELTA_COPY_IMAGE",
+    "dbt": "PIPELINE_DBT_IMAGE",
+    "agent": "PIPELINE_AGENT_IMAGE",
+}
+marker = markers[app]
+path = "helm-values/airflow.yaml"
+lines = open(path).read().splitlines(keepends=True)
+marks = [
+    i for i, line in enumerate(lines)
+    if re.match(rf"^\s*- name: {re.escape(marker)}\s*$", line)
+]
+if len(marks) != 1:
+    sys.exit(f"expected exactly one {marker} marker in {path}, found {len(marks)}")
+start = marks[0] + 1
+end = len(lines)
+for i in range(start, len(lines)):
+    if re.match(r"^\s*- name:", lines[i]):
+        end = i
+        break
+values = [i for i in range(start, end) if re.match(r"^\s*value:", lines[i])]
+if len(values) != 1:
+    sys.exit(f"expected exactly one value line after {marker} in {path}, found {len(values)}")
+i = values[0]
+prefix = f"{repo}:{tag}"
+new, count = re.subn(
+    rf"^(\s*value:\s*){re.escape(prefix)}(?:@sha256:[0-9a-f]{{64}})?(\s*)$",
+    lambda m: f"{m.group(1)}{prefix}@{digest}{m.group(2)}",
+    lines[i],
+)
+if count != 1:
+    sys.exit(f"expected value line with {prefix}@ in {path}:{i + 1}, found {count}")
+lines[i] = new
+open(path, "w").writelines(lines)
+print(f"› {path}: {app} image pinned to …@{digest[:19]}…")
+PYEOF
+      ;;
+  esac
 fi
 
 if [ "${WRITE_MANIFEST:-1}" = "1" ] && [ "$APP" = "superset" ]; then

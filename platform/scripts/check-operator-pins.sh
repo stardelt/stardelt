@@ -28,6 +28,7 @@ images=(
   "dbt-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|dbt:demo@sha256:"
   "delta-snapshot-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|delta-snapshot:demo@sha256:"
   "delta-copy-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|delta-copy:demo@sha256:"
+  "agent-airflow|helm-values/airflow.yaml|crates/stardelt-operator/values/airflow.yaml|agent:dev@sha256:"
   "external-secrets|helm-values/external-secrets.yaml|crates/stardelt-operator/values/external-secrets.yaml"
   "spark-operator|helm-values/spark-operator.yaml|crates/stardelt-operator/values/spark-operator.yaml"
   "strimzi|helm-values/strimzi.yaml|crates/stardelt-operator/values/kafka.yaml"
