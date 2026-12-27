@@ -111,11 +111,11 @@ export default function RunNotebook() {
 
       <div className="flex flex-wrap items-center gap-2">
         {run.data?.run.state === 'failed' && (
-          <Button type="button" className="py-1.5" onClick={() => void retryFailed()} disabled={retrying}>
+          <Button type="button" size="sm" onClick={() => void retryFailed()} disabled={retrying}>
             Retry failed tasks
           </Button>
         )}
-        <Button type="button" className="py-1.5" onClick={() => void again()} disabled={rerunning}>
+        <Button type="button" size="sm" onClick={() => void again()} disabled={rerunning}>
           Run again
         </Button>
         <a

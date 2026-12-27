@@ -326,7 +326,7 @@ export default function Overview() {
           {failed.map(source => (
             <p key={source.key} className="text-xs text-text-dim mt-2 flex items-center gap-2">
               <span>Could not read {source.label}.</span>
-              <Button type="button" variant="raised" className="px-2 py-0.5 text-xs" onClick={() => void source.query.refetch()}>
+              <Button type="button" variant="raised" size="xs" onClick={() => void source.query.refetch()}>
                 Retry
               </Button>
             </p>
@@ -412,7 +412,7 @@ function PulseCard({ queries, runs, queryCounts, queryDays, runBuckets, runDays 
             {queries.isError ? (
               <p className="text-xs text-text-dim mt-2 flex items-center gap-2">
                 <span>Could not read queries.</span>
-                <Button type="button" variant="raised" className="px-2 py-0.5 text-xs" onClick={() => void queries.refetch()}>
+                <Button type="button" variant="raised" size="xs" onClick={() => void queries.refetch()}>
                   Retry
                 </Button>
               </p>
@@ -433,7 +433,7 @@ function PulseCard({ queries, runs, queryCounts, queryDays, runBuckets, runDays 
             {runs.isError ? (
               <p className="text-xs text-text-dim mt-2 flex items-center gap-2">
                 <span>Could not read runs.</span>
-                <Button type="button" variant="raised" className="px-2 py-0.5 text-xs" onClick={() => void runs.refetch()}>
+                <Button type="button" variant="raised" size="xs" onClick={() => void runs.refetch()}>
                   Retry
                 </Button>
               </p>

@@ -162,11 +162,11 @@ function DestinationRow({ row, onDelete }: { row: Destination; onDelete: () => v
       <td className="td px-3">
         <div className="flex flex-wrap items-center justify-end gap-2">
           {row.kind === 'webhook' && (
-            <Button type="button" variant="raised" className="px-2 py-1 text-xs" disabled={testing} onClick={() => void test()}>
+            <Button type="button" variant="raised" size="xs" disabled={testing} onClick={() => void test()}>
               {testing ? 'Testing…' : 'Test'}
             </Button>
           )}
-          <Button type="button" variant="raised" className="px-2 py-1 text-xs text-bad" onClick={onDelete}>
+          <Button type="button" variant="raised" size="xs" className="text-bad" onClick={onDelete}>
             Delete “{row.name}”
           </Button>
         </div>

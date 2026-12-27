@@ -261,7 +261,7 @@ export default function Evals() {
           {formError != null && <ErrorBox error={formError} />}
 
           <div className="flex items-center gap-2">
-            <Button type="submit" className="py-1.5 px-3 text-sm" disabled={saving}>
+            <Button type="submit" size="sm" disabled={saving}>
               {saving ? 'Saving…' : 'Add eval'}
             </Button>
             <Button

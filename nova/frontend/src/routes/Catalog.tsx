@@ -970,7 +970,7 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
         <div className="space-y-2">
           <div className="text-xs text-text-mute font-mono">
             Time travel: <span className="text-text-dim">SELECT * FROM {sqlTableRef(ns, tbl, catalog)} FOR VERSION AS OF {previewId} LIMIT 100</span>
-            <Button type="button" variant="raised" onClick={() => setPreviewId(null)} className="py-0.5 px-2 text-xs ml-3">Close</Button>
+            <Button type="button" variant="raised" onClick={() => setPreviewId(null)} size="xs" className="ml-3">Close</Button>
           </div>
           <Preview q={preview} />
         </div>
