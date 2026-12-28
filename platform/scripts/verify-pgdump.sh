@@ -262,7 +262,7 @@ RESTORE
     --argjson secretkey "$secretkey" --argjson region "$region" \
     '{
       apiVersion: "v1", kind: "Pod",
-      metadata: { name: $name, namespace: $ns, labels: { "app.kubernetes.io/part-of": "stardelt" } },
+      metadata: { name: $name, namespace: $ns, labels: { "app.kubernetes.io/part-of": "stardelt", "app.kubernetes.io/name": "\($app)-pg-dump" } },
       spec: {
         restartPolicy: "Never",
         automountServiceAccountToken: false,

@@ -1280,6 +1280,71 @@ pub async fn ensure_openfga_network_policy(
     Some(status(NAME, true, "applied: openfga-ingress"))
 }
 
+/// Applies one CNPG Postgres ingress policy and reports it as `name`.
+async fn apply_cnpg_ingress(
+    ctx: &Context,
+    namespace: &str,
+    name: &str,
+    policy: &NetworkPolicy,
+    dry_run: bool,
+) -> ComponentStatus {
+    let policy_name = policy.metadata.name.as_deref().unwrap_or_default();
+    if let Err(e) = apply::<NetworkPolicy>(&ctx.client, namespace, policy, dry_run).await {
+        return status(name, false, e.to_string());
+    }
+    if dry_run {
+        return status(
+            name,
+            false,
+            format!("planned (dry-run): NetworkPolicy {policy_name}"),
+        );
+    }
+    status(name, true, format!("applied: {policy_name}"))
+}
+
+/// The catalog database's ingress policy: only the CNPG operator, Prometheus,
+/// same-cluster peers and Lakekeeper reach `lakekeeper-pg` (stardelt/stardelt#4147).
+pub async fn ensure_lakekeeper_pg_network_policy(
+    ctx: &Context,
+    lh: &Lakehouse,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "lakekeeper-pg-network-policy";
+    if !matches!(lh.spec.catalog.implementation, CatalogImpl::Lakekeeper) {
+        return None;
+    }
+    Some(
+        apply_cnpg_ingress(
+            ctx,
+            namespace,
+            NAME,
+            &network_policy::lakekeeper_pg_ingress(namespace),
+            lh.spec.dry_run,
+        )
+        .await,
+    )
+}
+
+/// The permission store's database ingress policy: only the CNPG operator, Prometheus,
+/// same-cluster peers and OpenFGA reach `openfga-pg` (stardelt/stardelt#4147).
+pub async fn ensure_openfga_pg_network_policy(
+    ctx: &Context,
+    lh: &Lakehouse,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "openfga-pg-network-policy";
+    Some(
+        apply_cnpg_ingress(
+            ctx,
+            namespace,
+            NAME,
+            &network_policy::openfga_pg_ingress(namespace),
+            lh.spec.dry_run,
+        )
+        .await,
+    )
+}
+
 /// The object store's ingress policy, for a SeaweedFS lakehouse only. `byoS3`
 /// installs no store, so there is nothing to select.
 pub async fn ensure_seaweedfs_network_policy(
@@ -1425,6 +1490,101 @@ pub async fn ensure_airflow_network_policy(
         true,
         "applied: airflow-api-server-ingress, airflow-statsd-ingress, airflow-triggerer-ingress",
     ))
+}
+
+/// Keycloak's database ingress policy, for `identity.mode: platform` only
+/// (stardelt/stardelt#4147): only the CNPG operator, Prometheus, same-cluster peers and
+/// Keycloak reach `keycloak-pg`.
+pub async fn ensure_keycloak_pg_network_policy(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "keycloak-pg-network-policy";
+    if spec.identity.mode != IdentityMode::Platform {
+        return None;
+    }
+    Some(
+        apply_cnpg_ingress(
+            ctx,
+            namespace,
+            NAME,
+            &network_policy::keycloak_pg_ingress(namespace),
+            spec.dry_run,
+        )
+        .await,
+    )
+}
+
+/// Nova's database ingress policy, for the `lakehouse` pillar only (stardelt/stardelt#4147):
+/// only the CNPG operator, Prometheus, same-cluster peers and Nova reach `nova-pg`.
+pub async fn ensure_nova_pg_network_policy(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "nova-pg-network-policy";
+    if !spec.pillars.lakehouse {
+        return None;
+    }
+    Some(
+        apply_cnpg_ingress(
+            ctx,
+            namespace,
+            NAME,
+            &network_policy::nova_pg_ingress(namespace),
+            spec.dry_run,
+        )
+        .await,
+    )
+}
+
+/// Superset's database ingress policy, for the `dashboards` pillar only
+/// (stardelt/stardelt#4147): only the CNPG operator, Prometheus, same-cluster peers,
+/// Superset, its group-roles CronJob and its pg-dump CronJob reach `superset-pg`.
+pub async fn ensure_superset_pg_network_policy(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "superset-pg-network-policy";
+    if !spec.pillars.dashboards {
+        return None;
+    }
+    Some(
+        apply_cnpg_ingress(
+            ctx,
+            namespace,
+            NAME,
+            &network_policy::superset_pg_ingress(namespace),
+            spec.dry_run,
+        )
+        .await,
+    )
+}
+
+/// Airflow's database ingress policy, for the `pipelines` pillar only
+/// (stardelt/stardelt#4147): only the CNPG operator, Prometheus, same-cluster peers,
+/// `tier: airflow` pods, its group-roles CronJob and its pg-dump CronJob reach `airflow-pg`.
+pub async fn ensure_airflow_pg_network_policy(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "airflow-pg-network-policy";
+    if !spec.pillars.pipelines {
+        return None;
+    }
+    Some(
+        apply_cnpg_ingress(
+            ctx,
+            namespace,
+            NAME,
+            &network_policy::airflow_pg_ingress(namespace),
+            spec.dry_run,
+        )
+        .await,
+    )
 }
 
 /// OpenBao's ingress policy (stardelt/stardelt#4146, slice 3 of #3098): 8200 admits
@@ -7583,6 +7743,177 @@ mod tests {
             paths.last().cloned().unwrap_or_default(),
             "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/openfga-ingress"
         );
+    }
+
+    #[tokio::test]
+    async fn the_catalog_database_network_policy_is_applied_for_lakekeeper_only() {
+        let (client, requests) = mock_client(false);
+        let status = ensure_lakekeeper_pg_network_policy(&context(client), &lakehouse(), "data")
+            .await
+            .expect("a status");
+        assert_eq!(status.name, "lakekeeper-pg-network-policy");
+        assert!(status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("applied: lakekeeper-pg-ingress")
+        );
+        let paths = applied_paths(&requests);
+        assert_eq!(
+            paths.last().cloned().unwrap_or_default(),
+            "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/lakekeeper-pg-ingress"
+        );
+
+        let lh_polaris: Lakehouse = serde_json::from_value(serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Lakehouse",
+            "metadata": { "name": "main", "namespace": "data", "uid": "u-1" },
+            "spec": {
+                "dryRun": false,
+                "catalog": { "implementation": "polaris" }
+            }
+        }))
+        .expect("deserialize Lakehouse");
+        let (client2, requests2) = mock_client(false);
+        let status2 =
+            ensure_lakekeeper_pg_network_policy(&context(client2), &lh_polaris, "data").await;
+        assert!(status2.is_none());
+        assert!(requests2.lock().expect("requests poisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_catalog_database_network_policy_dry_run_writes_nothing() {
+        let mut lh = lakehouse();
+        lh.spec.dry_run = true;
+        let (client, _requests) = mock_client(false);
+        let status = ensure_lakekeeper_pg_network_policy(&context(client), &lh, "data")
+            .await
+            .expect("a status");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("planned (dry-run): NetworkPolicy lakekeeper-pg-ingress")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_permission_store_database_network_policy_is_applied() {
+        let (client, requests) = mock_client(false);
+        let status = ensure_openfga_pg_network_policy(&context(client), &lakehouse(), "data")
+            .await
+            .expect("a status");
+        assert_eq!(status.name, "openfga-pg-network-policy");
+        assert!(status.ready);
+        let paths = applied_paths(&requests);
+        assert_eq!(
+            paths.last().cloned().unwrap_or_default(),
+            "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/openfga-pg-ingress"
+        );
+    }
+
+    #[tokio::test]
+    async fn platform_cnpg_network_policies_exist_only_with_their_component() {
+        let (client, requests) = mock_client(false);
+        assert!(
+            ensure_keycloak_pg_network_policy(
+                &context(client.clone()),
+                &platform("none", false),
+                "stardelt"
+            )
+            .await
+            .is_none()
+        );
+        assert!(
+            ensure_nova_pg_network_policy(
+                &context(client.clone()),
+                &platform_with_lakehouse(false, false),
+                "stardelt"
+            )
+            .await
+            .is_none()
+        );
+        assert!(
+            ensure_superset_pg_network_policy(
+                &context(client.clone()),
+                &platform_with_dashboards(false, false),
+                "stardelt"
+            )
+            .await
+            .is_none()
+        );
+        assert!(
+            ensure_airflow_pg_network_policy(
+                &context(client.clone()),
+                &platform_with_pipelines(false, false),
+                "stardelt"
+            )
+            .await
+            .is_none()
+        );
+        assert!(requests.lock().expect("requests poisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn platform_cnpg_network_policies_are_applied_for_each_component() {
+        let (client, requests) = mock_client(false);
+        let keycloak = ensure_keycloak_pg_network_policy(
+            &context(client.clone()),
+            &platform("platform", false),
+            "stardelt",
+        )
+        .await
+        .expect("a status");
+        assert_eq!(keycloak.name, "keycloak-pg-network-policy");
+        assert_eq!(
+            keycloak.message.as_deref(),
+            Some("applied: keycloak-pg-ingress")
+        );
+        let nova = ensure_nova_pg_network_policy(
+            &context(client.clone()),
+            &platform_with_lakehouse(true, false),
+            "stardelt",
+        )
+        .await
+        .expect("a status");
+        assert_eq!(nova.name, "nova-pg-network-policy");
+        assert_eq!(nova.message.as_deref(), Some("applied: nova-pg-ingress"));
+        let superset = ensure_superset_pg_network_policy(
+            &context(client.clone()),
+            &platform_with_dashboards(true, false),
+            "stardelt",
+        )
+        .await
+        .expect("a status");
+        assert_eq!(superset.name, "superset-pg-network-policy");
+        assert_eq!(
+            superset.message.as_deref(),
+            Some("applied: superset-pg-ingress")
+        );
+        let airflow = ensure_airflow_pg_network_policy(
+            &context(client),
+            &platform_with_pipelines(true, false),
+            "stardelt",
+        )
+        .await
+        .expect("a status");
+        assert_eq!(airflow.name, "airflow-pg-network-policy");
+        assert_eq!(
+            airflow.message.as_deref(),
+            Some("applied: airflow-pg-ingress")
+        );
+        let paths = applied_paths(&requests);
+        for policy in [
+            "keycloak-pg-ingress",
+            "nova-pg-ingress",
+            "superset-pg-ingress",
+            "airflow-pg-ingress",
+        ] {
+            assert!(
+                paths
+                    .iter()
+                    .any(|p| p.ends_with(&format!("/networkpolicies/{policy}"))),
+                "{policy} not applied: {paths:?}"
+            );
+        }
     }
 
     #[tokio::test]

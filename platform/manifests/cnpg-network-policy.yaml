@@ -1,0 +1,312 @@
+# The CloudNative-PG Postgres clusters' ingress gate (stardelt/stardelt#4147,
+# #3098 slice 4).
+#
+# All six clusters (`lakekeeper-pg`, `openfga-pg`, `keycloak-pg`, `nova-pg`,
+# `superset-pg`, `airflow-pg`) accept TCP 5432 (Postgres), 8000 (the CNPG
+# instance manager) and 9187 (the Prometheus exporter). Before these policies any
+# pod in the platform namespace could reach all three. Each policy selects one
+# cluster (`cnpg.io/cluster: <cluster>`):
+#
+#   - 8000: the CNPG operator (any namespace, `app.kubernetes.io/name:
+#     cloudnative-pg`) and same-cluster peers only.
+#   - 9187: a Prometheus scraper from any namespace, read-only.
+#   - 5432: same-cluster peers and the cluster's owning service only — the
+#     lakekeeper, openfga, keycloak, nova, superset or airflow pods. The
+#     `superset-pg-dump` / `airflow-pg-dump` backup Jobs and the group-roles
+#     CronJobs are admitted by label. `plugin-barman-cloud` runs as a sidecar
+#     inside every CNPG pod and needs no external ingress.
+#
+# Kubelet probes and node-sourced `kubectl port-forward` come from the node and
+# stay unaffected. Needs a CNI that enforces NetworkPolicy — k3s does. To debug
+# from another client, delete the policy for the session:
+#
+#   kubectl delete networkpolicy lakekeeper-pg-ingress -n stardelt
+#
+# Re-apply with `kubectl apply -f manifests/cnpg-network-policy.yaml`;
+# `make uninstall` removes them too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lakekeeper-pg-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: lakekeeper-pg
+  policyTypes: [Ingress]
+  ingress:
+    # CNPG operator (instance manager / API): 8000 from the operator and same-cluster peers.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: lakekeeper-pg
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Metrics: Prometheus scrapes 9187 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9187
+    # Postgres: same-cluster peers and the owning service only.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: lakekeeper-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lakekeeper
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openfga-pg-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: openfga-pg
+  policyTypes: [Ingress]
+  ingress:
+    # CNPG operator (instance manager / API): 8000 from the operator and same-cluster peers.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: openfga-pg
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Metrics: Prometheus scrapes 9187 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9187
+    # Postgres: same-cluster peers and the owning service only.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: openfga-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: openfga
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak-pg-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: keycloak-pg
+  policyTypes: [Ingress]
+  ingress:
+    # CNPG operator (instance manager / API): 8000 from the operator and same-cluster peers.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: keycloak-pg
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Metrics: Prometheus scrapes 9187 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9187
+    # Postgres: same-cluster peers and the owning service only.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: keycloak-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: keycloak
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nova-pg-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: nova-pg
+  policyTypes: [Ingress]
+  ingress:
+    # CNPG operator (instance manager / API): 8000 from the operator and same-cluster peers.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: nova-pg
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Metrics: Prometheus scrapes 9187 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9187
+    # Postgres: same-cluster peers and the owning service only.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: nova-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nova
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: superset-pg-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: superset-pg
+  policyTypes: [Ingress]
+  ingress:
+    # CNPG operator (instance manager / API): 8000 from the operator and same-cluster peers.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: superset-pg
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Metrics: Prometheus scrapes 9187 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9187
+    # Postgres: same-cluster peers and the owning service only.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: superset-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: superset
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: superset-group-roles
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: superset-pg-dump
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: airflow-pg-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: airflow-pg
+  policyTypes: [Ingress]
+  ingress:
+    # CNPG operator (instance manager / API): 8000 from the operator and same-cluster peers.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: airflow-pg
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Metrics: Prometheus scrapes 9187 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9187
+    # Postgres: same-cluster peers and the owning service only.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: airflow-pg
+        - podSelector:
+            matchLabels:
+              tier: airflow
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: airflow-group-roles
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: airflow-pg-dump
+      ports:
+        - protocol: TCP
+          port: 5432

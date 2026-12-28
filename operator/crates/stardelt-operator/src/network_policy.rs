@@ -893,6 +893,128 @@ pub fn openbao_ingress(namespace: &str) -> NetworkPolicy {
     }
 }
 
+/// The CNPG Postgres clusters' ingress policies (stardelt/stardelt#4147, slice 4 of
+/// #3098): TCP 8000 (the instance manager) admits the CNPG operator and same-cluster peers,
+/// 9187 (the Prometheus exporter) admits a Prometheus scraper in any namespace, and 5432
+/// (Postgres) admits same-cluster peers and the cluster's owning callers only. Mirrors
+/// stardelt-platform/manifests/cnpg-network-policy.yaml.
+pub const CNPG_PG_PORT: i32 = 5432;
+/// The CNPG instance manager's API port.
+pub const CNPG_MANAGER_PORT: i32 = 8000;
+/// The CNPG instance manager's Prometheus exporter port.
+pub const CNPG_METRICS_PORT: i32 = 9187;
+/// The CNPG operator's pod label (`app.kubernetes.io/name: cloudnative-pg`).
+pub const CNPG_OPERATOR_LABEL: (&str, &str) = ("app.kubernetes.io/name", "cloudnative-pg");
+/// The label every CNPG pod carries: the name of its `Cluster`.
+pub const CNPG_CLUSTER_LABEL: &str = "cnpg.io/cluster";
+
+/// The `<cluster>-ingress` policy for one CNPG Postgres cluster. `callers` are the pod
+/// label sets in the same namespace admitted to Postgres 5432 besides the cluster's own
+/// pods.
+pub fn cnpg_ingress(cluster: &str, namespace: &str, callers: &[(&str, &str)]) -> NetworkPolicy {
+    let mut metadata = meta(&format!("{cluster}-ingress"), namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    let mut postgres_from = vec![peer(&[(CNPG_CLUSTER_LABEL, cluster)])];
+    postgres_from.extend(callers.iter().map(|labels| peer(&[*labels])));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([(
+                    CNPG_CLUSTER_LABEL.to_string(),
+                    cluster.to_string(),
+                )])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![
+                NetworkPolicyIngressRule {
+                    from: Some(vec![
+                        peer_any_namespace(&[CNPG_OPERATOR_LABEL]),
+                        peer(&[(CNPG_CLUSTER_LABEL, cluster)]),
+                    ]),
+                    ports: Some(vec![port(CNPG_MANAGER_PORT)]),
+                },
+                NetworkPolicyIngressRule {
+                    from: Some(vec![peer_any_namespace(&[(
+                        "app.kubernetes.io/name",
+                        "prometheus",
+                    )])]),
+                    ports: Some(vec![port(CNPG_METRICS_PORT)]),
+                },
+                NetworkPolicyIngressRule {
+                    from: Some(postgres_from),
+                    ports: Some(vec![port(CNPG_PG_PORT)]),
+                },
+            ]),
+            egress: None,
+        }),
+    }
+}
+
+/// The catalog database's ingress policy.
+pub fn lakekeeper_pg_ingress(namespace: &str) -> NetworkPolicy {
+    cnpg_ingress(
+        "lakekeeper-pg",
+        namespace,
+        &[("app.kubernetes.io/name", "lakekeeper")],
+    )
+}
+
+/// The permission store's database ingress policy.
+pub fn openfga_pg_ingress(namespace: &str) -> NetworkPolicy {
+    cnpg_ingress(
+        "openfga-pg",
+        namespace,
+        &[("app.kubernetes.io/name", "openfga")],
+    )
+}
+
+/// Keycloak's database ingress policy.
+pub fn keycloak_pg_ingress(namespace: &str) -> NetworkPolicy {
+    cnpg_ingress(
+        "keycloak-pg",
+        namespace,
+        &[("app.kubernetes.io/name", "keycloak")],
+    )
+}
+
+/// Nova's database ingress policy.
+pub fn nova_pg_ingress(namespace: &str) -> NetworkPolicy {
+    cnpg_ingress("nova-pg", namespace, &[("app.kubernetes.io/name", "nova")])
+}
+
+/// Superset's database ingress policy: Superset's own pods, the group-roles CronJob and
+/// the pg-dump CronJob.
+pub fn superset_pg_ingress(namespace: &str) -> NetworkPolicy {
+    cnpg_ingress(
+        "superset-pg",
+        namespace,
+        &[
+            ("app.kubernetes.io/name", "superset"),
+            ("app.kubernetes.io/name", "superset-group-roles"),
+            ("app.kubernetes.io/name", "superset-pg-dump"),
+        ],
+    )
+}
+
+/// Airflow's database ingress policy: every `tier: airflow` pod, the group-roles CronJob
+/// and the pg-dump CronJob.
+pub fn airflow_pg_ingress(namespace: &str) -> NetworkPolicy {
+    cnpg_ingress(
+        "airflow-pg",
+        namespace,
+        &[
+            ("tier", "airflow"),
+            ("app.kubernetes.io/name", "airflow-group-roles"),
+            ("app.kubernetes.io/name", "airflow-pg-dump"),
+        ],
+    )
+}
+
 /// SeaweedFS's own pods reach the filer, master and volume servers on every port; a pod
 /// labelled `app.kubernetes.io/name: prometheus` in any namespace reads 9327 only.
 /// The S3 gateway (8333) stays open: it checks an access key.
@@ -2219,6 +2341,159 @@ mod tests {
             ])
         );
         assert!(peers[0].namespace_selector.is_none());
+    }
+
+    #[test]
+    fn cnpg_ingress_policies_admit_the_operator_prometheus_peers_and_owning_callers() {
+        type CnpgCase = (
+            &'static str,
+            NetworkPolicy,
+            Vec<(&'static str, &'static str)>,
+        );
+        let cases: [CnpgCase; 6] = [
+            (
+                "lakekeeper-pg",
+                lakekeeper_pg_ingress("data"),
+                vec![("app.kubernetes.io/name", "lakekeeper")],
+            ),
+            (
+                "openfga-pg",
+                openfga_pg_ingress("data"),
+                vec![("app.kubernetes.io/name", "openfga")],
+            ),
+            (
+                "keycloak-pg",
+                keycloak_pg_ingress("data"),
+                vec![("app.kubernetes.io/name", "keycloak")],
+            ),
+            (
+                "nova-pg",
+                nova_pg_ingress("data"),
+                vec![("app.kubernetes.io/name", "nova")],
+            ),
+            (
+                "superset-pg",
+                superset_pg_ingress("data"),
+                vec![
+                    ("app.kubernetes.io/name", "superset"),
+                    ("app.kubernetes.io/name", "superset-group-roles"),
+                    ("app.kubernetes.io/name", "superset-pg-dump"),
+                ],
+            ),
+            (
+                "airflow-pg",
+                airflow_pg_ingress("data"),
+                vec![
+                    ("tier", "airflow"),
+                    ("app.kubernetes.io/name", "airflow-group-roles"),
+                    ("app.kubernetes.io/name", "airflow-pg-dump"),
+                ],
+            ),
+        ];
+        for (cluster, policy, callers) in cases {
+            let expected_name = format!("{cluster}-ingress");
+            assert_eq!(
+                policy.metadata.name.as_deref(),
+                Some(expected_name.as_str()),
+                "{cluster}"
+            );
+            assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+            assert_eq!(
+                policy
+                    .metadata
+                    .labels
+                    .as_ref()
+                    .unwrap()
+                    .get("app.kubernetes.io/part-of")
+                    .map(String::as_str),
+                Some("stardelt")
+            );
+            let spec = policy.spec.as_ref().expect("spec");
+            assert_eq!(
+                spec.pod_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_labels
+                    .as_ref()
+                    .unwrap(),
+                &BTreeMap::from([("cnpg.io/cluster".to_string(), cluster.to_string())]),
+                "{cluster}"
+            );
+            assert_eq!(
+                spec.policy_types.as_ref().unwrap(),
+                &vec!["Ingress".to_string()]
+            );
+            assert!(spec.egress.is_none());
+            let ingress = spec.ingress.as_ref().expect("rules");
+            assert_eq!(ingress.len(), 3, "{cluster}");
+
+            // 8000: CNPG operator in any namespace and same-cluster peers.
+            assert_eq!(
+                ingress[0].ports.as_ref().unwrap(),
+                &vec![port(CNPG_MANAGER_PORT)]
+            );
+            let operator_peers = ingress[0].from.as_ref().expect("peers");
+            assert_eq!(operator_peers.len(), 2, "{cluster}");
+            let operator = &operator_peers[0];
+            assert!(
+                operator
+                    .namespace_selector
+                    .as_ref()
+                    .is_some_and(|s| s.match_labels.is_none() && s.match_expressions.is_none())
+            );
+            assert_eq!(
+                owner_labels(operator),
+                BTreeMap::from([(
+                    "app.kubernetes.io/name".to_string(),
+                    "cloudnative-pg".to_string()
+                )])
+            );
+            assert_eq!(
+                owner_labels(&operator_peers[1]),
+                BTreeMap::from([("cnpg.io/cluster".to_string(), cluster.to_string())])
+            );
+            assert!(operator_peers[1].namespace_selector.is_none());
+
+            // 9187: Prometheus in any namespace.
+            assert_eq!(
+                ingress[1].ports.as_ref().unwrap(),
+                &vec![port(CNPG_METRICS_PORT)]
+            );
+            let scraper = &ingress[1].from.as_ref().expect("peers")[0];
+            assert!(
+                scraper
+                    .namespace_selector
+                    .as_ref()
+                    .is_some_and(|s| s.match_labels.is_none() && s.match_expressions.is_none())
+            );
+            assert_eq!(
+                owner_labels(scraper),
+                BTreeMap::from([(
+                    "app.kubernetes.io/name".to_string(),
+                    "prometheus".to_string()
+                )])
+            );
+
+            // 5432: same-cluster peers and the owning callers.
+            assert_eq!(
+                ingress[2].ports.as_ref().unwrap(),
+                &vec![port(CNPG_PG_PORT)]
+            );
+            let postgres = ingress[2].from.as_ref().expect("peers");
+            assert_eq!(postgres.len(), callers.len() + 1, "{cluster}");
+            assert_eq!(
+                owner_labels(&postgres[0]),
+                BTreeMap::from([("cnpg.io/cluster".to_string(), cluster.to_string())])
+            );
+            let expected: Vec<BTreeMap<String, String>> = callers
+                .iter()
+                .map(|(k, v)| BTreeMap::from([((*k).to_string(), (*v).to_string())]))
+                .collect();
+            let actual: Vec<BTreeMap<String, String>> =
+                postgres[1..].iter().map(owner_labels).collect();
+            assert_eq!(actual, expected, "{cluster}");
+            assert!(postgres.iter().all(|p| p.namespace_selector.is_none()));
+        }
     }
 
     #[test]
