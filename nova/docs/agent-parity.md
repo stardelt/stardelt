@@ -7,9 +7,9 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | Status | Operations |
 |---|---|
 | cli | 24 |
-| excluded | 13 |
+| excluded | 9 |
 | not exposed | 72 |
-| tool | 112 |
+| tool | 116 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -35,10 +35,10 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `agent_pods_job_start` | `POST /api/agent-pods/{name}/jobs` | execute | no | startPodJob | — | yes | not exposed | — |
 | `agent_pods_list` | `GET /api/agent-pods` | read | yes | agentPods | platform_read | no | tool | — |
 | `agent_pods_stop` | `DELETE /api/agent-pods/{name}` | execute | no | stopAgentPod | — | no | not exposed | — |
-| `apps_detail` | `GET /api/apps/{id}` | read | yes | app | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
+| `apps_detail` | `GET /api/apps/{id}` | read | yes | app | platform_read | no | tool | — |
 | `apps_embeds` | `GET /api/embeds` | read | yes | embeds | platform_read | no | tool | — |
 | `apps_links` | `GET /api/apps/links` | read | yes | links | platform_read | no | tool | — |
-| `apps_list` | `GET /api/apps` | read | yes | apps | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
+| `apps_list` | `GET /api/apps` | read | yes | apps | platform_read | no | tool | — |
 | `ask_action_approve` | `POST /api/ask/actions/{id}/approve` | data | no | askActionApprove | — | yes | not exposed | — |
 | `ask_action_reject` | `POST /api/ask/actions/{id}/reject` | metadata | no | askActionReject | — | yes | not exposed | — |
 | `ask_actions_list` | `GET /api/ask/actions` | read | no | askActions | — | yes | not exposed | — |
@@ -213,7 +213,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `table_rollback` | `POST /api/catalog/tables/{ns}/{tbl}/rollback` | destructive | yes | rollback | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
 | `tables_list` | `GET /api/catalog/namespaces/{ns}/tables` | read | yes | tables | platform_read | yes | tool | — |
 | `tables_transfer` | `POST /api/transfer` | data | yes | transfer | propose_actions | no | tool | — |
-| `trino_cluster` | `GET /api/trino/cluster` | read | yes | trinoCluster | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
+| `trino_cluster` | `GET /api/trino/cluster` | read | yes | trinoCluster | platform_read | no | tool | — |
 | `verified_queries_check` | `POST /api/verified-queries/{id}/check` | read | yes | checkVerifiedQuery | platform_read | yes | tool | — |
 | `verified_queries_check_all` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries/check` | read | yes | checkAllVerifiedQueries | platform_read | yes | tool | — |
 | `verified_queries_create` | `POST /api/catalog/tables/{ns}/{tbl}/verified-queries` | metadata | yes | createVerifiedQuery | propose_actions | yes | tool | — |
@@ -230,7 +230,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `warehouse_info` | `GET /api/catalog/warehouse` | read | yes | warehouse | platform_read | yes | tool | — |
 | `warehouses_list` | `GET /api/warehouses` | read | yes | warehouses | platform_read | yes | tool | — |
 | `warehouses_start` | `POST /api/warehouses/{name}/start` | execute | yes | warehouseStart | propose_actions | yes | tool | — |
-| `workloads_list` | `GET /api/workloads` | read | yes | workloads | — | no | excluded | read gap: an administrator page is served by admin_router, outside platform_read (#3512) (#3100, until 2027-03-31) |
+| `workloads_list` | `GET /api/workloads` | read | yes | workloads | platform_read | no | tool | — |
 | `workspace_get` | `GET /api/workspace` | read | yes | workspace | platform_read | yes | tool | — |
 | `workspace_start` | `POST /api/workspace/start` | execute | yes | startWorkspace | propose_actions | yes | tool | — |
 | `workspace_stop` | `POST /api/workspace/stop` | execute | yes | stopWorkspace | propose_actions | yes | tool | — |

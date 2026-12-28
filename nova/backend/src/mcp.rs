@@ -2362,8 +2362,10 @@ async fn body_of(response: Response) -> (StatusCode, Value) {
 /// `openapi/agent-tools.json` maps `platform_read` to exactly this list.
 pub(crate) const PLATFORM_READ_OPERATIONS: &[&str] = &[
     "agent_pods_list",
+    "apps_detail",
     "apps_embeds",
     "apps_links",
+    "apps_list",
     "catalog_metrics_get",
     "deployments_get",
     "deployments_list",
@@ -2399,11 +2401,13 @@ pub(crate) const PLATFORM_READ_OPERATIONS: &[&str] = &[
     "streams_validate",
     "table_history",
     "tables_list",
+    "trino_cluster",
     "verified_queries_check",
     "verified_queries_check_all",
     "volume_files_list",
     "warehouse_info",
     "warehouses_list",
+    "workloads_list",
     "workspace_get",
 ];
 
@@ -2763,8 +2767,15 @@ async fn platform_read(
     };
     request.extensions_mut().insert(principal.clone());
     // `app()` serves the API router under `/api`; the contract's paths carry that prefix.
+    // The administrator reads (`apps_list`, `apps_detail`, `trino_cluster`, `workloads_list`)
+    // live in `admin_router()`, gated by `auth::require_admin` as they are for the browser.
+    // In dev mode `main` merges that table with no gate, so platform_read does the same.
+    let mut admin = crate::admin_router();
+    if !state.auth_dev {
+        admin = admin.route_layer(axum::middleware::from_fn(crate::auth::require_admin));
+    }
     let router = Router::new()
-        .nest("/api", crate::api_router())
+        .nest("/api", crate::api_router().merge(admin))
         .with_state(state.clone());
     let response = match tower::ServiceExt::oneshot(router, request).await {
         Ok(response) => response,
@@ -5121,6 +5132,42 @@ mod tests {
                 text_of(&result).starts_with("platform_read reads only these operations"),
                 "{operation}: {result}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn platform_read_admin_operations_need_an_administrator() {
+        let (app, _dir) = test_app("mcp-platform-read-admin", true);
+        for (operation, arguments) in [
+            ("apps_list", json!({ "operation": "apps_list" })),
+            ("trino_cluster", json!({ "operation": "trino_cluster" })),
+            (
+                "apps_detail",
+                json!({ "operation": "apps_detail", "path": { "id": "nova" } }),
+            ),
+            ("workloads_list", json!({ "operation": "workloads_list" })),
+        ] {
+            let result = call_as(app.clone(), "member", "platform_read", arguments.clone()).await;
+            assert_eq!(result["isError"], true, "{operation}: {result}");
+            assert_eq!(text_of(&result), "forbidden", "{operation}: {result}");
+
+            let result = call_as(app.clone(), "admin", "platform_read", arguments).await;
+            assert_ne!(
+                text_of(&result),
+                "forbidden",
+                "{operation}: an administrator passes the admin gate: {result}"
+            );
+            if operation == "trino_cluster" {
+                assert!(
+                    text_of(&result).contains("query engine is not answering"),
+                    "{operation}: the handler ran and reached the absent engine: {result}"
+                );
+            } else {
+                assert!(
+                    result.get("isError").is_none(),
+                    "{operation}: the administrator reaches the handler: {result}"
+                );
+            }
         }
     }
 
