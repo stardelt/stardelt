@@ -3455,9 +3455,11 @@ pub struct FlowQuery {
 pub struct TaskFlowView {
     /// The task id from the `task=` client tag.
     pub task: String,
-    /// Tables the task read (query log and lineage), sorted; inspection datasets removed.
+    /// Tables the task read in finished query-log statements, sorted; internal inspection
+    /// datasets and catalogs the caller may not browse are left out.
     pub reads: Vec<String>,
-    /// Tables the task wrote, sorted; inspection datasets removed.
+    /// Tables the task wrote in finished query-log statements, sorted; internal inspection
+    /// datasets and catalogs the caller may not browse are left out.
     pub writes: Vec<String>,
     /// When the task last finished a query in the window, RFC 3339; `None` when no query did.
     pub last_seen: Option<String>,
@@ -3477,15 +3479,32 @@ pub struct PipelineFlowResponse {
     pub outputs: Vec<String>,
     /// One row per observed task, sorted by task id.
     pub tasks: Vec<TaskFlowView>,
+    /// True when the window held more tasks or tables than this answer carries.
+    pub truncated: bool,
 }
 
-/// One finished query of the pipeline, as the flow aggregation reads it.
+/// At most this many tasks are returned per flow answer.
+pub(crate) const MAX_FLOW_TASKS: usize = 200;
+/// At most this many pipeline-level query-log table rows (read or written) are returned.
+pub(crate) const MAX_FLOW_TABLES: usize = 500;
+/// At most this many per-task table rows (task, table, direction) are returned.
+pub(crate) const MAX_FLOW_TASK_TABLES: usize = 2000;
+/// At most this many lineage edge or lineage read rows are returned.
+pub(crate) const MAX_FLOW_LINEAGE_ROWS: usize = 500;
+
+/// One observed task, as the flow aggregation reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FlowQueryRow {
-    pub client_tags: Vec<String>,
-    pub reads: Vec<String>,
-    pub writes: Vec<String>,
+pub(crate) struct FlowTaskRow {
+    pub task: String,
     pub last_seen: Option<String>,
+}
+
+/// One observed table, attributed to a task (`task` is `Some`) or to the pipeline (`None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FlowTableRow {
+    pub task: Option<String>,
+    pub table: String,
+    pub output: bool,
 }
 
 /// One lineage edge of the pipeline, as the flow aggregation reads it.
@@ -3503,9 +3522,14 @@ pub(crate) struct FlowReadRow {
     pub name: String,
 }
 
-/// A dotted table identifier with inspection datasets removed (`None` for an empty or
-/// internal one).
-fn observed_dotted_table(dotted: &str) -> Option<String> {
+/// Whether `catalog` is one the caller may browse; an empty set means no restriction.
+fn flow_catalog_allowed(catalog: &str, allowed_catalogs: &BTreeSet<String>) -> bool {
+    allowed_catalogs.is_empty() || allowed_catalogs.contains(catalog)
+}
+
+/// A dotted table identifier with inspection datasets and unreadable catalogs removed
+/// (`None` for an empty, internal or hidden table).
+fn observed_dotted_table(dotted: &str, allowed_catalogs: &BTreeSet<String>) -> Option<String> {
     if dotted.is_empty() {
         return None;
     }
@@ -3516,72 +3540,93 @@ fn observed_dotted_table(dotted: &str) -> Option<String> {
     if crate::lineage_api::is_inspection_dataset(ns, name) {
         return None;
     }
+    let catalog = ns.split('.').next().unwrap_or(ns);
+    if !flow_catalog_allowed(catalog, allowed_catalogs) {
+        return None;
+    }
     Some(dotted.to_string())
 }
 
-/// A lineage dataset (namespace and name are separate) with inspection datasets removed.
-fn observed_lineage_table(namespace: &str, name: &str) -> Option<String> {
+/// A lineage dataset (namespace and name are separate) with inspection datasets and
+/// unreadable catalogs removed.
+fn observed_lineage_table(
+    namespace: &str,
+    name: &str,
+    allowed_catalogs: &BTreeSet<String>,
+) -> Option<String> {
     if namespace.is_empty()
         || name.is_empty()
         || crate::lineage_api::is_inspection_dataset(namespace, name)
     {
         return None;
     }
+    let catalog = namespace.split('.').next().unwrap_or(namespace);
+    if !flow_catalog_allowed(catalog, allowed_catalogs) {
+        return None;
+    }
     Some(format!("{namespace}.{name}"))
 }
 
-/// Aggregate observed query-log rows, lineage edges and lineage reads into the flow response:
-/// per-task reads/writes with the latest finish time, plus the pipeline-level inputs/outputs.
+/// Aggregate the observed task rows, table rows, lineage edges and lineage reads into the
+/// flow response. The caller filters the tables by catalog visibility here so the pure
+/// function stays easy to unit-test.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_pipeline_flow(
     namespace: &str,
     name: &str,
     days: i32,
-    queries: &[FlowQueryRow],
+    allowed_catalogs: &BTreeSet<String>,
+    task_rows: &[FlowTaskRow],
+    table_rows: &[FlowTableRow],
     edges: &[FlowEdgeRow],
     reads: &[FlowReadRow],
+    truncated: bool,
 ) -> PipelineFlowResponse {
-    #[derive(Default)]
-    struct TaskAcc {
-        reads: BTreeSet<String>,
-        writes: BTreeSet<String>,
-        last_seen: Option<String>,
-    }
     let mut inputs: BTreeSet<String> = BTreeSet::new();
     let mut outputs: BTreeSet<String> = BTreeSet::new();
-    let mut tasks: BTreeMap<String, TaskAcc> = BTreeMap::new();
+    let mut tasks: BTreeMap<String, TaskFlowView> = BTreeMap::new();
+    for row in task_rows {
+        tasks.insert(
+            row.task.clone(),
+            TaskFlowView {
+                task: row.task.clone(),
+                reads: Vec::new(),
+                writes: Vec::new(),
+                last_seen: row.last_seen.clone(),
+            },
+        );
+    }
 
-    for row in queries {
-        let reads: Vec<String> = row
-            .reads
-            .iter()
-            .filter_map(|table| observed_dotted_table(table))
-            .collect();
-        let writes: Vec<String> = row
-            .writes
-            .iter()
-            .filter_map(|table| observed_dotted_table(table))
-            .collect();
-        inputs.extend(reads.iter().cloned());
-        outputs.extend(writes.iter().cloned());
-        let task = row
-            .client_tags
-            .iter()
-            .find_map(|tag| tag.strip_prefix("task="))
-            .filter(|task| !task.is_empty());
-        if let Some(task) = task {
-            let acc = tasks.entry(task.to_string()).or_default();
-            acc.reads.extend(reads);
-            acc.writes.extend(writes);
-            if let Some(last_seen) = &row.last_seen
-                && acc.last_seen.as_deref() < Some(last_seen.as_str())
-            {
-                acc.last_seen = Some(last_seen.clone());
+    for row in table_rows {
+        let Some(table) = observed_dotted_table(&row.table, allowed_catalogs) else {
+            continue;
+        };
+        if row.output {
+            outputs.insert(table.clone());
+        } else {
+            inputs.insert(table.clone());
+        }
+        if let Some(task) = row.task.as_deref()
+            && let Some(view) = tasks.get_mut(task)
+        {
+            if row.output {
+                view.writes.push(table);
+            } else {
+                view.reads.push(table);
             }
         }
     }
+    for view in tasks.values_mut() {
+        view.reads.sort();
+        view.reads.dedup();
+        view.writes.sort();
+        view.writes.dedup();
+    }
 
     for edge in edges {
-        if let Some(identifier) = observed_lineage_table(&edge.namespace, &edge.name) {
+        if let Some(identifier) =
+            observed_lineage_table(&edge.namespace, &edge.name, allowed_catalogs)
+        {
             if edge.output {
                 outputs.insert(identifier);
             } else {
@@ -3590,7 +3635,9 @@ pub(crate) fn build_pipeline_flow(
         }
     }
     for read in reads {
-        if let Some(identifier) = observed_lineage_table(&read.namespace, &read.name) {
+        if let Some(identifier) =
+            observed_lineage_table(&read.namespace, &read.name, allowed_catalogs)
+        {
             inputs.insert(identifier);
         }
     }
@@ -3601,15 +3648,8 @@ pub(crate) fn build_pipeline_flow(
         days,
         inputs: inputs.into_iter().collect(),
         outputs: outputs.into_iter().collect(),
-        tasks: tasks
-            .into_iter()
-            .map(|(task, acc)| TaskFlowView {
-                task,
-                reads: acc.reads.into_iter().collect(),
-                writes: acc.writes.into_iter().collect(),
-                last_seen: acc.last_seen,
-            })
-            .collect(),
+        tasks: tasks.into_values().collect(),
+        truncated,
     }
 }
 
@@ -5133,16 +5173,24 @@ async fn run_queries_for(
         .collect())
 }
 
+/// The flow window: default 30 days, clamped to 1..=365.
+pub(crate) fn flow_days(days: Option<i32>) -> i32 {
+    days.unwrap_or(30).clamp(1, 365)
+}
+
 /// `GET …/flow`: what the pipeline's tasks were observed reading and writing. Access is the
 /// pipeline's (`load_visible`); `query_log` supplies per-task attribution, `lineage_edges` and
-/// `lineage_reads` keep the pipeline-level tables past query-log retention.
+/// `lineage_reads` keep the pipeline-level tables past query-log retention. Every table is
+/// filtered by the catalogs the caller may browse, so a visible pipeline never reveals
+/// another catalog's datasets.
 async fn flow_answer(
     signed: SignedIn,
+    principal: Option<Extension<Principal>>,
     namespace: String,
     name: String,
     query: FlowQuery,
 ) -> Result<PipelineFlowResponse, Fail> {
-    let days = query.days.unwrap_or(30).clamp(1, 365);
+    let days = flow_days(query.days);
     let resources = resources(signed.state()).ok_or_else(no_cluster)?;
     load_visible(&resources, signed.identity(), &namespace, &name).await?;
     let Some(pool) = signed.state().db.as_ref() else {
@@ -5151,35 +5199,159 @@ async fn flow_answer(
             "the state store is not configured",
         ));
     };
+    let principal = principal.map(|Extension(principal)| principal);
+    let allowed_catalogs =
+        match crate::catalog::allowed_catalogs(signed.state(), principal.as_ref()).await {
+            Ok(allowed) => allowed,
+            Err(e) => {
+                tracing::warn!(error = %e, "pipeline flow catalog check failed");
+                return Err(Fail::new(
+                    StatusCode::BAD_GATEWAY,
+                    "could not resolve catalogs",
+                ));
+            }
+        };
+
     let pipeline = format!("pipeline={namespace}/{name}");
-    type QueryLogFlowRow = (Vec<String>, Vec<String>, Vec<String>, Option<String>);
-    let query_rows: Vec<QueryLogFlowRow> = sqlx::query_as(
-        "SELECT client_tags, tables_read, tables_written, \
-            to_char(COALESCE(ended_at, started_at, created_at), 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
-         FROM query_log \
-         WHERE client_tags @> ARRAY[$1]::text[] AND state = 'FINISHED' \
-           AND COALESCE(ended_at, started_at, created_at) > now() - make_interval(days => $2::int)",
+    let mut truncated = false;
+
+    // Per-task rows: SQL groups the finished statements by task and takes the latest finish.
+    let mut task_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "WITH tagged AS ( \
+             SELECT (SELECT substring(tag FROM 6) FROM unnest(client_tags) AS tag \
+                     WHERE tag LIKE 'task=%' AND length(tag) > 5 LIMIT 1) AS task, \
+                    COALESCE(ended_at, started_at, created_at) AS finished_at \
+             FROM query_log \
+             WHERE client_tags @> ARRAY[$1]::text[] AND state = 'FINISHED' \
+               AND created_at > now() - make_interval(days => $2::int) - interval '1 day' \
+               AND COALESCE(ended_at, started_at, created_at) > now() - make_interval(days => $2::int) \
+         ) \
+         SELECT task, to_char(max(finished_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+         FROM tagged \
+         WHERE task IS NOT NULL AND task <> '' \
+         GROUP BY task \
+         ORDER BY task \
+         LIMIT $3",
     )
     .bind(&pipeline)
     .bind(days)
+    .bind((MAX_FLOW_TASKS + 1) as i64)
     .fetch_all(pool)
     .await
     .map_err(|e| {
-        tracing::warn!(error = %e, "pipeline flow query log read failed");
+        tracing::warn!(error = %e, "pipeline flow task read failed");
         Fail::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "the query log is not readable",
         )
     })?;
+    if task_rows.len() > MAX_FLOW_TASKS {
+        truncated = true;
+        task_rows.truncate(MAX_FLOW_TASKS);
+    }
+
+    // Per-task tables: one distinct row per (task, table, direction), capped.
+    let mut task_table_rows: Vec<(String, String, bool)> = sqlx::query_as(
+        "WITH tagged AS ( \
+             SELECT (SELECT substring(tag FROM 6) FROM unnest(client_tags) AS tag \
+                     WHERE tag LIKE 'task=%' AND length(tag) > 5 LIMIT 1) AS task, \
+                    tables_read, tables_written \
+             FROM query_log \
+             WHERE client_tags @> ARRAY[$1]::text[] AND state = 'FINISHED' \
+               AND created_at > now() - make_interval(days => $2::int) - interval '1 day' \
+               AND COALESCE(ended_at, started_at, created_at) > now() - make_interval(days => $2::int) \
+         ), \
+         kept_tasks AS ( \
+             SELECT task FROM tagged \
+             WHERE task IS NOT NULL AND task <> '' \
+             GROUP BY task ORDER BY task LIMIT $3 \
+         ), \
+         pairs AS ( \
+             SELECT t.task, r.table_name, false AS output \
+             FROM tagged t JOIN kept_tasks k ON k.task = t.task \
+             CROSS JOIN LATERAL unnest(t.tables_read) AS r(table_name) \
+             WHERE r.table_name IS NOT NULL AND r.table_name <> '' \
+             UNION ALL \
+             SELECT t.task, w.table_name, true AS output \
+             FROM tagged t JOIN kept_tasks k ON k.task = t.task \
+             CROSS JOIN LATERAL unnest(t.tables_written) AS w(table_name) \
+             WHERE w.table_name IS NOT NULL AND w.table_name <> '' \
+         ) \
+         SELECT DISTINCT task, table_name, output \
+         FROM pairs \
+         ORDER BY task, table_name, output \
+         LIMIT $4",
+    )
+    .bind(&pipeline)
+    .bind(days)
+    .bind(MAX_FLOW_TASKS as i64)
+    .bind((MAX_FLOW_TASK_TABLES + 1) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "pipeline flow task table read failed");
+        Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the query log is not readable",
+        )
+    })?;
+    if task_table_rows.len() > MAX_FLOW_TASK_TABLES {
+        truncated = true;
+        task_table_rows.truncate(MAX_FLOW_TASK_TABLES);
+    }
+
+    // Pipeline-level query-log tables, including statements without a task tag.
+    let mut pipeline_table_rows: Vec<(String, bool)> = sqlx::query_as(
+        "WITH tagged AS ( \
+             SELECT tables_read, tables_written \
+             FROM query_log \
+             WHERE client_tags @> ARRAY[$1]::text[] AND state = 'FINISHED' \
+               AND created_at > now() - make_interval(days => $2::int) - interval '1 day' \
+               AND COALESCE(ended_at, started_at, created_at) > now() - make_interval(days => $2::int) \
+         ), \
+         tables AS ( \
+             SELECT r.table_name, false AS output \
+             FROM tagged t CROSS JOIN LATERAL unnest(t.tables_read) AS r(table_name) \
+             WHERE r.table_name IS NOT NULL AND r.table_name <> '' \
+             UNION ALL \
+             SELECT w.table_name, true AS output \
+             FROM tagged t CROSS JOIN LATERAL unnest(t.tables_written) AS w(table_name) \
+             WHERE w.table_name IS NOT NULL AND w.table_name <> '' \
+         ) \
+         SELECT DISTINCT table_name, output \
+         FROM tables \
+         ORDER BY table_name, output \
+         LIMIT $3",
+    )
+    .bind(&pipeline)
+    .bind(days)
+    .bind((MAX_FLOW_TABLES + 1) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "pipeline flow table read failed");
+        Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the query log is not readable",
+        )
+    })?;
+    if pipeline_table_rows.len() > MAX_FLOW_TABLES {
+        truncated = true;
+        pipeline_table_rows.truncate(MAX_FLOW_TABLES);
+    }
+
     let pipeline_job = format!("{namespace}/{name}");
-    let edge_rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT dataset_namespace, dataset_name, direction \
+    let mut edge_rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT DISTINCT dataset_namespace, dataset_name, direction \
          FROM lineage_edges \
          WHERE job_namespace = 'pipeline' AND job_name = $1 \
-           AND event_time > now() - make_interval(days => $2::int)",
+           AND event_time > now() - make_interval(days => $2::int) \
+         ORDER BY dataset_namespace, dataset_name, direction \
+         LIMIT $3",
     )
     .bind(&pipeline_job)
     .bind(days)
+    .bind((MAX_FLOW_LINEAGE_ROWS + 1) as i64)
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -5189,14 +5361,21 @@ async fn flow_answer(
             "the lineage graph is not readable",
         )
     })?;
-    let read_rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT dataset_namespace, dataset_name \
+    if edge_rows.len() > MAX_FLOW_LINEAGE_ROWS {
+        truncated = true;
+        edge_rows.truncate(MAX_FLOW_LINEAGE_ROWS);
+    }
+    let mut read_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT dataset_namespace, dataset_name \
          FROM lineage_reads \
          WHERE job_namespace = 'pipeline' AND job_name = $1 \
-           AND day > (now() - make_interval(days => $2::int))::date",
+           AND day > (now() - make_interval(days => $2::int))::date \
+         ORDER BY dataset_namespace, dataset_name \
+         LIMIT $3",
     )
     .bind(&pipeline_job)
     .bind(days)
+    .bind((MAX_FLOW_LINEAGE_ROWS + 1) as i64)
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -5206,15 +5385,32 @@ async fn flow_answer(
             "the lineage graph is not readable",
         )
     })?;
-    let queries: Vec<FlowQueryRow> = query_rows
+    if read_rows.len() > MAX_FLOW_LINEAGE_ROWS {
+        truncated = true;
+        read_rows.truncate(MAX_FLOW_LINEAGE_ROWS);
+    }
+
+    let tasks: Vec<FlowTaskRow> = task_rows
         .into_iter()
-        .map(|(client_tags, reads, writes, last_seen)| FlowQueryRow {
-            client_tags,
-            reads,
-            writes,
-            last_seen,
+        .map(|(task, last_seen)| FlowTaskRow { task, last_seen })
+        .collect();
+    let mut tables: Vec<FlowTableRow> = task_table_rows
+        .into_iter()
+        .map(|(task, table, output)| FlowTableRow {
+            task: Some(task),
+            table,
+            output,
         })
         .collect();
+    tables.extend(
+        pipeline_table_rows
+            .into_iter()
+            .map(|(table, output)| FlowTableRow {
+                task: None,
+                table,
+                output,
+            }),
+    );
     let edges: Vec<FlowEdgeRow> = edge_rows
         .into_iter()
         .map(|(namespace, name, direction)| FlowEdgeRow {
@@ -5228,7 +5424,15 @@ async fn flow_answer(
         .map(|(namespace, name)| FlowReadRow { namespace, name })
         .collect();
     Ok(build_pipeline_flow(
-        &namespace, &name, days, &queries, &edges, &reads,
+        &namespace,
+        &name,
+        days,
+        &allowed_catalogs,
+        &tasks,
+        &tables,
+        &edges,
+        &reads,
+        truncated,
     ))
 }
 
@@ -9190,7 +9394,7 @@ pub(crate) async fn run_queries(
     operation_id = "pipelines_flow",
     path = "/api/pipelines/{namespace}/{name}/flow",
     tag = "public",
-    description = "What a pipeline's tasks were observed reading and writing in the last `days` days (default 30, clamped 1 to 365): per-task `reads` and `writes` from finished query-log statements tagged `pipeline=<namespace>/<name>` and `task=<id>`, plus the pipeline-level `inputs` and `outputs` from lineage edges and lineage reads. Internal inspection datasets (`$` branches, `system.*`, `information_schema`) are left out. Access is the pipeline's (`load_visible`): an invisible or missing pipeline answers 404. Answers `Cache-Control: no-store`.",
+    description = "What a pipeline's tasks were observed reading and writing in the last `days` days (default 30, clamped 1 to 365): per-task `reads` and `writes` from finished query-log statements tagged `pipeline=<namespace>/<name>` and `task=<id>`, plus the pipeline-level `inputs` and `outputs` from query-log statements, lineage edges and lineage reads. Internal inspection datasets (`$` branches, `system.*`, `information_schema`) and datasets in catalogs the caller may not browse are left out. At most 200 tasks, 2,000 per-task table rows, 500 pipeline-level query-log table rows and 500 rows per lineage query are read; `truncated` is true when a limit dropped rows. Access is the pipeline's (`load_visible`): an invisible or missing pipeline answers 404. Answers `Cache-Control: no-store`.",
     params(
         ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
         ("name" = String, Path, description = "Pipeline name"),
@@ -9200,15 +9404,17 @@ pub(crate) async fn run_queries(
         (status = 200, description = "The pipeline's observed flow", body = PipelineFlowResponse),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such pipeline for this caller", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The engine did not answer the catalog check", body = crate::openapi::ErrorResponse),
         (status = 503, description = "No cluster connection, the state store is not configured, or the flow is not readable", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn flow(
     signed: SignedIn,
+    principal: Option<Extension<Principal>>,
     Path((namespace, name)): Path<(String, String)>,
     Query(query): Query<FlowQuery>,
 ) -> Response {
-    answer(flow_answer(signed, namespace, name, query).await)
+    answer(flow_answer(signed, principal, namespace, name, query).await)
 }
 
 #[utoipa::path(

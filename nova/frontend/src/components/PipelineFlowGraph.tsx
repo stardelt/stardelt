@@ -17,6 +17,7 @@ import '@xyflow/react/dist/style.css'
 import { api, type PipelineFlowResponse, type PipelineTaskSpec, type PipelineView, type TaskView } from '../api'
 import { shortVersion } from '../format'
 import { Badge } from '@/components/ui/badge'
+import ErrorBox from './ErrorBox'
 import { RunStateBadge, runDuration } from '../routes/Pipelines'
 
 /**
@@ -148,12 +149,13 @@ export function buildPipelineFlow(
     const style =
       kind === 'order'
         ? { stroke: color, strokeWidth: 1.5 }
-        : { stroke: color, strokeWidth: 1.5, strokeDasharray: kind === 'declared' ? '5 4' : '3 4' }
+        : { stroke: color, strokeWidth: 1.5, strokeDasharray: kind === 'declared' ? '6 4' : '2 4' }
     edges.push({
       id: key,
       source,
       target,
       type: 'default',
+      className: `flow-edge flow-edge-${kind}`,
       style,
       markerEnd: {
         type: MarkerType.ArrowClosed,
@@ -272,20 +274,15 @@ export function buildPipelineFlow(
     if (task.connection) addEdge(`asset:connection:${task.connection}`, `task:${task.name}`, 'declared')
   }
 
-  // Observed reads: a table another task writes feeds from its table node; otherwise from the
-  // upstream node. A table with no per-task attribution feeds the root tasks.
+  // Observed reads: only tables attributed to a task get an edge; a table another task
+  // writes feeds from its table node, otherwise from the upstream node. Pipeline-level
+  // inputs without per-task attribution stay standalone input nodes.
   const inputSource = (table: string) =>
     writers.has(table) ? `asset:table:${table}` : `asset:trigger:${table}`
-  const tablesWithObservedEdges = new Set<string>()
   for (const task of tasks) {
     for (const table of observedReads.get(task.name) ?? []) {
       addEdge(inputSource(table), `task:${task.name}`, 'observed')
-      tablesWithObservedEdges.add(table)
     }
-  }
-  for (const table of pipelineInputs) {
-    if (!table || tablesWithObservedEdges.has(table) || triggerSet.has(table)) continue
-    for (const task of rootTasks) addEdge(inputSource(table), `task:${task.name}`, 'observed')
   }
 
   // Written tables (declared and observed), deduplicated across tasks.
@@ -308,12 +305,8 @@ export function buildPipelineFlow(
         declaredWrites.get(producer)?.has(table) ? 'declared' : 'observed',
       )
     }
-    if (producers.length === 0) {
-      const leafTasks = tasks.filter(
-        (task) => !tasks.some((other) => (other.dependsOn ?? []).includes(task.name)),
-      )
-      for (const task of leafTasks) addEdge(`task:${task.name}`, id, 'observed')
-    }
+    // A pipeline-level output with no producing task stays a standalone output node rather
+    // than inventing an edge from every leaf task.
   }
 
   // Lay each column out centre-aligned and vertically spaced in insertion order.
@@ -452,6 +445,20 @@ export default function PipelineFlowGraph({
 
   return (
     <div className="space-y-2">
+      {flowQuery.isPending && (
+        <p role="status" className="text-xs text-text-mute">Loading observed flow…</p>
+      )}
+      {flowQuery.isError && (
+        <div className="space-y-1">
+          <p className="text-xs text-text-mute">Showing declared flow only.</p>
+          <ErrorBox error={flowQuery.error} onRetry={() => void flowQuery.refetch()} />
+        </div>
+      )}
+      {flow?.truncated && (
+        <p role="status" className="text-xs text-text-mute">
+          Showing a subset of the observed flow for this window.
+        </p>
+      )}
       <div className="h-[360px] overflow-hidden rounded-lg border border-border bg-bg-soft/30">
         <ReactFlowProvider>
           <ReactFlow
@@ -475,7 +482,7 @@ export default function PipelineFlowGraph({
         <p>
           Task statuses: <span className="text-text-dim">{shownRun}</span>
         </p>
-        <p>Solid line: task order · Dashed line: declared data flow · Dashed blue: observed</p>
+        <p>Solid line: task order · Long dashes: declared data flow · Short dashes: observed data flow</p>
       </div>
     </div>
   )

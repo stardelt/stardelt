@@ -2496,7 +2496,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description What a pipeline's tasks were observed reading and writing in the last `days` days (default 30, clamped 1 to 365): per-task `reads` and `writes` from finished query-log statements tagged `pipeline=<namespace>/<name>` and `task=<id>`, plus the pipeline-level `inputs` and `outputs` from lineage edges and lineage reads. Internal inspection datasets (`$` branches, `system.*`, `information_schema`) are left out. Access is the pipeline's (`load_visible`): an invisible or missing pipeline answers 404. Answers `Cache-Control: no-store`. */
+        /** @description What a pipeline's tasks were observed reading and writing in the last `days` days (default 30, clamped 1 to 365): per-task `reads` and `writes` from finished query-log statements tagged `pipeline=<namespace>/<name>` and `task=<id>`, plus the pipeline-level `inputs` and `outputs` from query-log statements, lineage edges and lineage reads. Internal inspection datasets (`$` branches, `system.*`, `information_schema`) and datasets in catalogs the caller may not browse are left out. At most 200 tasks, 2,000 per-task table rows, 500 pipeline-level query-log table rows and 500 rows per lineage query are read; `truncated` is true when a limit dropped rows. Access is the pipeline's (`load_visible`): an invisible or missing pipeline answers 404. Answers `Cache-Control: no-store`. */
         get: operations["pipelines_flow"];
         put?: never;
         post?: never;
@@ -6279,6 +6279,8 @@ export interface components {
             outputs: string[];
             /** @description One row per observed task, sorted by task id. */
             tasks: components["schemas"]["TaskFlowView"][];
+            /** @description True when the window held more tasks or tables than this answer carries. */
+            truncated: boolean;
         };
         /** @description `GET /api/pipelines`. */
         PipelineListResponse: {
@@ -7502,11 +7504,17 @@ export interface components {
         TaskFlowView: {
             /** @description When the task last finished a query in the window, RFC 3339; `None` when no query did. */
             lastSeen?: string | null;
-            /** @description Tables the task read (query log and lineage), sorted; inspection datasets removed. */
+            /**
+             * @description Tables the task read in finished query-log statements, sorted; internal inspection
+             *     datasets and catalogs the caller may not browse are left out.
+             */
             reads: string[];
             /** @description The task id from the `task=` client tag. */
             task: string;
-            /** @description Tables the task wrote, sorted; inspection datasets removed. */
+            /**
+             * @description Tables the task wrote in finished query-log statements, sorted; internal inspection
+             *     datasets and catalogs the caller may not browse are left out.
+             */
             writes: string[];
         };
         /**
@@ -17878,6 +17886,15 @@ export interface operations {
             };
             /** @description No such pipeline for this caller */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The engine did not answer the catalog check */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

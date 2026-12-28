@@ -61,14 +61,17 @@ const RUN_DETAIL = {
 }
 
 const EMPTY_FLOW = {
-  namespace: 'stardelt', name: 'flow-demo', days: 30,
+  namespace: 'stardelt', name: 'flow-demo', days: 30, truncated: false,
   inputs: [], outputs: [], tasks: [],
 }
 
 const OBSERVED_FLOW = {
-  namespace: 'stardelt', name: 'flow-demo', days: 30,
+  namespace: 'stardelt', name: 'flow-demo', days: 30, truncated: false,
   inputs: ['warehouse.raw.events', 'warehouse.raw.untracked'],
-  outputs: ['warehouse.bronze.orders', 'warehouse.silver.orders', 'warehouse.gold.report'],
+  outputs: [
+    'warehouse.bronze.orders', 'warehouse.silver.orders',
+    'warehouse.gold.report', 'warehouse.archive.done',
+  ],
   tasks: [
     {
       task: 'bronze_load', reads: ['warehouse.raw.events'],
@@ -138,14 +141,14 @@ test('observed flow adds reads and writes for a task with no declared writes', a
   await expect(page.getByRole('button', { name: 'Task report' })).toBeVisible()
   await expect(page.getByRole('link', { name: /warehouse\.gold\.report/ })).toBeVisible()
   await expect(page.getByRole('link', { name: /Input warehouse\.raw\.untracked/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Table warehouse\.archive\.done/ })).toBeVisible()
   await expect(page.getByRole('link', { name: /warehouse\.silver\.orders/ })).toBeVisible()
 
-  // Edges only the observed flow supplies are dashed (stroke-dasharray: 3, 4).
-  await expect.poll(async () =>
-    page.locator('.react-flow__edge-path').evaluateAll((paths) =>
-      paths.some((path) => /stroke-dasharray:\s*3,\s*4/.test(path.getAttribute('style') ?? '')),
-    ),
-  ).toBe(true)
+  // Observed edges carry their own marker; unattributed inputs/outputs add no edges.
+  await expect(page.locator('.flow-edge-observed')).toHaveCount(3)
+  await expect(page.locator('.flow-edge-declared')).toHaveCount(5)
+  await expect(page.locator('.flow-edge-order')).toHaveCount(2)
+  await expect(page.locator('.react-flow__edge')).toHaveCount(10)
 })
 
 test('a 503 from the flow endpoint falls back to the declared graph', async ({ page }) => {
@@ -162,6 +165,8 @@ test('a 503 from the flow endpoint falls back to the declared graph', async ({ p
   await expect(page.getByRole('link', { name: /warehouse\.bronze\.orders/ })).toBeVisible()
   await expect(page.getByRole('link', { name: /warehouse\.silver\.orders/ })).toBeVisible()
   await expect(page.getByRole('link', { name: /warehouse\.gold\.report/ })).toHaveCount(0)
+  await expect(page.getByText('Showing declared flow only.')).toBeVisible()
+  await expect(page.getByRole('alert')).toBeVisible()
 })
 
 test('clicking a written table opens it in the catalog', async ({ page }) => {
@@ -185,6 +190,21 @@ test('List switches to the existing task list with its details', async ({ page }
 test('mobile starts on List and never scrolls sideways', async ({ page }) => {
   await open(page, { width: 360, height: 740 })
   await expect(page.getByRole('tab', { name: 'List' })).toHaveAttribute('aria-selected', 'true')
+  const sizes = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }))
+  expect(sizes.scrollWidth).toBeLessThanOrEqual(sizes.clientWidth)
+})
+
+test('observed flow keeps long identifiers intact without sideways scroll at 360 px', async ({ page }) => {
+  await open(page, { width: 360, height: 740 }, OBSERVED_FLOW)
+  await page.getByRole('tab', { name: 'Flow' }).click()
+  await expect(page.getByRole('link', { name: /Input warehouse\.raw\.untracked/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Input warehouse\.raw\.untracked/ })).toHaveAttribute(
+    'title',
+    /warehouse\.raw\.untracked/,
+  )
   const sizes = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
