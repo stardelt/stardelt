@@ -1350,6 +1350,42 @@ pub async fn ensure_trino_network_policy(
     ))
 }
 
+/// Superset's ingress policies (stardelt/stardelt#4130, slice 2 of #3098): the web port
+/// admits only the ingress controller namespace and Nova, and the unauthenticated bundled
+/// Redis admits only Superset's own pods. Applied on every reconcile for the `dashboards`
+/// pillar: the policies select pods by label, so they are inert until Superset exists.
+pub async fn ensure_superset_network_policy(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "superset-network-policy";
+    if !spec.pillars.dashboards {
+        return None;
+    }
+    let policies = [
+        network_policy::superset_ingress(namespace, spec.ingress.effective_controller_namespace()),
+        network_policy::superset_redis_ingress(namespace),
+    ];
+    for policy in &policies {
+        if let Err(e) = apply::<NetworkPolicy>(&ctx.client, namespace, policy, spec.dry_run).await {
+            return Some(status(NAME, false, e.to_string()));
+        }
+    }
+    if spec.dry_run {
+        return Some(status(
+            NAME,
+            false,
+            "planned (dry-run): NetworkPolicies superset-ingress, superset-redis-ingress",
+        ));
+    }
+    Some(status(
+        NAME,
+        true,
+        "applied: superset-ingress, superset-redis-ingress",
+    ))
+}
+
 /// The `tokenEndpointCidrs` of the identity contract, split on commas and validated against the
 /// same private-CIDR rule as the CRD (`identity::is_private_cidr`); empty without the key. The
 /// ConfigMap is a trust boundary: another writer may own it, so an invalid entry is an error
@@ -7575,6 +7611,100 @@ mod tests {
             Some(
                 "planned (dry-run): NetworkPolicies trino-coordinator-ingress, trino-worker-ingress"
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn superset_network_policies_exist_only_with_the_dashboards_pillar() {
+        let (client, requests) = mock_client(false);
+        assert!(
+            ensure_superset_network_policy(
+                &context(client),
+                &platform_with_dashboards(false, false),
+                "data",
+            )
+            .await
+            .is_none()
+        );
+        assert!(requests.lock().expect("requests poisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn superset_network_policies_are_applied_with_the_controller_namespace() {
+        let (client, requests) = mock_client(false);
+        let mut spec = platform_with_dashboards(true, false);
+        spec.ingress.class_name = Some("traefik".to_string());
+        let status = ensure_superset_network_policy(&context(client), &spec, "data")
+            .await
+            .expect("a status");
+        assert!(status.ready);
+        assert_eq!(status.name, "superset-network-policy");
+        assert_eq!(
+            status.message.as_deref(),
+            Some("applied: superset-ingress, superset-redis-ingress")
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/superset-ingress"
+                    .to_string(),
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/superset-redis-ingress"
+                    .to_string(),
+            ]
+        );
+        let requests = requests.lock().expect("requests poisoned");
+        let ingress = requests
+            .iter()
+            .find(|(method, path, _)| {
+                method == "PATCH" && path.ends_with("/networkpolicies/superset-ingress")
+            })
+            .map(|(_, _, body)| body)
+            .expect("the Superset ingress NetworkPolicy is applied");
+        let body: serde_json::Value = serde_json::from_str(ingress).expect("JSON body");
+        assert_eq!(body["kind"], json!("NetworkPolicy"));
+        assert_eq!(
+            body["spec"]["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
+            json!("traefik"),
+            "effective_controller_namespace() must reach the Superset ingress policy"
+        );
+        assert_eq!(body["spec"]["ingress"][0]["ports"][0]["port"], json!(8088));
+        let redis = requests
+            .iter()
+            .find(|(method, path, _)| {
+                method == "PATCH" && path.ends_with("/networkpolicies/superset-redis-ingress")
+            })
+            .map(|(_, _, body)| body)
+            .expect("the Superset Redis NetworkPolicy is applied");
+        let body: serde_json::Value = serde_json::from_str(redis).expect("JSON body");
+        assert_eq!(body["kind"], json!("NetworkPolicy"));
+        assert_eq!(
+            body["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"],
+            json!("redis")
+        );
+        assert_eq!(
+            body["spec"]["ingress"][0]["from"]
+                .as_array()
+                .expect("redis peers")
+                .len(),
+            3
+        );
+        assert_eq!(body["spec"]["ingress"][0]["ports"][0]["port"], json!(6379));
+    }
+
+    #[tokio::test]
+    async fn superset_network_policies_dry_run_plans_only() {
+        let (client, _requests) = mock_client(false);
+        let status = ensure_superset_network_policy(
+            &context(client),
+            &platform_with_dashboards(true, true),
+            "data",
+        )
+        .await
+        .expect("a status");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("planned (dry-run): NetworkPolicies superset-ingress, superset-redis-ingress")
         );
     }
 

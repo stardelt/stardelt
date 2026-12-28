@@ -86,7 +86,7 @@ BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 .PHONY: chart-deps chart-template chart-install
 .PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-compute-egress verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
-.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
+.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
 .PHONY: external-secrets verify-external-secrets eso-stores
 .PHONY: perf-baseline
 
@@ -821,6 +821,8 @@ step-superset: ## Superset
 	@kubectl apply -f manifests/superset-group-roles.yaml >/dev/null
 	@# The init Job's role script lives in the repo (#287); --set-file puts it into
 	@# the extra-config ConfigMap so Helm carries it and there is one copy to edit.
+	@echo "› Superset ingress policies: manifests/superset-network-policy.yaml"
+	@kubectl apply -f manifests/superset-network-policy.yaml
 	@helm upgrade --install superset superset/superset \
 	  --version $(SUPERSET_VERSION) \
 	  $(HELM_FLAGS) \
@@ -1718,6 +1720,9 @@ verify-trino-tls: _context ## Prove the in-cluster Trino path is TLS-only and to
 verify-trino-ports: _context ## Only admitted callers reach Trino's coordinator and worker ports (stardelt/stardelt#4129)
 	@NS=$(NAMESPACE) bash scripts/verify-trino-ports.sh
 
+verify-superset-ports: _context ## Only admitted callers reach Superset web and Redis ports (stardelt/stardelt#4130)
+	@NS=$(NAMESPACE) bash scripts/verify-superset-ports.sh
+
 # The path clients take, end to end: anonymous refusal, the service-account Secret,
 # the user's own token (TRINO_VERIFY_USER_PASSWORD=… adds that check), and
 # Superset's own stored connection — the one that went stale in platform#278.
@@ -1864,6 +1869,7 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@kubectl delete -f manifests/spark-operator-metrics.yaml --ignore-not-found
 	@kubectl -n $(NAMESPACE) delete configmap stardelt-spark-runtimes --ignore-not-found
 	@kubectl delete -f manifests/trino-network-policy.yaml    --ignore-not-found
+	@kubectl delete -f manifests/superset-network-policy.yaml --ignore-not-found
 	@kubectl delete -f manifests/trino-tls.yaml               --ignore-not-found
 	@kubectl delete -f manifests/nova-deployment.yaml        --ignore-not-found
 	@kubectl delete -f manifests/nova-pg.yaml                --ignore-not-found

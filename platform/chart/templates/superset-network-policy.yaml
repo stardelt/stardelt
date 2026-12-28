@@ -1,0 +1,72 @@
+{{- if .Values.superset.enabled }}
+# Superset's ingress gate (stardelt/stardelt#4130, slice 2 of #3098).
+#
+# Superset web answers on 8088 and its bundled Redis (`superset-redis-master:6379`,
+# which runs with ALLOW_EMPTY_PASSWORD=yes) accepted connections from any pod in
+# the namespace. 8088 admits only the ingress controller namespace and Nova; 6379
+# admits only Superset's own pods (the web/worker release and the group-roles
+# CronJob), plus Redis itself. Kubelet probes and node-sourced `kubectl
+# port-forward` come from the node and stay unaffected.
+#
+# To debug from another client, delete the policies for the session:
+#   kubectl delete networkpolicy superset-ingress superset-redis-ingress -n {{ .Release.Namespace }}
+{{- $controllerNamespace := .Values.ingress.controllerNamespace | default "" }}
+{{- if not $controllerNamespace }}
+{{- if eq (.Values.ingress.className | default "") "traefik" }}
+{{- $controllerNamespace = "traefik" }}
+{{- else }}
+{{- $controllerNamespace = "ingress-nginx" }}
+{{- end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: superset-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: superset
+      app.kubernetes.io/component: web
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $controllerNamespace | quote }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nova
+      ports:
+        - protocol: TCP
+          port: 8088
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: superset-redis-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+      app.kubernetes.io/instance: superset
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: superset
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: superset-group-roles
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+              app.kubernetes.io/instance: superset
+      ports:
+        - protocol: TCP
+          port: 6379
+{{- end }}

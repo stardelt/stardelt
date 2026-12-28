@@ -68,8 +68,8 @@ use crate::provision::{
     ensure_nova_pg, ensure_nova_session, ensure_openbao_init, ensure_openbao_seal_key,
     ensure_openfga_database, ensure_openfga_network_policy, ensure_pg_dumps,
     ensure_pipeline_notebook_egress, ensure_s3_secrets, ensure_seaweedfs_network_policy,
-    ensure_secrets_mode, ensure_spark, ensure_superset_group_roles, ensure_superset_pg,
-    ensure_superset_rbac, ensure_superset_secrets, ensure_trino_auth_secrets,
+    ensure_secrets_mode, ensure_spark, ensure_superset_group_roles, ensure_superset_network_policy,
+    ensure_superset_pg, ensure_superset_rbac, ensure_superset_secrets, ensure_trino_auth_secrets,
     ensure_trino_config_maps, ensure_trino_network_policy, ensure_trino_tls, ensure_volumes_bucket,
 };
 use crate::stop;
@@ -3209,6 +3209,12 @@ async fn reconcile_platform(
     }
     if let Some(job) = ensure_superset_group_roles(&ctx, &instance.spec, &owner).await {
         outcome.components.push(job);
+    }
+    // Superset's ingress policies gate the web and Redis ports (stardelt/stardelt#4130).
+    if let Some(policy) =
+        ensure_superset_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
+    {
+        outcome.components.push(policy);
     }
     // The Trino ingress policies gate the query engine's ports; apply them before the
     // lakehouse release starts its pods (stardelt/stardelt#4129).
