@@ -1121,6 +1121,12 @@ export type TaskFlowView = Schema<'TaskFlowView'>
 /** `GET /api/pipelines/{namespace}/{name}/flow`: observed reads, writes and task flow. */
 export type PipelineFlowResponse = Schema<'PipelineFlowResponse'>
 
+/** One pipeline's observed tables in the batched cross-pipeline flow answer. */
+export type PipelineFlowSummary = Schema<'PipelineFlowSummary'>
+
+/** `GET /api/pipelines/flow`: observed reads and writes of every visible pipeline. */
+export type PipelinesFlowResponse = Schema<'PipelinesFlowResponse'>
+
 /** The body of `POST …/runs`: a date and parameter values for this run only (nova#817). */
 export type RunStart = Schema<'RunStart'>
 
@@ -2079,6 +2085,11 @@ export const api = {
   pipelineFlow: (namespace: string, name: string, days?: number) => {
     const qs = days != null && Number.isFinite(days) ? `?days=${encodeURIComponent(String(days))}` : ''
     return jget<PipelineFlowResponse>(`/api/pipelines/${seg(namespace)}/${seg(name)}/flow${qs}`)
+  },
+  /** Observed reads and writes of every visible pipeline; `days` defaults to 30 on the server. */
+  pipelinesFlow: (days?: number) => {
+    const qs = days != null && Number.isFinite(days) ? `?days=${encodeURIComponent(String(days))}` : ''
+    return jget<PipelinesFlowResponse>(`/api/pipelines/flow${qs}`)
   },
   startPipelineRun: (ns: string, name: string, start: RunStart = {}) =>
     jpost<RunView>(`/api/pipelines/${seg(ns)}/${seg(name)}/runs`, start),

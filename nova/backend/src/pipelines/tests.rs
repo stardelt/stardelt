@@ -1692,6 +1692,214 @@ async fn flow_of_a_visible_pipeline_reports_502_when_the_catalog_probe_fails() {
     assert_eq!(value["error"], "could not resolve catalogs");
 }
 
+#[test]
+fn pipelines_flow_aggregates_batched_rows_and_filters_hidden_tables() {
+    let allowed: BTreeSet<String> = ["warehouse".to_string()].into_iter().collect();
+    let names = vec![
+        "bronze".to_string(),
+        "gold".to_string(),
+        "standalone".to_string(),
+    ];
+    let rows = vec![
+        PipelinesFlowRow {
+            job: "stardelt/bronze".into(),
+            namespace: "warehouse.raw".into(),
+            name: "orders".into(),
+            output: false,
+        },
+        PipelinesFlowRow {
+            job: "stardelt/bronze".into(),
+            namespace: "warehouse.bronze".into(),
+            name: "orders".into(),
+            output: true,
+        },
+        PipelinesFlowRow {
+            job: "stardelt/gold".into(),
+            namespace: "warehouse.bronze".into(),
+            name: "orders".into(),
+            output: false,
+        },
+        PipelinesFlowRow {
+            job: "stardelt/gold".into(),
+            namespace: "warehouse.gold".into(),
+            name: "summary".into(),
+            output: true,
+        },
+        PipelinesFlowRow {
+            job: "stardelt/bronze".into(),
+            namespace: "warehouse.raw".into(),
+            name: "orders$files".into(),
+            output: false,
+        },
+        PipelinesFlowRow {
+            job: "stardelt/gold".into(),
+            namespace: "secret.private".into(),
+            name: "orders".into(),
+            output: false,
+        },
+        PipelinesFlowRow {
+            job: "stardelt/hidden".into(),
+            namespace: "warehouse.raw".into(),
+            name: "events".into(),
+            output: false,
+        },
+        PipelinesFlowRow {
+            job: "other/bronze".into(),
+            namespace: "warehouse.raw".into(),
+            name: "events".into(),
+            output: false,
+        },
+    ];
+
+    let response = build_pipelines_flow(7, "stardelt", &names, &allowed, &rows);
+    assert_eq!(response.days, 7);
+    assert_eq!(
+        response.pipelines,
+        vec![
+            PipelineFlowSummary {
+                namespace: "stardelt".into(),
+                name: "bronze".into(),
+                inputs: vec!["warehouse.raw.orders".into()],
+                outputs: vec!["warehouse.bronze.orders".into()],
+            },
+            PipelineFlowSummary {
+                namespace: "stardelt".into(),
+                name: "gold".into(),
+                inputs: vec!["warehouse.bronze.orders".into()],
+                outputs: vec!["warehouse.gold.summary".into()],
+            },
+            PipelineFlowSummary {
+                namespace: "stardelt".into(),
+                name: "standalone".into(),
+                inputs: vec![],
+                outputs: vec![],
+            },
+        ]
+    );
+}
+
+#[test]
+fn pipelines_flow_hides_every_table_when_no_catalog_is_allowed() {
+    let names = vec!["bronze".to_string()];
+    let rows = vec![PipelinesFlowRow {
+        job: "stardelt/bronze".into(),
+        namespace: "warehouse.raw".into(),
+        name: "orders".into(),
+        output: false,
+    }];
+    let response = build_pipelines_flow(30, "stardelt", &names, &BTreeSet::new(), &rows);
+    assert_eq!(
+        response.pipelines,
+        vec![PipelineFlowSummary {
+            namespace: "stardelt".into(),
+            name: "bronze".into(),
+            inputs: vec![],
+            outputs: vec![],
+        }]
+    );
+}
+
+#[tokio::test]
+async fn pipelines_flow_of_no_visible_pipeline_answers_empty_without_the_state_store() {
+    let kube = fake_kube::start(vec![resource("hidden", Some("finance"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let app = router()
+        .with_state(test_state(Some(kube), airflow, store))
+        .layer(Extension(principal(who("sub-ada", &["analytics"], false))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/pipelines/flow?days=7")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value, json!({ "days": 7, "pipelines": [] }));
+}
+
+#[tokio::test]
+async fn pipelines_flow_of_visible_pipelines_without_a_state_store_is_503() {
+    let kube = fake_kube::start(vec![
+        resource("smoke", Some("analytics")),
+        resource("hidden", Some("finance")),
+    ])
+    .await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let app = router()
+        .with_state(test_state(Some(kube), airflow, store))
+        .layer(Extension(principal(who("sub-ada", &["analytics"], false))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/pipelines/flow?days=400")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "the state store is not configured");
+}
+
+#[tokio::test]
+async fn pipelines_flow_reports_502_when_the_catalog_probe_fails() {
+    let kube = fake_kube::start(vec![resource("smoke", Some("analytics"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let mut state = test_state(Some(kube), airflow, store);
+    Arc::get_mut(&mut state).expect("a fresh state").db =
+        Some(sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap());
+    let app = router().with_state(state).layer(Extension(principal(who(
+        "sub-ada",
+        &["analytics"],
+        false,
+    ))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/pipelines/flow?days=7")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "could not resolve catalogs");
+}
+
 #[tokio::test]
 async fn run_notebook_of_a_hidden_pipeline_is_404_not_403() {
     let resources = memory(&[("hidden", resource("hidden", Some("finance")))]);
@@ -14013,6 +14221,28 @@ fn task_specs_carry_the_dependencies() {
     assert_eq!(tasks.len(), 2);
     assert!(tasks[0].depends_on.is_empty(), "load waits for nothing");
     assert_eq!(tasks[1].depends_on, vec!["load".to_string()]);
+}
+
+#[test]
+fn task_specs_carry_writes_in_the_list() {
+    let spec = json!({
+        "tasks": [
+            { "name": "load", "kind": "sql",
+              "sql": "insert into silver.orders select 1",
+              "writes": ["silver.orders", "silver.orders_daily"] }
+        ]
+    });
+    let listed = task_specs(&spec, false);
+    assert_eq!(
+        listed[0].writes,
+        vec![
+            "silver.orders".to_string(),
+            "silver.orders_daily".to_string()
+        ],
+        "the list carries declared writes so the global dataflow can draw them"
+    );
+    let detailed = task_specs(&spec, true);
+    assert_eq!(detailed[0].writes, listed[0].writes);
 }
 
 #[tokio::test]

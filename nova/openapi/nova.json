@@ -11649,6 +11649,69 @@
         }
       }
     },
+    "/api/pipelines/flow": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "description": "What every visible pipeline was observed reading and writing in the last `days` days (default 30, clamped 1 to 365), read in one batched query over lineage edges and lineage reads. One summary per visible pipeline (`namespace`, `name`, `inputs`, `outputs`), sorted by pipeline name; internal inspection datasets and datasets in catalogs the caller may not browse are left out. At most 5,000 lineage rows are read. A visible pipeline with no observed tables is still listed with empty `inputs` and `outputs`. Answers `Cache-Control: no-store`.",
+        "operationId": "pipelines_flow_all",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Days to look back, 1 to 365, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every visible pipeline's observed flow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelinesFlowResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token to sign in with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The engine did not answer the catalog check, or the cluster did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No cluster connection, the state store is not configured, or the lineage graph is not readable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pipelines/preview-schedule": {
       "post": {
         "tags": [
@@ -24987,6 +25050,38 @@
           }
         }
       },
+      "PipelineFlowSummary": {
+        "type": "object",
+        "description": "One visible pipeline's observed inputs and outputs in the window.",
+        "required": [
+          "namespace",
+          "name",
+          "inputs",
+          "outputs"
+        ],
+        "properties": {
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every table the pipeline was observed reading, sorted."
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every table the pipeline was observed writing, sorted."
+          }
+        }
+      },
       "PipelineListResponse": {
         "type": "object",
         "description": "`GET /api/pipelines`.",
@@ -25363,6 +25458,28 @@
               "$ref": "#/components/schemas/TriggerView"
             },
             "description": "`spec.triggers` as data: the tables and whether all or any starts a run."
+          }
+        }
+      },
+      "PipelinesFlowResponse": {
+        "type": "object",
+        "description": "`GET /api/pipelines/flow` — the observed inputs and outputs of every visible pipeline.",
+        "required": [
+          "days",
+          "pipelines"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The window in days (1 to 365)."
+          },
+          "pipelines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PipelineFlowSummary"
+            },
+            "description": "One summary per visible pipeline, sorted by name."
           }
         }
       },

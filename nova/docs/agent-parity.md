@@ -9,7 +9,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | cli | 24 |
 | excluded | 13 |
 | not exposed | 72 |
-| tool | 111 |
+| tool | 112 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -147,6 +147,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipelines_create` | `POST /api/pipelines` | data | yes | createPipeline | propose_actions | yes | tool | — |
 | `pipelines_delete` | `DELETE /api/pipelines/{namespace}/{name}` | destructive | yes | deletePipeline | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
 | `pipelines_flow` | `GET /api/pipelines/{namespace}/{name}/flow` | read | yes | pipelineFlow | platform_read | yes | tool | — |
+| `pipelines_flow_all` | `GET /api/pipelines/flow` | read | yes | pipelinesFlow | platform_read | yes | tool | — |
 | `pipelines_get` | `GET /api/pipelines/{namespace}/{name}` | read | yes | pipeline | platform_read | yes | tool | — |
 | `pipelines_list` | `GET /api/pipelines` | read | yes | pipelines | pipeline_list | yes | tool | — |
 | `pipelines_pause` | `POST /api/pipelines/{namespace}/{name}/pause` | data | yes | pausePipeline | propose_actions | yes | tool | — |

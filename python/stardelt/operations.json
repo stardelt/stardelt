@@ -1426,6 +1426,19 @@
         "exposed": true
       }
     },
+    "pipelines_flow_all": {
+      "method": "GET",
+      "path": "/api/pipelines/flow",
+      "path_params": [],
+      "query_params": [
+        "days"
+      ],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
     "pipelines_get": {
       "method": "GET",
       "path": "/api/pipelines/{namespace}/{name}",

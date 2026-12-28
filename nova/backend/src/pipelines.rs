@@ -693,20 +693,17 @@ fn task_specs(spec: &Value, detailed: bool) -> Vec<TaskSpecView> {
                         } else {
                             None
                         },
-                        writes: if detailed {
-                            task.get("writes")
-                                .and_then(Value::as_array)
-                                .map(|writes| {
-                                    writes
-                                        .iter()
-                                        .filter_map(Value::as_str)
-                                        .map(str::to_string)
-                                        .collect()
-                                })
-                                .unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        },
+                        writes: task
+                            .get("writes")
+                            .and_then(Value::as_array)
+                            .map(|writes| {
+                                writes
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                         depends_on: task
                             .get("dependsOn")
                             .and_then(Value::as_array)
@@ -3483,6 +3480,30 @@ pub struct PipelineFlowResponse {
     pub truncated: bool,
 }
 
+/// `GET /api/pipelines/flow` — the observed inputs and outputs of every visible pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelinesFlowResponse {
+    /// The window in days (1 to 365).
+    pub days: i32,
+    /// One summary per visible pipeline, sorted by name.
+    pub pipelines: Vec<PipelineFlowSummary>,
+}
+
+/// One visible pipeline's observed inputs and outputs in the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineFlowSummary {
+    pub namespace: String,
+    pub name: String,
+    /// Every table the pipeline was observed reading, sorted.
+    pub inputs: Vec<String>,
+    /// Every table the pipeline was observed writing, sorted.
+    pub outputs: Vec<String>,
+}
+
+/// At most this many lineage edge or lineage read rows are returned across all pipelines.
+pub(crate) const MAX_PIPELINES_FLOW_ROWS: usize = 5000;
 /// At most this many tasks are returned per flow answer.
 pub(crate) const MAX_FLOW_TASKS: usize = 200;
 /// At most this many pipeline-level query-log table rows (read or written) are returned.
@@ -3504,6 +3525,16 @@ pub(crate) struct FlowTaskRow {
 pub(crate) struct FlowTableRow {
     pub task: Option<String>,
     pub table: String,
+    pub output: bool,
+}
+
+/// One observed table of one pipeline, as the batch flow aggregation reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PipelinesFlowRow {
+    /// The pipeline job as `<namespace>/<name>`.
+    pub job: String,
+    pub namespace: String,
+    pub name: String,
     pub output: bool,
 }
 
@@ -3663,6 +3694,54 @@ pub(crate) fn build_pipeline_flow(
         outputs: outputs.into_iter().collect(),
         tasks: tasks.into_values().collect(),
         truncated,
+    }
+}
+
+/// Aggregate the batched lineage rows into one summary per visible pipeline. Tables are
+/// filtered here by inspection dataset and catalog visibility; every named pipeline appears
+/// even when no table was observed.
+pub(crate) fn build_pipelines_flow(
+    days: i32,
+    namespace: &str,
+    names: &[String],
+    allowed_catalogs: &BTreeSet<String>,
+    rows: &[PipelinesFlowRow],
+) -> PipelinesFlowResponse {
+    let mut summaries: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = names
+        .iter()
+        .map(|name| (name.clone(), (BTreeSet::new(), BTreeSet::new())))
+        .collect();
+    for row in rows {
+        let Some((job_namespace, job_name)) = row.job.split_once('/') else {
+            continue;
+        };
+        if job_namespace != namespace {
+            continue;
+        }
+        let Some((inputs, outputs)) = summaries.get_mut(job_name) else {
+            continue;
+        };
+        let Some(table) = observed_lineage_table(&row.namespace, &row.name, allowed_catalogs)
+        else {
+            continue;
+        };
+        if row.output {
+            outputs.insert(table);
+        } else {
+            inputs.insert(table);
+        }
+    }
+    PipelinesFlowResponse {
+        days,
+        pipelines: summaries
+            .into_iter()
+            .map(|(name, (inputs, outputs))| PipelineFlowSummary {
+                namespace: namespace.to_string(),
+                name,
+                inputs: inputs.into_iter().collect(),
+                outputs: outputs.into_iter().collect(),
+            })
+            .collect(),
     }
 }
 
@@ -5497,6 +5576,131 @@ async fn flow_answer(
         &edges,
         &reads,
         truncated,
+    ))
+}
+
+/// `GET /api/pipelines/flow`: the observed inputs and outputs of every visible pipeline, read
+/// in one batched query over `lineage_edges` and `lineage_reads`. Every table is filtered by
+/// inspection dataset and the catalogs the caller may browse. An empty visible list answers
+/// an empty list without touching the state store.
+async fn pipelines_flow_answer(
+    signed: SignedIn,
+    principal: Option<Extension<Principal>>,
+    query: FlowQuery,
+) -> Result<PipelinesFlowResponse, Fail> {
+    let days = flow_days(query.days);
+    let resources = resources(signed.state()).ok_or_else(no_cluster)?;
+    let namespace = crate::cluster::namespace();
+    let mut resources = resources.list().await.map_err(resource_fail)?;
+    resources.retain(|resource| visible(signed.identity(), spec_of(resource)));
+    resources.sort_by(|a, b| pipeline_name(a).cmp(pipeline_name(b)));
+    let names: Vec<String> = resources
+        .iter()
+        .map(|resource| pipeline_name(resource).to_string())
+        .collect();
+    if names.is_empty() {
+        return Ok(PipelinesFlowResponse {
+            days,
+            pipelines: Vec::new(),
+        });
+    }
+    let Some(pool) = signed.state().db.as_ref() else {
+        return Err(Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the state store is not configured",
+        ));
+    };
+    let principal = principal.map(|Extension(principal)| principal);
+    let allowed_catalogs =
+        match crate::catalog::allowed_catalogs(signed.state(), principal.as_ref()).await {
+            Ok(allowed) => allowed,
+            Err(e) => {
+                tracing::warn!(error = %e, "pipelines flow catalog check failed");
+                return Err(Fail::new(
+                    StatusCode::BAD_GATEWAY,
+                    "could not resolve catalogs",
+                ));
+            }
+        };
+    if allowed_catalogs.is_empty() {
+        return Ok(build_pipelines_flow(
+            days,
+            &namespace,
+            &names,
+            &allowed_catalogs,
+            &[],
+        ));
+    }
+
+    let jobs: Vec<String> = names
+        .iter()
+        .map(|name| format!("{namespace}/{name}"))
+        .collect();
+    let allowed: Vec<String> = allowed_catalogs.iter().cloned().collect();
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT DISTINCT job_name, dataset_namespace, dataset_name, direction FROM ( \
+             SELECT job_name, dataset_namespace, dataset_name, direction \
+             FROM lineage_edges \
+             WHERE job_namespace = 'pipeline' AND job_name = ANY($1::text[]) \
+               AND event_time > now() - make_interval(days => $2::int) \
+               AND dataset_namespace <> '' AND dataset_name <> '' \
+               AND split_part(dataset_namespace, '.', 1) = ANY($3::text[]) \
+               AND strpos(dataset_name, '$') = 0 \
+               AND dataset_namespace <> 'system' \
+               AND dataset_namespace NOT LIKE 'system.%' \
+               AND dataset_namespace <> 'information_schema' \
+               AND dataset_namespace NOT LIKE '%.information_schema' \
+             UNION ALL \
+             SELECT job_name, dataset_namespace, dataset_name, 'input' AS direction \
+             FROM lineage_reads \
+             WHERE job_namespace = 'pipeline' AND job_name = ANY($1::text[]) \
+               AND day > (now() - make_interval(days => $2::int))::date \
+               AND dataset_namespace <> '' AND dataset_name <> '' \
+               AND split_part(dataset_namespace, '.', 1) = ANY($3::text[]) \
+               AND strpos(dataset_name, '$') = 0 \
+               AND dataset_namespace <> 'system' \
+               AND dataset_namespace NOT LIKE 'system.%' \
+               AND dataset_namespace <> 'information_schema' \
+               AND dataset_namespace NOT LIKE '%.information_schema' \
+         ) rows \
+         ORDER BY job_name, dataset_namespace, dataset_name, direction \
+         LIMIT $4",
+    )
+    .bind(&jobs)
+    .bind(days)
+    .bind(&allowed)
+    .bind((MAX_PIPELINES_FLOW_ROWS + 1) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "pipelines flow lineage read failed");
+        Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the lineage graph is not readable",
+        )
+    })?;
+    if rows.len() > MAX_PIPELINES_FLOW_ROWS {
+        tracing::warn!(
+            limit = MAX_PIPELINES_FLOW_ROWS,
+            "pipelines flow lineage rows were capped"
+        );
+    }
+    let rows: Vec<PipelinesFlowRow> = rows
+        .into_iter()
+        .take(MAX_PIPELINES_FLOW_ROWS)
+        .map(|(job, namespace, name, direction)| PipelinesFlowRow {
+            job,
+            namespace,
+            name,
+            output: direction == "output",
+        })
+        .collect();
+    Ok(build_pipelines_flow(
+        days,
+        &namespace,
+        &names,
+        &allowed_catalogs,
+        &rows,
     ))
 }
 
@@ -8701,6 +8905,9 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .route("/pipelines/check", post(check))
         .route("/pipelines/preview-schedule", post(preview))
         .route("/pipelines/validate", post(validate))
+        // The global Dataflow view (#4134): every visible pipeline's observed tables, in one
+        // batch; placed before `{namespace}/{name}` like `principals` and `check`.
+        .route("/pipelines/flow", get(pipelines_flow))
         .route(
             "/pipelines/{namespace}/{name}",
             get(detail).put(update).delete(remove),
@@ -9479,6 +9686,30 @@ pub(crate) async fn flow(
     Query(query): Query<FlowQuery>,
 ) -> Response {
     answer(flow_answer(signed, principal, namespace, name, query).await)
+}
+
+#[utoipa::path(
+    get,
+    operation_id = "pipelines_flow_all",
+    path = "/api/pipelines/flow",
+    tag = "public",
+    description = "What every visible pipeline was observed reading and writing in the last `days` days (default 30, clamped 1 to 365), read in one batched query over lineage edges and lineage reads. One summary per visible pipeline (`namespace`, `name`, `inputs`, `outputs`), sorted by pipeline name; internal inspection datasets and datasets in catalogs the caller may not browse are left out. At most 5,000 lineage rows are read. A visible pipeline with no observed tables is still listed with empty `inputs` and `outputs`. Answers `Cache-Control: no-store`.",
+    params(
+        ("days" = Option<i32>, Query, description = "Days to look back, 1 to 365, default 30"),
+    ),
+    responses(
+        (status = 200, description = "Every visible pipeline's observed flow", body = PipelinesFlowResponse),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The engine did not answer the catalog check, or the cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No cluster connection, the state store is not configured, or the lineage graph is not readable", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn pipelines_flow(
+    signed: SignedIn,
+    principal: Option<Extension<Principal>>,
+    Query(query): Query<FlowQuery>,
+) -> Response {
+    answer(pipelines_flow_answer(signed, principal, query).await)
 }
 
 #[utoipa::path(
