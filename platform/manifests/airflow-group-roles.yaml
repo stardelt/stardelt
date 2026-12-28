@@ -60,7 +60,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: sync
-              image: ghcr.io/stardelt/airflow:demo@sha256:1a17141b6935592bbcf2a2fd36c4da5fa255c282de811c0ffe1614881eafe358
+              image: ghcr.io/stardelt/airflow:demo@sha256:4904918b3e92cccc75c33a820b921b468abb3fd3915f403f7848cb04590640fd
               command: ["python", "/opt/scripts/sync.py"]
               env:
                 - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
