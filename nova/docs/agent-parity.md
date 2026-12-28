@@ -146,7 +146,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `pipelines_check` | `POST /api/pipelines/check` | read | yes | checkStatement | platform_read | yes | tool | — |
 | `pipelines_create` | `POST /api/pipelines` | data | yes | createPipeline | propose_actions | yes | tool | — |
 | `pipelines_delete` | `DELETE /api/pipelines/{namespace}/{name}` | destructive | yes | deletePipeline | — | yes | excluded | destructive: a plan step with a typed confirmation after the parity eval (#3100) (#3100, until 2027-03-31) |
-| `pipelines_flow` | `GET /api/pipelines/{namespace}/{name}/flow` | read | yes | pipelineFlow | platform_read | no | tool | — |
+| `pipelines_flow` | `GET /api/pipelines/{namespace}/{name}/flow` | read | yes | pipelineFlow | platform_read | yes | tool | — |
 | `pipelines_get` | `GET /api/pipelines/{namespace}/{name}` | read | yes | pipeline | platform_read | yes | tool | — |
 | `pipelines_list` | `GET /api/pipelines` | read | yes | pipelines | pipeline_list | yes | tool | — |
 | `pipelines_pause` | `POST /api/pipelines/{namespace}/{name}/pause` | data | yes | pausePipeline | propose_actions | yes | tool | — |
