@@ -82,8 +82,8 @@
 | `query_log.rs` | SQL & query log | 111 | 155 | 0 | - |
 | `jobs.rs` | SQL & query log | 109 | 61 | 1 | - |
 | `session_store.rs` | Core & identity | 104 | 70 | 0 | PostgreSQL state store |
+| `agent_prompt.rs` | AI (Ask, MCP, models) | 98 | 81 | 0 | - |
 | `seal.rs` | Core & identity | 93 | 69 | 0 | - |
-| `agent_prompt.rs` | AI (Ask, MCP, models) | 90 | 70 | 0 | - |
 | `metrics.rs` | Core & identity | 90 | 32 | 1 | - |
 | `bundle_owner.rs` | Pipelines & delivery | 86 | 144 | 0 | PostgreSQL state store |
 | `api_json.rs` | Core & identity | 75 | 123 | 0 | - |
@@ -91,4 +91,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (90 files)** | | **77020** | **74174** | **232** | |
+| **total (90 files)** | | **77028** | **74185** | **232** | |
