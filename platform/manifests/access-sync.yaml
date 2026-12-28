@@ -38,7 +38,8 @@
 #     warehouse — and nothing broader. Its secret is read from the API, never mounted
 #     and never logged.
 #   * Kubernetes: ServiceAccount `access-sync` may only `get` those three Secrets,
-#     `get/list` catalogs, sqlwarehouses, serviceprincipals and sparkclusters, `get`
+#     `get/list` catalogs, connections, sqlwarehouses, serviceprincipals and
+#     sparkclusters, `get`
 #     serviceaccounts (the driver's uid, #493), `patch` their `status` subresource, and
 #     `get/update/patch` the two ConfigMaps it converges. No create/delete anywhere:
 #     the CronJob never removes a warehouse or data, a Catalog deleted by a person
