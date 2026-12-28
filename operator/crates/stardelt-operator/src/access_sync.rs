@@ -86,6 +86,7 @@ pub fn role(namespace: &str) -> Role {
                 api_groups: Some(vec!["stardelt.io".into()]),
                 resources: Some(vec![
                     "catalogs".into(),
+                    "connections".into(),
                     "sqlwarehouses".into(),
                     "serviceprincipals".into(),
                     "sparkclusters".into(),
@@ -487,6 +488,17 @@ mod tests {
                 CLIENT_SECRET.to_string(),
                 "stardelt-s3-creds".to_string(),
                 "stardelt-oidc-clients".to_string()
+            ]
+        );
+        // rule 1: Catalogs and the Connections external Catalogs reference (#71)
+        assert_eq!(
+            rules[1].resources.as_ref().unwrap(),
+            &vec![
+                "catalogs".to_string(),
+                "connections".to_string(),
+                "sqlwarehouses".to_string(),
+                "serviceprincipals".to_string(),
+                "sparkclusters".to_string()
             ]
         );
         // rule 2: the driver ServiceAccount's uid (#493, #1100)
