@@ -72,10 +72,11 @@ use crate::provision::{
     ensure_openbao_network_policy, ensure_openbao_seal_key, ensure_openfga_database,
     ensure_openfga_network_policy, ensure_openfga_pg_network_policy, ensure_pg_dumps,
     ensure_pipeline_notebook_egress, ensure_s3_secrets, ensure_seaweedfs_network_policy,
-    ensure_secrets_mode, ensure_spark, ensure_superset_group_roles, ensure_superset_network_policy,
-    ensure_superset_pg, ensure_superset_pg_network_policy, ensure_superset_rbac,
-    ensure_superset_secrets, ensure_trino_auth_secrets, ensure_trino_config_maps,
-    ensure_trino_network_policy, ensure_trino_tls, ensure_volumes_bucket,
+    ensure_seaweedfs_s3_network_policy, ensure_secrets_mode, ensure_spark,
+    ensure_superset_group_roles, ensure_superset_network_policy, ensure_superset_pg,
+    ensure_superset_pg_network_policy, ensure_superset_rbac, ensure_superset_secrets,
+    ensure_trino_auth_secrets, ensure_trino_config_maps, ensure_trino_network_policy,
+    ensure_trino_tls, ensure_volumes_bucket,
 };
 use crate::stop;
 use crate::values::{deep_merge, effective_values, identity_values, parse_values_document};
@@ -3007,6 +3008,8 @@ async fn reconcile_lakehouse(lh: Arc<Lakehouse>, ctx: Arc<Context>) -> Result<Ac
     let openfga_pg_policy = ensure_openfga_pg_network_policy(&ctx, &lh, &namespace).await;
     // The object store's unsigned ports: only SeaweedFS's own pods may reach them.
     let seaweedfs_policy = ensure_seaweedfs_network_policy(&ctx, &lh, &namespace).await;
+    // The S3 gateway's ingress gate (stardelt/stardelt#4148): only admitted callers reach 8333.
+    let seaweedfs_s3_policy = ensure_seaweedfs_s3_network_policy(&ctx, &lh, &namespace).await;
     // Egress from scheduled notebook pods: user code reaches the engine and the S3 gateway,
     // nothing private (stardelt-platform#1100).
     let notebook_egress = ensure_pipeline_notebook_egress(&ctx, &lh, &namespace).await;
@@ -3032,6 +3035,7 @@ async fn reconcile_lakehouse(lh: Arc<Lakehouse>, ctx: Arc<Context>) -> Result<Ac
     components.extend(lakekeeper_pg_policy);
     components.extend(openfga_pg_policy);
     components.extend(seaweedfs_policy);
+    components.extend(seaweedfs_s3_policy);
     components.extend(notebook_egress);
     components.extend(notebook_public_egress);
     components.push(bootstrap);
@@ -5307,6 +5311,10 @@ mod tests {
             .iter()
             .position(|n| *n == "seaweedfs-network-policy")
             .expect("the object store's network policy step");
+        let seaweedfs_s3_policy = names
+            .iter()
+            .position(|n| *n == "seaweedfs-s3-network-policy")
+            .expect("the S3 gateway's network policy step");
         let notebook_egress = names
             .iter()
             .position(|n| *n == "pipeline-notebook-egress")
@@ -5322,7 +5330,8 @@ mod tests {
         assert_eq!(openfga_policy + 1, lakekeeper_pg_policy, "{names:?}");
         assert_eq!(lakekeeper_pg_policy + 1, openfga_pg_policy, "{names:?}");
         assert_eq!(openfga_pg_policy + 1, seaweedfs_policy, "{names:?}");
-        assert_eq!(seaweedfs_policy + 1, notebook_egress, "{names:?}");
+        assert_eq!(seaweedfs_policy + 1, seaweedfs_s3_policy, "{names:?}");
+        assert_eq!(seaweedfs_s3_policy + 1, notebook_egress, "{names:?}");
         assert_eq!(notebook_egress + 1, notebook_public_egress, "{names:?}");
         assert_eq!(notebook_public_egress + 1, bootstrap, "{names:?}");
     }

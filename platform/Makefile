@@ -715,6 +715,8 @@ step-storage: step-s3-secrets ## The object store (SeaweedFS), the notebooks, vo
 	@# Applying first makes an upgrade that ships a new policy meet its own (platform#1244).
 	@echo "› Internal ports: only SeaweedFS reaches the filer, master and volume servers (platform#1100)"
 	@kubectl apply -f manifests/seaweedfs-network-policy.yaml
+	@echo "› S3 gateway (8333): only admitted callers reach seaweedfs-s3 (stardelt/stardelt#4148)"
+	@kubectl apply -f manifests/seaweedfs-s3-network-policy.yaml
 	@helm upgrade --install seaweedfs seaweedfs/seaweedfs \
 	  --version $(SEAWEEDFS_VERSION) \
 	  $(HELM_FLAGS) \
@@ -892,6 +894,8 @@ install-core: deps _context _helm-repos ## Install the core only (storage+catalo
 	@kubectl -n $(NAMESPACE) wait --for=condition=Ready --timeout=300s cluster/lakekeeper-pg
 
 	@echo "› [4/7] SeaweedFS"
+	@echo "› [4/7] S3 gateway ingress NetworkPolicy: manifests/seaweedfs-s3-network-policy.yaml"
+	@kubectl apply -f manifests/seaweedfs-s3-network-policy.yaml
 	@helm upgrade --install seaweedfs seaweedfs/seaweedfs \
 	  --version $(SEAWEEDFS_VERSION) \
 	  $(HELM_FLAGS) \
@@ -1915,6 +1919,7 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@helm uninstall lakekeeper --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
 	@helm uninstall openfga    --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
 	@kubectl delete -f manifests/seaweedfs-network-policy.yaml --ignore-not-found
+	@kubectl delete -f manifests/seaweedfs-s3-network-policy.yaml --ignore-not-found
 	@helm uninstall seaweedfs  --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
 	@helm uninstall cnpg       --namespace $(NAMESPACE) --ignore-not-found 2>/dev/null || true
 

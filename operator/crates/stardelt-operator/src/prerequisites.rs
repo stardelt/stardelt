@@ -143,6 +143,20 @@ fn meta(name: &str, namespace: &str, lakehouse: &str, component: &str) -> Object
     }
 }
 
+/// The `app.kubernetes.io/name` of the one-shot S3 bucket Jobs: the `seaweedfs-s3-ingress`
+/// NetworkPolicy admits it on 8333 (stardelt/stardelt#4148).
+pub const S3_BUCKET_INIT_NAME: &str = "s3-bucket-init";
+
+fn s3_bucket_init_pod_metadata() -> ObjectMeta {
+    ObjectMeta {
+        labels: Some(BTreeMap::from([(
+            "app.kubernetes.io/name".to_string(),
+            S3_BUCKET_INIT_NAME.to_string(),
+        )])),
+        ..ObjectMeta::default()
+    }
+}
+
 /// Metadata of an object that belongs to the platform rather than to a Lakehouse:
 /// no `stardelt.io/lakehouse`, because identity is not scoped to one Lakehouse.
 fn platform_meta(name: &str, namespace: &str, component: &str) -> ObjectMeta {
@@ -726,6 +740,7 @@ pub fn notebooks_bucket_job(
             ttl_seconds_after_finished: Some(600),
             backoff_limit: Some(4),
             template: PodTemplateSpec {
+                metadata: Some(s3_bucket_init_pod_metadata()),
                 spec: Some(PodSpec {
                     restart_policy: Some("OnFailure".into()),
                     automount_service_account_token: Some(false),
@@ -767,7 +782,6 @@ pub fn notebooks_bucket_job(
                     }],
                     ..Default::default()
                 }),
-                ..Default::default()
             },
             ..Default::default()
         }),
@@ -807,6 +821,7 @@ pub fn volumes_bucket_job(
             ttl_seconds_after_finished: Some(600),
             backoff_limit: Some(4),
             template: PodTemplateSpec {
+                metadata: Some(s3_bucket_init_pod_metadata()),
                 spec: Some(PodSpec {
                     restart_policy: Some("OnFailure".into()),
                     automount_service_account_token: Some(false),
@@ -848,7 +863,6 @@ pub fn volumes_bucket_job(
                     }],
                     ..Default::default()
                 }),
-                ..Default::default()
             },
             ..Default::default()
         }),
@@ -904,6 +918,7 @@ pub fn archive_bucket_job(
             ttl_seconds_after_finished: Some(600),
             backoff_limit: Some(4),
             template: PodTemplateSpec {
+                metadata: Some(s3_bucket_init_pod_metadata()),
                 spec: Some(PodSpec {
                     restart_policy: Some("OnFailure".into()),
                     automount_service_account_token: Some(false),
@@ -945,7 +960,6 @@ pub fn archive_bucket_job(
                     }],
                     ..Default::default()
                 }),
-                ..Default::default()
             },
             ..Default::default()
         }),
@@ -955,6 +969,14 @@ pub fn archive_bucket_job(
 
 pub fn archive_cron_job(namespace: &str, lakehouse: &str) -> CronJob {
     let metadata = meta(ARCHIVE_JOB, namespace, lakehouse, "lakehouse-backup");
+    let mut pod_metadata = metadata.clone();
+    pod_metadata
+        .labels
+        .get_or_insert_with(BTreeMap::new)
+        .insert(
+            "app.kubernetes.io/name".to_string(),
+            ARCHIVE_JOB.to_string(),
+        );
     let script = "echo \"› source:      s3://${SOURCE_BUCKET}\"\necho \"› destination: s3://${DEST_BUCKET}\"\nexec aws s3 sync \"s3://${SOURCE_BUCKET}\" \"s3://${DEST_BUCKET}\" --endpoint-url \"${AWS_ENDPOINT_URL}\" --no-progress\n";
     CronJob {
         metadata: metadata.clone(),
@@ -971,7 +993,7 @@ pub fn archive_cron_job(namespace: &str, lakehouse: &str) -> CronJob {
                 spec: Some(JobSpec {
                     backoff_limit: Some(1),
                     template: PodTemplateSpec {
-                        metadata: Some(metadata),
+                        metadata: Some(pod_metadata),
                         spec: Some(PodSpec {
                             restart_policy: Some("Never".into()),
                             automount_service_account_token: Some(false),

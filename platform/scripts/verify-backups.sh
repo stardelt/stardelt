@@ -348,7 +348,14 @@ pod_spec="$(jq -n \
   --arg r_name "$region_name" --arg r_key "$region_key" \
   '{
     apiVersion: "v1", kind: "Pod",
-    metadata: { name: $name, namespace: $ns },
+    metadata: {
+      name: $name,
+      namespace: $ns,
+      labels: {
+        "app.kubernetes.io/part-of": "stardelt",
+        "app.kubernetes.io/name": "s3-bucket-init"
+      }
+    },
     spec: {
       restartPolicy: "Never",
       containers: [{

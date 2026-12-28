@@ -1,0 +1,129 @@
+# The S3 gateway's ingress gate (stardelt/stardelt#4148, slice 5 of #3098).
+#
+# The S3 gateway (`seaweedfs-s3:8333`) checks an access key, but any pod in the
+# cluster could still open a connection to it — including notebooks, Superset,
+# Keycloak, OpenFGA, OpenBao and AgentPods. This policy pins which pods may reach
+# the gateway on 8333 and its Prometheus exporter on 9327. The gateway's port 9101
+# stays closed, and JupyterHub's single-user pods, Superset, Keycloak, OpenFGA,
+# OpenBao and AgentPods are not peers.
+#
+# The callers below are the pods that actually read or write the object store:
+#   - Lakekeeper's serving catalog (`component=catalog`): remote signing and
+#     warehouse storage (the db-migration Job carries name=lakekeeper only).
+#   - Trino: workers read Parquet from S3 (`hive.s3.*`).
+#   - Nova: managed volumes and notebooks (AgentPods stay blocked).
+#   - Airflow pods (`tier: airflow`): task pods and the scheduler's S3 hooks.
+#   - Pipeline task pods: `pipeline-notebook`, `pipeline-spark-pipeline`,
+#     `pipeline-python`, `pipeline-dbt`, `pipeline-delta-snapshot`,
+#     `pipeline-delta-copy`.
+#   - Backup Jobs: `lakehouse-backup`, `offsite-backup`, `superset-pg-dump`,
+#     `airflow-pg-dump`.
+#   - Bucket bootstrap pods: `s3-bucket-init` (`create-*.sh`, `verify-s3-sts.sh`,
+#     `verify-backups.sh` and the operator's bucket Jobs).
+#   - CloudNative-PG (`app.kubernetes.io/managed-by: cloudnative-pg`): WAL
+#     archiving and base backups.
+#   - SeaweedFS's own pods: the S3 gateway talks to filer and volume servers.
+#   - The compute namespace (`stardelt-compute`): Spark drivers/executors
+#     (`spark-role`), StreamApp pods (`stardelt.io/component: stream`) and group
+#     Spark Connect servers (`sparkoperator.k8s.io/connect-name`).
+#   - The public demo's Spark sandbox driver (`stardelt-demo-spark`, `spark-demo`).
+#   - The CNPG restore proof (`stardelt-restore`, `managed-by: cloudnative-pg`).
+#
+# Needs a CNI that enforces NetworkPolicy — k3s does; plain Flannel does not.
+# To debug from another client, delete this policy for the session:
+#   kubectl delete networkpolicy seaweedfs-s3-ingress -n stardelt
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: seaweedfs-s3-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: seaweedfs
+      app.kubernetes.io/component: s3
+  policyTypes: [Ingress]
+  ingress:
+    # Prometheus scrapes the gateway's /metrics endpoint on 9327 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9327
+    # The S3 API on 8333: only the named platform callers, the compute
+    # namespace's Spark/Stream pods, the demo sandbox and the restore proof.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lakekeeper
+              app.kubernetes.io/component: catalog
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: trino
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nova
+        - podSelector:
+            matchLabels:
+              tier: airflow
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - pipeline-notebook
+                  - pipeline-spark-pipeline
+                  - pipeline-python
+                  - pipeline-dbt
+                  - pipeline-delta-snapshot
+                  - pipeline-delta-copy
+                  - lakehouse-backup
+                  - offsite-backup
+                  - superset-pg-dump
+                  - airflow-pg-dump
+                  - s3-bucket-init
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: seaweedfs
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-compute
+          podSelector:
+            matchExpressions:
+              - key: spark-role
+                operator: Exists
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-compute
+          podSelector:
+            matchLabels:
+              stardelt.io/component: stream
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-compute
+          podSelector:
+            matchExpressions:
+              - key: sparkoperator.k8s.io/connect-name
+                operator: Exists
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-demo-spark
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: spark-demo
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-restore
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: cloudnative-pg
+      ports:
+        - protocol: TCP
+          port: 8333

@@ -29,6 +29,14 @@ pub const OPENFGA_POLICY: &str = "openfga-ingress";
 /// stardelt-platform/manifests/seaweedfs-network-policy.yaml.
 pub const SEAWEEDFS_POLICY: &str = "seaweedfs-internal";
 
+/// The object store's S3 gateway ingress policy (stardelt/stardelt#4148, slice 5 of #3098).
+/// Mirrors stardelt-platform/manifests/seaweedfs-s3-network-policy.yaml (D44).
+pub const SEAWEEDFS_S3_POLICY: &str = "seaweedfs-s3-ingress";
+/// The S3 gateway's S3 API port.
+pub const SEAWEEDFS_S3_PORT: i32 = 8333;
+/// The S3 gateway's Prometheus metrics port.
+pub const SEAWEEDFS_S3_METRICS_PORT: i32 = 9327;
+
 /// The IdP's ingress policy: sign-in stays open in-cluster, metrics is gated
 /// (stardelt-platform#1161).
 pub const KEYCLOAK_POLICY: &str = "keycloak-ingress";
@@ -1067,6 +1075,90 @@ pub fn seaweedfs_internal(namespace: &str) -> NetworkPolicy {
                 NetworkPolicyIngressRule {
                     from: Some(vec![peer(&[("job-name", "seaweedfs-bucket-hook")])]),
                     ports: Some(vec![port(9333), port(8888), port(19333), port(18888)]),
+                },
+            ]),
+            egress: None,
+        }),
+    }
+}
+
+/// The S3 gateway's ingress policy (stardelt/stardelt#4148, slice 5 of #3098): 9327
+/// admits Prometheus from any namespace; 8333 admits only the named platform callers,
+/// the compute namespace's Spark/Stream pods, the public demo sandbox and the CNPG
+/// restore proof. The gateway's 9101 stays closed.
+pub fn seaweedfs_s3_ingress(namespace: &str) -> NetworkPolicy {
+    let compute = crate::spark::compute_namespace(namespace);
+    let mut metadata = meta(SEAWEEDFS_S3_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    (
+                        "app.kubernetes.io/name".to_string(),
+                        "seaweedfs".to_string(),
+                    ),
+                    ("app.kubernetes.io/component".to_string(), "s3".to_string()),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![
+                // Prometheus scrapes the gateway's /metrics endpoint on 9327.
+                NetworkPolicyIngressRule {
+                    from: Some(vec![peer_any_namespace(&[(
+                        "app.kubernetes.io/name",
+                        "prometheus",
+                    )])]),
+                    ports: Some(vec![port(SEAWEEDFS_S3_METRICS_PORT)]),
+                },
+                NetworkPolicyIngressRule {
+                    from: Some(vec![
+                        peer(&[
+                            ("app.kubernetes.io/name", "lakekeeper"),
+                            ("app.kubernetes.io/component", "catalog"),
+                        ]),
+                        peer(&[("app.kubernetes.io/name", "trino")]),
+                        peer(&[("app.kubernetes.io/name", "nova")]),
+                        peer(&[("tier", "airflow")]),
+                        peer_label_in(
+                            "app.kubernetes.io/name",
+                            &[
+                                "pipeline-notebook",
+                                "pipeline-spark-pipeline",
+                                "pipeline-python",
+                                "pipeline-dbt",
+                                "pipeline-delta-snapshot",
+                                "pipeline-delta-copy",
+                                "lakehouse-backup",
+                                "offsite-backup",
+                                "superset-pg-dump",
+                                "airflow-pg-dump",
+                                "s3-bucket-init",
+                            ],
+                        ),
+                        peer(&[("app.kubernetes.io/managed-by", "cloudnative-pg")]),
+                        peer(&[("app.kubernetes.io/name", "seaweedfs")]),
+                        with_namespace(peer_key_exists("spark-role"), &compute),
+                        with_namespace(peer(&[("stardelt.io/component", "stream")]), &compute),
+                        with_namespace(
+                            peer_key_exists("sparkoperator.k8s.io/connect-name"),
+                            &compute,
+                        ),
+                        peer_in_namespace(
+                            "stardelt-demo-spark",
+                            &[("app.kubernetes.io/name", "spark-demo")],
+                        ),
+                        peer_in_namespace(
+                            "stardelt-restore",
+                            &[("app.kubernetes.io/managed-by", "cloudnative-pg")],
+                        ),
+                    ]),
+                    ports: Some(vec![port(SEAWEEDFS_S3_PORT)]),
                 },
             ]),
             egress: None,
@@ -2696,6 +2788,247 @@ mod tests {
         assert_eq!(policy.metadata.name.as_deref(), Some(SEAWEEDFS_POLICY));
         assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
         assert!(policy.metadata.owner_references.is_none());
+    }
+
+    #[test]
+    fn seaweedfs_s3_policy_selects_the_s3_gateway() {
+        let policy = seaweedfs_s3_ingress("data");
+        assert_eq!(policy.metadata.name.as_deref(), Some(SEAWEEDFS_S3_POLICY));
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
+        assert!(policy.metadata.owner_references.is_none());
+        let spec = policy.spec.as_ref().expect("spec");
+        let selector = spec.pod_selector.as_ref().expect("pod selector");
+        assert_eq!(
+            selector.match_labels.as_ref().unwrap(),
+            &BTreeMap::from([
+                (
+                    "app.kubernetes.io/name".to_string(),
+                    "seaweedfs".to_string()
+                ),
+                ("app.kubernetes.io/component".to_string(), "s3".to_string()),
+            ])
+        );
+        assert!(selector.match_expressions.is_none());
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+    }
+
+    #[test]
+    fn seaweedfs_s3_policy_admits_prometheus_on_9327() {
+        let policy = seaweedfs_s3_ingress("data");
+        let ingress = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap();
+        assert_eq!(ingress.len(), 2);
+        assert_scrape_rule(&ingress[0], SEAWEEDFS_S3_METRICS_PORT);
+    }
+
+    #[test]
+    fn seaweedfs_s3_policy_admits_exactly_the_s3_callers_on_8333() {
+        let policy = seaweedfs_s3_ingress("data");
+        let ingress = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap();
+        let rule = &ingress[1];
+        assert_eq!(rule.ports.as_ref().unwrap(), &vec![port(SEAWEEDFS_S3_PORT)]);
+        let peers = rule.from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 12, "{peers:?}");
+        assert!(peers.iter().all(|p| p.ip_block.is_none()));
+
+        let label_peers: Vec<&NetworkPolicyPeer> = peers
+            .iter()
+            .filter(|p| p.pod_selector.as_ref().unwrap().match_labels.is_some())
+            .collect();
+        assert_eq!(
+            label_peers.len(),
+            9,
+            "named label peers and cross-ns label peers"
+        );
+        // Same-namespace label peers carry no namespace selector.
+        for peer in &label_peers[..6] {
+            assert!(peer.namespace_selector.is_none(), "{peer:?}");
+        }
+        assert_eq!(
+            owner_labels(label_peers[0]),
+            BTreeMap::from([
+                (
+                    "app.kubernetes.io/name".to_string(),
+                    "lakekeeper".to_string()
+                ),
+                (
+                    "app.kubernetes.io/component".to_string(),
+                    "catalog".to_string()
+                ),
+            ])
+        );
+        assert_eq!(
+            owner_labels(label_peers[1]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "trino".to_string())])
+        );
+        assert_eq!(
+            owner_labels(label_peers[2]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "nova".to_string())])
+        );
+        assert_eq!(
+            owner_labels(label_peers[3]),
+            BTreeMap::from([("tier".to_string(), "airflow".to_string())])
+        );
+        assert_eq!(
+            owner_labels(label_peers[4]),
+            BTreeMap::from([(
+                "app.kubernetes.io/managed-by".to_string(),
+                "cloudnative-pg".to_string()
+            )])
+        );
+        assert_eq!(
+            owner_labels(label_peers[5]),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "seaweedfs".to_string()
+            )])
+        );
+
+        // Cross-namespace label peers: compute StreamApp, demo sandbox, restore proof.
+        let ns_name = |peer: &NetworkPolicyPeer| {
+            peer.namespace_selector
+                .as_ref()
+                .and_then(|ns| ns.match_labels.as_ref())
+                .and_then(|l| l.get("kubernetes.io/metadata.name"))
+                .cloned()
+        };
+        assert_eq!(
+            owner_labels(label_peers[6]),
+            BTreeMap::from([("stardelt.io/component".to_string(), "stream".to_string())])
+        );
+        assert_eq!(ns_name(label_peers[6]).as_deref(), Some("data-compute"));
+        assert_eq!(
+            owner_labels(label_peers[7]),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "spark-demo".to_string()
+            )])
+        );
+        assert_eq!(
+            ns_name(label_peers[7]).as_deref(),
+            Some("stardelt-demo-spark")
+        );
+        assert_eq!(
+            owner_labels(label_peers[8]),
+            BTreeMap::from([(
+                "app.kubernetes.io/managed-by".to_string(),
+                "cloudnative-pg".to_string()
+            )])
+        );
+        assert_eq!(ns_name(label_peers[8]).as_deref(), Some("stardelt-restore"));
+
+        // The In(...) peer: pipeline tasks, backups and bucket init.
+        let pipeline = peers
+            .iter()
+            .find(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_expressions
+                    .as_ref()
+                    .is_some_and(|e| e[0].operator == "In")
+            })
+            .expect("In(...) peer");
+        assert!(pipeline.namespace_selector.is_none());
+        let expr = &pipeline
+            .pod_selector
+            .as_ref()
+            .unwrap()
+            .match_expressions
+            .as_ref()
+            .unwrap()[0];
+        assert_eq!(expr.key, "app.kubernetes.io/name");
+        assert_eq!(
+            expr.values.as_ref().unwrap(),
+            &vec![
+                "pipeline-notebook".to_string(),
+                "pipeline-spark-pipeline".to_string(),
+                "pipeline-python".to_string(),
+                "pipeline-dbt".to_string(),
+                "pipeline-delta-snapshot".to_string(),
+                "pipeline-delta-copy".to_string(),
+                "lakehouse-backup".to_string(),
+                "offsite-backup".to_string(),
+                "superset-pg-dump".to_string(),
+                "airflow-pg-dump".to_string(),
+                "s3-bucket-init".to_string(),
+            ]
+        );
+
+        // Compute namespace Exists peers: Spark role and Spark Connect.
+        let exists: Vec<&NetworkPolicyPeer> = peers
+            .iter()
+            .filter(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_expressions
+                    .as_ref()
+                    .is_some_and(|e| e[0].operator == "Exists")
+            })
+            .collect();
+        assert_eq!(exists.len(), 2, "{exists:?}");
+        for peer in &exists {
+            assert_eq!(ns_name(peer).as_deref(), Some("data-compute"));
+        }
+        let keys: Vec<&str> = exists
+            .iter()
+            .map(|p| {
+                p.pod_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_expressions
+                    .as_ref()
+                    .unwrap()[0]
+                    .key
+                    .as_str()
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["spark-role", "sparkoperator.k8s.io/connect-name"]
+        );
+
+        // 9101 stays closed and the excluded components are not peers.
+        let ports: Vec<_> = ingress
+            .iter()
+            .flat_map(|r| r.ports.as_ref().cloned().unwrap_or_default())
+            .map(|p| p.port)
+            .collect();
+        assert_eq!(
+            ports,
+            vec![
+                Some(IntOrString::Int(SEAWEEDFS_S3_METRICS_PORT)),
+                Some(IntOrString::Int(SEAWEEDFS_S3_PORT)),
+            ],
+            "9327 and 8333 only; 9101 stays closed"
+        );
+        let debug = format!("{peers:?}");
+        for excluded in [
+            "singleuser-server",
+            "superset",
+            "keycloak",
+            "openfga",
+            "openbao",
+        ] {
+            assert!(
+                !debug.contains(&format!("\"{excluded}\"")),
+                "{excluded} must not be a peer: {debug}"
+            );
+        }
     }
 
     /// A scrape rule's only peer: the Prometheus pod labels in any namespace, and one TCP port.
