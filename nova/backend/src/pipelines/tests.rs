@@ -1654,6 +1654,45 @@ async fn flow_of_a_visible_pipeline_without_a_state_store_is_503() {
 }
 
 #[tokio::test]
+async fn flow_of_a_visible_pipeline_reports_502_when_the_catalog_probe_fails() {
+    let kube = fake_kube::start(vec![resource("smoke", Some("analytics"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let namespace = crate::cluster::namespace();
+    let mut state = test_state(Some(kube), airflow, store);
+    Arc::get_mut(&mut state).expect("a fresh state").db =
+        Some(sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap());
+    let app = router().with_state(state).layer(Extension(principal(who(
+        "sub-ada",
+        &["analytics"],
+        false,
+    ))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/smoke/flow?days=7"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "could not resolve catalogs");
+}
+
+#[tokio::test]
 async fn run_notebook_of_a_hidden_pipeline_is_404_not_403() {
     let resources = memory(&[("hidden", resource("hidden", Some("finance")))]);
     let outsider = who("sub-ada", &["analytics"], false);

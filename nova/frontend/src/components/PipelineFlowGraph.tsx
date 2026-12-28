@@ -1,4 +1,4 @@
-import { Fragment, useMemo } from 'react'
+import { Fragment, createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -8,6 +8,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  useReactFlow,
   type Edge,
   type Node,
   type NodeProps,
@@ -53,8 +54,33 @@ export type PipelineFlowEdge = Edge
 
 const COLUMN = 280
 const ROW = 104
-/** At most this many individual asset nodes are drawn per side; the rest share a summary. */
-const MAX_FLOW_ASSETS = 20
+/** Vertical spacing on the narrow, top-to-bottom layout. */
+const NARROW_ROW = 80
+/**
+ * At most this many individual asset nodes are drawn per side; the rest share a summary.
+ * The caps keep the fitted graph readable: four on a desktop canvas, two in the narrow
+ * Flow pane where the columns are stacked top to bottom.
+ */
+const MAX_FLOW_ASSETS = 4
+const NARROW_FLOW_ASSETS = 2
+
+/** The narrow layout runs top to bottom, so its handles and edges do too. */
+const FlowVerticalContext = createContext(false)
+
+function useNarrowViewport(): boolean {
+  const query = '(max-width: 640px)'
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(query).matches,
+  )
+  useEffect(() => {
+    const media = window.matchMedia(query)
+    const update = () => setNarrow(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+  return narrow
+}
 
 type TableParts = { catalog: string; schema: string; table: string }
 
@@ -73,6 +99,8 @@ export function buildPipelineFlow(
   pipeline: Pick<PipelineView, 'tasks' | 'triggers'>,
   taskStates: Record<string, TaskView> = {},
   flow: PipelineFlowResponse | null = null,
+  maxAssets: number = MAX_FLOW_ASSETS,
+  vertical: boolean = false,
 ): { nodes: PipelineFlowNode[]; edges: PipelineFlowEdge[] } {
   const tasks = pipeline.tasks ?? []
   const taskNames = new Set(tasks.map((task) => task.name))
@@ -215,8 +243,8 @@ export function buildPipelineFlow(
     if (task.connection && !connections.includes(task.connection)) connections.push(task.connection)
   }
   const upstreamIds = new Set<string>()
-  const keptUpstreamTables = upstreamTables.slice(0, MAX_FLOW_ASSETS)
-  const moreUpstreamTables = upstreamTables.slice(MAX_FLOW_ASSETS)
+  const keptUpstreamTables = upstreamTables.slice(0, maxAssets)
+  const moreUpstreamTables = upstreamTables.slice(maxAssets)
   for (const table of keptUpstreamTables) {
     const id = `asset:trigger:${table}`
     upstreamIds.add(id)
@@ -300,12 +328,12 @@ export function buildPipelineFlow(
   }
 
   // Written tables (declared and observed), deduplicated across tasks. At most
-  // MAX_FLOW_ASSETS individual output nodes are drawn; the rest are listed in a summary.
+  // maxAssets individual output nodes are drawn; the rest are listed in a summary.
   const placedOutputs = new Set<string>()
   const outputTables = [...writers.keys(), ...pipelineOutputs.filter((table) => !writers.has(table))]
   const deepestTask = Math.max(offset, ...tasks.map((task) => taskColumn.get(task.name) ?? offset))
-  const keptOutputTables = outputTables.slice(0, MAX_FLOW_ASSETS)
-  const moreOutputTables = outputTables.slice(MAX_FLOW_ASSETS)
+  const keptOutputTables = outputTables.slice(0, maxAssets)
+  const moreOutputTables = outputTables.slice(maxAssets)
   for (const table of keptOutputTables) {
     const id = `asset:table:${table}`
     if (placedOutputs.has(id)) continue
@@ -357,17 +385,32 @@ export function buildPipelineFlow(
     }
   }
 
-  // Lay each column out centre-aligned and vertically spaced in insertion order.
+  // Lay each column out centre-aligned and vertically spaced in insertion order. On a narrow
+  // screen the same columns stack top to bottom in one column, so the fitted graph stays
+  // readable instead of being shrunk into a clipped three-column strip.
   const nodes: PipelineFlowNode[] = []
-  for (const column of [...columns.keys()].sort((a, b) => a - b)) {
-    const items = columns.get(column) ?? []
-    const top = ((items.length - 1) * ROW) / 2
-    items.forEach((node, index) => {
-      nodes.push({
-        ...node,
-        position: { x: column * COLUMN, y: index * ROW - top },
+  if (vertical) {
+    let row = 0
+    for (const column of [...columns.keys()].sort((a, b) => a - b)) {
+      for (const node of columns.get(column) ?? []) {
+        nodes.push({
+          ...node,
+          position: { x: 0, y: row * NARROW_ROW },
+        })
+        row += 1
+      }
+    }
+  } else {
+    for (const column of [...columns.keys()].sort((a, b) => a - b)) {
+      const items = columns.get(column) ?? []
+      const top = ((items.length - 1) * ROW) / 2
+      items.forEach((node, index) => {
+        nodes.push({
+          ...node,
+          position: { x: column * COLUMN, y: index * ROW - top },
+        })
       })
-    })
+    }
   }
   return { nodes, edges }
 }
@@ -378,10 +421,21 @@ const nodeTypes: NodeTypes = {
 }
 
 function Handles() {
+  const vertical = useContext(FlowVerticalContext)
   return (
     <>
-      <Handle type="target" position={Position.Left} isConnectable={false} style={{ opacity: 0 }} />
-      <Handle type="source" position={Position.Right} isConnectable={false} style={{ opacity: 0 }} />
+      <Handle
+        type="target"
+        position={vertical ? Position.Top : Position.Left}
+        isConnectable={false}
+        style={{ opacity: 0 }}
+      />
+      <Handle
+        type="source"
+        position={vertical ? Position.Bottom : Position.Right}
+        isConnectable={false}
+        style={{ opacity: 0 }}
+      />
     </>
   )
 }
@@ -456,6 +510,18 @@ export type PipelineFlowGraphProps = {
   onSelectTask?: (taskName: string) => void
 }
 
+/** Refit after the flow answer changes the drawn nodes, so none end up clipped. */
+function FitOnLayoutChange({ layoutKey }: { layoutKey: string }) {
+  const { fitView } = useReactFlow()
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      void fitView({ padding: 0.03, maxZoom: 1 })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [fitView, layoutKey])
+  return null
+}
+
 export default function PipelineFlowGraph({
   pipeline,
   taskStates = {},
@@ -469,9 +535,18 @@ export default function PipelineFlowGraph({
   })
   // A missing or failed flow response leaves the declared graph in place.
   const flow = flowQuery.data ?? null
+  const narrow = useNarrowViewport()
+  const maxAssets = narrow ? NARROW_FLOW_ASSETS : MAX_FLOW_ASSETS
   const laid = useMemo(
-    () => buildPipelineFlow(pipeline, taskStates, flow),
-    [pipeline, taskStates, flow],
+    () => buildPipelineFlow(pipeline, taskStates, flow, maxAssets, narrow),
+    [pipeline, taskStates, flow, maxAssets, narrow],
+  )
+  const layoutKey = useMemo(
+    () =>
+      `${narrow}:${laid.nodes
+        .map((node) => `${node.id}@${node.position.x},${node.position.y}`)
+        .join('|')}`,
+    [laid, narrow],
   )
   const nodes = useMemo<PipelineFlowNode[]>(
     () =>
@@ -510,23 +585,30 @@ export default function PipelineFlowGraph({
             : ''}
         </p>
       )}
-      <div className="h-[360px] overflow-hidden rounded-lg border border-border bg-bg-soft/30">
+      <div
+        className={`overflow-hidden rounded-lg border border-border bg-bg-soft/30 ${
+          narrow ? 'h-[540px]' : 'h-[360px]'
+        }`}
+      >
         <ReactFlowProvider>
-          <ReactFlow
-            nodes={nodes}
-            edges={laid.edges}
-            nodeTypes={nodeTypes}
-            className="lineage-flow"
-            fitView
-            fitViewOptions={{ padding: '3%', maxZoom: 1 }}
-            minZoom={0.3}
-            maxZoom={1.5}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            proOptions={{ hideAttribution: true }}
-          >
-            <Controls showInteractive={false} position="bottom-left" />
-          </ReactFlow>
+          <FlowVerticalContext.Provider value={narrow}>
+            <FitOnLayoutChange layoutKey={layoutKey} />
+            <ReactFlow
+              nodes={nodes}
+              edges={laid.edges}
+              nodeTypes={nodeTypes}
+              className="lineage-flow"
+              fitView
+              fitViewOptions={{ padding: '3%', maxZoom: 1 }}
+              minZoom={narrow ? 0.1 : 0.3}
+              maxZoom={1.5}
+              nodesDraggable={false}
+              nodesConnectable={false}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Controls showInteractive={false} position="bottom-left" />
+            </ReactFlow>
+          </FlowVerticalContext.Provider>
         </ReactFlowProvider>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-mute">

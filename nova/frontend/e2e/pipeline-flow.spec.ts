@@ -121,6 +121,49 @@ async function open(
   await page.goto('/pipelines/stardelt/flow-demo')
 }
 
+/** Every drawn node is inside the clipped canvas and big enough to read. */
+async function expectReadableNodes(page: Page) {
+  await expect
+    .poll(async () =>
+      page.evaluate(() => document.querySelectorAll('.react-flow__node').length),
+    )
+    .toBeGreaterThan(0)
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  )
+  const box = await page.evaluate(() => {
+    const canvas = document.querySelector('.react-flow')
+    if (!canvas) return null
+    const c = canvas.getBoundingClientRect()
+    const nodes = [...document.querySelectorAll<HTMLElement>('.react-flow__node')].map((el) => {
+      const r = el.getBoundingClientRect()
+      return {
+        id: el.dataset.id ?? '',
+        width: r.width,
+        height: r.height,
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+      }
+    })
+    return {
+      canvas: { left: c.left, top: c.top, right: c.right, bottom: c.bottom },
+      nodes,
+    }
+  })
+  expect(box).not.toBeNull()
+  expect(box!.nodes.length).toBeGreaterThan(0)
+  for (const node of box!.nodes) {
+    expect(node.width, `${node.id} rendered width`).toBeGreaterThanOrEqual(130)
+    expect(node.height, `${node.id} rendered height`).toBeGreaterThanOrEqual(36)
+    expect(node.left, `${node.id} left`).toBeGreaterThanOrEqual(box!.canvas.left - 1)
+    expect(node.top, `${node.id} top`).toBeGreaterThanOrEqual(box!.canvas.top - 1)
+    expect(node.right, `${node.id} right`).toBeLessThanOrEqual(box!.canvas.right + 1)
+    expect(node.bottom, `${node.id} bottom`).toBeLessThanOrEqual(box!.canvas.bottom + 1)
+  }
+}
+
 test('desktop starts on Flow with tasks, assets and run statuses', async ({ page }) => {
   await open(page, { width: 1280, height: 800 })
 
@@ -156,6 +199,77 @@ test('observed flow adds reads and writes for a task with no declared writes', a
   await expect(
     page.getByText('Solid line: task order · Long dashes: declared data flow · Short dashes: observed data flow'),
   ).toBeVisible()
+})
+
+test('collapsed summaries and observed edges resolve to drawn nodes', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  const manyFlow = {
+    namespace: 'stardelt', name: 'flow-demo', days: 30, truncated: false,
+    inputs: [
+      'warehouse.raw.events',
+      'warehouse.raw.source_a',
+      'warehouse.silver.untracked',
+      ...Array.from({ length: 22 }, (_, i) => `warehouse.raw.extra_${String(i).padStart(2, '0')}`),
+    ],
+    outputs: [
+      'warehouse.bronze.orders',
+      'warehouse.silver.orders',
+      ...Array.from({ length: 23 }, (_, i) => `warehouse.gold.output_${String(i).padStart(2, '0')}`),
+    ],
+    tasks: [
+      {
+        task: 'bronze_load',
+        reads: ['warehouse.raw.events', 'warehouse.raw.source_a'],
+        writes: [
+          'warehouse.bronze.orders',
+          'warehouse.bronze.extra_1',
+          'warehouse.bronze.extra_2',
+          'warehouse.bronze.extra_3',
+        ],
+        lastSeen: '2026-12-28T08:00:20Z',
+      },
+      {
+        task: 'silver_clean',
+        reads: [
+          'warehouse.bronze.orders',
+          'warehouse.bronze.extra_1',
+          'warehouse.bronze.extra_2',
+          'warehouse.bronze.extra_3',
+          'warehouse.silver.untracked',
+        ],
+        writes: ['warehouse.silver.orders'],
+        lastSeen: '2026-12-28T08:00:30Z',
+      },
+      {
+        task: 'report',
+        reads: ['warehouse.silver.orders', 'warehouse.silver.untracked'],
+        writes: ['warehouse.gold.report'],
+        lastSeen: '2026-12-28T08:00:40Z',
+      },
+    ],
+  }
+  await open(page, { width: 1280, height: 800 }, manyFlow)
+
+  await expect(page.getByText('+21 more inputs', { exact: true })).toBeVisible()
+  await expect(page.getByText('+25 more tables', { exact: true })).toBeVisible()
+  await expect(page.locator('.react-flow__edge')).toHaveCount(16)
+  await expect(page.locator('.flow-edge-observed')).toHaveCount(9)
+  const dangling = await page.evaluate(() => {
+    const nodes = new Set(
+      [...document.querySelectorAll<HTMLElement>('.react-flow__node')].map((el) => el.dataset.id),
+    )
+    return [...document.querySelectorAll<HTMLElement>('.react-flow__edge')]
+      .map((el) => el.dataset.id ?? '')
+      .filter((id) => {
+        const split = id.indexOf('->')
+        if (split < 0) return true
+        return !nodes.has(id.slice(0, split)) || !nodes.has(id.slice(split + 2))
+      })
+  })
+  expect(dangling).toEqual([])
+  expect(errors).toEqual([])
+  await expectReadableNodes(page)
 })
 
 test('a 503 from the flow endpoint falls back to the declared graph', async ({ page }) => {
@@ -212,6 +326,7 @@ test('observed flow keeps long identifiers intact without sideways scroll at 360
     'title',
     /warehouse\.raw\.untracked/,
   )
+  await expectReadableNodes(page)
   const sizes = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
@@ -265,12 +380,13 @@ test('many tables collapse into summaries and long identifiers stay intact at 36
   const longNode = page.getByLabel(`Input ${longIdentifier}`)
   await expect(longNode).toBeVisible()
   await expect(longNode).toHaveAttribute('title', new RegExp(longIdentifier))
-  const moreInputs = page.getByText('+5 more inputs', { exact: true })
+  const moreInputs = page.getByText('+23 more inputs', { exact: true })
   await expect(moreInputs).toBeVisible()
   await expect(moreInputs.locator('..')).toHaveAttribute('title', /warehouse\.raw\.input_22/)
-  const moreOutputs = page.getByText('+5 more tables', { exact: true })
+  const moreOutputs = page.getByText('+23 more tables', { exact: true })
   await expect(moreOutputs).toBeVisible()
   await expect(moreOutputs.locator('..')).toHaveAttribute('title', /warehouse\.gold\.output_22/)
+  await expectReadableNodes(page)
 
   const sizes = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
