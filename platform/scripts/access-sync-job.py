@@ -190,6 +190,7 @@ PROJECT_ID = "00000000-0000-0000-0000-000000000000"
 # operator prerequisites.rs).
 STS_ROLE_ARN = "arn:aws:iam::000000000000:role/stardelt"
 CATALOG_PATH = "/apis/stardelt.io/v1alpha1/namespaces/%s/catalogs" % NAMESPACE
+CONNECTION_PATH = "/apis/stardelt.io/v1alpha1/namespaces/%s/connections" % NAMESPACE
 SQLWAREHOUSE_PATH = "/apis/stardelt.io/v1alpha1/namespaces/%s/sqlwarehouses" % NAMESPACE
 SERVICEPRINCIPAL_PATH = "/apis/stardelt.io/v1alpha1/namespaces/%s/serviceprincipals" % NAMESPACE
 SPARKCLUSTER_PATH = "/apis/stardelt.io/v1alpha1/namespaces/%s/sparkclusters" % NAMESPACE
@@ -933,6 +934,16 @@ def managed_groups(catalogs):
     return groups
 
 
+def external_groups(catalogs):
+    """Every group an external Catalog declares: read from Keycloak, no Lakekeeper role."""
+    groups = set()
+    for item in catalogs:
+        spec = item.get("spec") or {}
+        if spec.get("source") == "external":
+            groups |= declared_groups(spec)
+    return groups
+
+
 def desired_relations(spec):
     """The `(Lakekeeper relation, group)` pairs a Catalog's spec asks for.
 
@@ -1144,6 +1155,78 @@ def ensure_admin_grant(role_id):
     return True
 
 
+def external_connection_problem(spec):
+    """The first rule a Catalog's `spec.external` breaks, as `(reason, message)`, or None.
+
+    Mirrors the operator's external Catalog rules (#71): read-only in v1, a connectionRef
+    naming an existing `group` `iceberg-rest` Connection in this namespace, no `storage`,
+    and no `write` or `create` grant.
+    """
+    spec = spec or {}
+    external = spec.get("external")
+    if not isinstance(external, dict):
+        return (
+            "InvalidExternal",
+            "external catalogs must set spec.external with readOnly: true in v1",
+        )
+    reference = external.get("connectionRef")
+    if (
+        not isinstance(reference, str)
+        or not reference
+        or len(reference) > 63
+        or not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", reference)
+    ):
+        return (
+            "InvalidExternal",
+            "external.connectionRef must be 1 to 63 lower-case letters, digits or dashes, "
+            "starting and ending with a letter or digit",
+        )
+    if external.get("readOnly") is not True:
+        return (
+            "InvalidExternal",
+            "external catalogs must set spec.external with readOnly: true in v1",
+        )
+    environment = external.get("environment")
+    if environment is not None and (
+        not isinstance(environment, str)
+        or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", environment)
+    ):
+        return (
+            "InvalidExternal",
+            "external.environment must be 1 to 40 lower-case letters, digits, `.`, `_` "
+            "or `-`, starting with a letter or digit",
+        )
+    if spec.get("storage") is not None:
+        return ("InvalidExternal", "external catalogs must not set spec.storage")
+    if any(
+        (grant or {}).get("verb") in ("write", "create")
+        for grant in spec.get("grants") or []
+    ):
+        return (
+            "InvalidExternal",
+            "external read-only catalogs cannot grant write or create",
+        )
+    status, connection = k8s_request(
+        "GET", "%s/%s" % (CONNECTION_PATH, reference)
+    )
+    if status != 200 or not connection:
+        return (
+            "InvalidConnection",
+            "external.connectionRef `%s` has no Connection in this namespace" % reference,
+        )
+    connection_spec = connection.get("spec") or {}
+    if (
+        connection_spec.get("scope") != "group"
+        or connection_spec.get("type") != "iceberg-rest"
+    ):
+        return (
+            "InvalidConnection",
+            "Connection `%s` must be scope group and type iceberg-rest for an external "
+            "catalog" % reference,
+        )
+    return None
+
+
 def catalog_problem(name, spec):
     """The first rule a Catalog breaks, as `(reason, message)`, or None.
 
@@ -1160,13 +1243,7 @@ def catalog_problem(name, spec):
     if name in RESERVED_NAMES:
         return ("ReservedName", "catalog name `%s` is reserved" % name)
     if (spec or {}).get("source") == "external":
-        # #71 slice 1 admits `source: external` in the CRD; the operator and this job do
-        # not build the remote read-only catalog until slice 2, and must never create a
-        # local Lakekeeper warehouse for it.
-        return (
-            "ExternalNotBuilt",
-            "external catalogs are not built yet (#71 slice 2)",
-        )
+        return external_connection_problem(spec)
     bucket = ((spec or {}).get("storage") or {}).get("bucket")
     if bucket and bucket != PLATFORM_BUCKET:
         # Only prefix mode is built: one bucket, one key prefix per catalog.
@@ -2124,7 +2201,10 @@ def main(argv=None):
     workloads = {group: set(identities) for group, identities in (principals or {}).items()}
     for group, identities in (drivers or {}).items():
         workloads.setdefault(group, set()).update(identities)
-    groups = managed_groups(catalogs) | warehouse_groups(warehouses)
+    role_groups = managed_groups(catalogs) | warehouse_groups(warehouses)
+    # External catalogs' declared groups are read from Keycloak for the OPA table, but no
+    # Lakekeeper roles are created for groups only an external Catalog declares (#71).
+    groups = role_groups | external_groups(catalogs)
 
     # 1. Keycloak, read-only, before any write: a realm that refuses this client
     #    fails the tick with nothing written. A group that is not there at all is a
@@ -2152,7 +2232,7 @@ def main(argv=None):
     #    depend on a Catalog.
     roles = list_roles()
     role_ids, problems, failures = {}, {}, 0
-    for group in sorted(groups):
+    for group in sorted(role_groups):
         if group in unknown:
             continue
         try:
@@ -2214,6 +2294,36 @@ def main(argv=None):
             reason, message = problem
             patch_status(name, "Invalid", None, reason, message)
             print("catalog %s: invalid %s" % (name, reason))
+            continue
+        if spec.get("source") == "external":
+            # External read-only catalog (#71): no local Lakekeeper warehouse and no
+            # Lakekeeper grants; the OPA entry carries the declared read-only grants.
+            declared = declared_groups(spec)
+            unresolved = sorted(declared & unknown)
+            grants_ready = not unresolved
+            if unresolved:
+                grants_reason = "UnknownGroup"
+                grants_message = "the realm has no group `%s`" % unresolved[0]
+            else:
+                grants_reason = "Ready"
+                grants_message = "%d declared grant(s) on the external catalog" % len(
+                    spec.get("grants") or []
+                )
+            if grants_ready:
+                published.append((name, spec, 0))
+            connection_ref = (spec.get("external") or {}).get("connectionRef") or ""
+            patch_status(
+                name,
+                "Ready",
+                None,
+                "Ready",
+                "external read-only catalog via connection `%s`" % connection_ref,
+                grants=(grants_ready, grants_reason, grants_message, 0),
+            )
+            print(
+                "catalog %s: external read-only via connection %s, %d declared grant(s)"
+                % (name, connection_ref, len(desired_relations(spec)))
+            )
             continue
         warehouse_id, action = ensure_warehouse(name, spec, s3)
         if action == "failed":

@@ -38,7 +38,8 @@
 #     warehouse — and nothing broader. Its secret is read from the API, never mounted
 #     and never logged.
 #   * Kubernetes: ServiceAccount `access-sync` may only `get` those three Secrets,
-#     `get/list` catalogs, sqlwarehouses, serviceprincipals and sparkclusters, `get`
+#     `get/list` catalogs, connections, sqlwarehouses, serviceprincipals and
+#     sparkclusters, `get`
 #     serviceaccounts (the driver's uid, #493), `patch` their `status` subresource, and
 #     `get/update/patch` the two ConfigMaps it converges. No create/delete anywhere:
 #     the CronJob never removes a warehouse or data, a Catalog deleted by a person
@@ -80,12 +81,13 @@ rules:
     resources: ["secrets"]
     resourceNames: ["svc-catalog-operator", "stardelt-s3-creds", "stardelt-oidc-clients"]
     verbs: ["get"]
-  # Read every Catalog, SqlWarehouse, ServicePrincipal and SparkCluster; the names are
-  # chosen by users, so no resourceNames here. The ServicePrincipal read gives a
+  # Read every Catalog, Connection, SqlWarehouse, ServicePrincipal and SparkCluster; the
+  # names are chosen by users, so no resourceNames here. The Connection read lets an
+  # external Catalog resolve its `connectionRef` (#71). The ServicePrincipal read gives a
   # workload its owner group's role as `kubernetes~<uid>` (#492), and the SparkCluster
   # read gives a group's driver its own (#493).
   - apiGroups: ["stardelt.io"]
-    resources: ["catalogs", "sqlwarehouses", "serviceprincipals", "sparkclusters"]
+    resources: ["catalogs", "connections", "sqlwarehouses", "serviceprincipals", "sparkclusters"]
     verbs: ["get", "list"]
   # The driver ServiceAccount's uid: a group's SparkCluster runs as
   # `spark-cluster-driver-<group>` (#493, #1100).

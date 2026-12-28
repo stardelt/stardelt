@@ -468,8 +468,8 @@ pub async fn reconcile_catalog(
         .unwrap_or_default();
     let now = now_rfc3339();
     let condition = if catalog.spec.source == CatalogSource::External {
-        // #71 slice 1 admits `source: external` in the CRD; the local maintenance job is
-        // not built for a remote read-only catalog yet (slice 2).
+        // #71 Option A: an external catalog is read-only in Trino and backed by a remote
+        // Iceberg REST catalog, so it permanently skips local Lakekeeper maintenance.
         delete_ignoring_not_found(&cron_jobs, &job_name(&name)).await?;
         set_condition(
             &existing,

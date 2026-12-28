@@ -43,9 +43,10 @@ use crate::connection::reconcile_connection;
 use crate::crd::Profile;
 use crate::crd::{
     AgentPod, Catalog, CatalogGrant, CatalogSource, ComponentStatus, ComponentValues, Condition,
-    Connection, ConnectionType, DataVerb, DeletionPolicy, DeployStage, IdentityMode, Lakehouse,
-    LakehouseStatus, Pipeline, PlatformInstance, PlatformInstanceSpec, PlatformInstanceStatus,
-    SecretsMode, ServicePrincipal, SparkCluster, StorageImpl, StreamApp, ValuesSource,
+    Connection, ConnectionScope, ConnectionType, DataVerb, DeletionPolicy, DeployStage,
+    IdentityMode, Lakehouse, LakehouseStatus, Pipeline, PlatformInstance, PlatformInstanceSpec,
+    PlatformInstanceStatus, SecretsMode, ServicePrincipal, SparkCluster, StorageImpl, StreamApp,
+    ValuesSource,
 };
 use crate::helm::{
     CommandHelmRunner, HelmRelease, HelmRunner, is_deployed, is_owned, last_deployed_revision,
@@ -683,17 +684,34 @@ struct SourceCatalog {
     kind: SourceCatalogKind,
 }
 
+/// How a Ready `Catalog` is rendered into Trino: a local Lakekeeper domain or a read-only
+/// external Iceberg REST catalog backed by a `Connection` (#71).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CatalogDomainKind {
+    Internal,
+    External {
+        connection_name: String,
+        uri: String,
+        warehouse: String,
+        oauth_server_uri: Option<String>,
+        oauth_scope: Option<String>,
+        credentials: IcebergRestCredentials,
+    },
+}
+
 /// One Ready `Catalog` the operator renders into Trino: its name and its grants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CatalogDomain {
     name: String,
     grants: Vec<CatalogGrant>,
+    kind: CatalogDomainKind,
 }
 
 /// Every `Catalog` in `namespace` whose status phase is `Ready`, sorted by name so the
 /// release fingerprint is stable. `warehouse` is the static platform catalog and is skipped;
 /// a hand-written Catalog that fails the CRD's rules is logged and skipped, as with
-/// `source_catalogs`.
+/// `source_catalogs`. An external Catalog is resolved against its `Connection` in the same
+/// namespace and skipped with a warning when that connection is missing or invalid.
 async fn catalog_domains(
     client: &kube::Client,
     namespace: &str,
@@ -702,6 +720,21 @@ async fn catalog_domains(
         .list(&kube::api::ListParams::default())
         .await
         .map_err(|e| format!("catalogs in {namespace}: {e}"))?;
+    let connections = kube::Api::<Connection>::namespaced(client.clone(), namespace)
+        .list(&kube::api::ListParams::default())
+        .await
+        .map_err(|e| format!("connections in {namespace}: {e}"))?;
+    let connections: std::collections::BTreeMap<String, Connection> = connections
+        .items
+        .into_iter()
+        .filter_map(|connection| {
+            connection
+                .metadata
+                .name
+                .clone()
+                .map(|name| (name, connection))
+        })
+        .collect();
     let mut domains = Vec::new();
     for catalog in catalogs.items {
         let name = catalog.metadata.name.clone().unwrap_or_default();
@@ -711,20 +744,113 @@ async fn catalog_domains(
         if name == "warehouse" {
             continue;
         }
-        if catalog.spec.source == CatalogSource::External {
-            tracing::debug!(
-                catalog = %name,
-                "external catalog; not rendered into the local Trino engine yet"
-            );
-            continue;
-        }
         if let Err(message) = catalog.spec.validate(&name) {
             tracing::warn!(catalog = %name, %message, "Catalog is not valid; skipped");
             continue;
         }
+        let kind = match catalog.spec.source {
+            CatalogSource::Internal => CatalogDomainKind::Internal,
+            CatalogSource::External => {
+                let Some(external) = catalog.spec.external.as_ref() else {
+                    tracing::warn!(catalog = %name, "external Catalog without spec.external; skipped");
+                    continue;
+                };
+                let connection_name = external.connection_ref.clone();
+                let Some(connection) = connections.get(&connection_name) else {
+                    tracing::warn!(
+                        catalog = %name,
+                        connection = %connection_name,
+                        "external Catalog references a missing Connection; skipped"
+                    );
+                    continue;
+                };
+                if connection.spec.scope != ConnectionScope::Group {
+                    tracing::warn!(
+                        catalog = %name,
+                        connection = %connection_name,
+                        "external Catalog Connection is not scope group; skipped"
+                    );
+                    continue;
+                }
+                if connection.spec.type_ != ConnectionType::IcebergRest {
+                    tracing::warn!(
+                        catalog = %name,
+                        connection = %connection_name,
+                        "external Catalog Connection is not type iceberg-rest; skipped"
+                    );
+                    continue;
+                }
+                if let Err(message) = connection.spec.validate(&connection_name) {
+                    tracing::warn!(
+                        catalog = %name,
+                        connection = %connection_name,
+                        %message,
+                        "external Catalog Connection is not valid; skipped"
+                    );
+                    continue;
+                }
+                let has_key = |key: &str| {
+                    connection
+                        .spec
+                        .secret
+                        .as_ref()
+                        .is_some_and(|secret| secret.keys.iter().any(|k| k == key))
+                };
+                let has_token = has_key("token");
+                if let Err(message) = stardelt_crds::connection::iceberg_rest_catalog_settings_ok(
+                    &connection.spec.config,
+                    has_token,
+                ) {
+                    tracing::warn!(
+                        catalog = %name,
+                        connection = %connection_name,
+                        %message,
+                        "external Catalog Connection settings are not valid; skipped"
+                    );
+                    continue;
+                }
+                let credentials = if has_token {
+                    IcebergRestCredentials::Token
+                } else if has_key("clientId") && has_key("clientSecret") {
+                    IcebergRestCredentials::Client
+                } else {
+                    tracing::warn!(
+                        catalog = %name,
+                        connection = %connection_name,
+                        "external Catalog Connection has no token or clientId/clientSecret secret keys; skipped"
+                    );
+                    continue;
+                };
+                let setting = |key: &str| {
+                    connection
+                        .spec
+                        .config
+                        .get(key)
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                };
+                let (Some(uri), Some(warehouse)) = (setting("uri"), setting("warehouse")) else {
+                    tracing::warn!(
+                        catalog = %name,
+                        connection = %connection_name,
+                        "external Catalog Connection without uri or warehouse; skipped"
+                    );
+                    continue;
+                };
+                CatalogDomainKind::External {
+                    connection_name,
+                    uri,
+                    warehouse,
+                    oauth_server_uri: setting("oauth2ServerUri"),
+                    oauth_scope: setting("oauth2Scope"),
+                    credentials,
+                }
+            }
+        };
         domains.push(CatalogDomain {
             name,
             grants: catalog.spec.grants,
+            kind,
         });
     }
     domains.sort_by(|a, b| a.name.cmp(&b.name));
@@ -832,6 +958,80 @@ async fn source_catalogs(
     Ok(catalogs)
 }
 
+/// The read-only Trino Iceberg REST catalog properties shared by a `readableAsCatalog`
+/// connection and an external `Catalog` (#1895, #71): the connection's own OAuth credential
+/// env vars and no static S3 keys.
+fn iceberg_rest_properties(
+    prefix: &str,
+    uri: &str,
+    warehouse: &str,
+    oauth_server_uri: Option<&str>,
+    oauth_scope: Option<&str>,
+    credentials: &IcebergRestCredentials,
+) -> String {
+    let mut lines = vec![
+        "connector.name=iceberg".to_string(),
+        "iceberg.catalog.type=rest".to_string(),
+        format!("iceberg.rest-catalog.uri={uri}"),
+        format!("iceberg.rest-catalog.warehouse={warehouse}"),
+        "iceberg.rest-catalog.security=OAUTH2".to_string(),
+    ];
+    match credentials {
+        IcebergRestCredentials::Token => lines.push(format!(
+            "iceberg.rest-catalog.oauth2.token=${{ENV:{prefix}TOKEN}}"
+        )),
+        IcebergRestCredentials::Client => {
+            lines.push(format!(
+                "iceberg.rest-catalog.oauth2.server-uri={}",
+                oauth_server_uri.unwrap_or_default()
+            ));
+            lines.push(format!(
+                "iceberg.rest-catalog.oauth2.credential=${{ENV:{prefix}CLIENTID}}:${{ENV:{prefix}CLIENTSECRET}}"
+            ));
+            if let Some(scope) = oauth_scope {
+                lines.push(format!("iceberg.rest-catalog.oauth2.scope={scope}"));
+            }
+        }
+    }
+    lines.extend([
+        "iceberg.rest-catalog.vended-credentials-enabled=true".to_string(),
+        "iceberg.rest-catalog.view-endpoints-enabled=false".to_string(),
+        "iceberg.rest-catalog.connection-timeout=5s".to_string(),
+        "iceberg.rest-catalog.socket-timeout=10s".to_string(),
+        "iceberg.rest-catalog.max-retries=1".to_string(),
+        "iceberg.security=read_only".to_string(),
+    ]);
+    lines.join("\n")
+}
+
+/// Append one connection Secret env entry unless the Trino env list already has that name:
+/// a connection can back both a `src_` catalog and an external `Catalog` (#71).
+fn push_connection_env(
+    env: &mut Vec<serde_json::Value>,
+    connection_name: &str,
+    key: &str,
+    secret_key: &str,
+) {
+    let prefix = crate::crd::connection_env_prefix(connection_name);
+    let name = format!("{prefix}{key}");
+    if env
+        .iter()
+        .any(|entry| entry.get("name").and_then(serde_json::Value::as_str) == Some(&name))
+    {
+        return;
+    }
+    env.push(serde_json::json!({
+        "name": name,
+        "valueFrom": {
+            "secretKeyRef": {
+                "name": crate::crd::connection_secret_name(connection_name),
+                "key": secret_key,
+                "optional": true
+            }
+        }
+    }));
+}
+
 /// Add the source catalogs to Trino's effective values: the catalog properties, the two
 /// environment variables per connection and the file-access rules that close the catalog to
 /// everyone but its group. Its two rules go first in `catalogs`, so no earlier rule (the administrators' `allow: all`) and not the catch-all opens the catalog; an error here fails the reconcile on purpose.
@@ -865,41 +1065,14 @@ fn add_source_catalogs(
                 oauth_server_uri,
                 oauth_scope,
                 credentials,
-            } => {
-                let mut lines = vec![
-                    "connector.name=iceberg".to_string(),
-                    "iceberg.catalog.type=rest".to_string(),
-                    format!("iceberg.rest-catalog.uri={uri}"),
-                    format!("iceberg.rest-catalog.warehouse={warehouse}"),
-                    "iceberg.rest-catalog.security=OAUTH2".to_string(),
-                ];
-                match credentials {
-                    IcebergRestCredentials::Token => lines.push(format!(
-                        "iceberg.rest-catalog.oauth2.token=${{ENV:{prefix}TOKEN}}"
-                    )),
-                    IcebergRestCredentials::Client => {
-                        lines.push(format!(
-                            "iceberg.rest-catalog.oauth2.server-uri={}",
-                            oauth_server_uri.as_deref().unwrap_or_default()
-                        ));
-                        lines.push(format!(
-                            "iceberg.rest-catalog.oauth2.credential=${{ENV:{prefix}CLIENTID}}:${{ENV:{prefix}CLIENTSECRET}}"
-                        ));
-                        if let Some(scope) = oauth_scope {
-                            lines.push(format!("iceberg.rest-catalog.oauth2.scope={scope}"));
-                        }
-                    }
-                }
-                lines.extend([
-                    "iceberg.rest-catalog.vended-credentials-enabled=true".to_string(),
-                    "iceberg.rest-catalog.view-endpoints-enabled=false".to_string(),
-                    "iceberg.rest-catalog.connection-timeout=5s".to_string(),
-                    "iceberg.rest-catalog.socket-timeout=10s".to_string(),
-                    "iceberg.rest-catalog.max-retries=1".to_string(),
-                    "iceberg.security=read_only".to_string(),
-                ]);
-                lines.join("\n")
-            }
+            } => iceberg_rest_properties(
+                &prefix,
+                uri,
+                warehouse,
+                oauth_server_uri.as_deref(),
+                oauth_scope.as_deref(),
+                credentials,
+            ),
             SourceCatalogKind::Delta {
                 hive_metastore_uri,
                 s3_endpoint,
@@ -930,38 +1103,25 @@ fn add_source_catalogs(
             "the Trino values have no env list; a source catalog needs its credentials".to_string()
         })?;
     for catalog in catalogs {
-        let prefix = crate::crd::connection_env_prefix(&catalog.name);
-        let entry = |key: &str, secret_key: &str| {
-            serde_json::json!({
-                "name": format!("{prefix}{key}"),
-                "valueFrom": {
-                    "secretKeyRef": {
-                        "name": crate::crd::connection_secret_name(&catalog.name),
-                        "key": secret_key,
-                        "optional": true
-                    }
-                }
-            })
-        };
         match &catalog.kind {
             SourceCatalogKind::Postgresql { .. } => {
-                env.push(entry("USER", "user"));
-                env.push(entry("PASSWORD", "password"));
+                push_connection_env(env, &catalog.name, "USER", "user");
+                push_connection_env(env, &catalog.name, "PASSWORD", "password");
             }
             SourceCatalogKind::IcebergRest {
                 credentials: IcebergRestCredentials::Token,
                 ..
-            } => env.push(entry("TOKEN", "token")),
+            } => push_connection_env(env, &catalog.name, "TOKEN", "token"),
             SourceCatalogKind::IcebergRest {
                 credentials: IcebergRestCredentials::Client,
                 ..
             } => {
-                env.push(entry("CLIENTID", "clientId"));
-                env.push(entry("CLIENTSECRET", "clientSecret"));
+                push_connection_env(env, &catalog.name, "CLIENTID", "clientId");
+                push_connection_env(env, &catalog.name, "CLIENTSECRET", "clientSecret");
             }
             SourceCatalogKind::Delta { .. } => {
-                env.push(entry("ACCESSKEY", "accessKey"));
-                env.push(entry("SECRETKEY", "secretKey"));
+                push_connection_env(env, &catalog.name, "ACCESSKEY", "accessKey");
+                push_connection_env(env, &catalog.name, "SECRETKEY", "secretKey");
             }
         }
     }
@@ -1023,13 +1183,16 @@ fn catalog_properties(warehouse: &str, name: &str) -> Result<String, String> {
 
 /// Add Ready `Catalog` resources to Trino's effective values: one Iceberg catalog per domain
 /// (the identity overlay's `warehouse` block with its warehouse name replaced) and the file
-/// access-control rules that close the catalog to everyone but the granted groups.
+/// access-control rules that close the catalog to everyone but the granted groups. An external
+/// `Catalog` instead renders its referenced `Connection`'s read-only Iceberg REST properties
+/// (never static S3 keys) and strict `read-only` rules placed before the administrators'
+/// allow-all rule (#71).
 ///
 /// Accepted limitation of file rules: Trino's file access control has only
-/// `allow: all | read-only | none`, so `write`/`create`/`manage` collapse to `all` and
-/// `browse`/`select` to `read-only`. `spec.owner` alone grants no Trino access: ownership is
-/// `manage_grants` in Lakekeeper and does not imply `select`. Full verb precision waits for the
-/// OPA bridge slice.
+/// `allow: all | read-only | none`, so for an internal catalog `write`/`create`/`manage`
+/// collapse to `all` and `browse`/`select` to `read-only`. `spec.owner` alone grants no Trino
+/// access: ownership is `manage_grants` in Lakekeeper and does not imply `select`. Full verb
+/// precision waits for the OPA bridge slice.
 fn add_catalog_domains(
     values: &mut serde_json::Value,
     domains: &[CatalogDomain],
@@ -1045,30 +1208,101 @@ fn add_catalog_domains(
         .get_mut("catalogs")
         .and_then(serde_json::Value::as_object_mut)
         .ok_or_else(|| "the Trino values have no catalogs map".to_string())?;
-    let mut blocks = Vec::new();
+    let mut external_blocks = Vec::new();
+    let mut internal_blocks = Vec::new();
+    let mut external_envs = Vec::new();
     for domain in domains {
-        catalog_map.insert(
-            domain.name.clone(),
-            serde_json::json!(catalog_properties(&warehouse, &domain.name)?),
-        );
-        let mut groups: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
-        for grant in &domain.grants {
-            let broad = matches!(
-                grant.verb,
-                DataVerb::Write | DataVerb::Create | DataVerb::Manage
-            );
-            *groups.entry(grant.group.as_str()).or_insert(false) |= broad;
+        match &domain.kind {
+            CatalogDomainKind::Internal => {
+                catalog_map.insert(
+                    domain.name.clone(),
+                    serde_json::json!(catalog_properties(&warehouse, &domain.name)?),
+                );
+                let mut groups: std::collections::BTreeMap<&str, bool> =
+                    std::collections::BTreeMap::new();
+                for grant in &domain.grants {
+                    let broad = matches!(
+                        grant.verb,
+                        DataVerb::Write | DataVerb::Create | DataVerb::Manage
+                    );
+                    *groups.entry(grant.group.as_str()).or_insert(false) |= broad;
+                }
+                let mut entries = Vec::new();
+                for (group, broad) in groups {
+                    entries.push(serde_json::json!({
+                        "catalog": domain.name,
+                        "group": format!("\\Q{}\\E", group),
+                        "allow": if broad { "all" } else { "read-only" }
+                    }));
+                }
+                entries.push(serde_json::json!({"catalog": domain.name, "allow": "none"}));
+                internal_blocks.push(entries);
+            }
+            CatalogDomainKind::External {
+                connection_name,
+                uri,
+                warehouse: external_warehouse,
+                oauth_server_uri,
+                oauth_scope,
+                credentials,
+            } => {
+                let prefix = crate::crd::connection_env_prefix(connection_name);
+                catalog_map.insert(
+                    domain.name.clone(),
+                    serde_json::json!(iceberg_rest_properties(
+                        &prefix,
+                        uri,
+                        external_warehouse,
+                        oauth_server_uri.as_deref(),
+                        oauth_scope.as_deref(),
+                        credentials,
+                    )),
+                );
+                let mut entries = vec![serde_json::json!({
+                    "catalog": domain.name,
+                    "group": "stardelt-admins",
+                    "allow": "read-only"
+                })];
+                let groups: std::collections::BTreeSet<&str> = domain
+                    .grants
+                    .iter()
+                    .map(|grant| grant.group.as_str())
+                    .collect();
+                for group in groups {
+                    if group == "stardelt-admins" {
+                        continue;
+                    }
+                    entries.push(serde_json::json!({
+                        "catalog": domain.name,
+                        "group": format!("\\Q{}\\E", group),
+                        "allow": "read-only"
+                    }));
+                }
+                entries.push(serde_json::json!({"catalog": domain.name, "allow": "none"}));
+                external_blocks.push(entries);
+                external_envs.push((connection_name.clone(), credentials.clone()));
+            }
         }
-        let mut entries = Vec::new();
-        for (group, broad) in groups {
-            entries.push(serde_json::json!({
-                "catalog": domain.name,
-                "group": format!("\\Q{}\\E", group),
-                "allow": if broad { "all" } else { "read-only" }
-            }));
+    }
+    if !external_envs.is_empty() {
+        let env = values
+            .get_mut("env")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| {
+                "the Trino values have no env list; an external catalog needs its credentials"
+                    .to_string()
+            })?;
+        for (connection_name, credentials) in &external_envs {
+            match credentials {
+                IcebergRestCredentials::Token => {
+                    push_connection_env(env, connection_name, "TOKEN", "token")
+                }
+                IcebergRestCredentials::Client => {
+                    push_connection_env(env, connection_name, "CLIENTID", "clientId");
+                    push_connection_env(env, connection_name, "CLIENTSECRET", "clientSecret");
+                }
+            }
         }
-        entries.push(serde_json::json!({"catalog": domain.name, "allow": "none"}));
-        blocks.push(entries);
     }
 
     let rules_text = values["accessControl"]["rules"]["rules.json"]
@@ -1096,11 +1330,19 @@ fn add_catalog_domains(
              render a catalog it would close to administrators"
                 .to_string()
         })?;
-    // Immediately after the administrators' allow-all: administrators keep access, and a
-    // group not in `spec.grants` is refused by the catalog's own `allow: none` rule before
-    // `system` and the catch-all.
-    let mut insert_at = admins + 1;
-    for block in blocks {
+    // External rules go before the administrators' allow-all: the per-catalog admin rule gives
+    // them `read-only`, never `all`, on the remote catalog (#71). Internal rules stay after the
+    // administrators' allow-all, as before: administrators keep access, and a group not in
+    // `spec.grants` is refused by the catalog's own `allow: none` rule before `system` and the
+    // catch-all.
+    let mut insert_at = admins;
+    for block in external_blocks {
+        let count = block.len();
+        entries.splice(insert_at..insert_at, block);
+        insert_at += count;
+    }
+    insert_at += 1; // skip the global administrators' allow-all
+    for block in internal_blocks {
         let count = block.len();
         entries.splice(insert_at..insert_at, block);
         insert_at += count;
@@ -7176,14 +7418,31 @@ metadata:
     }
 
     #[tokio::test]
-    async fn an_external_catalog_renders_no_trino_catalog() {
-        let mut catalog =
-            ready_catalog("mobility", json!([{"group": "readers", "verb": "select"}]));
+    async fn an_external_catalog_renders_a_read_only_trino_catalog() {
+        let conn = iceberg_rest_connection(
+            "prod-iceberg",
+            "analytics",
+            json!({
+                "uri": "https://catalog.example.com/api/catalog",
+                "warehouse": "splic",
+                "oauth2ServerUri": "https://catalog.example.com/api/catalog/v1/oauth/tokens",
+                "oauth2Scope": "PRINCIPAL_ROLE:ALL"
+            }),
+            &["clientId", "clientSecret"],
+        );
+        let connections = serde_json::to_string(&vec![conn]).unwrap();
+        let mut catalog = ready_catalog(
+            "mobility",
+            json!([
+                {"group": "readers", "verb": "select"},
+                {"group": "analysts", "verb": "browse"}
+            ]),
+        );
         catalog["spec"]["source"] = json!("external");
         catalog["spec"]["external"] =
             json!({"connectionRef": "prod-iceberg", "readOnly": true, "environment": "prod"});
         let catalogs = serde_json::to_string(&vec![catalog]).unwrap();
-        let (client, _requests) = mock_client_with("[]", "[]", "[]", &catalogs);
+        let (client, _requests) = mock_client_with("[]", "[]", &connections, &catalogs);
         let ctx = Context::new(client, helm_stub());
         let values = ComponentValues::default();
         let mut overrides = overrides_context(&values);
@@ -7191,32 +7450,156 @@ metadata:
         let trino = resolve_component_values(&ctx, &overrides, "trino")
             .await
             .expect("values");
-        let catalogs = trino["catalogs"].as_object().expect("catalogs");
+
+        let catalog = trino["catalogs"]["mobility"]
+            .as_str()
+            .expect("external catalog");
+        for expected in [
+            "connector.name=iceberg",
+            "iceberg.catalog.type=rest",
+            "iceberg.rest-catalog.uri=https://catalog.example.com/api/catalog",
+            "iceberg.rest-catalog.warehouse=splic",
+            "iceberg.rest-catalog.security=OAUTH2",
+            "iceberg.rest-catalog.oauth2.server-uri=https://catalog.example.com/api/catalog/v1/oauth/tokens",
+            "iceberg.rest-catalog.oauth2.credential=${ENV:CONN_PROD_ICEBERG_CLIENTID}:${ENV:CONN_PROD_ICEBERG_CLIENTSECRET}",
+            "iceberg.rest-catalog.oauth2.scope=PRINCIPAL_ROLE:ALL",
+            "iceberg.rest-catalog.vended-credentials-enabled=true",
+            "iceberg.security=read_only",
+        ] {
+            assert!(catalog.contains(expected), "missing {expected}: {catalog}");
+        }
         assert!(
-            !catalogs.contains_key("mobility"),
-            "an external catalog must not become a local Trino catalog in slice 1"
+            !catalog.contains("s3."),
+            "external catalog has no static S3 keys: {catalog}"
         );
+
+        // The same connection is also readableAsCatalog, so the env entries must appear once.
+        assert!(
+            trino["catalogs"]["src_prod_iceberg"].is_string(),
+            "the source catalog uses the same connection"
+        );
+        let env = trino["env"].as_array().expect("env");
+        let names: Vec<&str> = env
+            .iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(
+            names.len(),
+            unique.len(),
+            "env names deduplicated: {names:?}"
+        );
+        for (name, key) in [
+            ("CONN_PROD_ICEBERG_CLIENTID", "clientId"),
+            ("CONN_PROD_ICEBERG_CLIENTSECRET", "clientSecret"),
+        ] {
+            assert_eq!(
+                names.iter().filter(|entry| **entry == name).count(),
+                1,
+                "{name} appears once"
+            );
+            let entry = env
+                .iter()
+                .find(|entry| entry["name"] == name)
+                .unwrap_or_else(|| panic!("{name} env entry"));
+            assert_eq!(
+                entry["valueFrom"]["secretKeyRef"]["name"],
+                "conn-prod-iceberg"
+            );
+            assert_eq!(entry["valueFrom"]["secretKeyRef"]["key"], key);
+            assert_eq!(entry["valueFrom"]["secretKeyRef"]["optional"], true);
+        }
+
         let rules_text = trino["accessControl"]["rules"]["rules.json"]
             .as_str()
             .expect("rules");
         let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
-        assert!(
-            !rules["catalogs"]
-                .as_array()
-                .expect("catalog rules")
-                .iter()
-                .any(|r| r["catalog"] == "mobility"),
-            "an external catalog must render no file access-control rule in slice 1"
-        );
-        let (client2, _) = mock_client_with("[]", "[]", "[]", "[]");
-        let ctx2 = Context::new(client2, helm_stub());
-        let trino2 = resolve_component_values(&ctx2, &overrides, "trino")
-            .await
-            .expect("values");
+        let rules = rules["catalogs"].as_array().expect("catalog rules");
+        let mobility: Vec<&serde_json::Value> = rules
+            .iter()
+            .filter(|rule| rule["catalog"] == "mobility")
+            .collect();
         assert_eq!(
-            trino["catalogs"], trino2["catalogs"],
-            "external catalogs leave the Trino catalog map equal to the no-catalog values"
+            mobility,
+            vec![
+                &json!({"catalog": "mobility", "group": "stardelt-admins", "allow": "read-only"}),
+                &json!({"catalog": "mobility", "group": "\\Qanalysts\\E", "allow": "read-only"}),
+                &json!({"catalog": "mobility", "group": "\\Qreaders\\E", "allow": "read-only"}),
+                &json!({"catalog": "mobility", "allow": "none"}),
+            ]
         );
+        assert!(
+            rules
+                .iter()
+                .filter(|rule| rule["catalog"] == "mobility")
+                .all(|rule| rule["allow"] != "all"),
+            "external catalog rules are strictly read-only"
+        );
+        let admins = rules
+            .iter()
+            .position(|rule| rule == &json!({"group": "stardelt-admins", "allow": "all"}))
+            .expect("global admin allow-all");
+        let last_external = rules
+            .iter()
+            .rposition(|rule| rule["catalog"] == "mobility")
+            .expect("external rules");
+        assert!(
+            last_external < admins,
+            "external catalog rules must come before the global admin allow-all"
+        );
+        assert_eq!(rules.last().unwrap(), &json!({"allow": "all"}));
+    }
+
+    #[tokio::test]
+    async fn an_external_catalog_with_a_missing_or_invalid_connection_is_skipped() {
+        let wrong_type =
+            serde_json::to_string(&vec![readable_connection("prod-iceberg", "analytics")]).unwrap();
+        let bad_settings = serde_json::to_string(&vec![iceberg_rest_connection(
+            "prod-iceberg",
+            "analytics",
+            json!({"uri": "not-a-url", "warehouse": "splic"}),
+            &["token"],
+        )])
+        .unwrap();
+        for (label, connections) in [
+            ("missing", "[]"),
+            ("wrong type", wrong_type.as_str()),
+            ("bad settings", bad_settings.as_str()),
+        ] {
+            let mut catalog =
+                ready_catalog("mobility", json!([{"group": "readers", "verb": "select"}]));
+            catalog["spec"]["source"] = json!("external");
+            catalog["spec"]["external"] =
+                json!({"connectionRef": "prod-iceberg", "readOnly": true});
+            let catalogs = serde_json::to_string(&vec![catalog]).unwrap();
+            let (client, _requests) = mock_client_with("[]", "[]", connections, &catalogs);
+            let ctx = Context::new(client, helm_stub());
+            let values = ComponentValues::default();
+            let mut overrides = overrides_context(&values);
+            overrides.identity = true;
+            let trino = resolve_component_values(&ctx, &overrides, "trino")
+                .await
+                .expect("values");
+            assert!(
+                !trino["catalogs"]
+                    .as_object()
+                    .expect("catalogs")
+                    .contains_key("mobility"),
+                "{label}: external catalog must be skipped"
+            );
+            let rules_text = trino["accessControl"]["rules"]["rules.json"]
+                .as_str()
+                .expect("rules");
+            let rules: serde_json::Value = serde_json::from_str(rules_text).expect("json");
+            assert!(
+                !rules["catalogs"]
+                    .as_array()
+                    .expect("catalog rules")
+                    .iter()
+                    .any(|rule| rule["catalog"] == "mobility"),
+                "{label}: skipped external catalog must render no rule"
+            );
+        }
     }
 
     #[tokio::test]
@@ -7313,6 +7696,7 @@ metadata:
                 group: "readers".to_string(),
                 verb: DataVerb::Select,
             }],
+            kind: CatalogDomainKind::Internal,
         }];
         let warehouse = "connector.name=iceberg\niceberg.rest-catalog.warehouse=warehouse\n";
 
@@ -7394,6 +7778,7 @@ metadata:
                     group: "team.data".to_string(),
                     verb: DataVerb::Write,
                 }],
+                kind: CatalogDomainKind::Internal,
             }],
         )
         .expect("ok");

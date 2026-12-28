@@ -474,6 +474,7 @@ class FakeKubernetes:
         sparkclusters_forbidden=False,
         serviceaccounts=None,
         serviceaccounts_status=None,
+        connections=(),
     ):
         self.catalog = catalog
         self.principals = list(principals)
@@ -482,10 +483,22 @@ class FakeKubernetes:
         self.sparkclusters_forbidden = sparkclusters_forbidden
         self.serviceaccounts = dict(serviceaccounts or {})
         self.serviceaccounts_status = serviceaccounts_status
+        self.connections = {
+            ((connection.get("metadata") or {}).get("name")): connection
+            for connection in connections
+        }
         self.calls = []
 
     def request(self, method, path, body=None):
         self.calls.append((method, path, body))
+        if method == "GET" and path.endswith("/connections"):
+            return 200, {"items": list(self.connections.values())}
+        if method == "GET" and "/connections/" in path:
+            name = path.rsplit("/", 1)[-1]
+            connection = self.connections.get(name)
+            if connection is None:
+                return 404, None
+            return 200, connection
         if method == "GET" and path.endswith("/serviceprincipals"):
             if self.principals_forbidden:
                 return 403, None
@@ -696,13 +709,16 @@ class JobTestCase(unittest.TestCase):
         access_sync.keycloak_token = lambda: "keycloak-token"
         return fake
 
-    def use_catalogs(self, *catalogs, principals=(), principals_forbidden=False):
+    def use_catalogs(
+        self, *catalogs, principals=(), principals_forbidden=False, connections=()
+    ):
         """Wire main() to in-memory Catalogs and return the fake Kubernetes API."""
         catalogs = list(catalogs)
         kubernetes = FakeKubernetes(
             catalogs[0],
             principals=principals,
             principals_forbidden=principals_forbidden,
+            connections=connections,
         )
         access_sync.k8s_request = kubernetes.request
         access_sync.list_catalogs = lambda: catalogs
@@ -786,10 +802,75 @@ class CatalogProblemTest(JobTestCase):
         self.assertIn("finance", message)
 
     def test_external_catalog_is_not_built_as_a_local_warehouse(self):
-        spec = {"source": "external", "external": {"connectionRef": "prod"}}
-        reason, message = access_sync.catalog_problem("finance", spec)
-        self.assertEqual(reason, "ExternalNotBuilt")
-        self.assertIn("slice 2", message)
+        calls = []
+
+        def request(method, path, body=None):
+            calls.append((method, path))
+            return 200, {"spec": {"scope": "group", "type": "iceberg-rest"}}
+
+        access_sync.k8s_request = request
+        spec = {
+            "source": "external",
+            "external": {"connectionRef": "prod", "readOnly": True, "environment": "prod"},
+            "grants": [{"group": "readers", "verb": "select"}],
+        }
+        self.assertIsNone(access_sync.catalog_problem("finance", spec))
+        self.assertEqual(calls, [("GET", access_sync.CONNECTION_PATH + "/prod")])
+
+    def test_external_catalog_must_be_read_only_without_storage_or_write(self):
+        cases = [
+            (
+                "missing external",
+                {"source": "external"},
+            ),
+            (
+                "readOnly false",
+                {"source": "external",
+                 "external": {"connectionRef": "prod", "readOnly": False}},
+            ),
+            (
+                "storage",
+                {"source": "external",
+                 "external": {"connectionRef": "prod", "readOnly": True},
+                 "storage": {"bucket": "lakehouse"}},
+            ),
+            (
+                "write grant",
+                {"source": "external",
+                 "external": {"connectionRef": "prod", "readOnly": True},
+                 "grants": [{"group": "readers", "verb": "write"}]},
+            ),
+            (
+                "create grant",
+                {"source": "external",
+                 "external": {"connectionRef": "prod", "readOnly": True},
+                 "grants": [{"group": "readers", "verb": "create"}]},
+            ),
+        ]
+        for label, spec in cases:
+            with self.subTest(case=label):
+                reason, _ = access_sync.catalog_problem("finance", spec)
+                self.assertEqual(reason, "InvalidExternal")
+
+    def test_external_catalog_requires_a_group_iceberg_rest_connection(self):
+        spec = {
+            "source": "external",
+            "external": {"connectionRef": "prod", "readOnly": True},
+        }
+        cases = [
+            ("missing", 404, None),
+            ("wrong scope", 200, {"spec": {"scope": "managed", "type": "iceberg-rest"}}),
+            ("wrong type", 200, {"spec": {"scope": "group", "type": "postgresql"}}),
+        ]
+        for label, status, connection in cases:
+            with self.subTest(case=label):
+                access_sync.k8s_request = (
+                    lambda method, path, body=None, status=status, connection=connection:
+                    (status, connection)
+                )
+                reason, message = access_sync.catalog_problem("finance", spec)
+                self.assertEqual(reason, "InvalidConnection")
+                self.assertIn("prod", message)
 
     def test_external_catalog_owns_no_local_roles(self):
         catalogs = [
@@ -800,6 +881,10 @@ class CatalogProblemTest(JobTestCase):
         self.assertEqual(
             access_sync.managed_groups(catalogs),
             {"stardelt-admins", "local-owner"},
+        )
+        self.assertEqual(
+            access_sync.external_groups(catalogs),
+            {"remote-owner", "remote-readers"},
         )
 
 
@@ -1958,6 +2043,64 @@ class MainTest(JobTestCase):
         self.opa.status = 503
         self.assertEqual(access_sync.main(), 0, "a push failure must not fail the tick")
         self.assertEqual(self.kubernetes.condition("GrantsReady")["status"], "True")
+
+    def test_external_catalog_is_ready_without_a_local_warehouse(self):
+        self.keycloak = self.use_keycloak(
+            {
+                "stardelt-admins": [("sub-admin", "admin")],
+                "readers": [("sub-3", "carol")],
+            }
+        )
+        external = {
+            "metadata": {"name": "mobility", "generation": 1},
+            "spec": {
+                "source": "external",
+                "owner": "stardelt-admins",
+                "external": {
+                    "connectionRef": "prod-iceberg",
+                    "readOnly": True,
+                    "environment": "prod",
+                },
+                "grants": [{"group": "readers", "verb": "select"}],
+            },
+        }
+        connection = {
+            "metadata": {"name": "prod-iceberg"},
+            "spec": {"scope": "group", "type": "iceberg-rest"},
+        }
+        self.kubernetes = self.use_catalogs(external, connections=[connection])
+        self.assertEqual(access_sync.main(), 0)
+        status = self.kubernetes.catalog["status"]
+        self.assertEqual(status["phase"], "Ready")
+        self.assertIsNone(status.get("warehouseId"))
+        self.assertEqual(self.kubernetes.condition("CatalogReady")["reason"], "Ready")
+        self.assertEqual(self.kubernetes.condition("GrantsReady")["status"], "True")
+        self.assertNotIn("mobility", self.fake.warehouses)
+        self.assertNotIn("readers", self.fake.roles)
+        entry = self.opa.bodies[-1]["catalogs"]["mobility"]
+        self.assertEqual(entry["browse"], ["sub-3"])
+        self.assertEqual(entry["select"], ["sub-3"])
+        self.assertEqual(entry["write"], [])
+        self.assertEqual(entry["create"], [])
+        self.assertEqual(entry["manage"], ["sub-admin"])
+        self.assertEqual(entry["all"], ["sub-admin"])
+        self.assertFalse(entry["drift"])
+
+    def test_external_catalog_with_a_missing_connection_is_invalid(self):
+        self.keycloak = self.use_keycloak({"stardelt-admins": [("sub-admin", "admin")]})
+        external = {
+            "metadata": {"name": "mobility", "generation": 1},
+            "spec": {
+                "source": "external",
+                "external": {"connectionRef": "missing", "readOnly": True},
+            },
+        }
+        self.kubernetes = self.use_catalogs(external)
+        self.assertEqual(access_sync.main(), 0)
+        status = self.kubernetes.catalog["status"]
+        self.assertEqual(status["phase"], "Invalid")
+        self.assertEqual(self.kubernetes.condition("CatalogReady")["reason"], "InvalidConnection")
+        self.assertEqual(self.opa.bodies[-1]["catalogs"], {})
 
     def test_the_published_table_never_reaches_a_log_line(self):
         out, err = io.StringIO(), io.StringIO()
