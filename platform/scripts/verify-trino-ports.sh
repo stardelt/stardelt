@@ -20,6 +20,10 @@ for policy in trino-coordinator-ingress trino-worker-ingress; do
   kubectl get networkpolicy "$policy" -n "$NS" >/dev/null 2>&1 || {
     echo "UNVERIFIED (NetworkPolicy $policy is not installed — run make trino)"; exit 3; }
 done
+for service in trino trino-worker; do
+  kubectl get service "$service" -n "$NS" >/dev/null 2>&1 || {
+    echo "UNVERIFIED (Service $service is not installed — run make trino)"; exit 3; }
+done
 cleanup() { kubectl -n "$NS" delete pod "$plain" "$admitted" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 # Each probe carries the restricted Pod Security floor (platform#1656); the

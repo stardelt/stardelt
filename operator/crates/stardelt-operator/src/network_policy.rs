@@ -537,8 +537,13 @@ pub fn trino_coordinator_ingress(namespace: &str, controller_namespace: &str) ->
         }),
         ..NetworkPolicyPeer::default()
     };
+    let mut metadata = meta(TRINO_COORDINATOR_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
     NetworkPolicy {
-        metadata: meta(TRINO_COORDINATOR_POLICY, namespace),
+        metadata,
         spec: Some(NetworkPolicySpec {
             pod_selector: Some(LabelSelector {
                 match_labels: Some(BTreeMap::from([
@@ -589,8 +594,13 @@ pub fn trino_coordinator_ingress(namespace: &str, controller_namespace: &str) ->
 /// Trino's worker ingress policy (stardelt/stardelt#4129): only Trino pods (the
 /// coordinator and peer workers) reach a worker on 8080.
 pub fn trino_worker_ingress(namespace: &str) -> NetworkPolicy {
+    let mut metadata = meta(TRINO_WORKER_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
     NetworkPolicy {
-        metadata: meta(TRINO_WORKER_POLICY, namespace),
+        metadata,
         spec: Some(NetworkPolicySpec {
             pod_selector: Some(LabelSelector {
                 match_labels: Some(BTreeMap::from([
@@ -1437,6 +1447,16 @@ mod tests {
             Some(TRINO_COORDINATOR_POLICY)
         );
         assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
         let spec = policy.spec.as_ref().expect("spec");
         assert_eq!(
             spec.pod_selector
@@ -1570,6 +1590,16 @@ mod tests {
         let policy = trino_worker_ingress("data");
         assert_eq!(policy.metadata.name.as_deref(), Some(TRINO_WORKER_POLICY));
         assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
         let spec = policy.spec.as_ref().expect("spec");
         assert_eq!(
             spec.pod_selector

@@ -12,10 +12,12 @@ Needs Helm and the sub-charts in ``chart/charts/*.tgz`` (``helm dependency updat
 without them the module skips itself, like test_nova_network_policy.py.
 """
 
+import os
 import pathlib
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -267,6 +269,54 @@ class WiringTest(unittest.TestCase):
             text,
             "every Trino TLS probe must carry app.kubernetes.io/name=nova",
         )
+
+
+class VerifyPortsTest(unittest.TestCase):
+    def run_verify_ports(self, shim):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = pathlib.Path(tmp) / "bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "kubectl"
+            fake.write_text("#!/bin/sh\n" + shim, encoding="utf-8")
+            fake.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env["NS"] = "stardelt"
+            return subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts" / "verify-trino-ports.sh")],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_missing_policy_exits_3_unverified(self):
+        result = self.run_verify_ports(
+            'case "$1 $2" in "get networkpolicy") exit 1;; esac\nexit 0\n'
+        )
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn(
+            "UNVERIFIED (NetworkPolicy trino-coordinator-ingress is not installed",
+            result.stdout,
+        )
+
+    def test_an_unlabelled_pod_that_reaches_trino_fails_the_check(self):
+        result = self.run_verify_ports("exit 0\n")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("✗ unlabelled pod -> coordinator HTTP: trino:8080 answered", result.stdout)
+        self.assertIn("FAIL (3 problem(s))", result.stdout)
+
+    def test_an_admitted_caller_that_is_blocked_fails_the_check(self):
+        # Let the precondition and pod lifecycle succeed, but every `exec` fails.
+        result = self.run_verify_ports(
+            'for arg in "$@"; do [ "$arg" = "exec" ] && exit 1; done\nexit 0\n'
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(
+            "✗ Nova-labelled pod -> coordinator HTTPS: trino:8443 does not answer",
+            result.stdout,
+        )
+        self.assertIn("FAIL (1 problem(s))", result.stdout)
 
 
 if __name__ == "__main__":
