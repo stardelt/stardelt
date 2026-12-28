@@ -201,6 +201,18 @@ pub struct CreateNamespaceResponse {
     pub namespace: String,
 }
 
+/// The remote source of an external catalog (#71): read-only in v1 and its optional source
+/// environment. Never the connection's secret or remote catalog URI.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct CatalogExternalInfo {
+    /// `spec.external.readOnly`: `true` in v1; foreign writes are refused even for admins.
+    #[serde(rename = "readOnly")]
+    pub read_only: bool,
+    /// `spec.external.environment`, or absent when the catalog declares none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+}
+
 /// One catalog the caller may browse, with its Lakekeeper warehouse id and its medallion
 /// layer when it has one.
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -219,6 +231,11 @@ pub struct CatalogInfo {
     /// production`; absent otherwise (the default is development, #103).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// Where the catalog's data comes from: `internal` (the default) or `external` (#71).
+    pub source: String,
+    /// The remote source of an external catalog, or absent for an internal one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<CatalogExternalInfo>,
     /// Whether the caller may write to this catalog (has write/create/manage grant).
     #[serde(rename = "canWrite")]
     pub can_write: bool,
@@ -806,6 +823,28 @@ pub async fn allowed_catalogs(
     Ok(allowed)
 }
 
+/// The `Catalog` resource row for one catalog, or `None` without a cluster client or when it
+/// cannot be read.
+async fn catalog_row(state: &AppState, name: &str) -> Option<admin_catalogs::AdminCatalog> {
+    let client = state.kube.clone()?;
+    let object = admin_catalogs::catalogs_api(client)
+        .get_opt(name)
+        .await
+        .ok()??;
+    let value = serde_json::to_value(&object).ok()?;
+    Some(admin_catalogs::row_from_object(&value))
+}
+
+/// Whether a catalog is an external read-only one (#71). Without a cluster client or a
+/// readable `Catalog` resource the catalog cannot be known to be external, so this is
+/// `false` and the ordinary rules apply.
+pub(crate) async fn catalog_external_read_only(state: &AppState, name: &str) -> bool {
+    catalog_row(state, name)
+        .await
+        .as_ref()
+        .is_some_and(admin_catalogs::is_external_read_only)
+}
+
 /// The catalog one request works in, and its Lakekeeper warehouse id.
 ///
 /// `requested` is the route's optional `?catalog=`. The answer is
@@ -852,18 +891,28 @@ pub async fn catalog_scope(
         None => state.warehouse_name.clone(),
     };
 
-    // Resolve the id before refusing: a name no catalog knows is 404 and a catalog the
-    // person may not browse is 403, whichever group owns it.
-    let id = match warehouse_id_for(state, &name).await {
-        Ok(id) => id,
-        Err(WarehouseError::NotFound(_)) => {
-            return Err(sentence(
-                StatusCode::NOT_FOUND,
-                &format!("catalog '{name}' not found"),
-            ));
-        }
-        Err(e) => {
-            return Err(sentence(e.status(), &e.to_string()));
+    // An external catalog has no local Lakekeeper warehouse (#71): it still has to be
+    // browsable when the engine lists it for this caller.
+    let row = catalog_row(state, &name).await;
+    let external_read_only = row
+        .as_ref()
+        .is_some_and(admin_catalogs::is_external_read_only);
+    let id = if external_read_only {
+        String::new()
+    } else {
+        // Resolve the id before refusing: a name no catalog knows is 404 and a catalog the
+        // person may not browse is 403, whichever group owns it.
+        match warehouse_id_for(state, &name).await {
+            Ok(id) => id,
+            Err(WarehouseError::NotFound(_)) => {
+                return Err(sentence(
+                    StatusCode::NOT_FOUND,
+                    &format!("catalog '{name}' not found"),
+                ));
+            }
+            Err(e) => {
+                return Err(sentence(e.status(), &e.to_string()));
+            }
         }
     };
     if !allowed.contains(&name) {
@@ -875,18 +924,26 @@ pub async fn catalog_scope(
     Ok((name, id))
 }
 
-/// Whether the principal may write (write/create/manage) a catalog: administrators always;
-/// everyone else through the `Catalog` object's grants for one of their groups.
+/// Whether the principal may write (write/create/manage) a catalog: administrators always,
+/// except an external catalog is read-only even for them (#71); everyone else through the
+/// `Catalog` object's grants for one of their groups.
 pub async fn catalog_can_write(
     state: &AppState,
     principal: Option<&Principal>,
     catalog_name: &str,
 ) -> bool {
+    let row = catalog_row(state, catalog_name).await;
+    if row
+        .as_ref()
+        .is_some_and(admin_catalogs::is_external_read_only)
+    {
+        return false;
+    }
     let Some(p) = principal else {
         // No principal: the dev/static mode, where there is nothing to check against.
         return true;
     };
-    identity_can_write_catalog(state, &p.identity, catalog_name).await
+    identity_can_write_row(&p.identity, row.as_ref())
 }
 
 /// [`catalog_can_write`] for a caller with an identity but no `Principal` (a stream write's
@@ -897,31 +954,26 @@ pub(crate) async fn identity_can_write_catalog(
     who: &crate::auth::Identity,
     catalog_name: &str,
 ) -> bool {
+    let row = catalog_row(state, catalog_name).await;
+    identity_can_write_row(who, row.as_ref())
+}
+
+fn identity_can_write_row(
+    who: &crate::auth::Identity,
+    row: Option<&admin_catalogs::AdminCatalog>,
+) -> bool {
+    if row.is_some_and(admin_catalogs::is_external_read_only) {
+        return false;
+    }
     if who.is_admin {
         return true;
     }
-    let Some(client) = state.kube.clone() else {
+    let Some(row) = row else {
         return false;
     };
-    let Ok(Some(obj)) = admin_catalogs::catalogs_api(client)
-        .get_opt(catalog_name)
-        .await
-    else {
-        return false;
-    };
-    let Ok(val) = serde_json::to_value(&obj) else {
-        return false;
-    };
-    let Some(grants) = val.pointer("/spec/grants").and_then(|g| g.as_array()) else {
-        return false;
-    };
-    grants.iter().any(|g| {
-        let group = g.get("group").and_then(|x| x.as_str());
-        let verb = g.get("verb").and_then(|x| x.as_str());
-        let Some(group) = group else { return false };
-        let Some(verb) = verb else { return false };
-        let writes = matches!(verb, "write" | "create" | "manage");
-        let member = who.groups.iter().any(|pg| group_matches(pg, group));
+    row.grants.iter().any(|grant| {
+        let writes = matches!(grant.verb.as_str(), "write" | "create" | "manage");
+        let member = who.groups.iter().any(|pg| group_matches(pg, &grant.group));
         writes && member
     })
 }
@@ -1060,28 +1112,45 @@ pub async fn list_catalogs(
     }
     let mut catalogs = Vec::with_capacity(allowed.len());
     for name in allowed {
-        let id = match warehouse_id_for(&s, &name).await {
-            Ok(id) => id,
-            Err(e) => {
-                return (
-                    e.status(),
-                    Json(serde_json::json!({"error": e.to_string()})),
-                )
-                    .into_response();
+        let entry = access.get(&name);
+        let source = entry
+            .map(|row| row.source.clone())
+            .unwrap_or_else(|| "internal".to_string());
+        let id = if source == "external" {
+            // An external catalog has no local Lakekeeper warehouse (#71).
+            String::new()
+        } else {
+            match warehouse_id_for(&s, &name).await {
+                Ok(id) => id,
+                Err(e) => {
+                    return (
+                        e.status(),
+                        Json(serde_json::json!({"error": e.to_string()})),
+                    )
+                        .into_response();
+                }
             }
         };
         let layer = layer_in(&layers, &name);
         let can_write = catalog_can_write(&s, caller, &name).await;
-        let entry = access.get(&name);
         let owner = entry.and_then(|row| row.owner.clone());
         let description = entry.and_then(|row| row.description.clone());
         let grants = entry.map(|row| row.grants.clone()).unwrap_or_default();
         let tags = entry.map(|row| row.tags.clone()).unwrap_or_default();
+        let external =
+            entry
+                .and_then(|row| row.external.as_ref())
+                .map(|external| CatalogExternalInfo {
+                    read_only: external.read_only,
+                    environment: external.environment.clone(),
+                });
         catalogs.push(CatalogInfo {
             name,
             id,
             layer,
             environment: entry.and_then(|row| row.environment.clone()),
+            source,
+            external,
             can_write,
             owner,
             description,
@@ -1197,6 +1266,15 @@ pub async fn create_namespace(
         Ok(scope) => scope,
         Err(response) => return response,
     };
+    if catalog_external_read_only(&s, &catalog).await {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": format!("catalog '{catalog}' is external and read-only: schemas cannot be created in it")
+            })),
+        )
+            .into_response();
+    }
     let ns = req.namespace.trim();
     if ns.is_empty() {
         return (
@@ -1504,26 +1582,14 @@ pub async fn table_rollback(
         return bad_segment(&format!("{ns}.{tbl}"));
     }
 
-    let catalog_owner = if let Some(client) = s.kube.clone() {
-        match crate::admin_catalogs::catalogs_api(client)
-            .get_opt(&catalog)
-            .await
-        {
-            Ok(Some(object)) => serde_json::to_value(object).ok().and_then(|value| {
-                value
-                    .get("spec")?
-                    .get("owner")?
-                    .as_str()
-                    .map(|s| s.to_string())
-            }),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let row = catalog_row(&s, &catalog).await;
+    let catalog_owner = row.as_ref().and_then(|row| row.owner.clone());
+    let external_read_only = row
+        .as_ref()
+        .is_some_and(crate::admin_catalogs::is_external_read_only);
 
-    if !catalog_docs::may_rollback(&who, catalog_owner.as_deref()) {
-        let rule = catalog_docs::rollback_rule(&who, catalog_owner.as_deref());
+    if !catalog_docs::may_rollback(&who, external_read_only, catalog_owner.as_deref()) {
+        let rule = catalog_docs::rollback_rule(&who, external_read_only, catalog_owner.as_deref());
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error": rule})),
@@ -1915,7 +1981,12 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use axum::{Json, Router, extract::State, routing::get};
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            http::StatusCode,
+            routing::get,
+        };
         use serde_json::{Value, json};
 
         #[derive(Default)]
@@ -1934,6 +2005,30 @@ mod tests {
             }))
         }
 
+        async fn one(
+            State(fake): State<Arc<Fake>>,
+            Path((_namespace, name)): Path<(String, String)>,
+        ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+            fake.items
+                .iter()
+                .find(|item| item["metadata"]["name"] == name.as_str())
+                .cloned()
+                .map(Json)
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({
+                            "kind": "Status",
+                            "apiVersion": "v1",
+                            "status": "Failure",
+                            "message": format!("catalogs.stardelt.io \"{name}\" not found"),
+                            "reason": "NotFound",
+                            "code": 404
+                        })),
+                    )
+                })
+        }
+
         pub async fn start(items: Vec<Value>) -> (kube::Client, Arc<Fake>) {
             let fake = Arc::new(Fake {
                 items,
@@ -1943,6 +2038,10 @@ mod tests {
                 .route(
                     "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/catalogs",
                     get(list),
+                )
+                .route(
+                    "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/catalogs/{name}",
+                    get(one),
                 )
                 .with_state(Arc::clone(&fake));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2374,6 +2473,7 @@ mod tests {
                 "catalogs": [{
                     "name": "warehouse",
                     "id": "wid-warehouse",
+                    "source": "internal",
                     "canWrite": true,
                     "owner": null,
                     "description": null,
@@ -2433,6 +2533,7 @@ mod tests {
             json!([{
                 "name": "finance",
                 "id": "wid-finance",
+                "source": "internal",
                 "canWrite": false,
                 "owner": "finance-team",
                 "description": "the finance lakehouse",
@@ -2444,6 +2545,7 @@ mod tests {
             }, {
                 "name": "warehouse",
                 "id": "wid-warehouse",
+                "source": "internal",
                 "canWrite": false,
                 "owner": "platform-team",
                 "description": "the finance lakehouse",
@@ -2453,6 +2555,124 @@ mod tests {
         );
         // A catalog whose resource carries no `status.maintenance` has no key at all.
         assert!(!body.to_string().contains("maintenance"));
+    }
+
+    /// An external `Catalog` object (#71) carrying fields Nova must never expose (a URI and a
+    /// credential reference).
+    fn external_catalog_object(name: &str) -> Value {
+        json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": name },
+            "spec": {
+                "source": "external",
+                "owner": "finops",
+                "external": {
+                    "connectionRef": "partner-iceberg",
+                    "readOnly": true,
+                    "environment": "production",
+                    "uri": "https://partner.example.com/iceberg",
+                    "credentialSecretRef": { "name": "partner-creds" }
+                },
+                "grants": [{ "group": "analysts", "verb": "browse" }]
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn an_external_catalog_lists_without_a_lakekeeper_warehouse_and_refuses_writes() {
+        let (trino, _) = fake_trino(&[
+            ("ada", &["partner", "finance"]),
+            ("root", &["partner", "finance"]),
+        ])
+        .await;
+        // `partner` is external and has no local Lakekeeper warehouse.
+        let lakekeeper = fake_lakekeeper_names(&["finance"]).await;
+        let (kube, _) = fake_catalog_api::start(vec![
+            external_catalog_object("partner"),
+            catalog_with_access("finance", "finance-team", &[("analysts", "select")]),
+        ])
+        .await;
+        let state = state_with_catalogs(&trino, &lakekeeper, kube);
+        let ada = person("ada");
+
+        let response = list_catalogs(State(Arc::clone(&state)), Some(Extension(ada.clone()))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let catalogs = body["catalogs"].as_array().expect("catalogs");
+        let partner = catalogs
+            .iter()
+            .find(|catalog| catalog["name"] == "partner")
+            .expect("partner is listed");
+        assert_eq!(partner["id"], "", "external catalogs have no warehouse id");
+        assert_eq!(partner["source"], "external");
+        assert_eq!(
+            partner["external"],
+            json!({"readOnly": true, "environment": "production"})
+        );
+        assert_eq!(partner["canWrite"], false);
+        let text = body.to_string();
+        assert!(!text.contains("partner.example.com"), "{text}");
+        assert!(!text.contains("partner-creds"), "{text}");
+        assert!(!text.contains("partner-iceberg"), "{text}");
+        let finance = catalogs
+            .iter()
+            .find(|catalog| catalog["name"] == "finance")
+            .expect("finance is listed");
+        assert_eq!(finance["id"], "wid-finance");
+
+        // The catalog scope resolves an external catalog with an empty warehouse id.
+        assert_eq!(
+            catalog_scope(&state, Some(&ada), Some("partner"))
+                .await
+                .expect("an external catalog is browsable"),
+            ("partner".to_string(), String::new())
+        );
+
+        // Administrators do not bypass read-only: no write, no schema, no rollback.
+        let mut admin = person("root");
+        admin.identity.is_admin = true;
+        assert!(
+            !catalog_can_write(&state, Some(&admin), "partner").await,
+            "an administrator cannot write an external catalog"
+        );
+        assert!(
+            catalog_can_write(&state, Some(&admin), "finance").await,
+            "an internal catalog keeps the administrator rule"
+        );
+        assert!(
+            !identity_can_write_catalog(&state, &admin.identity, "partner").await,
+            "the identity helper refuses external catalogs too"
+        );
+
+        let response = create_namespace(
+            State(Arc::clone(&state)),
+            Query(CatalogParam {
+                catalog: Some("partner".into()),
+            }),
+            Some(Extension(admin.clone())),
+            ApiJson(CreateNamespaceRequest {
+                namespace: "shop".into(),
+            }),
+        )
+        .await;
+        let (status, sentence) = error_sentence(response).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(sentence.contains("external and read-only"), "{sentence}");
+
+        let response = table_rollback(
+            State(state),
+            Path(("shop".into(), "orders".into())),
+            Query(CatalogParam {
+                catalog: Some("partner".into()),
+            }),
+            Some(Extension(admin)),
+            ApiJson(RollbackRequest { snapshot_id: 1 }),
+        )
+        .await;
+        let (status, sentence) = error_sentence(response).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(sentence.contains("external and read-only"), "{sentence}");
     }
 
     #[tokio::test]

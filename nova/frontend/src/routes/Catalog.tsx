@@ -10,6 +10,7 @@ import CatalogOverview from '../components/CatalogOverview'
 import CatalogSearchResults from '../components/CatalogSearchResults'
 import CatalogTree from '../components/CatalogTree'
 import ErrorBox from '../components/ErrorBox'
+import ExternalBadge from '../components/ExternalBadge'
 import { StatusBadge } from '../components/StatusBadge'
 import { JobPill, LineageLists, lineageHref } from '../components/LineageLists'
 import SchemaOverview from '../components/SchemaOverview'
@@ -221,6 +222,7 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
   const catalogs = useCatalogs()
   const catalogName = catalog ?? catalogs.data?.default ?? ''
   const currentCatalog = catalogs.data?.catalogs?.find((row) => row.name === catalogName)
+  const isExternal = currentCatalog?.source === 'external'
   const lineageHref = catalogName
     ? `/lineage?${new URLSearchParams({ catalog: catalogName, schema: ns, table: tbl }).toString()}`
     : ''
@@ -250,9 +252,10 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
       <header className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <div className="text-[11px] uppercase tracking-widest text-text-mute">{ns}</div>
-          <h1 className="text-2xl font-bold tracking-tight font-mono flex items-center gap-2">
+          <h1 className="text-2xl font-bold tracking-tight font-mono flex items-center gap-2 flex-wrap">
             {tbl}
             {isView && <span className="badge border-accent/40 bg-accent/10 text-accent">View</span>}
+            <ExternalBadge external={currentCatalog?.external} />
           </h1>
           {m && (
             <div className="text-xs text-text-mute mt-1 font-mono truncate max-w-[620px]">{m.location}</div>
@@ -305,9 +308,11 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
             label="Copy for the CLI"
             text={`stardelt sql "SELECT * FROM ${sqlTableRef(ns, tbl, catalog)} LIMIT 100"`}
           />
-          <Link to="/data" className={cn(buttonVariants({ variant: 'raised' }))}>Load data</Link>
+          {!isExternal && (
+            <Link to="/data" className={cn(buttonVariants({ variant: 'raised' }))}>Load data</Link>
+          )}
         </div>
-        {currentCatalog?.maintenance?.lastRun && (
+        {!isExternal && currentCatalog?.maintenance?.lastRun && (
           <p className="text-xs text-text-mute mt-1">
             Catalog maintenance: {currentCatalog.maintenance.lastResult === 'Failed'
               ? `last run failed ${relativeTime(Date.parse(currentCatalog.maintenance.lastRun))}`
@@ -364,7 +369,9 @@ function TableDetail({ ns, tbl, catalog, kind }: Sel & { catalog?: string; kind?
         </TabsContent>
 
         <TabsContent value="history">
-          {tab === 'history' && <HistoryTab ns={ns} tbl={tbl} catalog={catalog} />}
+          {tab === 'history' && (
+            <HistoryTab ns={ns} tbl={tbl} catalog={catalog} isExternal={isExternal} />
+          )}
         </TabsContent>
 
         <TabsContent value="lineage">
@@ -780,7 +787,7 @@ function rangeText(row: unknown[], i: number, type: string | object): string {
   return `${formatCell(min)} … ${formatCell(max)}`
 }
 
-function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
+function HistoryTab({ ns, tbl, catalog, isExternal }: Sel & { catalog?: string; isExternal?: boolean }) {
   const qc = useQueryClient()
   const me = useMe()
   const history = useQuery({
@@ -902,7 +909,7 @@ function HistoryTab({ ns, tbl, catalog }: Sel & { catalog?: string }) {
                         Preview
                       </Button>
                     )}
-                    {(canRollback || admin) && id !== null && (
+                    {!isExternal && (canRollback || admin) && id !== null && (
                       <Button
                         type="button"
                         variant="raised"

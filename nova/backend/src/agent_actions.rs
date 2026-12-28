@@ -205,6 +205,12 @@ fn no_write_sentence(name: &str) -> String {
     )
 }
 
+fn external_read_only_sentence(name: &str) -> String {
+    format!(
+        "you may not write {name}: it is an external read-only catalog, so SQL writes and DDL are refused even for administrators"
+    )
+}
+
 /// Hex SHA-256 of a canonical JSON value (never the values themselves in a log line).
 fn sha256_hex(text: &[u8]) -> String {
     Sha256::digest(text)
@@ -340,6 +346,9 @@ async fn check_step(
                     .unwrap_or_else(|| "an unqualified table".to_string()),
             ));
         };
+        if crate::catalog::catalog_external_read_only(state, &catalog).await {
+            return Err(external_read_only_sentence(&catalog));
+        }
         if !crate::catalog::catalog_can_write(state, Some(principal), &catalog).await {
             return Err(no_write_sentence(&catalog));
         }
@@ -1475,6 +1484,9 @@ async fn approve_refusal(
             .ok()
             .and_then(|(_, _, target)| target);
         match target.as_ref().and_then(|t| t.catalog.as_deref()) {
+            Some(catalog) if crate::catalog::catalog_external_read_only(state, catalog).await => {
+                Some(external_read_only_sentence(catalog))
+            }
             Some(catalog) if crate::catalog::catalog_can_write(state, caller, catalog).await => {
                 None
             }
@@ -2143,6 +2155,97 @@ mod tests {
             .await
             .expect_err("no catalog: the writer check still refuses");
         assert_eq!(err, no_write_sentence("orders"));
+    }
+
+    /// A cluster client whose API server answers `Catalog` GETs from `items`.
+    async fn fake_catalog_kube(items: Vec<Value>) -> kube::Client {
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            http::StatusCode,
+            routing::get,
+        };
+
+        async fn one(
+            State(items): State<Arc<Vec<Value>>>,
+            Path((_namespace, name)): Path<(String, String)>,
+        ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+            items
+                .iter()
+                .find(|item| item["metadata"]["name"] == name.as_str())
+                .cloned()
+                .map(Json)
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({
+                            "kind": "Status",
+                            "apiVersion": "v1",
+                            "status": "Failure",
+                            "reason": "NotFound",
+                            "code": 404,
+                            "message": format!("catalogs.stardelt.io \"{name}\" not found")
+                        })),
+                    )
+                })
+        }
+
+        let app = Router::new()
+            .route(
+                "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/catalogs/{name}",
+                get(one),
+            )
+            .with_state(Arc::new(items));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let url = format!("http://{addr}").parse().unwrap();
+        kube::Client::try_from(kube::Config::new(url)).expect("a client for the fake API")
+    }
+
+    #[tokio::test]
+    async fn a_sql_write_against_an_external_catalog_is_refused_even_for_an_administrator() {
+        let kube = fake_catalog_kube(vec![json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": "partner" },
+            "spec": {
+                "source": "external",
+                "external": { "connectionRef": "partner-iceberg", "readOnly": true }
+            }
+        })])
+        .await;
+        let state = crate::router_tests::test_state_with_kube(kube);
+        let mut root = principal("root");
+        root.identity.is_admin = true;
+
+        let sql = "INSERT INTO partner.shop.orders VALUES (1)";
+        let err = check_step(&state, &root, &json!({ "sql": sql }), "add a row")
+            .await
+            .expect_err("an external catalog write must be refused");
+        assert_eq!(err, external_read_only_sentence("partner"));
+
+        // A stored plan is checked again at approval, and stays refused.
+        let (class, _, target) = crate::sql_class::statement_class(sql).unwrap();
+        let step = plan_sql_step(sql.to_string(), class, target);
+        assert_eq!(
+            approve_refusal(&state, Some(&root), &step).await,
+            Some(external_read_only_sentence("partner"))
+        );
+
+        // An internal catalog is not refused by the external check; the unreachable engine
+        // is what fails the rest of the step.
+        let err = check_step(
+            &state,
+            &root,
+            &json!({ "sql": "INSERT INTO finance.shop.orders VALUES (1)" }),
+            "add a row",
+        )
+        .await
+        .expect_err("the engine is unreachable");
+        assert!(!err.contains("external and read-only"), "{err}");
     }
 
     #[test]

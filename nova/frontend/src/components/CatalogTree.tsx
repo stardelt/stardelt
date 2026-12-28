@@ -11,6 +11,7 @@ import {
 } from '../api'
 import { recall, remember } from '../catalogCache'
 import ErrorBox from './ErrorBox'
+import ExternalBadge from './ExternalBadge'
 import LayerBadge from './LayerBadge'
 import ObjectIcon from './ObjectIcon'
 
@@ -166,6 +167,7 @@ function CatalogNode({
           <span className="ml-auto h-1.5 w-1.5 rounded-full bg-accent animate-pulse" title="updating" aria-label="updating" />
         )}
         <LayerBadge layer={catalog.layer} />
+        <ExternalBadge external={catalog.external} />
       </button>
       {open && (
         <ul className="ml-3 mt-0.5 space-y-0.5">

@@ -4,6 +4,7 @@ import { ApiError, api, type Catalog, type SampleLoaded } from '../api'
 import { useState } from 'react'
 import ErrorBox from './ErrorBox'
 import EnvironmentBadge from './EnvironmentBadge'
+import ExternalBadge from './ExternalBadge'
 import LayerBadge from './LayerBadge'
 import ObjectIcon from './ObjectIcon'
 import { formatCount, relativeTime } from '../format'
@@ -50,7 +51,8 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
   const write = groupsWith(WRITE_VERBS)
   const owner = catalog.owner || undefined
   const description = catalog.description || undefined
-  const canWrite = catalog.canWrite === true
+  const isExternal = catalog.source === 'external'
+  const canWrite = catalog.canWrite === true && !isExternal
   const queryClient = useQueryClient()
   const [loaded, setLoaded] = useState<SampleLoaded | null>(null)
   // The sample is created as the caller, into <catalog>.samples.trips; a read-only person
@@ -93,6 +95,7 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
           <span className="font-mono break-words">{catalog.name}</span>
           <LayerBadge layer={catalog.layer} />
           <EnvironmentBadge environment={catalog.environment} />
+          <ExternalBadge external={catalog.external} />
         </h1>
         {description ? (
           <p className="text-text-dim break-words">{description}</p>
@@ -132,22 +135,32 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
           <dt className="text-[11px] uppercase tracking-widest text-text-mute">Read</dt>
           <dd className="break-words">{read.length > 0 ? read.join(', ') : '—'}</dd>
         </div>
-        <div>
-          <dt className="text-[11px] uppercase tracking-widest text-text-mute">Write</dt>
-          <dd className="break-words">{write.length > 0 ? write.join(', ') : '—'}</dd>
-        </div>
+        {!isExternal && (
+          <div>
+            <dt className="text-[11px] uppercase tracking-widest text-text-mute">Write</dt>
+            <dd className="break-words">{write.length > 0 ? write.join(', ') : '—'}</dd>
+          </div>
+        )}
         <div>
           <dt className="text-[11px] uppercase tracking-widest text-text-mute">Your access</dt>
           <dd>{canWrite ? 'Read and write' : 'Read only'}</dd>
         </div>
-        <div>
-          <dt className="text-[11px] uppercase tracking-widest text-text-mute">Last maintenance</dt>
-          <dd className="break-words">{maintenanceLine(catalog.maintenance)}</dd>
-        </div>
+        {!isExternal && (
+          <div>
+            <dt className="text-[11px] uppercase tracking-widest text-text-mute">Last maintenance</dt>
+            <dd className="break-words">{maintenanceLine(catalog.maintenance)}</dd>
+          </div>
+        )}
       </dl>
 
-      {!canWrite && owner && (
-        <p className="text-xs text-text-mute">To write here, ask {owner} or an administrator to add your group.</p>
+      {isExternal ? (
+        <p className="text-xs text-text-mute">
+          This catalog is external and read-only: writes are refused even for administrators.
+        </p>
+      ) : (
+        !canWrite && owner && (
+          <p className="text-xs text-text-mute">To write here, ask {owner} or an administrator to add your group.</p>
+        )
       )}
 
       <section className="space-y-2">
@@ -168,7 +181,7 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
               </p>
             ) : null}
             <div className="flex flex-wrap items-center gap-3">
-              {canWrite && !loaded && (
+              {canWrite && !isExternal && !loaded && (
                 <Button
                   type="button"
                   disabled={loadSample.isPending}
@@ -177,7 +190,9 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
                   {loadSample.isPending ? 'Loading the sample…' : 'Load sample data'}
                 </Button>
               )}
-              <Link to="/data" className={cn(buttonVariants({ variant: 'raised' }))}>Load data</Link>
+              {!isExternal && (
+                <Link to="/data" className={cn(buttonVariants({ variant: 'raised' }))}>Load data</Link>
+              )}
             </div>
             {loadSample.isError && <ErrorBox error={loadSample.error} />}
           </div>

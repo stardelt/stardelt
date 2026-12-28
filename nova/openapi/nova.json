@@ -14842,7 +14842,7 @@
             }
           },
           "403": {
-            "description": "The caller may not browse that catalog",
+            "description": "The caller may not browse that catalog, or the catalog is external and read-only",
             "content": {
               "application/json": {
                 "schema": {
@@ -18176,6 +18176,7 @@
           "name",
           "managedAccess",
           "phase",
+          "source",
           "grants",
           "tags",
           "conditions"
@@ -18208,6 +18209,17 @@
               "null"
             ],
             "description": "`production` when the catalog's `Catalog` resource carries `stardelt.io/environment:\nproduction`; absent otherwise (the default is development, #103)."
+          },
+          "external": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExternalCatalogInfo",
+                "description": "`spec.external` of an external catalog, or absent for an internal one. Never the\nconnection's secret or remote catalog URI."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "generation": {
             "type": [
@@ -18289,6 +18301,10 @@
               "null"
             ],
             "description": "`metadata.resourceVersion`: the version this row was read at."
+          },
+          "source": {
+            "type": "string",
+            "description": "`spec.source`: `internal` (the default) or `external` (#71)."
           },
           "tags": {
             "type": "array",
@@ -20068,6 +20084,26 @@
           }
         }
       },
+      "CatalogExternalInfo": {
+        "type": "object",
+        "description": "The remote source of an external catalog (#71): read-only in v1 and its optional source\nenvironment. Never the connection's secret or remote catalog URI.",
+        "required": [
+          "readOnly"
+        ],
+        "properties": {
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`spec.external.environment`, or absent when the catalog declares none."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "`spec.external.readOnly`: `true` in v1; foreign writes are refused even for admins."
+          }
+        }
+      },
       "CatalogGrant": {
         "type": "object",
         "description": "One declared grant: a group and one verb.",
@@ -20112,6 +20148,7 @@
         "required": [
           "name",
           "id",
+          "source",
           "canWrite",
           "grants",
           "tags"
@@ -20134,6 +20171,17 @@
               "null"
             ],
             "description": "`production` when the catalog's `Catalog` resource carries `stardelt.io/environment:\nproduction`; absent otherwise (the default is development, #103)."
+          },
+          "external": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CatalogExternalInfo",
+                "description": "The remote source of an external catalog, or absent for an internal one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "grants": {
             "type": "array",
@@ -20174,6 +20222,10 @@
               "null"
             ],
             "description": "`spec.owner` of the catalog's `Catalog` resource: the group that owns it, or `null`\nwhen there is no resource or it names no owner (stardelt-nova#577)."
+          },
+          "source": {
+            "type": "string",
+            "description": "Where the catalog's data comes from: `internal` (the default) or `external` (#71)."
           },
           "tags": {
             "type": "array",
@@ -22513,6 +22565,31 @@
           },
           "question": {
             "type": "string"
+          }
+        }
+      },
+      "ExternalCatalogInfo": {
+        "type": "object",
+        "description": "The remote source of an external `Catalog` (#71): the connection it reads through, whether\nit is read-only, and its optional source environment. Never the connection's secret or URI.",
+        "required": [
+          "connectionRef",
+          "readOnly"
+        ],
+        "properties": {
+          "connectionRef": {
+            "type": "string",
+            "description": "`spec.external.connectionRef`: the `iceberg-rest` `Connection` in the same namespace."
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`spec.external.environment`, or absent when the catalog declares none."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "`spec.external.readOnly`: `true` in v1."
           }
         }
       },

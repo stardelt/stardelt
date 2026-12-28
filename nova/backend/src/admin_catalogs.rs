@@ -87,6 +87,12 @@ pub struct AdminCatalog {
     pub resource_version: Option<String>,
     /// The GitOps tool that owns this resource, or null. A Nova edit would be reverted by it.
     pub managed_by: Option<String>,
+    /// `spec.source`: `internal` (the default) or `external` (#71).
+    pub source: String,
+    /// `spec.external` of an external catalog, or absent for an internal one. Never the
+    /// connection's secret or remote catalog URI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalCatalogInfo>,
     /// `spec.grants`, in the order the resource declares them.
     pub grants: Vec<CatalogGrant>,
     /// `spec.tags`, in the order the resource declares them, empty when it declares none.
@@ -97,6 +103,20 @@ pub struct AdminCatalog {
     /// the operator has not written one yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<CatalogMaintenance>,
+}
+
+/// The remote source of an external `Catalog` (#71): the connection it reads through, whether
+/// it is read-only, and its optional source environment. Never the connection's secret or URI.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalCatalogInfo {
+    /// `spec.external.connectionRef`: the `iceberg-rest` `Connection` in the same namespace.
+    pub connection_ref: String,
+    /// `spec.external.readOnly`: `true` in v1.
+    pub read_only: bool,
+    /// `spec.external.environment`, or absent when the catalog declares none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 /// One declared grant: a group and one verb.
@@ -288,6 +308,18 @@ pub(crate) async fn update_access(
             return cluster_unavailable().into_response();
         }
     };
+
+    // An external catalog is read-only in v1 (#71): it cannot be granted write or create.
+    // Nothing is patched, so the refusal spends none of the thirty slots.
+    if is_external_read_only(&before)
+        && update
+            .grants
+            .iter()
+            .any(|grant| matches!(grant.verb.as_str(), "write" | "create"))
+    {
+        return bad_request("external read-only catalogs cannot grant write or create")
+            .into_response();
+    }
 
     // A resource a GitOps tool owns is changed in Git, not here: accepting the write would
     // only have the tool put the old grants back minutes later (internal#106 decision 4).
@@ -866,6 +898,16 @@ pub(crate) fn catalogs_api(client: kube::Client) -> Api<DynamicObject> {
     )
 }
 
+/// Whether a row describes an external read-only `Catalog` (#71): external catalogs are
+/// read-only in v1, even for administrators.
+pub(crate) fn is_external_read_only(row: &AdminCatalog) -> bool {
+    row.source == "external"
+        && row
+            .external
+            .as_ref()
+            .is_none_or(|external| external.read_only)
+}
+
 /// Map one `Catalog` object (the JSON the API server returned) to a row.
 ///
 /// Missing optional fields stay `None`; a `status` that is absent or carries no
@@ -880,6 +922,20 @@ pub(crate) fn row_from_object(object: &Value) -> AdminCatalog {
         .unwrap_or(&Value::Null);
     let metadata = object.get("metadata").unwrap_or(&Value::Null);
 
+    let source = text(spec.get("source"))
+        .filter(|source| source == "external")
+        .unwrap_or_else(|| "internal".to_string());
+    let external = (source == "external").then(|| {
+        let external = spec.get("external").unwrap_or(&Value::Null);
+        ExternalCatalogInfo {
+            connection_ref: text(external.get("connectionRef")).unwrap_or_default(),
+            read_only: external
+                .get("readOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            environment: text(external.get("environment")),
+        }
+    });
     AdminCatalog {
         name: text(metadata.get("name")).unwrap_or_default(),
         layer: crate::catalog::layer_of_object(object),
@@ -900,6 +956,8 @@ pub(crate) fn row_from_object(object: &Value) -> AdminCatalog {
         observed_generation: integer(status.get("observedGeneration")),
         resource_version: text(metadata.get("resourceVersion")),
         managed_by: gitops_owner(metadata),
+        source,
+        external,
         grants: grants_of(spec),
         tags: tags_of(spec),
         conditions: conditions_of(status),
@@ -1078,6 +1136,29 @@ mod tests {
         object
     }
 
+    /// An external read-only `Catalog` (#71): no storage, a remote connection reference, and
+    /// fields a fake object might carry that Nova must never expose (a URI and a credential).
+    fn external_catalog_object(name: &str) -> Value {
+        json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": name, "namespace": "stardelt", "resourceVersion": "4211" },
+            "spec": {
+                "source": "external",
+                "displayName": "Partner",
+                "owner": "stardelt-finops",
+                "external": {
+                    "connectionRef": "partner-iceberg",
+                    "readOnly": true,
+                    "environment": "production",
+                    "uri": "https://partner.example.com/iceberg",
+                    "credentialSecretRef": { "name": "partner-creds" }
+                },
+                "grants": [{ "group": "stardelt-finops", "verb": "browse" }]
+            }
+        })
+    }
+
     fn row(name: &str) -> AdminCatalog {
         row_from_object(&catalog_object(name, Some("Ready")))
     }
@@ -1133,6 +1214,8 @@ mod tests {
                 observed_generation: Some(7),
                 resource_version: Some("4211".into()),
                 managed_by: None,
+                source: "internal".into(),
+                external: None,
                 grants: vec![
                     CatalogGrant {
                         group: "stardelt-finops".into(),
@@ -1170,6 +1253,73 @@ mod tests {
         assert_eq!(json["conditions"][0]["type"], "CatalogReady");
         assert!(json.get("credentialSecretRef").is_none());
         assert!(!json.to_string().contains("finance-s3-creds"));
+    }
+
+    #[test]
+    fn maps_an_external_catalog_without_credentials_or_uri() {
+        let mapped = row_from_object(&external_catalog_object("partner"));
+        assert_eq!(mapped.source, "external");
+        assert_eq!(
+            mapped.external,
+            Some(ExternalCatalogInfo {
+                connection_ref: "partner-iceberg".into(),
+                read_only: true,
+                environment: Some("production".into()),
+            })
+        );
+        assert!(is_external_read_only(&mapped));
+        let json = serde_json::to_value(&mapped).unwrap();
+        assert_eq!(json["source"], "external");
+        assert_eq!(json["external"]["connectionRef"], "partner-iceberg");
+        assert_eq!(json["external"]["readOnly"], true);
+        assert_eq!(json["external"]["environment"], "production");
+        assert!(!json.to_string().contains("partner.example.com"));
+        assert!(!json.to_string().contains("partner-creds"));
+
+        // An internal catalog has no `external` key and defaults `source` to internal.
+        let internal = row_from_object(&catalog_object("finance", Some("Ready")));
+        assert_eq!(internal.source, "internal");
+        assert_eq!(internal.external, None);
+        let json = serde_json::to_value(&internal).unwrap();
+        assert_eq!(json["source"], "internal");
+        assert!(json.get("external").is_none());
+        assert!(!is_external_read_only(&internal));
+    }
+
+    #[tokio::test]
+    async fn external_read_only_refuses_write_and_create_grants() {
+        for verb in ["write", "create"] {
+            let (client, fake) = fake_kube::start_with_patch(
+                vec![external_catalog_object("partner")],
+                StatusCode::OK,
+                StatusCode::OK,
+            )
+            .await;
+            let state = crate::router_tests::test_state_with_kube(client);
+            let mut update = wanted_update();
+            update.grants = vec![CatalogGrant {
+                group: "stardelt-analytics".into(),
+                verb: verb.into(),
+            }];
+            let response = update_access(
+                State(state),
+                Path("partner".to_string()),
+                None,
+                ApiJson(update),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{verb}");
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(
+                body.contains("external read-only catalogs cannot grant write or create"),
+                "{body}"
+            );
+            assert!(
+                fake.lock().unwrap().patches.is_empty(),
+                "a refused grant is never patched"
+            );
+        }
     }
 
     #[test]
