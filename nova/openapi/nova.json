@@ -12453,6 +12453,97 @@
         }
       }
     },
+    "/api/pipelines/{namespace}/{name}/flow": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "description": "What a pipeline's tasks were observed reading and writing in the last `days` days (default 30, clamped 1 to 365): per-task `reads` and `writes` from finished query-log statements tagged `pipeline=<namespace>/<name>` and `task=<id>`, plus the pipeline-level `inputs` and `outputs` from query-log statements, lineage edges and lineage reads. Internal inspection datasets (`$` branches, `system.*`, `information_schema`) and datasets in catalogs the caller may not browse are left out. At most 200 tasks, 2,000 per-task table rows, 500 pipeline-level query-log table rows and 500 rows per lineage query are read; `truncated` is true when a limit dropped rows. Access is the pipeline's (`load_visible`): an invisible or missing pipeline answers 404. Answers `Cache-Control: no-store`.",
+        "operationId": "pipelines_flow",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The Pipeline's namespace (Nova's own)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pipeline name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Days to look back, 1 to 365, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pipeline's observed flow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineFlowResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token to sign in with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such pipeline for this caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The engine did not answer the catalog check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No cluster connection, the state store is not configured, or the flow is not readable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pipelines/{namespace}/{name}/pause": {
       "post": {
         "tags": [
@@ -24768,6 +24859,57 @@
           }
         }
       },
+      "PipelineFlowResponse": {
+        "type": "object",
+        "description": "`GET /api/pipelines/{namespace}/{name}/flow` — the observed data flow of a pipeline.",
+        "required": [
+          "namespace",
+          "name",
+          "days",
+          "inputs",
+          "outputs",
+          "tasks",
+          "truncated"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The window in days (1 to 365)."
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every table the pipeline was observed reading, sorted."
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every table the pipeline was observed writing, sorted."
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskFlowView"
+            },
+            "description": "One row per observed task, sorted by task id."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when the window held more tasks or tables than this answer carries."
+          }
+        }
+      },
       "PipelineListResponse": {
         "type": "object",
         "description": "`GET /api/pipelines`.",
@@ -28194,6 +28336,42 @@
           },
           "used": {
             "$ref": "#/components/schemas/TaskUsage"
+          }
+        }
+      },
+      "TaskFlowView": {
+        "type": "object",
+        "description": "What one task was observed reading and writing in the window.",
+        "required": [
+          "task",
+          "reads",
+          "writes"
+        ],
+        "properties": {
+          "lastSeen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the task last finished a query in the window, RFC 3339; `None` when no query did."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tables the task read in finished query-log statements, sorted; internal inspection\ndatasets and catalogs the caller may not browse are left out."
+          },
+          "task": {
+            "type": "string",
+            "description": "The task id from the `task=` client tag."
+          },
+          "writes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tables the task wrote in finished query-log statements, sorted; internal inspection\ndatasets and catalogs the caller may not browse are left out."
           }
         }
       },

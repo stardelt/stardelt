@@ -1387,6 +1387,311 @@ async fn run_queries_of_a_hidden_pipeline_is_404_before_the_state_store_is_read(
     );
 }
 
+#[test]
+fn pipeline_flow_days_default_and_clamp() {
+    assert_eq!(flow_days(None), 30);
+    assert_eq!(flow_days(Some(7)), 7);
+    assert_eq!(flow_days(Some(0)), 1);
+    assert_eq!(flow_days(Some(-5)), 1);
+    assert_eq!(flow_days(Some(400)), 365);
+}
+
+#[test]
+fn pipeline_flow_aggregates_observed_tasks_and_pipeline_tables() {
+    let allowed: BTreeSet<String> = ["warehouse".to_string()].into_iter().collect();
+    let tasks = vec![
+        FlowTaskRow {
+            task: "load".into(),
+            last_seen: Some("2026-12-28T09:00:10Z".into()),
+        },
+        FlowTaskRow {
+            task: "report".into(),
+            last_seen: Some("2026-12-28T10:00:00Z".into()),
+        },
+    ];
+    let tables = vec![
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "warehouse.raw.orders".into(),
+            output: false,
+        },
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "warehouse.raw.orders$snapshots".into(),
+            output: false,
+        },
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "warehouse.bronze.orders".into(),
+            output: true,
+        },
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "system.default.tmp".into(),
+            output: true,
+        },
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "secret.private.orders".into(),
+            output: true,
+        },
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "warehouse.bronze.orders".into(),
+            output: true,
+        },
+        FlowTableRow {
+            task: None,
+            table: "warehouse.raw.untagged".into(),
+            output: false,
+        },
+        FlowTableRow {
+            task: None,
+            table: "warehouse.staging.untagged".into(),
+            output: true,
+        },
+        FlowTableRow {
+            task: Some("report".into()),
+            table: "warehouse.gold.orders".into(),
+            output: false,
+        },
+    ];
+    let edges = vec![
+        FlowEdgeRow {
+            namespace: "warehouse.raw".into(),
+            name: "events".into(),
+            output: false,
+        },
+        FlowEdgeRow {
+            namespace: "warehouse.gold".into(),
+            name: "summary".into(),
+            output: true,
+        },
+        FlowEdgeRow {
+            namespace: "warehouse.raw".into(),
+            name: "orders$files".into(),
+            output: false,
+        },
+        FlowEdgeRow {
+            namespace: "other.cat".into(),
+            name: "hidden".into(),
+            output: false,
+        },
+    ];
+    let reads = vec![FlowReadRow {
+        namespace: "warehouse.raw".into(),
+        name: "late".into(),
+    }];
+
+    let response = build_pipeline_flow(
+        "analytics",
+        "daily",
+        7,
+        &allowed,
+        &tasks,
+        &tables,
+        &edges,
+        &reads,
+        false,
+    );
+
+    assert_eq!(response.namespace, "analytics");
+    assert_eq!(response.name, "daily");
+    assert_eq!(response.days, 7);
+    assert!(!response.truncated);
+    assert_eq!(
+        response.inputs,
+        vec![
+            "warehouse.gold.orders",
+            "warehouse.raw.events",
+            "warehouse.raw.late",
+            "warehouse.raw.orders",
+            "warehouse.raw.untagged",
+        ]
+    );
+    assert_eq!(
+        response.outputs,
+        vec![
+            "warehouse.bronze.orders",
+            "warehouse.gold.summary",
+            "warehouse.staging.untagged",
+        ]
+    );
+    assert_eq!(
+        response.tasks,
+        vec![
+            TaskFlowView {
+                task: "load".into(),
+                reads: vec!["warehouse.raw.orders".into()],
+                writes: vec!["warehouse.bronze.orders".into()],
+                last_seen: Some("2026-12-28T09:00:10Z".into()),
+            },
+            TaskFlowView {
+                task: "report".into(),
+                reads: vec!["warehouse.gold.orders".into()],
+                writes: vec![],
+                last_seen: Some("2026-12-28T10:00:00Z".into()),
+            },
+        ]
+    );
+}
+
+#[test]
+fn pipeline_flow_reports_when_a_query_hit_its_limit() {
+    let allowed: BTreeSet<String> = ["warehouse".to_string()].into_iter().collect();
+    let response =
+        build_pipeline_flow("analytics", "daily", 30, &allowed, &[], &[], &[], &[], true);
+    assert!(response.truncated);
+    assert!(response.tasks.is_empty());
+    assert!(response.inputs.is_empty());
+    assert!(response.outputs.is_empty());
+}
+
+#[test]
+fn pipeline_flow_hides_every_table_when_no_catalog_is_allowed() {
+    let tasks = vec![FlowTaskRow {
+        task: "load".into(),
+        last_seen: Some("2026-12-28T09:00:10Z".into()),
+    }];
+    let tables = vec![
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "warehouse.raw.orders".into(),
+            output: false,
+        },
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "warehouse.bronze.orders".into(),
+            output: true,
+        },
+    ];
+    let edges = vec![FlowEdgeRow {
+        namespace: "warehouse.raw".into(),
+        name: "events".into(),
+        output: false,
+    }];
+    let reads = vec![FlowReadRow {
+        namespace: "warehouse.raw".into(),
+        name: "late".into(),
+    }];
+
+    let response = build_pipeline_flow(
+        "analytics",
+        "daily",
+        30,
+        &BTreeSet::new(),
+        &tasks,
+        &tables,
+        &edges,
+        &reads,
+        false,
+    );
+    assert!(response.inputs.is_empty());
+    assert!(response.outputs.is_empty());
+    assert!(response.tasks.is_empty());
+    assert!(!response.truncated);
+}
+
+#[tokio::test]
+async fn flow_of_a_hidden_pipeline_is_404_before_the_state_store_is_read() {
+    let kube = fake_kube::start(vec![resource("hidden", Some("finance"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let namespace = crate::cluster::namespace();
+    let app = router()
+        .with_state(test_state(Some(kube), airflow, store))
+        .layer(Extension(principal(who("sub-ada", &["analytics"], false))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/hidden/flow"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "no such pipeline");
+}
+
+#[tokio::test]
+async fn flow_of_a_visible_pipeline_without_a_state_store_is_503() {
+    let kube = fake_kube::start(vec![resource("smoke", Some("analytics"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let namespace = crate::cluster::namespace();
+    let app = router()
+        .with_state(test_state(Some(kube), airflow, store))
+        .layer(Extension(principal(who("sub-ada", &["analytics"], false))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/smoke/flow?days=400"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "the state store is not configured");
+}
+
+#[tokio::test]
+async fn flow_of_a_visible_pipeline_reports_502_when_the_catalog_probe_fails() {
+    let kube = fake_kube::start(vec![resource("smoke", Some("analytics"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let namespace = crate::cluster::namespace();
+    let mut state = test_state(Some(kube), airflow, store);
+    Arc::get_mut(&mut state).expect("a fresh state").db =
+        Some(sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap());
+    let app = router().with_state(state).layer(Extension(principal(who(
+        "sub-ada",
+        &["analytics"],
+        false,
+    ))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/smoke/flow?days=7"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "could not resolve catalogs");
+}
+
 #[tokio::test]
 async fn run_notebook_of_a_hidden_pipeline_is_404_not_403() {
     let resources = memory(&[("hidden", resource("hidden", Some("finance")))]);
@@ -14318,6 +14623,298 @@ async fn the_run_queries_read_the_tags_the_loader_sends() {
         "the literal is redacted: {}",
         redacted[0].sql
     );
+}
+
+#[tokio::test]
+#[ignore = "needs NOVA_TEST_DATABASE_URL"]
+async fn the_flow_reads_query_log_and_lineage_within_the_window() {
+    let pool = crate::db::test_support::migrated_pool().await;
+    let pipeline = "pipeline=stardelt/smoke";
+    let seed = [
+        (
+            "fl-1",
+            format!("{{{pipeline},stardelt-pipeline,task=load,run=r1}}"),
+            "{warehouse.raw.orders,warehouse.raw.orders$snapshots}",
+            "{warehouse.bronze.orders,secret.hidden.table}",
+            "FINISHED",
+            0_i64,
+        ),
+        (
+            "fl-2",
+            format!("{{{pipeline},stardelt-pipeline,task=load,run=r1}}"),
+            "{warehouse.raw.orders}",
+            "{warehouse.bronze.orders}",
+            "FINISHED",
+            7,
+        ),
+        (
+            "fl-3",
+            format!("{{{pipeline},stardelt-pipeline,run=r1}}"),
+            "{warehouse.raw.untagged}",
+            "{warehouse.staging.untagged}",
+            "FINISHED",
+            0,
+        ),
+        (
+            "fl-4",
+            "{pipeline=stardelt/other,stardelt-pipeline,task=load,run=r1}".to_string(),
+            "{warehouse.raw.orders}",
+            "{warehouse.bronze.orders}",
+            "FINISHED",
+            0,
+        ),
+        (
+            "fl-5",
+            format!("{{{pipeline},stardelt-pipeline,task=old,run=r0}}"),
+            "{warehouse.raw.old}",
+            "{warehouse.bronze.old}",
+            "FINISHED",
+            40,
+        ),
+        (
+            "fl-6",
+            format!("{{{pipeline},stardelt-pipeline,task=failed,run=r1}}"),
+            "{warehouse.raw.failed}",
+            "{warehouse.bronze.failed}",
+            "FAILED",
+            0,
+        ),
+    ];
+    for (id, tags, tables_read, tables_written, state, days_ago) in seed {
+        sqlx::query(
+            "INSERT INTO query_log (query_id, state, principal, client_tags, sql_text, sql_hash, \
+               created_at, started_at, ended_at, tables_read, tables_written) \
+             VALUES ($1, $5, 'svc-pipeline', $2::text[], 'select 1', $1, \
+               now() - make_interval(days => $6::int), \
+               now() - make_interval(days => $6::int), \
+               now() - make_interval(days => $6::int), \
+               $3::text[], $4::text[])",
+        )
+        .bind(id)
+        .bind(tags)
+        .bind(tables_read)
+        .bind(tables_written)
+        .bind(state)
+        .bind(days_ago as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // More hidden-catalog rows than any SQL cap, sorted before warehouse: the catalog and
+    // inspection filters must run in SQL before the limits, or the visible rows vanish.
+    sqlx::query(
+        "INSERT INTO query_log (query_id, state, principal, client_tags, sql_text, sql_hash, \
+           created_at, started_at, ended_at, tables_read, tables_written) \
+         SELECT 'hidden-' || g::text, 'FINISHED', 'svc-pipeline', $1::text[], 'select 1', \
+           'hidden-' || g::text, now(), now(), now(), \
+           ARRAY['aaa_hidden.raw.hidden_' || lpad(g::text, 3, '0')], ARRAY[]::text[] \
+         FROM generate_series(0, 500) AS g",
+    )
+    .bind(format!("{{{pipeline},stardelt-pipeline,task=load,run=r1}}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let run_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO lineage_edges (run_id, job_namespace, job_name, dataset_namespace, \
+           dataset_name, direction, event_time) \
+         SELECT $1::uuid, 'pipeline', 'stardelt/smoke', 'aaa_hidden.raw', \
+           'hidden_' || lpad(g::text, 3, '0'), 'input', now() \
+         FROM generate_series(0, 500) AS g",
+    )
+    .bind(run_id.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO lineage_reads (dataset_namespace, dataset_name, day, job_namespace, \
+           job_name, queries, last_read) \
+         SELECT 'aaa_hidden.raw', 'hidden_' || lpad(g::text, 3, '0'), now()::date, \
+           'pipeline', 'stardelt/smoke', 1, now() \
+         FROM generate_series(0, 500) AS g",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (ns, name, direction, days_ago) in [
+        ("warehouse.raw", "events", "input", 0_i32),
+        ("warehouse.gold", "report", "output", 0),
+        ("warehouse.raw", "oldedge", "input", 40),
+    ] {
+        sqlx::query(
+            "INSERT INTO lineage_edges (run_id, job_namespace, job_name, dataset_namespace, \
+               dataset_name, direction, event_time) \
+             VALUES ($1::uuid, 'pipeline', 'stardelt/smoke', $2, $3, $4, \
+               now() - make_interval(days => $5::int))",
+        )
+        .bind(run_id.to_string())
+        .bind(ns)
+        .bind(name)
+        .bind(direction)
+        .bind(days_ago)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (ns, name, days_ago) in [
+        ("warehouse.raw", "late", 0_i32),
+        ("warehouse.raw", "oldread", 40),
+    ] {
+        sqlx::query(
+            "INSERT INTO lineage_reads (dataset_namespace, dataset_name, day, job_namespace, \
+               job_name, queries, last_read) \
+             VALUES ($1, $2, (now() - make_interval(days => $3::int))::date, 'pipeline', \
+               'stardelt/smoke', 1, now() - make_interval(days => $3::int))",
+        )
+        .bind(ns)
+        .bind(name)
+        .bind(days_ago)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let kube = fake_kube::start(vec![resource("smoke", Some("analytics"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let mut state = test_state(Some(kube), airflow, store);
+    {
+        let s = Arc::get_mut(&mut state).expect("a fresh state");
+        s.db = Some(pool);
+        // Pretend the catalog probe already answered: only warehouse is readable.
+        s.catalog_access.lock().unwrap().insert(
+            "sub-ada".into(),
+            (
+                std::time::Instant::now(),
+                BTreeSet::from(["warehouse".to_string()]),
+            ),
+        );
+    }
+    let namespace = crate::cluster::namespace();
+    let app = router().with_state(state).layer(Extension(principal(who(
+        "sub-ada",
+        &["analytics"],
+        false,
+    ))));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/smoke/flow?days=7"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["days"], 7);
+    assert_eq!(value["truncated"], false);
+    assert_eq!(
+        value["inputs"],
+        json!([
+            "warehouse.raw.events",
+            "warehouse.raw.late",
+            "warehouse.raw.orders",
+            "warehouse.raw.untagged"
+        ])
+    );
+    assert_eq!(
+        value["outputs"],
+        json!([
+            "warehouse.bronze.orders",
+            "warehouse.gold.report",
+            "warehouse.staging.untagged"
+        ])
+    );
+    let tasks = value["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["task"], "load");
+    assert_eq!(tasks[0]["reads"], json!(["warehouse.raw.orders"]));
+    assert_eq!(tasks[0]["writes"], json!(["warehouse.bronze.orders"]));
+    assert!(tasks[0]["lastSeen"].is_string());
+}
+
+/// Visible rows past a cap set `truncated` and keep exactly the ordered limit.
+#[tokio::test]
+#[ignore = "needs NOVA_TEST_DATABASE_URL"]
+async fn the_flow_reports_truncation_when_visible_rows_hit_a_cap() {
+    let pool = crate::db::test_support::migrated_pool().await;
+    let pipeline = "pipeline=stardelt/smoke";
+    // 201 distinct tasks: one more than MAX_FLOW_TASKS.
+    sqlx::query(
+        "INSERT INTO query_log (query_id, state, principal, client_tags, sql_text, sql_hash, \
+           created_at, started_at, ended_at, tables_read, tables_written) \
+         SELECT 'cap-' || g::text, 'FINISHED', 'svc-pipeline', \
+           ARRAY[$1, 'stardelt-pipeline', 'task=t' || lpad(g::text, 3, '0'), 'run=r1'], \
+           'select 1', 'cap-' || g::text, now(), now(), now(), ARRAY[]::text[], ARRAY[]::text[] \
+         FROM generate_series(0, 200) AS g",
+    )
+    .bind(pipeline)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // One row with 501 distinct written tables: one more than MAX_FLOW_TABLES.
+    sqlx::query(
+        "INSERT INTO query_log (query_id, state, principal, client_tags, sql_text, sql_hash, \
+           created_at, started_at, ended_at, tables_read, tables_written) \
+         VALUES ('cap-tables', 'FINISHED', 'svc-pipeline', $1::text[], 'select 1', 'cap-tables', \
+           now(), now(), now(), ARRAY[]::text[], \
+           ARRAY(SELECT 'warehouse.gold.tbl_' || lpad(g::text, 3, '0') \
+                 FROM generate_series(0, 500) AS g))",
+    )
+    .bind(format!("{{{pipeline},stardelt-pipeline,run=r1}}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let kube = fake_kube::start(vec![resource("smoke", Some("analytics"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let mut state = test_state(Some(kube), airflow, store);
+    {
+        let s = Arc::get_mut(&mut state).expect("a fresh state");
+        s.db = Some(pool);
+        s.catalog_access.lock().unwrap().insert(
+            "sub-ada".into(),
+            (
+                std::time::Instant::now(),
+                BTreeSet::from(["warehouse".to_string()]),
+            ),
+        );
+    }
+    let namespace = crate::cluster::namespace();
+    let app = router().with_state(state).layer(Extension(principal(who(
+        "sub-ada",
+        &["analytics"],
+        false,
+    ))));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/smoke/flow"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["truncated"], true);
+    let tasks = value["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 200);
+    assert_eq!(tasks[0]["task"], "t000");
+    assert_eq!(tasks[199]["task"], "t199");
+    let outputs = value["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 500);
+    assert_eq!(outputs[0], "warehouse.gold.tbl_000");
+    assert_eq!(outputs[499], "warehouse.gold.tbl_499");
+    assert!(!value["outputs"].to_string().contains("tbl_500"));
 }
 
 /// A rollback replays a stored document: the first pass creates, a second pass of the same
