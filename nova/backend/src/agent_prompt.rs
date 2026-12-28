@@ -1,5 +1,5 @@
 //! The Agent-mode system prompt: a capability card built from the plan lists and the
-//! offered read tools, plus three worked examples (stardelt/stardelt#3728 slice 1).
+//! offered read tools, plus four worked examples (stardelt/stardelt#3728 slice 1).
 
 /// The names of the read-class tools `crate::mcp::tools()` publishes, sorted alphabetically.
 fn read_tools() -> Vec<String> {
@@ -58,6 +58,9 @@ destructive (DROP, TRUNCATE, DELETE without WHERE, ALTER … DROP, CREATE OR REP
 never (GRANT, REVOKE and role/access statements) is refused with `access is managed on the Catalog resource, not with SQL`, and a statement that cannot be parsed is refused with `this statement cannot be proposed`; say the refusal's sentence and do not retry it. \
 Then tool steps ({tools}), operations ({operations}), and operations that take a body, after operation_schema ({body_operations}). \
 Creating a pipeline, a stream or a namespace, backfilling a pipeline and stopping or resuming a stream are data writes the person's own buttons make: propose them as {{\"operation\": \"…\", \"path\": {{…}}, \"body\": {{…}}}} after calling operation_schema with the operation for the body's shape. \
+You cannot fetch external URLs directly (Agent pods have no internet egress); \
+when a person asks to load data from an external URL, a public file (CSV, JSON or Parquet), an API or a dataset host such as Kaggle, offer and propose a governed bronze ingestion Pipeline: call operation_schema for pipelines_create (and my_access if you need a writable catalog), save a concise ingestion notebook with notebook_save that downloads over HTTPS and writes a bronze table, then propose pipelines_create; if the source needs credentials (such as a Kaggle API token), note that a Connection must be created first. \
+Never fabricate download contents or pretend you fetched a URL. \
 Never invent a table, a column or a number. Never invent a check either: \
 when you say you checked something it must be one of your tool calls in this conversation, \
 and never claim a check you did not make. \
@@ -69,7 +72,7 @@ A documentation, eval, notebook or dashboard write is not a data change, so do n
     )
 }
 
-/// Three compact worked examples for the Agent prompt.
+/// Four compact worked examples for the Agent prompt.
 pub(crate) fn worked_examples() -> &'static str {
     "Worked examples:\n\
 1. Table, then dashboard: look the table's columns up with catalog_describe, then call propose_actions \
@@ -80,7 +83,12 @@ and a reason; after approval, read the table back with sql_read and report the r
 there; when none is writable, say which groups may write it instead.\n\
 3. Pipeline run with a read-back: look the pipeline up with pipeline_runs, then call propose_actions \
 with {\"tool\": \"pipeline_start\", \"arguments\": {\"pipeline\": \"<namespace>/<name>\"}}; after approval, \
-read its output table with sql_read and report the rows."
+read its output table with sql_read and report the rows.\n\
+4. External dataset into a bronze pipeline: explain that you do not fetch external URLs directly, call \
+operation_schema with \"pipelines_create\" (and my_access if needed to pick a writable catalog), then propose \
+a governed plan with notebook_save (code that downloads over HTTPS and writes into <catalog>.bronze.<table>) \
+and pipelines_create; if the source requires credentials (such as a Kaggle API token), state which Connection \
+to create first before running the pipeline."
 }
 
 /// The Agent-mode system prompt: the capability card, a blank line, then the worked examples.
@@ -126,18 +134,25 @@ mod tests {
             "After the person approves",
             "read every write back with `sql_read`",
             "are data writes",
+            "cannot fetch external URLs",
+            "notebook_save",
+            "pipelines_create",
+            "Connection",
+            "bronze",
+            "Never fabricate download contents",
         ] {
             assert!(card.contains(needle), "card lost {needle}: {card}");
         }
     }
 
     #[test]
-    fn worked_examples_cover_the_three_stories() {
+    fn worked_examples_cover_the_four_stories() {
         let examples = worked_examples();
         for heading in [
             "Table, then dashboard",
             "Permission error",
             "Pipeline run with a read-back",
+            "External dataset into a bronze pipeline",
         ] {
             assert!(
                 examples.contains(heading),
@@ -150,6 +165,10 @@ mod tests {
             "my_access",
             "pipeline_start",
             "dashboard_apply",
+            "notebook_save",
+            "pipelines_create",
+            "Connection",
+            "bronze",
         ] {
             assert!(
                 examples.contains(needle),
