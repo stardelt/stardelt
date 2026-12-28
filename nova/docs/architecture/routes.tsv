@@ -95,6 +95,7 @@ GET	/api/notebooks/{group}/{name}/usage	pipelines	pipelines	signed-in
 GET	/api/notebooks/{group}/{name}/versions	notebooks	notebooks	signed-in
 GET	/api/openapi.json	openapi	main	public
 GET	/api/pipelines	pipelines	pipelines	signed-in
+GET	/api/pipelines/flow	pipelines	pipelines	signed-in
 GET	/api/pipelines/principals	pipelines	pipelines	signed-in
 GET	/api/pipelines/{namespace}/{name}	pipelines	pipelines	signed-in
 GET	/api/pipelines/{namespace}/{name}/backfills/{id}	pipelines	pipelines	signed-in

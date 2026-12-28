@@ -537,6 +537,10 @@
       "class": "read",
       "exposed": true
     },
+    "pipelines_flow_all": {
+      "class": "read",
+      "exposed": true
+    },
     "pipelines_get": {
       "class": "read",
       "exposed": true

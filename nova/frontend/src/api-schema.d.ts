@@ -2384,6 +2384,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pipelines/flow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What every visible pipeline was observed reading and writing in the last `days` days (default 30, clamped 1 to 365), read in one batched query over lineage edges and lineage reads. One summary per visible pipeline (`namespace`, `name`, `inputs`, `outputs`), sorted by pipeline name; internal inspection datasets and datasets in catalogs the caller may not browse are left out. At most 5,000 lineage rows are read. A visible pipeline with no observed tables is still listed with empty `inputs` and `outputs`. Answers `Cache-Control: no-store`. */
+        get: operations["pipelines_flow_all"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pipelines/preview-schedule": {
         parameters: {
             query?: never;
@@ -6310,6 +6327,15 @@ export interface components {
             /** @description True when the window held more tasks or tables than this answer carries. */
             truncated: boolean;
         };
+        /** @description One visible pipeline's observed inputs and outputs in the window. */
+        PipelineFlowSummary: {
+            /** @description Every table the pipeline was observed reading, sorted. */
+            inputs: string[];
+            name: string;
+            namespace: string;
+            /** @description Every table the pipeline was observed writing, sorted. */
+            outputs: string[];
+        };
         /** @description `GET /api/pipelines`. */
         PipelineListResponse: {
             pipelines: components["schemas"]["PipelineView"][];
@@ -6448,6 +6474,16 @@ export interface components {
             tasks: components["schemas"]["TaskSpecView"][];
             /** @description `spec.triggers` as data: the tables and whether all or any starts a run. */
             triggers: components["schemas"]["TriggerView"][];
+        };
+        /** @description `GET /api/pipelines/flow` — the observed inputs and outputs of every visible pipeline. */
+        PipelinesFlowResponse: {
+            /**
+             * Format: int32
+             * @description The window in days (1 to 365).
+             */
+            days: number;
+            /** @description One summary per visible pipeline, sorted by name. */
+            pipelines: components["schemas"]["PipelineFlowSummary"][];
         };
         PlanAnswer: {
             /** @description Whether this Nova can record an approval (a state store is configured). */
@@ -17230,6 +17266,56 @@ export interface operations {
             };
             /** @description The query engine is not reachable */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    pipelines_flow_all: {
+        parameters: {
+            query?: {
+                /** @description Days to look back, 1 to 365, default 30 */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every visible pipeline's observed flow */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelinesFlowResponse"];
+                };
+            };
+            /** @description No token to sign in with */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The engine did not answer the catalog check, or the cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No cluster connection, the state store is not configured, or the lineage graph is not readable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

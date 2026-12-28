@@ -92,6 +92,7 @@
       "pipelines_backfill_state",
       "pipelines_check",
       "pipelines_flow",
+      "pipelines_flow_all",
       "pipelines_get",
       "pipelines_preview_schedule",
       "pipelines_principals",

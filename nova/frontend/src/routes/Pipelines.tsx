@@ -9,8 +9,10 @@ import { Icon } from '../components/Icon'
 import RunNowDialog from '../components/RunNowDialog'
 import ScheduleDialog from '../components/ScheduleDialog'
 import { SkeletonTable } from '../components/Skeleton'
+import PipelinesDataflowGraph from '../components/PipelinesDataflowGraph'
 import { formatDurationMs, formatTime, relativeTime } from '../format'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 /**
  * Pipelines (J1): the scheduled `Pipeline` resources of the caller's groups, what each
@@ -23,6 +25,9 @@ import { Button } from '@/components/ui/button'
  */
 
 type PipelineAction = 'run' | 'pause' | 'resume'
+
+/** The two views on the page; `?tab=dataflow` opens the cross-pipeline graph. */
+type PipelinesTab = 'list' | 'dataflow'
 
 /** The choices of `?source=`: where a pipeline comes from (stardelt-nova#618). */
 type SourceFilter = 'all' | 'git' | 'nova' | 'modified'
@@ -345,6 +350,14 @@ export default function Pipelines() {
     else nextParams.set('source', next)
     setParams(nextParams, { replace: true })
   }
+  // The view lives in the address too, and keeps `?source=` when the two are switched.
+  const tab: PipelinesTab = params.get('tab') === 'dataflow' ? 'dataflow' : 'list'
+  function chooseTab(next: PipelinesTab) {
+    const nextParams = new URLSearchParams(params)
+    if (next === 'dataflow') nextParams.set('tab', 'dataflow')
+    else nextParams.delete('tab')
+    setParams(nextParams, { replace: true })
+  }
 
   // A delete on the detail page comes back here with its notice in the route state; show it
   // once, then replace the entry so Back does not bring the sentence along.
@@ -377,76 +390,100 @@ export default function Pipelines() {
 
       <PipelineFeedback notice={routedNotice ?? actions.notice} error={actions.error} />
 
-      <div>
-        <select
-          aria-label="Source"
-          className="input py-1 w-auto text-xs"
-          value={source}
-          onChange={(e) => chooseSource(e.target.value as SourceFilter)}
-        >
-          {SOURCE_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </div>
+      <Tabs
+        value={tab}
+        onValueChange={(value) => chooseTab(value as PipelinesTab)}
+        className="flex flex-col gap-5"
+      >
+        <TabsList aria-label="Pipelines view" activateOnFocus className="h-auto flex-wrap">
+          <TabsTrigger value="list">List</TabsTrigger>
+          <TabsTrigger value="dataflow">Dataflow</TabsTrigger>
+        </TabsList>
 
-      <div className="card relative overflow-x-auto">
-        {list.isLoading && (
-          <div className="px-5 py-5"><SkeletonTable rows={5} label="Loading pipelines" /></div>
-        )}
-        {failed && (
-          <div className="px-5 py-5 space-y-2">
-            <ErrorBox
-              error={list.error}
+        {tab === 'list' ? (
+          <TabsContent value="list" className="space-y-5">
+            <div>
+              <select
+                aria-label="Source"
+                className="input py-1 w-auto text-xs"
+                value={source}
+                onChange={(e) => chooseSource(e.target.value as SourceFilter)}
+              >
+                {SOURCE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="card relative overflow-x-auto">
+              {list.isLoading && (
+                <div className="px-5 py-5"><SkeletonTable rows={5} label="Loading pipelines" /></div>
+              )}
+              {failed && (
+                <div className="px-5 py-5 space-y-2">
+                  <ErrorBox
+                    error={list.error}
+                    onRetry={schedulerMissing ? undefined : () => void list.refetch()}
+                  />
+                  {schedulerMissing && (
+                    <p className="text-sm text-text-mute">
+                      An administrator has to set up the scheduler connection for this installation.
+                    </p>
+                  )}
+                </div>
+              )}
+              {list.data && pipelines.length === 0 && (
+                <EmptyState icon="lineage" title="No pipelines yet">
+                  <Link to="/query" className="underline">Open the SQL editor</Link>, write a statement and press Schedule.
+                </EmptyState>
+              )}
+              {list.data && pipelines.length > 0 && shown.length === 0 && (
+                <p className="px-5 py-5 text-sm text-text-mute">No pipeline matches this source.</p>
+              )}
+              {list.data && shown.length > 0 && (
+                <table className="w-full text-sm">
+                  <caption className="sr-only">Pipelines you and your groups own.</caption>
+                  <thead className="bg-bg-soft/50">
+                    <tr>
+                      <th scope="col" className="th w-[14rem] px-5 py-2.5">Name</th>
+                      <th scope="col" className="th px-3 py-2.5">Owner</th>
+                      <th scope="col" className="th px-3 py-2.5">Source</th>
+                      <th scope="col" className="th px-3 py-2.5">Schedule</th>
+                      <th scope="col" className="th px-3 py-2.5">State</th>
+                      <th scope="col" className="th px-3 py-2.5">Last run</th>
+                      <th scope="col" className="th px-3 py-2.5">Next run</th>
+                      <th scope="col" className="th w-[11rem] px-3 py-2.5">
+                        <span className="sr-only">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((pipeline) => (
+                      <Row
+                        key={`${pipeline.namespace}/${pipeline.name}`}
+                        pipeline={pipeline}
+                        pending={actions.pending}
+                        onAct={actions.act}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </TabsContent>
+        ) : (
+          <TabsContent value="dataflow">
+            <PipelinesDataflowGraph
+              pipelines={pipelines}
+              loading={list.isLoading}
+              error={failed ? list.error : null}
               onRetry={schedulerMissing ? undefined : () => void list.refetch()}
             />
-            {schedulerMissing && (
-              <p className="text-sm text-text-mute">
-                An administrator has to set up the scheduler connection for this installation.
-              </p>
-            )}
-          </div>
+          </TabsContent>
         )}
-        {list.data && pipelines.length === 0 && (
-          <EmptyState icon="lineage" title="No pipelines yet">
-            <Link to="/query" className="underline">Open the SQL editor</Link>, write a statement and press Schedule.
-          </EmptyState>
-        )}
-        {list.data && pipelines.length > 0 && shown.length === 0 && (
-          <p className="px-5 py-5 text-sm text-text-mute">No pipeline matches this source.</p>
-        )}
-        {list.data && shown.length > 0 && (
-          <table className="w-full text-sm">
-            <caption className="sr-only">Pipelines you and your groups own.</caption>
-            <thead className="bg-bg-soft/50">
-              <tr>
-                <th scope="col" className="th w-[14rem] px-5 py-2.5">Name</th>
-                <th scope="col" className="th px-3 py-2.5">Owner</th>
-                <th scope="col" className="th px-3 py-2.5">Source</th>
-                <th scope="col" className="th px-3 py-2.5">Schedule</th>
-                <th scope="col" className="th px-3 py-2.5">State</th>
-                <th scope="col" className="th px-3 py-2.5">Last run</th>
-                <th scope="col" className="th px-3 py-2.5">Next run</th>
-                <th scope="col" className="th w-[11rem] px-3 py-2.5">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((pipeline) => (
-                <Row
-                  key={`${pipeline.namespace}/${pipeline.name}`}
-                  pipeline={pipeline}
-                  pending={actions.pending}
-                  onAct={actions.act}
-                />
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      </Tabs>
 
       <div className="card relative overflow-x-auto">
         <div className="px-5 pt-5">
