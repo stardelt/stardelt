@@ -58,6 +58,17 @@ pub const TRINO_HTTP_PORT: i32 = 8080;
 /// Trino's coordinator HTTPS port.
 pub const TRINO_HTTPS_PORT: i32 = 8443;
 
+/// Superset's web ingress policy (stardelt/stardelt#4130, slice 2 of #3098): the public
+/// port admits only the ingress controller namespace and Nova.
+pub const SUPERSET_POLICY: &str = "superset-ingress";
+/// Superset's Redis ingress policy: only Superset's own pods reach the unauthenticated
+/// bundled Redis.
+pub const SUPERSET_REDIS_POLICY: &str = "superset-redis-ingress";
+/// Superset's web HTTP port.
+pub const SUPERSET_HTTP_PORT: i32 = 8088;
+/// Superset's bundled Redis port.
+pub const SUPERSET_REDIS_PORT: i32 = 6379;
+
 fn meta(name: &str, namespace: &str) -> ObjectMeta {
     ObjectMeta {
         name: Some(name.to_string()),
@@ -616,6 +627,87 @@ pub fn trino_worker_ingress(namespace: &str) -> NetworkPolicy {
             ingress: Some(vec![NetworkPolicyIngressRule {
                 from: Some(vec![peer(&[("app.kubernetes.io/name", "trino")])]),
                 ports: Some(vec![port(TRINO_HTTP_PORT)]),
+            }]),
+            egress: None,
+        }),
+    }
+}
+
+/// Superset's web ingress policy (stardelt/stardelt#4130, slice 2 of #3098): 8088 admits
+/// only the ingress controller namespace and Nova. Kubelet probes come from the node and
+/// are unaffected, as with [`nova_ingress`].
+pub fn superset_ingress(namespace: &str, controller_namespace: &str) -> NetworkPolicy {
+    let controller = NetworkPolicyPeer {
+        namespace_selector: Some(LabelSelector {
+            match_labels: Some(BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                controller_namespace.to_string(),
+            )])),
+            match_expressions: None,
+        }),
+        ..NetworkPolicyPeer::default()
+    };
+    let mut metadata = meta(SUPERSET_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("app.kubernetes.io/name".to_string(), "superset".to_string()),
+                    ("app.kubernetes.io/component".to_string(), "web".to_string()),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![
+                    controller,
+                    peer(&[("app.kubernetes.io/name", "nova")]),
+                ]),
+                ports: Some(vec![port(SUPERSET_HTTP_PORT)]),
+            }]),
+            egress: None,
+        }),
+    }
+}
+
+/// Superset's Redis ingress policy (stardelt/stardelt#4130): the bundled Redis runs with
+/// `ALLOW_EMPTY_PASSWORD=yes`, so 6379 admits only Superset's own pods (the web/worker
+/// release and the group-roles CronJob) and Redis itself.
+pub fn superset_redis_ingress(namespace: &str) -> NetworkPolicy {
+    let mut metadata = meta(SUPERSET_REDIS_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("app.kubernetes.io/name".to_string(), "redis".to_string()),
+                    (
+                        "app.kubernetes.io/instance".to_string(),
+                        "superset".to_string(),
+                    ),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![
+                    peer(&[("app.kubernetes.io/name", "superset")]),
+                    peer(&[("app.kubernetes.io/name", "superset-group-roles")]),
+                    peer(&[
+                        ("app.kubernetes.io/name", "redis"),
+                        ("app.kubernetes.io/instance", "superset"),
+                    ]),
+                ]),
+                ports: Some(vec![port(SUPERSET_REDIS_PORT)]),
             }]),
             egress: None,
         }),
@@ -1630,6 +1722,157 @@ mod tests {
         assert_eq!(
             owner_labels(&peers[0]),
             BTreeMap::from([("app.kubernetes.io/name".to_string(), "trino".to_string())])
+        );
+    }
+
+    #[test]
+    fn superset_ingress_admits_only_the_controller_and_nova_on_8088() {
+        let policy = superset_ingress("data", "traefik");
+        assert_eq!(policy.metadata.name.as_deref(), Some(SUPERSET_POLICY));
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([
+                ("app.kubernetes.io/name".to_string(), "superset".to_string()),
+                ("app.kubernetes.io/component".to_string(), "web".to_string()),
+            ])
+        );
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 1, "{ingress:?}");
+        assert_eq!(
+            ingress[0].ports.as_ref().unwrap(),
+            &vec![port(SUPERSET_HTTP_PORT)]
+        );
+        let peers = ingress[0].from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 2, "{peers:?}");
+        let controller = &peers[0];
+        assert!(controller.pod_selector.is_none());
+        assert!(controller.ip_block.is_none());
+        assert_eq!(
+            controller
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                "traefik".to_string()
+            )])
+        );
+        assert_eq!(
+            owner_labels(&peers[1]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "nova".to_string())])
+        );
+    }
+
+    #[test]
+    fn superset_ingress_carries_the_controller_namespace_argument() {
+        let policy = superset_ingress("data", "proxy-system");
+        let peers = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap()[0]
+            .from
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            peers[0]
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap()
+                .get("kubernetes.io/metadata.name")
+                .map(String::as_str),
+            Some("proxy-system")
+        );
+    }
+
+    #[test]
+    fn superset_redis_ingress_admits_only_superset_pods_on_6379() {
+        let policy = superset_redis_ingress("data");
+        assert_eq!(policy.metadata.name.as_deref(), Some(SUPERSET_REDIS_POLICY));
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([
+                ("app.kubernetes.io/name".to_string(), "redis".to_string()),
+                (
+                    "app.kubernetes.io/instance".to_string(),
+                    "superset".to_string()
+                ),
+            ])
+        );
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 1, "{ingress:?}");
+        assert_eq!(
+            ingress[0].ports.as_ref().unwrap(),
+            &vec![port(SUPERSET_REDIS_PORT)]
+        );
+        let peers = ingress[0].from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 3, "{peers:?}");
+        assert_eq!(
+            owner_labels(&peers[0]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "superset".to_string())])
+        );
+        assert_eq!(
+            owner_labels(&peers[1]),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "superset-group-roles".to_string()
+            )])
+        );
+        assert_eq!(
+            owner_labels(&peers[2]),
+            BTreeMap::from([
+                ("app.kubernetes.io/name".to_string(), "redis".to_string()),
+                (
+                    "app.kubernetes.io/instance".to_string(),
+                    "superset".to_string()
+                ),
+            ])
         );
     }
 
