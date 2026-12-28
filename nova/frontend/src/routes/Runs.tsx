@@ -5,6 +5,7 @@ import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
 import { RunStateBadge, formatWhen, runDuration, runStateWord } from './Pipelines'
 import { stageHref } from './Deployments'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 /**
  * Runs: every run of the caller's notebooks and pipelines in one table, filterable by
@@ -75,46 +76,46 @@ export default function Runs() {
       </header>
 
       <div className="flex flex-wrap items-center gap-2">
-        <select
+        <NativeSelect
           aria-label="Kind"
-          className="input py-1 w-auto text-xs"
+          className="w-auto"
           value={kind}
           onChange={(e) => set('kind', e.target.value)}
         >
           {KIND_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
+            <NativeSelectOption key={option.value} value={option.value}>
               {option.label}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
 
-        <select
+        <NativeSelect
           aria-label="State"
-          className="input py-1 w-auto text-xs"
+          className="w-auto"
           value={state}
           onChange={(e) => set('state', e.target.value)}
         >
-          <option value="">All states</option>
+          <NativeSelectOption value="">All states</NativeSelectOption>
           {STATE_OPTIONS.map((option) => (
-            <option key={option} value={option}>
+            <NativeSelectOption key={option} value={option}>
               {runStateWord(option)}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
 
-        <select
+        <NativeSelect
           aria-label="Group"
-          className="input py-1 w-auto text-xs"
+          className="w-auto"
           value={group}
           onChange={(e) => set('group', e.target.value)}
         >
-          <option value="">All groups</option>
+          <NativeSelectOption value="">All groups</NativeSelectOption>
           {groups.map((g) => (
-            <option key={g} value={g}>
+            <NativeSelectOption key={g} value={g}>
               {g}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
       </div>
 
       <div className="card overflow-x-auto">

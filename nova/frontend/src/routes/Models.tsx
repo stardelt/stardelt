@@ -9,6 +9,7 @@ import {
 import ErrorBox from '../components/ErrorBox'
 import { formatDurationMs, formatTime, relativeTime } from '../format'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 // The administrator's view of the models (design stardelt-nova#890 item 5): the endpoints
 // an administrator connected and what the probe found (`GET /api/model-endpoints`, #985),
@@ -232,16 +233,16 @@ export default function Models() {
           {usage.isSuccess && (
             <div>
               <label htmlFor="models-limit" className="label block mb-1.5">Show</label>
-              <select
+              <NativeSelect
                 id="models-limit"
-                className="input !w-auto"
+                className="w-auto"
                 value={limit}
                 onChange={(event) => setLimit(Number(event.target.value))}
               >
                 {LIMITS.map((value) => (
-                  <option key={value} value={value}>{value}</option>
+                  <NativeSelectOption key={value} value={value}>{value}</NativeSelectOption>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
           )}
         </div>

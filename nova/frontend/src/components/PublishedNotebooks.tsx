@@ -8,6 +8,7 @@ import ErrorBox from './ErrorBox'
 import { StatusBadge } from './StatusBadge'
 import ScheduleDialog from './ScheduleDialog'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useMe } from '../hooks'
 import { isAdmin } from '../roles'
 
@@ -75,15 +76,15 @@ export default function PublishedNotebooks() {
             {groups.length > 1 && (
               <>
                 <label htmlFor={filterId} className="text-text-dim">Group</label>
-                <select
+                <NativeSelect
                   id={filterId}
-                  className="input py-1"
+                  className="w-auto"
                   value={group}
                   onChange={(event) => setGroup(event.target.value)}
                 >
-                  <option value="">All groups</option>
-                  {groups.map((name) => <option key={name} value={name}>{name}</option>)}
-                </select>
+                  <NativeSelectOption value="">All groups</NativeSelectOption>
+                  {groups.map((name) => <NativeSelectOption key={name} value={name}>{name}</NativeSelectOption>)}
+                </NativeSelect>
               </>
             )}
           </div>

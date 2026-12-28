@@ -11,6 +11,7 @@ import ErrorBox from './ErrorBox'
 import VerifiedQueries from './VerifiedQueries'
 import MetricDefinitions from './MetricDefinitions'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 /** The card's three states, as `useQuery` reports them; the data is optional while a refetch runs. */
 export type DocsState = {
@@ -417,16 +418,16 @@ export default function TableAbout({
                   placeholder="group-name"
                 />
               ) : (
-                <select
+                <NativeSelect
                   id={`${id}-owner`}
-                  className="input"
+                  className="w-full"
                   value={owner}
                   onChange={(event) => setOwner(event.target.value)}
                 >
                   {ownerOptions.map((group) => (
-                    <option key={group} value={group}>{groupLabel(group)}</option>
+                    <NativeSelectOption key={group} value={group}>{groupLabel(group)}</NativeSelectOption>
                   ))}
-                </select>
+                </NativeSelect>
               )}
               {admin && owner.trim() !== '' && !GROUP_RE.test(owner.trim()) && (
                 <p className="mt-1 text-xs text-bad break-words">{OWNER_RULE}</p>
@@ -457,17 +458,17 @@ export default function TableAbout({
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="min-w-0">
               <label htmlFor={`${id}-lifecycle`} className="label block mb-1.5">Data product</label>
-              <select
+              <NativeSelect
                 id={`${id}-lifecycle`}
-                className="input"
+                className="w-full"
                 value={lifecycle}
                 onChange={(event) => setLifecycle(event.target.value)}
               >
-                <option value="">Not a data product</option>
-                <option value="draft">draft</option>
-                <option value="published">published</option>
-                <option value="deprecated">deprecated</option>
-              </select>
+                <NativeSelectOption value="">Not a data product</NativeSelectOption>
+                <NativeSelectOption value="draft">draft</NativeSelectOption>
+                <NativeSelectOption value="published">published</NativeSelectOption>
+                <NativeSelectOption value="deprecated">deprecated</NativeSelectOption>
+              </NativeSelect>
               <p className="mt-1 text-xs text-text-mute">
                 Published needs an owner, a description and a domain.
               </p>

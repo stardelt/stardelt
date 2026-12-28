@@ -20,6 +20,7 @@ import TableHealth from '../components/TableHealth'
 import { formatBytes, formatCount, formatTime, relativeTime, sqlTableRef, rowsLabel, sqlIdent } from '../format'
 import { isAdmin } from '../roles'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { cn } from 'cn'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -571,18 +572,18 @@ function ColumnsTab({ ns, tbl, catalog, fields, docs, onSaved }: {
                 <td className="td px-4 text-text-dim font-mono break-words">{typeof f.type === 'string' ? f.type : JSON.stringify(f.type)}</td>
                 <td className="td px-4">
                   {canEdit ? (
-                    <select
+                    <NativeSelect
                       aria-label={`Class of ${f.name}`}
-                      className="input py-0.5 text-xs"
+                      size="sm"
                       value={classes.get(f.name) ?? ''}
                       disabled={savingClass === f.name}
                       onChange={(e) => void setClass(f.name, e.target.value)}
                     >
-                      <option value="">—</option>
+                      <NativeSelectOption value="">—</NativeSelectOption>
                       {classOptions.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                        <NativeSelectOption key={c} value={c}>{c}</NativeSelectOption>
                       ))}
-                    </select>
+                    </NativeSelect>
                   ) : (
                     <span className="text-text-dim">{classes.get(f.name) ?? '—'}</span>
                   )}
@@ -1064,16 +1065,15 @@ function LineageTab({ ns, tbl, catalog }: { ns: string; tbl: string; catalog: st
           </div>
           <label className="flex items-center gap-2 text-xs text-text-mute shrink-0">
             Window
-            <select
-              className="input py-1 pr-7 text-sm"
+            <NativeSelect
               aria-label="Lineage window"
               value={days}
               onChange={e => setDays(Number(e.target.value))}
             >
-              <option value={7}>7 days</option>
-              <option value={30}>30 days</option>
-              <option value={90}>90 days</option>
-            </select>
+              <NativeSelectOption value={7}>7 days</NativeSelectOption>
+              <NativeSelectOption value={30}>30 days</NativeSelectOption>
+              <NativeSelectOption value={90}>90 days</NativeSelectOption>
+            </NativeSelect>
           </label>
         </div>
       </div>

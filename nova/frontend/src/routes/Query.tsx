@@ -18,6 +18,7 @@ import { tokenizeSql } from '../sqlHighlight'
 import { splitStatements, statementToRun } from '../sqlStatements'
 import { TOKEN_CLASS } from '../sqlTokens'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Dialog,
@@ -248,37 +249,37 @@ function VerifiedQueryDialog({
               {manyCatalogs && (
                 <label className="grid gap-1.5">
                   <span className="label">Catalog</span>
-                  <select
+                  <NativeSelect
                     value={effectiveCatalog}
                     onChange={(e) => {
                       setPickedCatalog(e.target.value)
                       setTable('')
                     }}
                     aria-label="Catalog"
-                    className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
+                    className="w-full"
                   >
                     {catalogList.map((c) => (
-                      <option key={c.name} value={c.name}>{c.name}</option>
+                      <NativeSelectOption key={c.name} value={c.name}>{c.name}</NativeSelectOption>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </label>
               )}
 
               <label className="grid gap-1.5">
                 <span className="label">Table</span>
-                <select
+                <NativeSelect
                   value={table}
                   onChange={(e) => setTable(e.target.value)}
                   required
                   disabled={tables.isPending}
                   aria-label="Table"
-                  className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60 disabled:opacity-60"
+                  className="w-full"
                 >
-                  <option value="">{tables.isPending ? 'Tables…' : 'Pick a table'}</option>
+                  <NativeSelectOption value="">{tables.isPending ? 'Tables…' : 'Pick a table'}</NativeSelectOption>
                   {tableList.map((t) => (
-                    <option key={`${t.ns}.${t.name}`} value={`${t.ns}.${t.name}`}>{`${t.ns}.${t.name}`}</option>
+                    <NativeSelectOption key={`${t.ns}.${t.name}`} value={`${t.ns}.${t.name}`}>{`${t.ns}.${t.name}`}</NativeSelectOption>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
 
               <label className="grid gap-1.5">
@@ -481,15 +482,15 @@ function ShareQueryDialog({
                 <>
                   <label className="grid gap-1.5">
                     <span className="label">Share with group</span>
-                    <select
+                    <NativeSelect
                       ref={select}
                       value={group}
                       onChange={(e) => setGroup(e.target.value)}
                       aria-label="Share with group"
-                      className="w-full rounded-[10px] border border-border bg-bg-soft/60 px-3 py-2 text-sm text-text outline-hidden focus:border-accent/60"
+                      className="w-full"
                     >
-                      {available.map((g) => <option key={g} value={g}>{g}</option>)}
-                    </select>
+                      {available.map((g) => <NativeSelectOption key={g} value={g}>{g}</NativeSelectOption>)}
+                    </NativeSelect>
                   </label>
                   <p className="text-xs text-text-mute">Everyone in the group can open it from their saved queries and run it. Only you can delete it.</p>
                 </>

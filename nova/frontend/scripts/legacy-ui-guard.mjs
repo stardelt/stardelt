@@ -26,6 +26,7 @@ const RULES = [
   { name: 'role="listbox"', re: /role=(?:"listbox"|'listbox')/ },
   { name: 'role="combobox"', re: /role=(?:"combobox"|'combobox')/ },
   { name: '<dialog', re: /<dialog\b/ },
+  { name: '<select', re: /<select\b/ },
   { name: 'showModal(', re: /showModal\(/ },
   {
     name: 'raw palette colour',
@@ -47,7 +48,6 @@ const RATCHET = [
       return n
     },
   })),
-  { name: '<select', count: (line) => (line.match(/<select\b/g) ?? []).length },
   {
     name: 'role="alert" outside ErrorBox',
     skip: (file) => file.endsWith('/ErrorBox.tsx'),

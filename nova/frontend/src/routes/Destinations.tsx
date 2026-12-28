@@ -5,6 +5,7 @@ import { ApiError, api, errorMessage, type Destination } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
   Dialog,
   DialogContent,
@@ -239,23 +240,23 @@ function NewDestinationForm({ groups, onClose, onCreated }: {
       <h2 className="text-lg font-semibold">New destination</h2>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field id={groupId} label="Owner group">
-          <select id={groupId} className="input w-full" value={ownerGroup} onChange={(e) => setOwnerGroup(e.target.value)}>
-            {groups.map((g) => <option key={g} value={g}>{g}</option>)}
-          </select>
+          <NativeSelect id={groupId} className="w-full" value={ownerGroup} onChange={(e) => setOwnerGroup(e.target.value)}>
+            {groups.map((g) => <NativeSelectOption key={g} value={g}>{g}</NativeSelectOption>)}
+          </NativeSelect>
         </Field>
         <Field id={nameId} label="Name">
           <input id={nameId} className="input w-full" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Field id={kindId} label="Kind">
-          <select
+          <NativeSelect
             id={kindId}
-            className="input w-full"
+            className="w-full"
             value={kind}
             onChange={(e) => setKind(e.target.value === 'email' ? 'email' : 'webhook')}
           >
-            <option value="webhook">webhook</option>
-            <option value="email">email</option>
-          </select>
+            <NativeSelectOption value="webhook">webhook</NativeSelectOption>
+            <NativeSelectOption value="email">email</NativeSelectOption>
+          </NativeSelect>
         </Field>
         <Field id={addressId} label={kind === 'webhook' ? 'URL' : 'Recipients'}>
           {kind === 'webhook' ? (

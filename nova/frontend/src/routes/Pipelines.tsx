@@ -12,6 +12,7 @@ import { SkeletonTable } from '../components/Skeleton'
 import PipelinesDataflowGraph from '../components/PipelinesDataflowGraph'
 import { formatDurationMs, formatTime, relativeTime } from '../format'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 /**
@@ -403,18 +404,18 @@ export default function Pipelines() {
         {tab === 'list' ? (
           <TabsContent value="list" className="space-y-5">
             <div>
-              <select
+              <NativeSelect
                 aria-label="Source"
-                className="input py-1 w-auto text-xs"
+                className="w-auto"
                 value={source}
                 onChange={(e) => chooseSource(e.target.value as SourceFilter)}
               >
                 {SOURCE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
+                  <NativeSelectOption key={option.value} value={option.value}>
                     {option.label}
-                  </option>
+                  </NativeSelectOption>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
 
             <div className="card relative overflow-x-auto">

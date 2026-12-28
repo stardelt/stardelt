@@ -6,6 +6,7 @@ import { formatCount } from '../format'
 import LineageGraph from '../components/LineageGraph'
 import { JobPill, LineageLists } from '../components/LineageLists'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 /**
  * Table lineage (stardelt-nova#704, lineage L6). A table, this table, the tables that feed it
@@ -164,18 +165,17 @@ export default function Lineage() {
 
           <label className="flex items-center gap-2 text-xs text-text-mute">
             Window
-            <select
-              className="input py-1 pr-7 text-sm"
+            <NativeSelect
               aria-label="Lineage window"
               value={days}
               onChange={e => setParam('days', e.target.value)}
             >
               {WINDOWS.map(d => (
-                <option key={d} value={d}>
+                <NativeSelectOption key={d} value={d}>
                   {d} days
-                </option>
+                </NativeSelectOption>
               ))}
-            </select>
+            </NativeSelect>
           </label>
 
           <label className="flex items-center gap-2 text-sm text-text-dim">

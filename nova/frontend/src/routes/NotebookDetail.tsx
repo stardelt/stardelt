@@ -11,6 +11,7 @@ import { diffNotebooks } from '../notebookDiff'
 import { renderNotebook } from '../notebookHtml'
 import { RunStateBadge, formatWhen, runDuration } from './Pipelines'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { cn } from 'cn'
 import { useMe } from '../hooks'
 import { isAdmin } from '../roles'
@@ -281,18 +282,18 @@ export default function NotebookDetail() {
           {comparable.length > 0 && (
             <label className="mt-2 flex flex-wrap items-center gap-2 text-sm">
               <span className="text-text-dim">Compare with</span>
-              <select
-                className="input py-1"
+              <NativeSelect
+                className="w-auto"
                 value={compare ?? ''}
                 onChange={(event) => setCompare(event.target.value || null)}
               >
-                <option value="">No comparison</option>
+                <NativeSelectOption value="">No comparison</NativeSelectOption>
                 {comparable.map((version) => (
-                  <option key={version.objectVersion} value={version.objectVersion}>
+                  <NativeSelectOption key={version.objectVersion} value={version.objectVersion}>
                     {shortVersion(version.objectVersion)} · {formatTime(version.uploadedAt)}
-                  </option>
+                  </NativeSelectOption>
                 ))}
-              </select>
+              </NativeSelect>
             </label>
           )}
           {content.isLoading && <p className="mt-2 text-sm text-text-mute">Loading the notebook…</p>}
