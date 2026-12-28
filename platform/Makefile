@@ -86,7 +86,7 @@ BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 .PHONY: chart-deps chart-template chart-install
 .PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-compute-egress verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
-.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
+.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-airflow-openbao-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
 .PHONY: external-secrets verify-external-secrets eso-stores
 .PHONY: perf-baseline
 
@@ -799,6 +799,8 @@ step-airflow: ## Airflow and the pipeline templates
 	@# A non-hook Job is patched on every upgrade and a Job's pod template is
 	@# immutable, so a failed upgrade's --atomic rollback fails on the same patch and leaves the release `failed`; recreate the two Jobs instead.
 	@kubectl -n $(NAMESPACE) delete job --ignore-not-found airflow-create-user airflow-run-airflow-migrations
+	@echo "› Airflow ingress policies: manifests/airflow-network-policy.yaml"
+	@kubectl apply -f manifests/airflow-network-policy.yaml
 	@helm upgrade --install airflow apache-airflow/airflow \
 	  --version $(AIRFLOW_VERSION) \
 	  $(HELM_FLAGS) \
@@ -1677,6 +1679,7 @@ openbao: deps _context _helm-repos ## Install the sandbox secret store (OpenBao,
 	@# that $(HELM_FLAGS) now carries would re-arm the wait and, on the timeout, uninstall the
 	@# releases it had just created (measured on helm 3.18.4: 25s, "failed, and has been
 	@# uninstalled due to atomic being set"). Both flags are switched off together.
+	@kubectl apply -f manifests/openbao-network-policy.yaml
 	@helm upgrade --install openbao openbao/openbao --version $(OPENBAO_VERSION) $(HELM_FLAGS) --wait=false --atomic=false -f helm-values/openbao.yaml
 	@# The bootstrap execs into the pod, so it must exist — not be Ready.
 	@kubectl -n $(NAMESPACE) wait --for=create --timeout=120s pod/openbao-0
@@ -1722,6 +1725,9 @@ verify-trino-ports: _context ## Only admitted callers reach Trino's coordinator 
 
 verify-superset-ports: _context ## Only admitted callers reach Superset web and Redis ports (stardelt/stardelt#4130)
 	@NS=$(NAMESPACE) bash scripts/verify-superset-ports.sh
+
+verify-airflow-openbao-ports: _context ## Only admitted callers reach Airflow and OpenBao ports (stardelt/stardelt#4146)
+	@NS=$(NAMESPACE) bash scripts/verify-airflow-openbao-ports.sh
 
 # The path clients take, end to end: anonymous refusal, the service-account Secret,
 # the user's own token (TRINO_VERIFY_USER_PASSWORD=… adds that check), and
@@ -1870,6 +1876,8 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@kubectl -n $(NAMESPACE) delete configmap stardelt-spark-runtimes --ignore-not-found
 	@kubectl delete -f manifests/trino-network-policy.yaml    --ignore-not-found
 	@kubectl delete -f manifests/superset-network-policy.yaml --ignore-not-found
+	@kubectl delete -f manifests/airflow-network-policy.yaml  --ignore-not-found
+	@kubectl delete -f manifests/openbao-network-policy.yaml  --ignore-not-found
 	@kubectl delete -f manifests/trino-tls.yaml               --ignore-not-found
 	@kubectl delete -f manifests/nova-deployment.yaml        --ignore-not-found
 	@kubectl delete -f manifests/nova-pg.yaml                --ignore-not-found

@@ -69,6 +69,30 @@ pub const SUPERSET_HTTP_PORT: i32 = 8088;
 /// Superset's bundled Redis port.
 pub const SUPERSET_REDIS_PORT: i32 = 6379;
 
+/// Airflow's API server ingress policy (stardelt/stardelt#4146, slice 3 of #3098): the
+/// public port admits only the ingress controller namespace, Nova and Airflow's own pods.
+pub const AIRFLOW_API_SERVER_POLICY: &str = "airflow-api-server-ingress";
+/// Airflow's statsd ingress policy: Airflow pods reach UDP 9125, Prometheus reaches TCP 9102.
+pub const AIRFLOW_STATSD_POLICY: &str = "airflow-statsd-ingress";
+/// Airflow's triggerer ingress policy: only the api-server pod reaches 8794.
+pub const AIRFLOW_TRIGGERER_POLICY: &str = "airflow-triggerer-ingress";
+/// Airflow's API server HTTP port.
+pub const AIRFLOW_API_SERVER_PORT: i32 = 8080;
+/// Airflow's statsd metrics ingest port (UDP).
+pub const AIRFLOW_STATSD_INGEST_PORT: i32 = 9125;
+/// Airflow's statsd exporter scrape port (TCP).
+pub const AIRFLOW_STATSD_SCRAPE_PORT: i32 = 9102;
+/// Airflow's triggerer port.
+pub const AIRFLOW_TRIGGERER_PORT: i32 = 8794;
+
+/// OpenBao's ingress policy (stardelt/stardelt#4146, slice 3 of #3098): 8200 admits the
+/// named callers and Prometheus, 8201 only OpenBao's own server pods; 8202 stays closed.
+pub const OPENBAO_POLICY: &str = "openbao-ingress";
+/// OpenBao's API port.
+pub const OPENBAO_API_PORT: i32 = 8200;
+/// OpenBao's cluster port.
+pub const OPENBAO_CLUSTER_PORT: i32 = 8201;
+
 fn meta(name: &str, namespace: &str) -> ObjectMeta {
     ObjectMeta {
         name: Some(name.to_string()),
@@ -709,6 +733,161 @@ pub fn superset_redis_ingress(namespace: &str) -> NetworkPolicy {
                 ]),
                 ports: Some(vec![port(SUPERSET_REDIS_PORT)]),
             }]),
+            egress: None,
+        }),
+    }
+}
+
+/// Airflow's API server ingress policy (stardelt/stardelt#4146, slice 3 of #3098): 8080
+/// admits the ingress controller namespace, Nova and same-namespace `tier: airflow` pods
+/// (Airflow 3's KubernetesExecutor workers and triggerer call `execution_api_server_url`);
+/// that does not admit user-code `pipeline-*` or `stardelt-agent-task` pods.
+pub fn airflow_api_server_ingress(namespace: &str, controller_namespace: &str) -> NetworkPolicy {
+    let controller = NetworkPolicyPeer {
+        namespace_selector: Some(LabelSelector {
+            match_labels: Some(BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                controller_namespace.to_string(),
+            )])),
+            match_expressions: None,
+        }),
+        ..NetworkPolicyPeer::default()
+    };
+    let mut metadata = meta(AIRFLOW_API_SERVER_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("tier".to_string(), "airflow".to_string()),
+                    ("component".to_string(), "api-server".to_string()),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![
+                    controller,
+                    peer(&[("app.kubernetes.io/name", "nova")]),
+                    peer(&[("tier", "airflow")]),
+                ]),
+                ports: Some(vec![port(AIRFLOW_API_SERVER_PORT)]),
+            }]),
+            egress: None,
+        }),
+    }
+}
+
+/// Airflow's statsd ingress policy (stardelt/stardelt#4146): Airflow pods push metrics to
+/// UDP 9125, and a Prometheus scraper in any namespace reads the exporter on TCP 9102.
+pub fn airflow_statsd_ingress(namespace: &str) -> NetworkPolicy {
+    let mut metadata = meta(AIRFLOW_STATSD_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("tier".to_string(), "airflow".to_string()),
+                    ("component".to_string(), "statsd".to_string()),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![
+                NetworkPolicyIngressRule {
+                    from: Some(vec![peer(&[("tier", "airflow")])]),
+                    ports: Some(vec![port_udp(AIRFLOW_STATSD_INGEST_PORT)]),
+                },
+                NetworkPolicyIngressRule {
+                    from: Some(vec![peer_any_namespace(&[(
+                        "app.kubernetes.io/name",
+                        "prometheus",
+                    )])]),
+                    ports: Some(vec![port(AIRFLOW_STATSD_SCRAPE_PORT)]),
+                },
+            ]),
+            egress: None,
+        }),
+    }
+}
+
+/// Airflow's triggerer ingress policy (stardelt/stardelt#4146): only the api-server pod
+/// in the same namespace reaches 8794.
+pub fn airflow_triggerer_ingress(namespace: &str) -> NetworkPolicy {
+    let mut metadata = meta(AIRFLOW_TRIGGERER_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("tier".to_string(), "airflow".to_string()),
+                    ("component".to_string(), "triggerer".to_string()),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![peer(&[
+                    ("tier", "airflow"),
+                    ("component", "api-server"),
+                ])]),
+                ports: Some(vec![port(AIRFLOW_TRIGGERER_PORT)]),
+            }]),
+            egress: None,
+        }),
+    }
+}
+
+/// OpenBao's ingress policy (stardelt/stardelt#4146, slice 3 of #3098): 8200 admits
+/// External Secrets, Nova, JupyterHub single-user notebooks and a Prometheus scraper in
+/// any namespace; 8201 admits only OpenBao's own server pods; 8202 stays closed.
+pub fn openbao_ingress(namespace: &str) -> NetworkPolicy {
+    let mut metadata = meta(OPENBAO_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("app.kubernetes.io/name".to_string(), "openbao".to_string()),
+                    ("component".to_string(), "server".to_string()),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![
+                NetworkPolicyIngressRule {
+                    from: Some(vec![
+                        peer(&[("app.kubernetes.io/name", "external-secrets")]),
+                        peer(&[("app.kubernetes.io/name", "nova")]),
+                        peer(&[("component", "singleuser-server")]),
+                        peer_any_namespace(&[("app.kubernetes.io/name", "prometheus")]),
+                    ]),
+                    ports: Some(vec![port(OPENBAO_API_PORT)]),
+                },
+                NetworkPolicyIngressRule {
+                    from: Some(vec![peer(&[
+                        ("app.kubernetes.io/name", "openbao"),
+                        ("component", "server"),
+                    ])]),
+                    ports: Some(vec![port(OPENBAO_CLUSTER_PORT)]),
+                },
+            ]),
             egress: None,
         }),
     }
@@ -1873,6 +2052,269 @@ mod tests {
                     "superset".to_string()
                 ),
             ])
+        );
+    }
+
+    #[test]
+    fn airflow_api_server_ingress_admits_only_the_controller_nova_and_airflow_on_8080() {
+        let policy = airflow_api_server_ingress("data", "traefik");
+        assert_eq!(
+            policy.metadata.name.as_deref(),
+            Some(AIRFLOW_API_SERVER_POLICY)
+        );
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([
+                ("tier".to_string(), "airflow".to_string()),
+                ("component".to_string(), "api-server".to_string()),
+            ])
+        );
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 1, "{ingress:?}");
+        assert_eq!(
+            ingress[0].ports.as_ref().unwrap(),
+            &vec![port(AIRFLOW_API_SERVER_PORT)]
+        );
+        let peers = ingress[0].from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 3, "{peers:?}");
+        let controller = &peers[0];
+        assert!(controller.pod_selector.is_none());
+        assert_eq!(
+            controller
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                "traefik".to_string()
+            )])
+        );
+        assert_eq!(
+            owner_labels(&peers[1]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "nova".to_string())])
+        );
+        assert_eq!(
+            owner_labels(&peers[2]),
+            BTreeMap::from([("tier".to_string(), "airflow".to_string())])
+        );
+        assert!(peers[2].namespace_selector.is_none());
+    }
+
+    #[test]
+    fn airflow_statsd_ingress_uses_udp_9125_and_tcp_9102_from_prometheus() {
+        let policy = airflow_statsd_ingress("data");
+        assert_eq!(policy.metadata.name.as_deref(), Some(AIRFLOW_STATSD_POLICY));
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([
+                ("tier".to_string(), "airflow".to_string()),
+                ("component".to_string(), "statsd".to_string()),
+            ])
+        );
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 2, "{ingress:?}");
+        assert_eq!(
+            ingress[0].ports.as_ref().unwrap(),
+            &vec![port_udp(AIRFLOW_STATSD_INGEST_PORT)]
+        );
+        assert_ne!(AIRFLOW_STATSD_INGEST_PORT, 8125);
+        let peers = ingress[0].from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 1);
+        assert_eq!(
+            owner_labels(&peers[0]),
+            BTreeMap::from([("tier".to_string(), "airflow".to_string())])
+        );
+        assert_eq!(
+            ingress[1].ports.as_ref().unwrap(),
+            &vec![port(AIRFLOW_STATSD_SCRAPE_PORT)]
+        );
+        let scraper = &ingress[1].from.as_ref().expect("peers")[0];
+        assert!(scraper.namespace_selector.is_some());
+        assert!(
+            scraper
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .is_none()
+        );
+        assert_eq!(
+            owner_labels(scraper),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "prometheus".to_string()
+            )])
+        );
+    }
+
+    #[test]
+    fn airflow_triggerer_ingress_admits_only_the_api_server_on_8794() {
+        let policy = airflow_triggerer_ingress("data");
+        assert_eq!(
+            policy.metadata.name.as_deref(),
+            Some(AIRFLOW_TRIGGERER_POLICY)
+        );
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([
+                ("tier".to_string(), "airflow".to_string()),
+                ("component".to_string(), "triggerer".to_string()),
+            ])
+        );
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 1, "{ingress:?}");
+        assert_eq!(
+            ingress[0].ports.as_ref().unwrap(),
+            &vec![port(AIRFLOW_TRIGGERER_PORT)]
+        );
+        let peers = ingress[0].from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 1);
+        assert_eq!(
+            owner_labels(&peers[0]),
+            BTreeMap::from([
+                ("tier".to_string(), "airflow".to_string()),
+                ("component".to_string(), "api-server".to_string()),
+            ])
+        );
+        assert!(peers[0].namespace_selector.is_none());
+    }
+
+    #[test]
+    fn openbao_ingress_admits_the_named_callers_on_8200_and_itself_on_8201() {
+        let policy = openbao_ingress("data");
+        assert_eq!(policy.metadata.name.as_deref(), Some(OPENBAO_POLICY));
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([
+                ("app.kubernetes.io/name".to_string(), "openbao".to_string()),
+                ("component".to_string(), "server".to_string()),
+            ])
+        );
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 2, "{ingress:?}");
+        assert_eq!(
+            ingress[0].ports.as_ref().unwrap(),
+            &vec![port(OPENBAO_API_PORT)]
+        );
+        let peers = ingress[0].from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 4, "{peers:?}");
+        assert_eq!(
+            owner_labels(&peers[0]),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "external-secrets".to_string()
+            )])
+        );
+        assert_eq!(
+            owner_labels(&peers[1]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "nova".to_string())])
+        );
+        assert_eq!(
+            owner_labels(&peers[2]),
+            BTreeMap::from([("component".to_string(), "singleuser-server".to_string())])
+        );
+        let scraper = &peers[3];
+        assert!(scraper.namespace_selector.is_some());
+        assert!(
+            scraper
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .is_none()
+        );
+        assert_eq!(
+            owner_labels(scraper),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "prometheus".to_string()
+            )])
+        );
+        assert_eq!(
+            ingress[1].ports.as_ref().unwrap(),
+            &vec![port(OPENBAO_CLUSTER_PORT)]
+        );
+        let cluster_peers = ingress[1].from.as_ref().expect("peers");
+        assert_eq!(cluster_peers.len(), 1);
+        assert_eq!(
+            owner_labels(&cluster_peers[0]),
+            BTreeMap::from([
+                ("app.kubernetes.io/name".to_string(), "openbao".to_string()),
+                ("component".to_string(), "server".to_string()),
+            ])
+        );
+        assert!(
+            !ingress.iter().any(|rule| rule
+                .ports
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|p| p.port == Some(IntOrString::Int(8202)))),
+            "8202 must stay closed"
         );
     }
 
