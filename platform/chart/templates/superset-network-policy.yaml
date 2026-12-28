@@ -1,12 +1,13 @@
 {{- if .Values.superset.enabled }}
 # Superset's ingress gate (stardelt/stardelt#4130, slice 2 of #3098).
 #
-# Superset web answers on 8088 and its bundled Redis (`superset-redis-master:6379`,
-# which runs with ALLOW_EMPTY_PASSWORD=yes) accepted connections from any pod in
-# the namespace. 8088 admits only the ingress controller namespace and Nova; 6379
-# admits only Superset's own pods (the web/worker release and the group-roles
-# CronJob), plus Redis itself. Kubelet probes and node-sourced `kubectl
-# port-forward` come from the node and stay unaffected.
+# Superset web answers on 8088 and its bundled Redis (release-named, e.g.
+# `stardelt-redis-master:6379`, which runs with ALLOW_EMPTY_PASSWORD=yes) accepted
+# connections from any pod in the namespace. 8088 admits only the ingress
+# controller namespace and Nova; 6379 admits only Superset's own pods (the
+# web/worker release and the group-roles CronJob), plus Redis itself. Kubelet
+# probes and node-sourced `kubectl port-forward` come from the node and stay
+# unaffected.
 #
 # To debug from another client, delete the policies for the session:
 #   kubectl delete networkpolicy superset-ingress superset-redis-ingress -n {{ .Release.Namespace }}
@@ -52,7 +53,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: redis
-      app.kubernetes.io/instance: superset
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -65,7 +66,7 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: redis
-              app.kubernetes.io/instance: superset
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
       ports:
         - protocol: TCP
           port: 6379

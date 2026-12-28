@@ -14,6 +14,7 @@ Needs Helm and the sub-charts in ``chart/charts/*.tgz`` (``helm dependency updat
 without them the module skips itself, like test_trino_network_policy.py.
 """
 
+import copy
 import os
 import pathlib
 import re
@@ -86,11 +87,11 @@ def manifest_policy(name):
     return policies[name]
 
 
-def render_policies(*settings):
+def render_documents(*settings, release="stardelt"):
     cmd = [
         HELM,
         "template",
-        "stardelt",
+        release,
         "chart",
         "-n",
         "stardelt",
@@ -101,7 +102,11 @@ def render_policies(*settings):
     out = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     if out.returncode != 0:
         raise AssertionError(out.stderr[-2000:])
-    docs = [d for d in yaml.safe_load_all(out.stdout) if d]
+    return [d for d in yaml.safe_load_all(out.stdout) if d]
+
+
+def render_policies(*settings, release="stardelt"):
+    docs = render_documents(*settings, release=release)
     return {
         d["metadata"]["name"]: d
         for d in docs
@@ -182,23 +187,83 @@ class ShapeTest(unittest.TestCase):
 @unittest.skipIf(HELM is None, "helm is not installed")
 @unittest.skipIf(HELM is not None and missing_subcharts(), "sub-charts not fetched")
 class ChartTest(unittest.TestCase):
-    def test_default_chart_is_the_manifest(self):
+    def test_default_chart_is_the_manifest_except_the_release_named_redis(self):
         rendered = render_policies()
         self.assertEqual(set(rendered), {WEB, REDIS})
+        manifest = manifest_policy(WEB)
+        self.assertEqual(rendered[WEB]["spec"], manifest["spec"])
+        self.assertEqual(
+            rendered[WEB]["metadata"]["namespace"], manifest["metadata"]["namespace"]
+        )
+        self.assertEqual(
+            rendered[WEB]["metadata"]["labels"], manifest["metadata"]["labels"]
+        )
+        # The umbrella chart's bundled Redis is release-named (stardelt-redis-master),
+        # so its selector and self-peer follow .Release.Name; everything else is the
+        # manifest shape.
+        redis = rendered[REDIS]
+        self.assertEqual(
+            redis["metadata"]["namespace"], manifest_policy(REDIS)["metadata"]["namespace"]
+        )
+        self.assertEqual(
+            redis["metadata"]["labels"], manifest_policy(REDIS)["metadata"]["labels"]
+        )
+        expected = copy.deepcopy(manifest_policy(REDIS)["spec"])
+        expected["podSelector"]["matchLabels"]["app.kubernetes.io/instance"] = "stardelt"
+        expected["ingress"][0]["from"][2]["podSelector"]["matchLabels"][
+            "app.kubernetes.io/instance"
+        ] = "stardelt"
+        self.assertEqual(redis["spec"], expected)
+
+    def test_release_named_superset_renders_the_manifest(self):
+        rendered = render_policies(release="superset")
         for name in (WEB, REDIS):
             manifest = manifest_policy(name)
             self.assertEqual(
                 rendered[name]["spec"],
                 manifest["spec"],
-                f"{name}: chart and manifest drifted",
+                f"{name}: chart with release superset and manifest drifted",
             )
-            self.assertEqual(
-                rendered[name]["metadata"]["namespace"],
-                manifest["metadata"]["namespace"],
-            )
-            self.assertEqual(
-                rendered[name]["metadata"]["labels"], manifest["metadata"]["labels"]
-            )
+
+    def test_redis_policy_selects_the_rendered_redis_statefulset_pods(self):
+        docs = render_documents()
+        statefulset = next(
+            d
+            for d in docs
+            if d.get("kind") == "StatefulSet"
+            and d["metadata"]["name"] == "stardelt-redis-master"
+        )
+        labels = statefulset["spec"]["template"]["metadata"]["labels"]
+        self.assertEqual(labels["app.kubernetes.io/name"], "redis")
+        self.assertEqual(labels["app.kubernetes.io/instance"], "stardelt")
+        policy = render_policies()[REDIS]
+        self.assertEqual(
+            policy["spec"]["podSelector"]["matchLabels"],
+            {
+                "app.kubernetes.io/name": "redis",
+                "app.kubernetes.io/instance": labels["app.kubernetes.io/instance"],
+            },
+        )
+        self.assertEqual(
+            policy["spec"]["ingress"][0]["from"][2]["podSelector"]["matchLabels"],
+            policy["spec"]["podSelector"]["matchLabels"],
+        )
+
+    def test_web_policy_selects_the_rendered_superset_web_pods(self):
+        docs = render_documents()
+        deployment = next(
+            d
+            for d in docs
+            if d.get("kind") == "Deployment" and d["metadata"]["name"] == "superset"
+        )
+        labels = deployment["spec"]["template"]["metadata"]["labels"]
+        self.assertEqual(
+            render_policies()[WEB]["spec"]["podSelector"]["matchLabels"],
+            {
+                "app.kubernetes.io/name": labels["app.kubernetes.io/name"],
+                "app.kubernetes.io/component": labels["app.kubernetes.io/component"],
+            },
+        )
 
     def test_controller_namespace_value_reaches_the_web_policy(self):
         rendered = render_policies("--set", "ingress.controllerNamespace=proxy-system")
