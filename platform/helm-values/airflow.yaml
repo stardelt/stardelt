@@ -492,7 +492,7 @@ extraEnv: |
   # (demos/dags/stardelt_pipelines/agent.py) gives an `agent` task a pod of its own, because the
   # agent image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_AGENT_IMAGE
-    value: ghcr.io/stardelt/agent:dev@sha256:e315e0fe27cb756f5c16028fc1e67e6504e13351f2e2919a7cdbafa177ce6b22
+    value: ghcr.io/stardelt/agent:dev@sha256:f2b74ea804ffde92d11fa5d6e5795c94b4549fca86084b4157e92ea904640be8
 
 # The internal CA that signs the query engine's certificate (Secret trino-ca, manifests/trino-tls.yaml),
 # mounted into every Airflow container, task pods included, so the pipeline loader can verify
