@@ -1311,6 +1311,45 @@ pub async fn ensure_seaweedfs_network_policy(
     Some(status(NAME, true, "applied: seaweedfs-internal"))
 }
 
+/// Trino's ingress policies (stardelt/stardelt#4129, slice 1 of #3098): the coordinator
+/// admits only the named in-cluster callers on 8080 and 8443, and workers accept only
+/// Trino pods on 8080. Applied on every reconcile: the policies select pods by label, so
+/// they are inert until the Trino release exists.
+pub async fn ensure_trino_network_policy(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "trino-network-policy";
+    if !spec.pillars.lakehouse {
+        return None;
+    }
+    let policies = [
+        network_policy::trino_coordinator_ingress(
+            namespace,
+            spec.ingress.effective_controller_namespace(),
+        ),
+        network_policy::trino_worker_ingress(namespace),
+    ];
+    for policy in &policies {
+        if let Err(e) = apply::<NetworkPolicy>(&ctx.client, namespace, policy, spec.dry_run).await {
+            return Some(status(NAME, false, e.to_string()));
+        }
+    }
+    if spec.dry_run {
+        return Some(status(
+            NAME,
+            false,
+            "planned (dry-run): NetworkPolicies trino-coordinator-ingress, trino-worker-ingress",
+        ));
+    }
+    Some(status(
+        NAME,
+        true,
+        "applied: trino-coordinator-ingress, trino-worker-ingress",
+    ))
+}
+
 /// The `tokenEndpointCidrs` of the identity contract, split on commas and validated against the
 /// same private-CIDR rule as the CRD (`identity::is_private_cidr`); empty without the key. The
 /// ConfigMap is a trust boundary: another writer may own it, so an invalid entry is an error
@@ -7439,6 +7478,103 @@ mod tests {
         assert_eq!(
             paths.last().cloned().unwrap_or_default(),
             "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/openfga-ingress"
+        );
+    }
+
+    #[tokio::test]
+    async fn trino_network_policies_exist_only_with_the_lakehouse_pillar() {
+        let (client, requests) = mock_client(false);
+        assert!(
+            ensure_trino_network_policy(
+                &context(client),
+                &platform_with_lakehouse(false, false),
+                "data",
+            )
+            .await
+            .is_none()
+        );
+        assert!(requests.lock().expect("requests poisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn trino_network_policies_are_applied_with_the_controller_namespace() {
+        let (client, requests) = mock_client(false);
+        let mut spec = platform_with_lakehouse(true, false);
+        spec.ingress.class_name = Some("traefik".to_string());
+        let status = ensure_trino_network_policy(&context(client), &spec, "data")
+            .await
+            .expect("a status");
+        assert!(status.ready);
+        assert_eq!(status.name, "trino-network-policy");
+        assert_eq!(
+            status.message.as_deref(),
+            Some("applied: trino-coordinator-ingress, trino-worker-ingress")
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/trino-coordinator-ingress"
+                    .to_string(),
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/trino-worker-ingress"
+                    .to_string(),
+            ]
+        );
+        let requests = requests.lock().expect("requests poisoned");
+        let coordinator = requests
+            .iter()
+            .find(|(method, path, _)| {
+                method == "PATCH" && path.ends_with("/networkpolicies/trino-coordinator-ingress")
+            })
+            .map(|(_, _, body)| body)
+            .expect("the coordinator NetworkPolicy is applied");
+        let body: serde_json::Value = serde_json::from_str(coordinator).expect("JSON body");
+        assert_eq!(body["kind"], json!("NetworkPolicy"));
+        assert_eq!(
+            body["spec"]["ingress"][0]["from"][1]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
+            json!("traefik"),
+            "effective_controller_namespace() must reach the coordinator policy"
+        );
+        assert_eq!(body["spec"]["ingress"][0]["ports"][0]["port"], json!(8080));
+        assert_eq!(body["spec"]["ingress"][1]["ports"][0]["port"], json!(8443));
+        let worker = requests
+            .iter()
+            .find(|(method, path, _)| {
+                method == "PATCH" && path.ends_with("/networkpolicies/trino-worker-ingress")
+            })
+            .map(|(_, _, body)| body)
+            .expect("the worker NetworkPolicy is applied");
+        let body: serde_json::Value = serde_json::from_str(worker).expect("JSON body");
+        assert_eq!(body["kind"], json!("NetworkPolicy"));
+        assert_eq!(
+            body["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/component"],
+            json!("worker")
+        );
+        assert_eq!(
+            body["spec"]["ingress"][0]["from"]
+                .as_array()
+                .expect("worker peers")
+                .len(),
+            1
+        );
+        assert_eq!(body["spec"]["ingress"][0]["ports"][0]["port"], json!(8080));
+    }
+
+    #[tokio::test]
+    async fn trino_network_policies_dry_run_plans_only() {
+        let (client, _requests) = mock_client(false);
+        let status = ensure_trino_network_policy(
+            &context(client),
+            &platform_with_lakehouse(true, true),
+            "data",
+        )
+        .await
+        .expect("a status");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some(
+                "planned (dry-run): NetworkPolicies trino-coordinator-ingress, trino-worker-ingress"
+            )
         );
     }
 
