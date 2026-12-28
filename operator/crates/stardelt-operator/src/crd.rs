@@ -1162,7 +1162,8 @@ pub use stardelt_crds::catalog::{
 };
 pub use stardelt_crds::condition::Condition;
 pub use stardelt_crds::connection::{
-    Connection, ConnectionScope, ConnectionSecret, ConnectionSpec, ConnectionStatus, ConnectionType,
+    Connection, ConnectionScope, ConnectionSecret, ConnectionSpec, ConnectionStatus,
+    ConnectionType, join_s3_prefix, s3_settings_ok,
 };
 pub use stardelt_crds::connection_key_ref::ConnectionKeyRef;
 pub use stardelt_crds::deploy_stage::{DeployStage, DeployStageSpec};

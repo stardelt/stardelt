@@ -4,6 +4,7 @@
 //! - `PlatformInstance` → platform-level prerequisites (CNPG operator), once
 //! - `Lakehouse` → its namespace-scoped plan (storage + catalog)
 //! - `Connection` → an External Secrets sync (see [`crate::connection`])
+//! - `Volume` → readiness and resolved prefix against its catalog and connection (see [`crate::volume`])
 //! - `ServicePrincipal` → validation and its credentials Secret check (see [`crate::principal`])
 //! - `StreamApp` → a SparkApplication job (see [`crate::stream_app`])
 //! - `SparkCluster` → the Spark Operator's `SparkConnect` server (see [`crate::spark_cluster`])
@@ -46,7 +47,7 @@ use crate::crd::{
     Connection, ConnectionScope, ConnectionType, DataVerb, DeletionPolicy, DeployStage,
     IdentityMode, Lakehouse, LakehouseStatus, Pipeline, PlatformInstance, PlatformInstanceSpec,
     PlatformInstanceStatus, SecretsMode, ServicePrincipal, SparkCluster, StorageImpl, StreamApp,
-    ValuesSource,
+    ValuesSource, Volume,
 };
 use crate::helm::{
     CommandHelmRunner, HelmRelease, HelmRunner, is_deployed, is_owned, last_deployed_revision,
@@ -80,6 +81,7 @@ use crate::provision::{
 };
 use crate::stop;
 use crate::values::{deep_merge, effective_values, identity_values, parse_values_document};
+use crate::volume::reconcile_volume;
 
 pub struct Context {
     pub client: Client,
@@ -235,6 +237,12 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
         Api::<PlatformInstance>::all(client.clone()),
         watcher::Config::default(),
     )
+    // Nova mounts volume credentials, so a Volume change must re-render its Deployment.
+    .watches(
+        Api::<Volume>::all(client.clone()),
+        watcher::Config::default(),
+        |volume: Volume| platform_of_volume(&volume),
+    )
     .run(
         |obj, ctx| crate::metrics::timed("platform", reconcile_platform(obj, ctx)),
         error_policy,
@@ -247,6 +255,16 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
     )
     .run(
         |obj, ctx| crate::metrics::timed("connection", reconcile_connection(obj, ctx)),
+        error_policy,
+        ctx.clone(),
+    );
+
+    let volumes = Controller::new(
+        Api::<Volume>::all(client.clone()),
+        watcher::Config::default(),
+    )
+    .run(
+        |obj, ctx| crate::metrics::timed("volume", reconcile_volume(obj, ctx)),
         error_policy,
         ctx.clone(),
     );
@@ -389,12 +407,13 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
     );
 
     tracing::info!(
-        "stardelt-operator watching PlatformInstance, Lakehouse, Connection, ServicePrincipal, DeployStage, AgentPod, Pipeline, StreamApp, SparkCluster and Catalog"
+        "stardelt-operator watching PlatformInstance, Lakehouse, Connection, Volume, ServicePrincipal, DeployStage, AgentPod, Pipeline, StreamApp, SparkCluster and Catalog"
     );
     futures::pin_mut!(
         lakehouses,
         platforms,
         connections,
+        volumes,
         principals,
         deploy_stages,
         agent_pods,
@@ -411,6 +430,7 @@ async fn run_controllers(client: Client) -> anyhow::Result<()> {
             _ = lakehouses.next() => {}
             _ = platforms.next() => {}
             _ = connections.next() => {}
+            _ = volumes.next() => {}
             _ = principals.next() => {}
             _ = deploy_stages.next() => {}
             _ = agent_pods.next() => {}
@@ -435,6 +455,12 @@ fn catalog_of_job(job: &Job) -> Option<ObjectRef<Catalog>> {
 fn principal_of_secret(secret: &Secret) -> Option<ObjectRef<ServicePrincipal>> {
     let principal = secret.labels().get("stardelt.io/principal")?;
     Some(ObjectRef::new(principal).within(secret.namespace().as_deref()?))
+}
+
+/// The PlatformInstance a Volume wakes: volumes live in the platform namespace and the
+/// install's PlatformInstance is named `cluster`.
+fn platform_of_volume(volume: &Volume) -> Option<ObjectRef<PlatformInstance>> {
+    volume.namespace().map(|_| ObjectRef::new("cluster"))
 }
 
 /// The Lakehouse a Connection belongs to (#1895 slice B): the install's Lakehouse is named

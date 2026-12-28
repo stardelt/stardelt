@@ -379,6 +379,80 @@ impl ConnectionSpec {
             _ => format!("connections/managed/{name}"),
         }
     }
+
+    /// Whether a group may use this connection: a group connection belongs only to its
+    /// `ownerGroup`; a managed connection may be used by the groups in `usableBy`.
+    pub fn usable_by_group(&self, group: &str) -> bool {
+        match self.scope {
+            ConnectionScope::Group => self.owner_group.as_deref() == Some(group),
+            ConnectionScope::Managed => self.usable_by.iter().any(|g| g == group),
+        }
+    }
+}
+
+/// The sentence for an `s3` connection whose settings are not plain names.
+pub const S3_SETTINGS_SENTENCE: &str = "an s3 connection needs config.bucket of 1 to 63 lower-case letters, digits, dot and dash, starting and ending with a letter or digit and without .., config.endpoint, when set, as an http:// or https:// URL of at most 512 characters without spaces, quotes, $, backslash or control characters, config.region, when set, of 1 to 63 lower-case letters, digits and dash, config.prefix, when set, of at most 512 characters without .., //, a leading /, backslash or control characters, and config.pathStyle, when set, true or false";
+
+/// Check the settings of an `s3` connection before Nova or a volume uses them. `bucket` is
+/// required; `endpoint`, `region`, `prefix` and `pathStyle` are optional.
+pub fn s3_settings_ok(config: &BTreeMap<String, String>) -> Result<(), String> {
+    let bucket_ok = config.get("bucket").is_some_and(|bucket| {
+        !bucket.is_empty()
+            && bucket.len() <= 63
+            && !bucket.contains("..")
+            && bucket.as_bytes()[0].is_ascii_alphanumeric()
+            && bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+            && bucket
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    });
+    let endpoint_ok = config.get("endpoint").is_none_or(|endpoint| {
+        !endpoint.is_empty()
+            && endpoint.len() <= 512
+            && (endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+            && {
+                let rest = &endpoint[endpoint.find("://").map_or(0, |i| i + 3)..];
+                let authority = rest.split('/').next().unwrap_or("");
+                !authority.is_empty()
+            }
+            && !endpoint.chars().any(|c| {
+                c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '$' | '\\')
+            })
+    });
+    let region_ok = config.get("region").is_none_or(|region| {
+        !region.is_empty()
+            && region.len() <= 63
+            && region
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    });
+    let prefix_ok = config.get("prefix").is_none_or(|prefix| {
+        prefix.len() <= 512
+            && !prefix.contains("..")
+            && !prefix.contains("//")
+            && !prefix.starts_with('/')
+            && !prefix.contains('\\')
+            && !prefix.chars().any(char::is_control)
+    });
+    let path_style_ok = config
+        .get("pathStyle")
+        .is_none_or(|value| value == "true" || value == "false");
+    if bucket_ok && endpoint_ok && region_ok && prefix_ok && path_style_ok {
+        Ok(())
+    } else {
+        Err(S3_SETTINGS_SENTENCE.to_string())
+    }
+}
+
+/// Join two object-store prefixes with one `/` between them: leading and trailing slashes and
+/// empty parts are dropped, so `base/` + `/sub` is `base/sub` and an absent part is empty.
+pub fn join_s3_prefix(base: Option<&str>, sub: Option<&str>) -> String {
+    base.into_iter()
+        .chain(sub)
+        .flat_map(|part| part.split('/'))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// The sentence for a source catalog whose settings are not plain names (#1895).
@@ -614,4 +688,98 @@ pub struct ConnectionStatus {
         skip_serializing_if = "Option::is_none"
     )]
     pub observed_generation: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(value: serde_json::Value) -> ConnectionSpec {
+        serde_json::from_value(value).expect("connection spec")
+    }
+
+    #[test]
+    fn usability_follows_scope() {
+        let group = spec(serde_json::json!({
+            "scope": "group",
+            "ownerGroup": "analytics",
+            "type": "s3",
+            "config": { "bucket": "raw" },
+            "secret": { "keys": ["accessKeyId", "secretAccessKey"] }
+        }));
+        assert!(group.usable_by_group("analytics"));
+        assert!(!group.usable_by_group("finance"));
+        assert!(!group.usable_by_group(""));
+
+        let managed = spec(serde_json::json!({
+            "scope": "managed",
+            "usableBy": ["analytics", "finance"],
+            "type": "s3",
+            "config": { "bucket": "raw" },
+            "secret": { "keys": ["accessKeyId", "secretAccessKey"] }
+        }));
+        assert!(managed.usable_by_group("analytics"));
+        assert!(managed.usable_by_group("finance"));
+        assert!(!managed.usable_by_group("student"));
+    }
+
+    fn config(value: serde_json::Value) -> BTreeMap<String, String> {
+        serde_json::from_value(value).expect("config map")
+    }
+
+    #[test]
+    fn s3_settings_check_the_bucket_and_optional_fields() {
+        assert!(s3_settings_ok(&config(serde_json::json!({ "bucket": "raw-data.1" }))).is_ok());
+        assert!(
+            s3_settings_ok(&config(serde_json::json!({
+                "bucket": "raw-data",
+                "endpoint": "https://s3.example.com:9000",
+                "region": "eu-west-1",
+                "prefix": "landing/2026",
+                "pathStyle": "true"
+            })))
+            .is_ok()
+        );
+        for bucket in [
+            "",
+            "-raw",
+            "raw-",
+            "Raw",
+            "raw_bucket",
+            "raw..data",
+            &"a".repeat(64),
+        ] {
+            assert!(
+                s3_settings_ok(&config(serde_json::json!({ "bucket": bucket }))).is_err(),
+                "{bucket}"
+            );
+        }
+        for bad in [
+            serde_json::json!({ "bucket": "raw", "endpoint": "ftp://s3.example.com" }),
+            serde_json::json!({ "bucket": "raw", "endpoint": "https://" }),
+            serde_json::json!({ "bucket": "raw", "endpoint": "https://s3.example.com/a b" }),
+            serde_json::json!({ "bucket": "raw", "endpoint": "https://s3.example.com/$x" }),
+            serde_json::json!({ "bucket": "raw", "endpoint": "https://s3.example.com/\\" }),
+            serde_json::json!({ "bucket": "raw", "endpoint": format!("https://s3.example.com/{}", "a".repeat(500)) }),
+            serde_json::json!({ "bucket": "raw", "region": "EU-west-1" }),
+            serde_json::json!({ "bucket": "raw", "region": "eu_west" }),
+            serde_json::json!({ "bucket": "raw", "prefix": "/landing" }),
+            serde_json::json!({ "bucket": "raw", "prefix": "a/../b" }),
+            serde_json::json!({ "bucket": "raw", "prefix": "a//b" }),
+            serde_json::json!({ "bucket": "raw", "prefix": "a\\b" }),
+            serde_json::json!({ "bucket": "raw", "prefix": "a\nb" }),
+            serde_json::json!({ "bucket": "raw", "pathStyle": "yes" }),
+        ] {
+            assert!(s3_settings_ok(&config(bad.clone())).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn prefixes_join_without_doubled_slashes() {
+        assert_eq!(join_s3_prefix(None, None), "");
+        assert_eq!(join_s3_prefix(Some("base/"), Some("/sub/")), "base/sub");
+        assert_eq!(join_s3_prefix(Some("/base//team/"), None), "base/team");
+        assert_eq!(join_s3_prefix(None, Some("/sub")), "sub");
+        assert_eq!(join_s3_prefix(Some(""), Some("")), "");
+    }
 }

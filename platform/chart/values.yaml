@@ -784,6 +784,12 @@ nova:
   #   - endpoint: default
   #     connection: llm-key
   #     key: api-key
+  # External volumes' `s3` connection credentials the kubelet projects into Nova. Each entry
+  # becomes the read-only files `/var/run/stardelt/volume-keys/<connection>/accessKeyId` and
+  # `.../secretAccessKey`, keys of the Connection's synced Secret `conn-<connection>`; a Secret
+  # that does not exist yet only leaves the files absent (the volume source is optional).
+  volumeKeys: []
+  #   - connection: raw-s3
   # How often the model-endpoint probe re-checks every endpoint, in seconds; 300-604800.
   # A new endpoint is probed by the next one-minute round regardless. Nova's default is 86400.
   modelProbeSeconds: 86400

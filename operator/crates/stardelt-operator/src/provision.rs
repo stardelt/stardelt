@@ -27,9 +27,9 @@ use crate::{
     access_sync, airflow,
     controller::Context,
     crd::{
-        CatalogImpl, ComponentStatus, IdentityMode, IngressMode, Lakehouse, ModelEndpoint,
-        PlatformInstanceSpec, PrincipalAudience, PrincipalPurpose, SecretsMode, ServicePrincipal,
-        StorageImpl,
+        Catalog, CatalogImpl, ComponentStatus, Connection, ConnectionType, IdentityMode,
+        IngressMode, Lakehouse, ModelEndpoint, PlatformInstanceSpec, PrincipalAudience,
+        PrincipalPurpose, SecretsMode, ServicePrincipal, StorageImpl, Volume, s3_settings_ok,
     },
     http_route, identity, ingress, kafka, keycloak, network_policy, nova,
     objects::{
@@ -3219,6 +3219,7 @@ pub async fn ensure_nova(
         return Some(status(NAME, false, e.to_string()));
     }
     let models = model_keys(client, namespace).await;
+    let volume_keys = volume_keys(client, namespace).await;
     let deployment = nova::deployment(
         namespace,
         NOVA_IMAGE,
@@ -3226,6 +3227,7 @@ pub async fn ensure_nova(
         spec.pillars.pipelines,
         &spec.mcp,
         &models,
+        &volume_keys,
         spec.default_theme,
     );
     let applied =
@@ -3283,6 +3285,82 @@ fn model_keys_from(endpoints: &[ModelEndpoint]) -> Vec<nova::ModelKey> {
                 key: key.key.clone(),
             })
         })
+        .collect()
+}
+
+/// The `s3` connections an external volume uses, as projected credential files for Nova. Best
+/// effort like [`model_keys`]: a list that fails leaves Nova without those credentials instead
+/// of keeping it from starting.
+async fn volume_keys(client: &kube::Client, namespace: &str) -> Vec<nova::VolumeKey> {
+    let params = ListParams::default();
+    let volumes = match Api::<Volume>::namespaced(client.clone(), namespace)
+        .list(&params)
+        .await
+    {
+        Ok(list) => list.items,
+        Err(e) => {
+            tracing::warn!(error = %e, "volume list failed; Nova starts without volume keys");
+            return Vec::new();
+        }
+    };
+    let catalogs = match Api::<Catalog>::namespaced(client.clone(), namespace)
+        .list(&params)
+        .await
+    {
+        Ok(list) => list.items,
+        Err(e) => {
+            tracing::warn!(error = %e, "catalog list failed; Nova starts without volume keys");
+            return Vec::new();
+        }
+    };
+    let connections = match Api::<Connection>::namespaced(client.clone(), namespace)
+        .list(&params)
+        .await
+    {
+        Ok(list) => list.items,
+        Err(e) => {
+            tracing::warn!(error = %e, "connection list failed; Nova starts without volume keys");
+            return Vec::new();
+        }
+    };
+    volume_keys_from(&volumes, &catalogs, &connections)
+}
+
+/// The external volumes whose catalog exists and whose `s3` connection is valid and usable by
+/// the catalog's owner group, deduplicated and sorted by connection name.
+fn volume_keys_from(
+    volumes: &[Volume],
+    catalogs: &[Catalog],
+    connections: &[Connection],
+) -> Vec<nova::VolumeKey> {
+    let mut names = std::collections::BTreeSet::new();
+    for volume in volumes {
+        let Some(external) = volume.spec.storage.external.as_ref() else {
+            continue;
+        };
+        let Some(catalog) = catalogs
+            .iter()
+            .find(|catalog| catalog.metadata.name.as_deref() == Some(&volume.spec.catalog))
+        else {
+            continue;
+        };
+        let Some(connection) = connections
+            .iter()
+            .find(|connection| connection.metadata.name.as_deref() == Some(&external.connection))
+        else {
+            continue;
+        };
+        if connection.spec.type_ != ConnectionType::S3
+            || !connection.spec.usable_by_group(&catalog.spec.owner)
+            || s3_settings_ok(&connection.spec.config).is_err()
+        {
+            continue;
+        }
+        names.insert(external.connection.clone());
+    }
+    names
+        .into_iter()
+        .map(|connection| nova::VolumeKey { connection })
         .collect()
 }
 
@@ -4318,6 +4396,95 @@ mod tests {
                 connection: "llm-key".into(),
                 key: "api-key".into(),
             }]
+        );
+    }
+
+    #[test]
+    fn only_usable_external_volumes_connection_keys_are_projected() {
+        let volume = |name: &str, connection: &str, catalog: &str| -> Volume {
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "Volume",
+                "metadata": { "name": name, "namespace": "data" },
+                "spec": {
+                    "catalog": catalog,
+                    "storage": { "external": { "connection": connection } },
+                    "grants": []
+                }
+            }))
+            .expect("volume")
+        };
+        let managed: Volume = serde_json::from_value(serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Volume",
+            "metadata": { "name": "managed", "namespace": "data" },
+            "spec": { "catalog": "analytics", "storage": { "managed": {} }, "grants": [] }
+        }))
+        .expect("managed volume");
+        let catalog = |name: &str, owner: &str| -> Catalog {
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "Catalog",
+                "metadata": { "name": name, "namespace": "data" },
+                "spec": { "lakehouseRef": { "name": "main" }, "owner": owner }
+            }))
+            .expect("catalog")
+        };
+        let connection = |name: &str,
+                          kind: &str,
+                          scope: &str,
+                          owner: Option<&str>,
+                          usable: &[&str]|
+         -> Connection {
+            let mut spec = serde_json::json!({
+                "scope": scope,
+                "type": kind,
+                "config": { "bucket": "raw-bucket" }
+            });
+            if let Some(owner) = owner {
+                spec["ownerGroup"] = json!(owner);
+            }
+            if !usable.is_empty() {
+                spec["usableBy"] = json!(usable);
+            }
+            if kind == "postgresql" {
+                spec["config"] = json!({ "host": "db", "database": "data" });
+            }
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "Connection",
+                "metadata": { "name": name, "namespace": "data" },
+                "spec": spec
+            }))
+            .expect("connection")
+        };
+        let volumes = vec![
+            managed,
+            volume("a", "shared", "analytics"),
+            volume("b", "shared", "analytics"),
+            volume("c", "wrong-group", "analytics"),
+            volume("d", "wrong-type", "analytics"),
+            volume("e", "missing-catalog", "nope"),
+            volume("f", "missing-connection", "analytics"),
+            volume("g", "managed-s3", "analytics"),
+        ];
+        let catalogs = vec![catalog("analytics", "analysts")];
+        let connections = vec![
+            connection("shared", "s3", "group", Some("analysts"), &[]),
+            connection("wrong-group", "s3", "group", Some("others"), &[]),
+            connection("wrong-type", "postgresql", "group", Some("analysts"), &[]),
+            connection("managed-s3", "s3", "managed", None, &["analysts"]),
+        ];
+        assert_eq!(
+            volume_keys_from(&volumes, &catalogs, &connections),
+            vec![
+                nova::VolumeKey {
+                    connection: "managed-s3".into()
+                },
+                nova::VolumeKey {
+                    connection: "shared".into()
+                }
+            ]
         );
     }
 

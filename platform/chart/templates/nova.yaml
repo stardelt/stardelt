@@ -387,11 +387,18 @@ spec:
               name: http
             - containerPort: 8081
               name: internal
-          {{- with .Values.nova.modelKeys }}
+          {{- if or .Values.nova.modelKeys .Values.nova.volumeKeys }}
           volumeMounts:
+          {{- with .Values.nova.modelKeys }}
             - name: model-keys
               mountPath: /var/run/stardelt/models
               readOnly: true
+          {{- end }}
+          {{- with .Values.nova.volumeKeys }}
+            - name: volume-keys
+              mountPath: /var/run/stardelt/volume-keys
+              readOnly: true
+          {{- end }}
           {{- end }}
           env:
             - name: NOVA_TRINO_URL
@@ -664,8 +671,9 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
-      {{- with .Values.nova.modelKeys }}
+      {{- if or .Values.nova.modelKeys .Values.nova.volumeKeys }}
       volumes:
+      {{- with .Values.nova.modelKeys }}
         - name: model-keys
           projected:
             defaultMode: 0440
@@ -678,6 +686,23 @@ spec:
                     - key: {{ .key | quote }}
                       path: {{ printf "%s/key" .endpoint | quote }}
               {{- end }}
+      {{- end }}
+      {{- with .Values.nova.volumeKeys }}
+        - name: volume-keys
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- range . }}
+              - secret:
+                  name: {{ printf "conn-%s" .connection | quote }}
+                  optional: true
+                  items:
+                    - key: "accessKeyId"
+                      path: {{ printf "%s/accessKeyId" .connection | quote }}
+                    - key: "secretAccessKey"
+                      path: {{ printf "%s/secretAccessKey" .connection | quote }}
+              {{- end }}
+      {{- end }}
       {{- end }}
 ---
 apiVersion: v1

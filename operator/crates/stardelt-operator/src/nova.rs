@@ -684,6 +684,7 @@ fn quantities(values: [(&str, &str); 2]) -> std::collections::BTreeMap<String, Q
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn container(
     image: &str,
     namespace: &str,
@@ -691,6 +692,7 @@ fn container(
     airflow: bool,
     mcp: &McpSpec,
     models: &[ModelKey],
+    volume_keys: &[VolumeKey],
     default_theme: crate::crd::Theme,
 ) -> Container {
     let port = |name: &str, container_port: i32| ContainerPort {
@@ -706,15 +708,29 @@ fn container(
         image_pull_policy: Some("IfNotPresent".into()),
         ports: Some(vec![port("http", 8080), port("internal", 8081)]),
         env: Some(env(namespace, base_domain, airflow, mcp, default_theme)),
-        volume_mounts: if models.is_empty() {
-            None
-        } else {
-            Some(vec![VolumeMount {
-                name: MODEL_KEYS_VOLUME.into(),
-                mount_path: MODEL_KEYS_PATH.into(),
-                read_only: Some(true),
-                ..VolumeMount::default()
-            }])
+        volume_mounts: {
+            let mut mounts = Vec::new();
+            if !models.is_empty() {
+                mounts.push(VolumeMount {
+                    name: MODEL_KEYS_VOLUME.into(),
+                    mount_path: MODEL_KEYS_PATH.into(),
+                    read_only: Some(true),
+                    ..VolumeMount::default()
+                });
+            }
+            if !volume_keys.is_empty() {
+                mounts.push(VolumeMount {
+                    name: VOLUME_KEYS_VOLUME.into(),
+                    mount_path: VOLUME_KEYS_PATH.into(),
+                    read_only: Some(true),
+                    ..VolumeMount::default()
+                });
+            }
+            if mounts.is_empty() {
+                None
+            } else {
+                Some(mounts)
+            }
         },
         readiness_probe: Some(Probe {
             http_get: Some(HTTPGetAction {
@@ -759,13 +775,28 @@ pub const MODEL_KEYS_PATH: &str = "/var/run/stardelt/models";
 /// Name of the one projected volume.
 const MODEL_KEYS_VOLUME: &str = "model-keys";
 
+/// One external volume's `s3` connection as the kubelet projects it: the fields of the
+/// `Connection`'s synced Secret `conn-<connection>` land under `<mount>/<connection>/`.
+/// Nova never reads a Secret through the API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VolumeKey {
+    pub connection: String,
+}
+
+/// Where the projected volume credentials are mounted in Nova's container.
+pub const VOLUME_KEYS_PATH: &str = "/var/run/stardelt/volume-keys";
+/// Name of the projected volume for external volume credentials.
+const VOLUME_KEYS_VOLUME: &str = "volume-keys";
+
 /// The Nova Deployment: one replica, running as ServiceAccount `nova` without root and with a
 /// read-only filesystem. `image` is the reference to run (pinned by digest in a real install);
 /// `base_domain` is the domain the applications are served under, used for the links Nova shows
 /// to the other applications (none when it is `None`). `airflow` adds the three variables that
 /// point Nova at the Airflow of the `pipelines` pillar; `mcp` adds the two of the hosted MCP
 /// endpoint when it is enabled; `models` are the model endpoint keys projected into the pod;
+/// `volume_keys` are the external volume connection credentials projected into the pod;
 /// `default_theme` is the instance theme Nova serves for people who have not chosen one.
+#[allow(clippy::too_many_arguments)]
 pub fn deployment(
     namespace: &str,
     image: &str,
@@ -773,6 +804,7 @@ pub fn deployment(
     airflow: bool,
     mcp: &McpSpec,
     models: &[ModelKey],
+    volume_keys: &[VolumeKey],
     default_theme: crate::crd::Theme,
 ) -> Deployment {
     let mut labels = name_selector();
@@ -816,10 +848,19 @@ pub fn deployment(
                     image_pull_secrets: Some(vec![LocalObjectReference {
                         name: "ghcr-creds".into(),
                     }]),
-                    volumes: if models.is_empty() {
-                        None
-                    } else {
-                        Some(vec![model_keys_volume(models)])
+                    volumes: {
+                        let mut volumes = Vec::new();
+                        if !models.is_empty() {
+                            volumes.push(model_keys_volume(models));
+                        }
+                        if !volume_keys.is_empty() {
+                            volumes.push(volume_keys_volume(volume_keys));
+                        }
+                        if volumes.is_empty() {
+                            None
+                        } else {
+                            Some(volumes)
+                        }
                     },
                     containers: vec![container(
                         image,
@@ -828,6 +869,7 @@ pub fn deployment(
                         airflow,
                         mcp,
                         models,
+                        volume_keys,
                         default_theme,
                     )],
                     ..PodSpec::default()
@@ -859,6 +901,45 @@ fn model_keys_volume(models: &[ModelKey]) -> Volume {
                                 path: format!("{}/key", model.endpoint),
                                 ..KeyToPath::default()
                             }]),
+                        }),
+                        ..VolumeProjection::default()
+                    })
+                    .collect(),
+            ),
+            ..ProjectedVolumeSource::default()
+        }),
+        ..Volume::default()
+    }
+}
+
+/// Project the `accessKeyId` and `secretAccessKey` of every external volume's connection
+/// Secret `conn-<connection>` at `<mount>/<connection>/{accessKeyId,secretAccessKey}`.
+pub fn volume_keys_volume(volume_keys: &[VolumeKey]) -> Volume {
+    Volume {
+        name: VOLUME_KEYS_VOLUME.into(),
+        projected: Some(ProjectedVolumeSource {
+            default_mode: Some(0o440),
+            sources: Some(
+                volume_keys
+                    .iter()
+                    .map(|key| VolumeProjection {
+                        secret: Some(SecretProjection {
+                            name: format!("conn-{}", key.connection),
+                            // An administrator may name a connection before its Secret is
+                            // synced; the file is then absent instead of the pod never starting.
+                            optional: Some(true),
+                            items: Some(vec![
+                                KeyToPath {
+                                    key: "accessKeyId".into(),
+                                    path: format!("{}/accessKeyId", key.connection),
+                                    ..KeyToPath::default()
+                                },
+                                KeyToPath {
+                                    key: "secretAccessKey".into(),
+                                    path: format!("{}/secretAccessKey", key.connection),
+                                    ..KeyToPath::default()
+                                },
+                            ]),
                         }),
                         ..VolumeProjection::default()
                     })
@@ -1121,6 +1202,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &[],
+            &[],
             Default::default(),
         );
         assert_eq!(deployment.metadata.name.as_deref(), Some("nova"));
@@ -1159,6 +1241,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &[],
+            &[],
             Default::default(),
         );
         let pod = deployment.spec.clone().template.spec.expect("pod");
@@ -1190,6 +1273,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &[],
+            &[],
             Default::default(),
         );
         let pod = deployment.spec.clone().template.spec.expect("pod");
@@ -1211,6 +1295,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &models,
+            &[],
             Default::default(),
         );
         let pod = deployment.spec.clone().template.spec.expect("pod");
@@ -1233,6 +1318,78 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_key_is_projected_under_its_connection() {
+        let volume_keys = [VolumeKey {
+            connection: "raw-s3".into(),
+        }];
+        let deployment = deployment(
+            "stardelt",
+            IMAGE,
+            None,
+            false,
+            &McpSpec::default(),
+            &[],
+            &volume_keys,
+            Default::default(),
+        );
+        let pod = deployment.spec.clone().template.spec.expect("pod");
+        let volumes = pod.volumes.expect("volumes");
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].name, "volume-keys");
+        let projected = volumes[0].projected.clone().expect("projected");
+        assert_eq!(projected.default_mode, Some(0o440));
+        let sources = projected.sources.expect("sources");
+        assert_eq!(sources.len(), 1);
+        let secret = sources[0].secret.clone().expect("secret");
+        assert_eq!(secret.name, "conn-raw-s3");
+        assert_eq!(secret.optional, Some(true));
+        let items = secret.items.expect("items");
+        assert_eq!(items[0].key, "accessKeyId");
+        assert_eq!(items[0].path, "raw-s3/accessKeyId");
+        assert_eq!(items[1].key, "secretAccessKey");
+        assert_eq!(items[1].path, "raw-s3/secretAccessKey");
+        let mounts = pod.containers[0].volume_mounts.clone().expect("mounts");
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].name, "volume-keys");
+        assert_eq!(mounts[0].mount_path, VOLUME_KEYS_PATH);
+        assert_eq!(mounts[0].read_only, Some(true));
+    }
+
+    #[test]
+    fn model_and_volume_keys_share_one_volume_mount_list() {
+        let models = [ModelKey {
+            endpoint: "default".into(),
+            connection: "llm-key".into(),
+            key: "api-key".into(),
+        }];
+        let volume_keys = [VolumeKey {
+            connection: "raw-s3".into(),
+        }];
+        let deployment = deployment(
+            "stardelt",
+            IMAGE,
+            None,
+            false,
+            &McpSpec::default(),
+            &models,
+            &volume_keys,
+            Default::default(),
+        );
+        let pod = deployment.spec.clone().template.spec.expect("pod");
+        let names: Vec<_> = pod
+            .volumes
+            .expect("volumes")
+            .into_iter()
+            .map(|v| v.name)
+            .collect();
+        assert_eq!(names, ["model-keys", "volume-keys"]);
+        let mounts = pod.containers[0].volume_mounts.clone().expect("mounts");
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].name, "model-keys");
+        assert_eq!(mounts[1].name, "volume-keys");
+    }
+
+    #[test]
     fn the_container_ports_are_the_ones_the_service_targets() {
         let container = container_of(&deployment(
             "stardelt",
@@ -1240,6 +1397,7 @@ mod tests {
             None,
             false,
             &McpSpec::default(),
+            &[],
             &[],
             Default::default(),
         ));
@@ -1270,6 +1428,7 @@ mod tests {
             None,
             false,
             &McpSpec::default(),
+            &[],
             &[],
             Default::default(),
         ));
@@ -1319,6 +1478,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &[],
+            &[],
             Default::default(),
         ));
         let mut required = Vec::new();
@@ -1353,6 +1513,7 @@ mod tests {
             None,
             false,
             &McpSpec::default(),
+            &[],
             &[],
             Default::default(),
         ));
@@ -1418,6 +1579,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &[],
+            &[],
             Default::default(),
         ));
         let value = |name: &str| named(&env, name).value.expect(name);
@@ -1444,6 +1606,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &[],
+            &[],
             Default::default(),
         ));
         assert!(without.iter().all(|e| e.name != "NOVA_BASE_DOMAIN"));
@@ -1453,6 +1616,7 @@ mod tests {
             Some("data.example.com"),
             false,
             &McpSpec::default(),
+            &[],
             &[],
             Default::default(),
         ));
@@ -1472,6 +1636,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &[],
+            &[],
             Default::default(),
         ));
         assert!(!off.iter().any(|e| e.name.starts_with("NOVA_MCP_")));
@@ -1486,6 +1651,7 @@ mod tests {
                 audience: None,
                 ..McpSpec::default()
             },
+            &[],
             &[],
             Default::default(),
         ));
@@ -1505,6 +1671,7 @@ mod tests {
                 audience: Some("https://agents.example.com".into()),
                 ..McpSpec::default()
             },
+            &[],
             &[],
             Default::default(),
         ));
@@ -1527,6 +1694,7 @@ mod tests {
                 audit_retention_days: Some(90),
                 ..McpSpec::default()
             },
+            &[],
             &[],
             Default::default(),
         ));
@@ -1574,6 +1742,7 @@ mod tests {
                 ..McpSpec::default()
             },
             &[],
+            &[],
             Default::default(),
         ));
         assert_eq!(
@@ -1591,6 +1760,7 @@ mod tests {
                 allowed_groups: Some(vec!["agents".into(), "data-eng".into()]),
                 ..McpSpec::default()
             },
+            &[],
             &[],
             Default::default(),
         ));
@@ -1610,6 +1780,7 @@ mod tests {
             false,
             &McpSpec::default(),
             &[],
+            &[],
             Default::default(),
         ));
         assert!(without.iter().all(|e| !e.name.starts_with("NOVA_AIRFLOW")));
@@ -1619,6 +1790,7 @@ mod tests {
             None,
             true,
             &McpSpec::default(),
+            &[],
             &[],
             Default::default(),
         ));
