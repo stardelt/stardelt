@@ -5,6 +5,7 @@ import { api } from '../api'
 import ErrorBox from '../components/ErrorBox'
 import { formatCount, formatDurationMs } from '../format'
 import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 /**
  * Accelerations (#38 slice 2): the statements this person (or their teams) runs again and
@@ -40,14 +41,13 @@ export default function Accelerations() {
         </div>
         <label className="flex items-center gap-2 text-sm text-text-dim">
           Scope
-          <select
-            className="input"
+          <NativeSelect
             value={scope}
             onChange={(event) => setScope(event.target.value === 'team' ? 'team' : 'mine')}
           >
-            <option value="mine">Mine</option>
-            <option value="team">My teams</option>
-          </select>
+            <NativeSelectOption value="mine">Mine</NativeSelectOption>
+            <NativeSelectOption value="team">My teams</NativeSelectOption>
+          </NativeSelect>
         </label>
       </header>
 

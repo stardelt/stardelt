@@ -6,6 +6,7 @@ import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { rowsLabel } from '../format'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from 'cn'
 
@@ -97,12 +98,12 @@ function LoadForm() {
       <div className="card p-5 space-y-4 min-w-0">
         <div className="grid sm:grid-cols-3 gap-4">
           <Field label="Catalog">
-            <select value={catalog} onChange={e => setCatalog(e.target.value)} className="input">
-              <option value="">Default (first writable)</option>
+            <NativeSelect value={catalog} onChange={e => setCatalog(e.target.value)} className="w-full">
+              <NativeSelectOption value="">Default (first writable)</NativeSelectOption>
               {(writable.length ? writable : selectable).map((c: Catalog) => (
-                <option key={c.name} value={c.name}>{c.name}</option>
+                <NativeSelectOption key={c.name} value={c.name}>{c.name}</NativeSelectOption>
               ))}
-            </select>
+            </NativeSelect>
           </Field>
           <Field label="Schema">
             <input value={namespace} onChange={e => setNamespace(e.target.value)} className="input" placeholder="nyc_taxi" />
@@ -242,20 +243,20 @@ function TransferForm() {
     <div className="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-4">
       <div className="card p-5 space-y-4 min-w-0">
         <Field label="Catalog">
-          <select value={catalog} onChange={e => setCatalog(e.target.value)} className="input">
-            <option value="">Default (first writable)</option>
+          <NativeSelect value={catalog} onChange={e => setCatalog(e.target.value)} className="w-full">
+            <NativeSelectOption value="">Default (first writable)</NativeSelectOption>
             {(writable.length ? writable : selectable).map((c: Catalog) => (
-              <option key={c.name} value={c.name}>{c.name}</option>
+              <NativeSelectOption key={c.name} value={c.name}>{c.name}</NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
         </Field>
         <Field label="Source table">
-          <select value={source} onChange={e => setSource(e.target.value)} className="input">
-            <option value="">Select a table…</option>
+          <NativeSelect value={source} onChange={e => setSource(e.target.value)} className="w-full">
+            <NativeSelectOption value="">Select a table…</NativeSelectOption>
             {refs.map(r => (
-              <option key={`${r.ns}.${r.name}`} value={`${r.ns}.${r.name}`}>{r.ns}.{r.name}</option>
+              <NativeSelectOption key={`${r.ns}.${r.name}`} value={`${r.ns}.${r.name}`}>{r.ns}.{r.name}</NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
           {tables.isError && <div className="mt-1.5"><ErrorBox error={tables.error} onRetry={() => tables.refetch()} /></div>}
         </Field>
 

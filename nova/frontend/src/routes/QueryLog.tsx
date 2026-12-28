@@ -10,6 +10,7 @@ import { isAdmin } from '../roles'
 import { QueryUsage } from './QueryUsage'
 import { StorageByCatalog } from '../components/StorageByCatalog'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { StatusBadge, type StatusTone } from '../components/StatusBadge'
 import { cn } from 'cn'
 
@@ -219,16 +220,16 @@ export default function QueryLog() {
             ))}
           </div>
         )}
-        <select
+        <NativeSelect
           aria-label="Time range"
           value={rangeIdx}
           onChange={e => setRangeIdx(Number(e.target.value))}
-          className="input !w-auto py-1.5"
+          className="w-auto"
         >
           {RANGES.map((r, i) => (
-            <option key={r.label} value={i}>{r.label}</option>
+            <NativeSelectOption key={r.label} value={i}>{r.label}</NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
         {view === 'queries' && (
           <input
             type="search"
