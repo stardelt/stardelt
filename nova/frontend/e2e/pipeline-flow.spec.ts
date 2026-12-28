@@ -153,6 +153,9 @@ test('observed flow adds reads and writes for a task with no declared writes', a
   await expect(page.locator('.flow-edge-declared')).toHaveCount(5)
   await expect(page.locator('.flow-edge-order')).toHaveCount(2)
   await expect(page.locator('.react-flow__edge')).toHaveCount(10)
+  await expect(
+    page.getByText('Solid line: task order · Long dashes: declared data flow · Short dashes: observed data flow'),
+  ).toBeVisible()
 })
 
 test('a 503 from the flow endpoint falls back to the declared graph', async ({ page }) => {

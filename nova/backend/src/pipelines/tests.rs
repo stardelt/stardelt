@@ -14798,6 +14798,86 @@ async fn the_flow_reads_query_log_and_lineage_within_the_window() {
     assert!(tasks[0]["lastSeen"].is_string());
 }
 
+/// Visible rows past a cap set `truncated` and keep exactly the ordered limit.
+#[tokio::test]
+#[ignore = "needs NOVA_TEST_DATABASE_URL"]
+async fn the_flow_reports_truncation_when_visible_rows_hit_a_cap() {
+    let pool = crate::db::test_support::migrated_pool().await;
+    let pipeline = "pipeline=stardelt/smoke";
+    // 201 distinct tasks: one more than MAX_FLOW_TASKS.
+    sqlx::query(
+        "INSERT INTO query_log (query_id, state, principal, client_tags, sql_text, sql_hash, \
+           created_at, started_at, ended_at, tables_read, tables_written) \
+         SELECT 'cap-' || g::text, 'FINISHED', 'svc-pipeline', \
+           ARRAY[$1, 'stardelt-pipeline', 'task=t' || lpad(g::text, 3, '0'), 'run=r1'], \
+           'select 1', 'cap-' || g::text, now(), now(), now(), ARRAY[]::text[], ARRAY[]::text[] \
+         FROM generate_series(0, 200) AS g",
+    )
+    .bind(pipeline)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // One row with 501 distinct written tables: one more than MAX_FLOW_TABLES.
+    sqlx::query(
+        "INSERT INTO query_log (query_id, state, principal, client_tags, sql_text, sql_hash, \
+           created_at, started_at, ended_at, tables_read, tables_written) \
+         VALUES ('cap-tables', 'FINISHED', 'svc-pipeline', $1::text[], 'select 1', 'cap-tables', \
+           now(), now(), now(), ARRAY[]::text[], \
+           ARRAY(SELECT 'warehouse.gold.tbl_' || lpad(g::text, 3, '0') \
+                 FROM generate_series(0, 500) AS g))",
+    )
+    .bind(format!("{{{pipeline},stardelt-pipeline,run=r1}}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let kube = fake_kube::start(vec![resource("smoke", Some("analytics"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let mut state = test_state(Some(kube), airflow, store);
+    {
+        let s = Arc::get_mut(&mut state).expect("a fresh state");
+        s.db = Some(pool);
+        s.catalog_access.lock().unwrap().insert(
+            "sub-ada".into(),
+            (
+                std::time::Instant::now(),
+                BTreeSet::from(["warehouse".to_string()]),
+            ),
+        );
+    }
+    let namespace = crate::cluster::namespace();
+    let app = router().with_state(state).layer(Extension(principal(who(
+        "sub-ada",
+        &["analytics"],
+        false,
+    ))));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/smoke/flow"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["truncated"], true);
+    let tasks = value["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 200);
+    assert_eq!(tasks[0]["task"], "t000");
+    assert_eq!(tasks[199]["task"], "t199");
+    let outputs = value["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 500);
+    assert_eq!(outputs[0], "warehouse.gold.tbl_000");
+    assert_eq!(outputs[499], "warehouse.gold.tbl_499");
+    assert!(!value["outputs"].to_string().contains("tbl_500"));
+}
+
 /// A rollback replays a stored document: the first pass creates, a second pass of the same
 /// document updates, and the store still holds one pipeline.
 #[tokio::test]

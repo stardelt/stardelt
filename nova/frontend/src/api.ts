@@ -2077,7 +2077,7 @@ export const api = {
   pipelineSpec: (ns: string, name: string)    => jget<PipelineSpec>(`/api/pipelines/${seg(ns)}/${seg(name)}/spec`),
   /** Observed reads and writes of a pipeline's tasks; `days` defaults to 30 on the server. */
   pipelineFlow: (namespace: string, name: string, days?: number) => {
-    const qs = days == null ? '' : `?days=${days}`
+    const qs = days != null && Number.isFinite(days) ? `?days=${encodeURIComponent(String(days))}` : ''
     return jget<PipelineFlowResponse>(`/api/pipelines/${seg(namespace)}/${seg(name)}/flow${qs}`)
   },
   startPipelineRun: (ns: string, name: string, start: RunStart = {}) =>
