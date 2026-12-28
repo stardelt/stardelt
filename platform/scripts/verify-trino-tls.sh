@@ -22,6 +22,9 @@
 # Check 4 is skipped (and said so) when TRINO_VERIFY_USER_PASSWORD is unset, so
 # the anonymous and certificate checks still run without a credential.
 #
+# Every probe carries `app.kubernetes.io/name: nova`, an admitted caller of the
+# `trino-coordinator-ingress` NetworkPolicy (stardelt/stardelt#4129).
+#
 # Environment:
 #   NAMESPACE          default stardelt
 #   PROBE_IMAGE        image for the probe pods (default curlimages/curl:8.10.1); must be
@@ -79,6 +82,8 @@ mounts = json.loads(os.environ["MOUNTS"] or "[]")
 volumes = json.loads(os.environ["VOLUMES"] or "[]")
 print(json.dumps({
     "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {"labels": {"app.kubernetes.io/name": "nova"}},
     "spec": {
         "volumes": volumes,
         "containers": [{

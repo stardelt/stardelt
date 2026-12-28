@@ -1,0 +1,95 @@
+# Trino's ingress gate (stardelt/stardelt#4129, slice 1 of #3098).
+#
+# The coordinator answers plain HTTP on 8080, HTTPS on 8443, and no pod in the
+# namespace was restricted before this policy. 8080 admits only Trino's own pods,
+# the ingress controller namespace, Nova and Superset; 8443 admits only the
+# authenticated in-cluster clients (Nova, single-user notebook pods, Airflow
+# workers, pipeline task pods, demo-reset and Superset). Workers accept only
+# Trino pods on 8080 (the coordinator and peer workers). Kubelet probes and
+# node-sourced `kubectl port-forward` come from the node and stay unaffected.
+#
+# The controller namespace below is `ingress-nginx`; the operator's
+# `spec.ingress.controllerNamespace` (default `traefik` for className `traefik`,
+# else `ingress-nginx`) and the chart's `ingress.controllerNamespace` are the
+# knobs on the other install paths. To debug from another client, delete the
+# policies for the session:
+#   kubectl delete networkpolicy trino-coordinator-ingress trino-worker-ingress -n stardelt
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: trino-coordinator-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: trino
+      app.kubernetes.io/component: coordinator
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: trino
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nova
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: superset
+      ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nova
+        - podSelector:
+            matchLabels:
+              component: singleuser-server
+        - podSelector:
+            matchLabels:
+              release: airflow
+              component: worker
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - pipeline-notebook
+                  - pipeline-spark-pipeline
+                  - pipeline-python
+                  - pipeline-dbt
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: demo-reset
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: superset
+      ports:
+        - protocol: TCP
+          port: 8443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: trino-worker-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: trino
+      app.kubernetes.io/component: worker
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: trino
+      ports:
+        - protocol: TCP
+          port: 8080

@@ -47,6 +47,17 @@ pub const KEYCLOAK_HTTP_PORT: i32 = 8080;
 /// The management port that serves Prometheus text (stardelt-operator#630).
 pub const KEYCLOAK_MANAGEMENT_PORT: i32 = 9000;
 
+/// Trino's coordinator ingress policy (stardelt/stardelt#4129, slice 1 of #3098): the
+/// plain-HTTP port admits only Trino pods, the ingress controller namespace, Nova and
+/// Superset; the HTTPS port admits only the authenticated in-cluster clients.
+pub const TRINO_COORDINATOR_POLICY: &str = "trino-coordinator-ingress";
+/// Trino's worker ingress policy: only Trino pods reach the worker HTTP port.
+pub const TRINO_WORKER_POLICY: &str = "trino-worker-ingress";
+/// Trino's HTTP port.
+pub const TRINO_HTTP_PORT: i32 = 8080;
+/// Trino's coordinator HTTPS port.
+pub const TRINO_HTTPS_PORT: i32 = 8443;
+
 fn meta(name: &str, namespace: &str) -> ObjectMeta {
     ObjectMeta {
         name: Some(name.to_string()),
@@ -64,6 +75,22 @@ fn peer(labels: &[(&str, &str)]) -> NetworkPolicyPeer {
                     .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
             )),
             match_expressions: None,
+        }),
+        namespace_selector: None,
+        ip_block: None::<IPBlock>,
+    }
+}
+
+/// A peer selected by `key in values` in its own namespace.
+fn peer_label_in(key: &str, values: &[&str]) -> NetworkPolicyPeer {
+    NetworkPolicyPeer {
+        pod_selector: Some(LabelSelector {
+            match_labels: None,
+            match_expressions: Some(vec![LabelSelectorRequirement {
+                key: key.to_string(),
+                operator: "In".to_string(),
+                values: Some(values.iter().map(|value| (*value).to_string()).collect()),
+            }]),
         }),
         namespace_selector: None,
         ip_block: None::<IPBlock>,
@@ -489,6 +516,107 @@ pub fn nova_ingress(namespace: &str, controller_namespace: &str) -> NetworkPolic
                     ports: Some(vec![port(NOVA_INTERNAL_PORT)]),
                 },
             ]),
+            egress: None,
+        }),
+    }
+}
+
+/// Trino's coordinator ingress policy (stardelt/stardelt#4129, slice 1 of #3098): 8080
+/// admits only Trino pods, the ingress controller namespace, Nova and Superset; 8443
+/// admits only the authenticated in-cluster clients (Nova, single-user notebook pods,
+/// Airflow workers, pipeline task pods, demo-reset and Superset). Kubelet probes come
+/// from the node and are unaffected, as with [`nova_ingress`].
+pub fn trino_coordinator_ingress(namespace: &str, controller_namespace: &str) -> NetworkPolicy {
+    let controller = NetworkPolicyPeer {
+        namespace_selector: Some(LabelSelector {
+            match_labels: Some(BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                controller_namespace.to_string(),
+            )])),
+            match_expressions: None,
+        }),
+        ..NetworkPolicyPeer::default()
+    };
+    let mut metadata = meta(TRINO_COORDINATOR_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("app.kubernetes.io/name".to_string(), "trino".to_string()),
+                    (
+                        "app.kubernetes.io/component".to_string(),
+                        "coordinator".to_string(),
+                    ),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![
+                NetworkPolicyIngressRule {
+                    from: Some(vec![
+                        peer(&[("app.kubernetes.io/name", "trino")]),
+                        controller,
+                        peer(&[("app.kubernetes.io/name", "nova")]),
+                        peer(&[("app.kubernetes.io/name", "superset")]),
+                    ]),
+                    ports: Some(vec![port(TRINO_HTTP_PORT)]),
+                },
+                NetworkPolicyIngressRule {
+                    from: Some(vec![
+                        peer(&[("app.kubernetes.io/name", "nova")]),
+                        peer(&[("component", "singleuser-server")]),
+                        peer(&[("release", "airflow"), ("component", "worker")]),
+                        peer_label_in(
+                            "app.kubernetes.io/name",
+                            &[
+                                PIPELINE_NOTEBOOK_LABEL,
+                                PIPELINE_SPARK_PIPELINE_LABEL,
+                                PIPELINE_PYTHON_LABEL,
+                                PIPELINE_DBT_LABEL,
+                            ],
+                        ),
+                        peer(&[("app.kubernetes.io/name", "demo-reset")]),
+                        peer(&[("app.kubernetes.io/name", "superset")]),
+                    ]),
+                    ports: Some(vec![port(TRINO_HTTPS_PORT)]),
+                },
+            ]),
+            egress: None,
+        }),
+    }
+}
+
+/// Trino's worker ingress policy (stardelt/stardelt#4129): only Trino pods (the
+/// coordinator and peer workers) reach a worker on 8080.
+pub fn trino_worker_ingress(namespace: &str) -> NetworkPolicy {
+    let mut metadata = meta(TRINO_WORKER_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from([
+                    ("app.kubernetes.io/name".to_string(), "trino".to_string()),
+                    (
+                        "app.kubernetes.io/component".to_string(),
+                        "worker".to_string(),
+                    ),
+                ])),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![peer(&[("app.kubernetes.io/name", "trino")])]),
+                ports: Some(vec![port(TRINO_HTTP_PORT)]),
+            }]),
             egress: None,
         }),
     }
@@ -1308,6 +1436,200 @@ mod tests {
                 .get("kubernetes.io/metadata.name")
                 .map(String::as_str),
             Some("proxy-system")
+        );
+    }
+
+    #[test]
+    fn trino_coordinator_ingress_admits_only_the_named_callers_on_8080_and_8443() {
+        let policy = trino_coordinator_ingress("data", "traefik");
+        assert_eq!(
+            policy.metadata.name.as_deref(),
+            Some(TRINO_COORDINATOR_POLICY)
+        );
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([
+                ("app.kubernetes.io/name".to_string(), "trino".to_string()),
+                (
+                    "app.kubernetes.io/component".to_string(),
+                    "coordinator".to_string()
+                ),
+            ])
+        );
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 2, "{ingress:?}");
+
+        let http = &ingress[0];
+        assert_eq!(http.ports.as_ref().unwrap(), &vec![port(TRINO_HTTP_PORT)]);
+        let peers = http.from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 4, "{peers:?}");
+        assert_eq!(
+            owner_labels(&peers[0]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "trino".to_string())])
+        );
+        let controller = &peers[1];
+        assert!(controller.pod_selector.is_none());
+        assert!(controller.ip_block.is_none());
+        assert_eq!(
+            controller
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([(
+                "kubernetes.io/metadata.name".to_string(),
+                "traefik".to_string()
+            )])
+        );
+        assert_eq!(
+            owner_labels(&peers[2]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "nova".to_string())])
+        );
+        assert_eq!(
+            owner_labels(&peers[3]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "superset".to_string())])
+        );
+
+        let https = &ingress[1];
+        assert_eq!(https.ports.as_ref().unwrap(), &vec![port(TRINO_HTTPS_PORT)]);
+        let peers = https.from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 6, "{peers:?}");
+        assert_eq!(
+            owner_labels(&peers[0]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "nova".to_string())])
+        );
+        assert_eq!(
+            owner_labels(&peers[1]),
+            BTreeMap::from([("component".to_string(), "singleuser-server".to_string())])
+        );
+        assert_eq!(
+            owner_labels(&peers[2]),
+            BTreeMap::from([
+                ("release".to_string(), "airflow".to_string()),
+                ("component".to_string(), "worker".to_string()),
+            ])
+        );
+        let pipeline = &peers[3];
+        assert!(pipeline.namespace_selector.is_none());
+        assert!(pipeline.ip_block.is_none());
+        let selector = pipeline.pod_selector.as_ref().expect("pipeline selector");
+        assert!(selector.match_labels.is_none());
+        let expressions = selector.match_expressions.as_ref().expect("In values");
+        assert_eq!(expressions.len(), 1);
+        assert_eq!(expressions[0].key, "app.kubernetes.io/name");
+        assert_eq!(expressions[0].operator, "In");
+        assert_eq!(
+            expressions[0].values.as_ref().unwrap(),
+            &vec![
+                "pipeline-notebook".to_string(),
+                "pipeline-spark-pipeline".to_string(),
+                "pipeline-python".to_string(),
+                "pipeline-dbt".to_string(),
+            ]
+        );
+        assert_eq!(
+            owner_labels(&peers[4]),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "demo-reset".to_string()
+            )])
+        );
+        assert_eq!(
+            owner_labels(&peers[5]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "superset".to_string())])
+        );
+    }
+
+    #[test]
+    fn trino_coordinator_ingress_carries_the_controller_namespace_argument() {
+        let policy = trino_coordinator_ingress("data", "proxy-system");
+        let peers = policy.spec.as_ref().unwrap().ingress.as_ref().unwrap()[0]
+            .from
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            peers[1]
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap()
+                .get("kubernetes.io/metadata.name")
+                .map(String::as_str),
+            Some("proxy-system")
+        );
+    }
+
+    #[test]
+    fn trino_worker_ingress_admits_only_trino_pods_on_8080() {
+        let policy = trino_worker_ingress("data");
+        assert_eq!(policy.metadata.name.as_deref(), Some(TRINO_WORKER_POLICY));
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
+        let spec = policy.spec.as_ref().expect("spec");
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap(),
+            &BTreeMap::from([
+                ("app.kubernetes.io/name".to_string(), "trino".to_string()),
+                (
+                    "app.kubernetes.io/component".to_string(),
+                    "worker".to_string()
+                ),
+            ])
+        );
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.egress.is_none());
+        let ingress = spec.ingress.as_ref().expect("rules");
+        assert_eq!(ingress.len(), 1, "{ingress:?}");
+        let rule = &ingress[0];
+        assert_eq!(rule.ports.as_ref().unwrap(), &vec![port(TRINO_HTTP_PORT)]);
+        let peers = rule.from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 1, "{peers:?}");
+        assert_eq!(
+            owner_labels(&peers[0]),
+            BTreeMap::from([("app.kubernetes.io/name".to_string(), "trino".to_string())])
         );
     }
 
