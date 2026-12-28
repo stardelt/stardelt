@@ -1,0 +1,49 @@
+# OpenBao's ingress gate (stardelt/stardelt#4146, slice 3 of #3098).
+#
+# The sandbox secret store answers on 8200 (API) and 8201 (cluster port), and its
+# unauthenticated `/v1/sys/metrics` route answers Prometheus; before this policy
+# any pod in the namespace could reach all of it. 8200 admits External Secrets,
+# Nova, JupyterHub single-user notebooks and a Prometheus scraper from any
+# namespace; 8201 admits only OpenBao's own server pods; 8202 stays closed. The
+# store is not in the umbrella chart's Chart.yaml. Kubelet probes and
+# node-sourced `kubectl port-forward` come from the node and stay unaffected. To
+# debug from another client, delete the policy for the session:
+#   kubectl delete networkpolicy openbao-ingress -n stardelt
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openbao-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openbao
+      component: server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: external-secrets
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nova
+        - podSelector:
+            matchLabels:
+              component: singleuser-server
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8200
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: openbao
+              component: server
+      ports:
+        - protocol: TCP
+          port: 8201

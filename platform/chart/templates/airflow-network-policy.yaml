@@ -1,0 +1,103 @@
+{{- if .Values.airflow.enabled }}
+# Airflow's ingress gate (stardelt/stardelt#4146, slice 3 of #3098).
+#
+# The API server answers on 8080, statsd listens on UDP 9125 (metrics ingest) and
+# TCP 9102 (its exporter), and the triggerer listens on 8794; before this policy
+# any pod in the namespace could reach all of them. 8080 admits the ingress
+# controller namespace, Nova and same-namespace `tier: airflow` pods (Airflow 3's
+# KubernetesExecutor workers and triggerer call `execution_api_server_url`); that
+# does not admit user-code `pipeline-*` or `stardelt-agent-task` pods. 9125
+# admits only `tier: airflow` pods, 9102 admits a Prometheus scraper from any
+# namespace, and 8794 admits only the api-server pod. Kubelet probes and
+# node-sourced `kubectl port-forward` from the node stay unaffected.
+#
+# The policies select `{ tier: airflow, component: <role> }`, never
+# `release=airflow`: the umbrella chart stamps `release={{ .Release.Name }}` on
+# the pods. To debug from another client, delete the policies for the session:
+#   kubectl delete networkpolicy airflow-api-server-ingress airflow-statsd-ingress airflow-triggerer-ingress -n {{ .Release.Namespace }}
+{{- $controllerNamespace := .Values.ingress.controllerNamespace | default "" }}
+{{- if not $controllerNamespace }}
+{{- if eq (.Values.ingress.className | default "") "traefik" }}
+{{- $controllerNamespace = "traefik" }}
+{{- else }}
+{{- $controllerNamespace = "ingress-nginx" }}
+{{- end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: airflow-api-server-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      tier: airflow
+      component: api-server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $controllerNamespace | quote }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nova
+        - podSelector:
+            matchLabels:
+              tier: airflow
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: airflow-statsd-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      tier: airflow
+      component: statsd
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              tier: airflow
+      ports:
+        - protocol: UDP
+          port: 9125
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9102
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: airflow-triggerer-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      tier: airflow
+      component: triggerer
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              tier: airflow
+              component: api-server
+      ports:
+        - protocol: TCP
+          port: 8794
+{{- end }}

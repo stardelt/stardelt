@@ -1386,6 +1386,74 @@ pub async fn ensure_superset_network_policy(
     ))
 }
 
+/// Airflow's ingress policies (stardelt/stardelt#4146, slice 3 of #3098): the API server
+/// admits the ingress controller namespace, Nova and Airflow's own pods; statsd admits
+/// Airflow on UDP 9125 and Prometheus on TCP 9102; the triggerer admits only the API
+/// server. Applied on every reconcile for the `pipelines` pillar: the policies select pods
+/// by label, so they are inert until Airflow exists.
+pub async fn ensure_airflow_network_policy(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "airflow-network-policy";
+    if !spec.pillars.pipelines {
+        return None;
+    }
+    let policies = [
+        network_policy::airflow_api_server_ingress(
+            namespace,
+            spec.ingress.effective_controller_namespace(),
+        ),
+        network_policy::airflow_statsd_ingress(namespace),
+        network_policy::airflow_triggerer_ingress(namespace),
+    ];
+    for policy in &policies {
+        if let Err(e) = apply::<NetworkPolicy>(&ctx.client, namespace, policy, spec.dry_run).await {
+            return Some(status(NAME, false, e.to_string()));
+        }
+    }
+    if spec.dry_run {
+        return Some(status(
+            NAME,
+            false,
+            "planned (dry-run): NetworkPolicies airflow-api-server-ingress, airflow-statsd-ingress, airflow-triggerer-ingress",
+        ));
+    }
+    Some(status(
+        NAME,
+        true,
+        "applied: airflow-api-server-ingress, airflow-statsd-ingress, airflow-triggerer-ingress",
+    ))
+}
+
+/// OpenBao's ingress policy (stardelt/stardelt#4146, slice 3 of #3098): 8200 admits
+/// External Secrets, Nova, JupyterHub single-user notebooks and Prometheus; 8201 admits
+/// only OpenBao's own server pods; 8202 stays closed. Applied on every reconcile for the
+/// `platform` secrets mode, since the store is opt-in and the policy is inert without it.
+pub async fn ensure_openbao_network_policy(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "openbao-network-policy";
+    if spec.secrets.mode != SecretsMode::Platform {
+        return None;
+    }
+    let policy = network_policy::openbao_ingress(namespace);
+    if let Err(e) = apply::<NetworkPolicy>(&ctx.client, namespace, &policy, spec.dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if spec.dry_run {
+        return Some(status(
+            NAME,
+            false,
+            "planned (dry-run): NetworkPolicy openbao-ingress",
+        ));
+    }
+    Some(status(NAME, true, "applied: openbao-ingress"))
+}
+
 /// The `tokenEndpointCidrs` of the identity contract, split on commas and validated against the
 /// same private-CIDR rule as the CRD (`identity::is_private_cidr`); empty without the key. The
 /// ConfigMap is a trust boundary: another writer may own it, so an invalid entry is an error
@@ -7705,6 +7773,154 @@ mod tests {
         assert_eq!(
             status.message.as_deref(),
             Some("planned (dry-run): NetworkPolicies superset-ingress, superset-redis-ingress")
+        );
+    }
+
+    #[tokio::test]
+    async fn airflow_network_policies_exist_only_with_the_pipelines_pillar() {
+        let (client, requests) = mock_client(false);
+        assert!(
+            ensure_airflow_network_policy(
+                &context(client),
+                &platform_with_pipelines(false, false),
+                "data",
+            )
+            .await
+            .is_none()
+        );
+        assert!(requests.lock().expect("requests poisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn airflow_network_policies_are_applied_with_the_controller_namespace() {
+        let (client, requests) = mock_client(false);
+        let mut spec = platform_with_pipelines(true, false);
+        spec.ingress.class_name = Some("traefik".to_string());
+        let status = ensure_airflow_network_policy(&context(client), &spec, "data")
+            .await
+            .expect("a status");
+        assert!(status.ready);
+        assert_eq!(status.name, "airflow-network-policy");
+        assert_eq!(
+            status.message.as_deref(),
+            Some(
+                "applied: airflow-api-server-ingress, airflow-statsd-ingress, airflow-triggerer-ingress"
+            )
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/airflow-api-server-ingress"
+                    .to_string(),
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/airflow-statsd-ingress"
+                    .to_string(),
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/airflow-triggerer-ingress"
+                    .to_string(),
+            ]
+        );
+        let requests = requests.lock().expect("requests poisoned");
+        let ingress = requests
+            .iter()
+            .find(|(method, path, _)| {
+                method == "PATCH" && path.ends_with("/networkpolicies/airflow-api-server-ingress")
+            })
+            .map(|(_, _, body)| body)
+            .expect("the Airflow API server NetworkPolicy is applied");
+        let body: serde_json::Value = serde_json::from_str(ingress).expect("JSON body");
+        assert_eq!(body["kind"], json!("NetworkPolicy"));
+        assert_eq!(
+            body["spec"]["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
+            json!("traefik"),
+            "effective_controller_namespace() must reach the Airflow API server policy"
+        );
+        assert_eq!(body["spec"]["ingress"][0]["ports"][0]["port"], json!(8080));
+        let statsd = requests
+            .iter()
+            .find(|(method, path, _)| {
+                method == "PATCH" && path.ends_with("/networkpolicies/airflow-statsd-ingress")
+            })
+            .map(|(_, _, body)| body)
+            .expect("the Airflow statsd NetworkPolicy is applied");
+        let body: serde_json::Value = serde_json::from_str(statsd).expect("JSON body");
+        assert_eq!(
+            body["spec"]["ingress"][0]["ports"][0]["protocol"],
+            json!("UDP")
+        );
+        assert_eq!(body["spec"]["ingress"][0]["ports"][0]["port"], json!(9125));
+        assert_eq!(body["spec"]["ingress"][1]["ports"][0]["port"], json!(9102));
+    }
+
+    #[tokio::test]
+    async fn airflow_network_policies_dry_run_plans_only() {
+        let (client, _requests) = mock_client(false);
+        let status = ensure_airflow_network_policy(
+            &context(client),
+            &platform_with_pipelines(true, true),
+            "data",
+        )
+        .await
+        .expect("a status");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some(
+                "planned (dry-run): NetworkPolicies airflow-api-server-ingress, airflow-statsd-ingress, airflow-triggerer-ingress"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn openbao_network_policy_exists_only_for_mode_platform() {
+        for mode in ["none", "external"] {
+            let (client, requests) = mock_client(false);
+            assert!(
+                ensure_openbao_network_policy(&context(client), &platform(mode, false), "data")
+                    .await
+                    .is_none(),
+                "{mode}"
+            );
+            assert!(
+                requests.lock().expect("requests poisoned").is_empty(),
+                "{mode} must not touch the cluster"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn openbao_network_policy_is_applied_in_platform_mode() {
+        let (client, requests) = mock_client(false);
+        let status = ensure_openbao_network_policy(&context(client), &platform_store(), "data")
+            .await
+            .expect("a status");
+        assert!(status.ready);
+        assert_eq!(status.name, "openbao-network-policy");
+        assert_eq!(status.message.as_deref(), Some("applied: openbao-ingress"));
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/openbao-ingress"
+                    .to_string()
+            ]
+        );
+        let requests = requests.lock().expect("requests poisoned");
+        let body: serde_json::Value = serde_json::from_str(&requests[0].2).expect("JSON body");
+        assert_eq!(body["kind"], json!("NetworkPolicy"));
+        assert_eq!(body["spec"]["ingress"][0]["ports"][0]["port"], json!(8200));
+        assert_eq!(body["spec"]["ingress"][1]["ports"][0]["port"], json!(8201));
+    }
+
+    #[tokio::test]
+    async fn openbao_network_policy_dry_run_plans_only() {
+        let (client, _requests) = mock_client(false);
+        let mut spec = platform_store();
+        spec.dry_run = true;
+        let status = ensure_openbao_network_policy(&context(client), &spec, "data")
+            .await
+            .expect("a status");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("planned (dry-run): NetworkPolicy openbao-ingress")
         );
     }
 

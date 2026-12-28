@@ -59,18 +59,19 @@ use crate::planner::{
 use crate::prerequisites::{AIRFLOW_CLUSTER, CATALOG_CLUSTER, NOVA_CLUSTER, SUPERSET_CLUSTER};
 use crate::principal::reconcile_principal;
 use crate::provision::{
-    ensure_access_sync, ensure_airflow_group_roles, ensure_airflow_pg, ensure_airflow_rbac,
-    ensure_airflow_secrets, ensure_archive, ensure_barman_cloud, ensure_bootstrap,
-    ensure_catalog_database, ensure_catalog_principals, ensure_discovery,
-    ensure_external_group_stores, ensure_external_store, ensure_group_stores, ensure_identity,
-    ensure_identity_secrets, ensure_ingress, ensure_kafka_broker, ensure_keycloak,
+    ensure_access_sync, ensure_airflow_group_roles, ensure_airflow_network_policy,
+    ensure_airflow_pg, ensure_airflow_rbac, ensure_airflow_secrets, ensure_archive,
+    ensure_barman_cloud, ensure_bootstrap, ensure_catalog_database, ensure_catalog_principals,
+    ensure_discovery, ensure_external_group_stores, ensure_external_store, ensure_group_stores,
+    ensure_identity, ensure_identity_secrets, ensure_ingress, ensure_kafka_broker, ensure_keycloak,
     ensure_keycloak_pg, ensure_lakekeeper_network_policy, ensure_namespace,
     ensure_notebook_public_egress, ensure_notebooks_bucket, ensure_nova, ensure_nova_events,
-    ensure_nova_pg, ensure_nova_session, ensure_openbao_init, ensure_openbao_seal_key,
-    ensure_openfga_database, ensure_openfga_network_policy, ensure_pg_dumps,
-    ensure_pipeline_notebook_egress, ensure_s3_secrets, ensure_seaweedfs_network_policy,
-    ensure_secrets_mode, ensure_spark, ensure_superset_group_roles, ensure_superset_network_policy,
-    ensure_superset_pg, ensure_superset_rbac, ensure_superset_secrets, ensure_trino_auth_secrets,
+    ensure_nova_pg, ensure_nova_session, ensure_openbao_init, ensure_openbao_network_policy,
+    ensure_openbao_seal_key, ensure_openfga_database, ensure_openfga_network_policy,
+    ensure_pg_dumps, ensure_pipeline_notebook_egress, ensure_s3_secrets,
+    ensure_seaweedfs_network_policy, ensure_secrets_mode, ensure_spark,
+    ensure_superset_group_roles, ensure_superset_network_policy, ensure_superset_pg,
+    ensure_superset_rbac, ensure_superset_secrets, ensure_trino_auth_secrets,
     ensure_trino_config_maps, ensure_trino_network_policy, ensure_trino_tls, ensure_volumes_bucket,
 };
 use crate::stop;
@@ -3455,6 +3456,20 @@ async fn reconcile_platform(
     // Superset's ingress policies gate the web and Redis ports (stardelt/stardelt#4130).
     if let Some(policy) =
         ensure_superset_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
+    {
+        outcome.components.push(policy);
+    }
+    // Airflow's ingress policies gate its API server, statsd and triggerer ports
+    // (stardelt/stardelt#4146).
+    if let Some(policy) =
+        ensure_airflow_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
+    {
+        outcome.components.push(policy);
+    }
+    // OpenBao's ingress policy gates the sandbox store's API and cluster ports
+    // (stardelt/stardelt#4146).
+    if let Some(policy) =
+        ensure_openbao_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
     {
         outcome.components.push(policy);
     }
