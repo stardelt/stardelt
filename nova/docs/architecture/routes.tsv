@@ -26,6 +26,7 @@ GET	/.well-known/oauth-protected-resource	mcp	mcp	mcp (bearer)
 GET	/.well-known/oauth-protected-resource/mcp	mcp	mcp	mcp (bearer)
 GET	/api/access-requests	access_requests	main	signed-in
 GET	/api/access-requests/{id}	access_requests	main	signed-in
+GET	/api/admin/agent-tools	agent_tools	main	admin
 GET	/api/admin/catalogs	admin_catalogs	main	admin
 GET	/api/admin/dashboards/{id}/export	superset	main	admin
 GET	/api/admin/mcp-audit	mcp_audit	main	admin
@@ -214,6 +215,7 @@ POST	/api/workspace/stop	workspace	main	signed-in
 POST	/internal/lineage	query_log_collector	query_log_collector	internal listener
 POST	/internal/trino-events	query_log_collector	query_log_collector	internal listener
 POST	/mcp	mcp	mcp	mcp (bearer)
+PUT	/api/admin/agent-tools	agent_tools	main	admin
 PUT	/api/admin/catalogs/{name}/access	admin_catalogs	main	admin
 PUT	/api/admin/compute/{name}	compute	main	admin
 PUT	/api/ask/conversations/{id}/pin	ask	main	signed-in

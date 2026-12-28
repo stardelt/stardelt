@@ -2,8 +2,8 @@
 | module | area | production lines | test lines | routes | talks to |
 |---|---|---:|---:|---:|---|
 | `pipelines.rs` ⚠ | Pipelines & delivery | 10391 | 15912 | 31 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, S3 (SeaweedFS), Trino |
-| `ask.rs` ⚠ | AI (Ask, MCP, models) | 4040 | 2710 | 12 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
-| `mcp.rs` ⚠ | AI (Ask, MCP, models) | 3019 | 3100 | 4 | Airflow REST, Superset, Trino |
+| `ask.rs` ⚠ | AI (Ask, MCP, models) | 4061 | 2712 | 12 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
+| `mcp.rs` ⚠ | AI (Ask, MCP, models) | 3119 | 3232 | 4 | Airflow REST, Superset, Trino |
 | `auth.rs` ⚠ | Core & identity | 2891 | 2815 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog_docs.rs` ⚠ | Catalog | 2864 | 2371 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2744 | 2766 | 8 | S3 (SeaweedFS) |
@@ -12,7 +12,7 @@
 | `agent_actions.rs` ⚠ | AI (Ask, MCP, models) | 1927 | 2287 | 5 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, Trino |
 | `sharing.rs` ⚠ | Catalog | 1839 | 2287 | 9 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `superset.rs` ⚠ | Pipelines & delivery | 1787 | 1612 | 5 | Superset |
-| `main.rs` ⚠ | Core & identity | 1747 | 1762 | 3 | - |
+| `main.rs` ⚠ | Core & identity | 1754 | 1762 | 3 | - |
 | `query_log_api.rs` ⚠ | SQL & query log | 1726 | 587 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog.rs` ⚠ | Catalog | 1641 | 1422 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
 | `agent_jobs.rs` | AI (Ask, MCP, models) | 1495 | 1835 | 3 | PostgreSQL state store |
@@ -38,13 +38,14 @@
 | `secret_store.rs` | Connections | 699 | 363 | 0 | Secret store (OpenBao) |
 | `query_log_collector.rs` | SQL & query log | 656 | 633 | 3 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `destinations.rs` | Pipelines & delivery | 642 | 354 | 4 | PostgreSQL state store |
+| `openapi.rs` | Core & identity | 638 | 809 | 1 | - |
 | `superset_person.rs` | Pipelines & delivery | 633 | 442 | 2 | Superset |
-| `openapi.rs` | Core & identity | 630 | 809 | 1 | - |
 | `model_probe.rs` | AI (Ask, MCP, models) | 599 | 495 | 0 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `trino.rs` | SQL & query log | 562 | 435 | 1 | Trino |
 | `query_log_event.rs` | SQL & query log | 549 | 307 | 0 | - |
 | `superset_spec.rs` | Pipelines & delivery | 538 | 227 | 1 | - |
 | `superset_archive.rs` | Pipelines & delivery | 519 | 611 | 0 | - |
+| `agent_tools.rs` | AI (Ask, MCP, models) | 480 | 195 | 2 | PostgreSQL state store |
 | `pipeline_notice.rs` | Pipelines & delivery | 462 | 333 | 0 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
 | `sql_class.rs` | AI (Ask, MCP, models) | 424 | 316 | 0 | - |
 | `warehouses.rs` | SQL & query log | 422 | 697 | 2 | Kubernetes API (CRDs) |
@@ -79,10 +80,10 @@
 | `shared_accounts.rs` | Core & identity | 145 | 165 | 0 | PostgreSQL state store |
 | `db.rs` | Core & identity | 134 | 72 | 0 | PostgreSQL state store |
 | `people.rs` | Core & identity | 124 | 129 | 0 | PostgreSQL state store |
+| `agent_prompt.rs` | AI (Ask, MCP, models) | 123 | 81 | 0 | - |
 | `query_log.rs` | SQL & query log | 111 | 155 | 0 | - |
 | `jobs.rs` | SQL & query log | 109 | 61 | 1 | - |
 | `session_store.rs` | Core & identity | 104 | 70 | 0 | PostgreSQL state store |
-| `agent_prompt.rs` | AI (Ask, MCP, models) | 98 | 81 | 0 | - |
 | `seal.rs` | Core & identity | 93 | 69 | 0 | - |
 | `metrics.rs` | Core & identity | 90 | 32 | 1 | - |
 | `bundle_owner.rs` | Pipelines & delivery | 86 | 144 | 0 | PostgreSQL state store |
@@ -91,4 +92,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (90 files)** | | **77039** | **74221** | **232** | |
+| **total (91 files)** | | **77680** | **74550** | **234** | |

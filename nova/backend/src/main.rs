@@ -106,6 +106,7 @@ mod agent_jobs;
 mod agent_pods;
 mod agent_prompt;
 mod agent_routes;
+mod agent_tools;
 mod airflow;
 mod api_json;
 mod apps;
@@ -1262,6 +1263,12 @@ fn admin_router() -> Router<Arc<AppState>> {
         .route("/update-check", post(update::check))
         // Start one Agent eval suite run now instead of waiting for 05:00 UTC (#3727).
         .route("/admin/agent-evals/run", post(agent_evals::run_now))
+        // The platform-wide Agent tool policy (#4139): enable or disable managed MCP tools
+        // and set the web_fetch mode and domain allowlist. Administrator-only.
+        .route(
+            "/admin/agent-tools",
+            get(agent_tools::get).put(agent_tools::put),
+        )
 }
 
 #[tokio::main]

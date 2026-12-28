@@ -466,7 +466,10 @@ async fn handle(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
         ),
         // A notification: nothing to answer, and no id to answer it with.
         "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
-        "tools/list" => rpc_result(id, json!({ "tools": tools() })),
+        "tools/list" => {
+            let policy = crate::agent_tools::load_policy(state.db.as_ref()).await;
+            rpc_result(id, json!({ "tools": tools_for(&policy) }))
+        }
         "tools/call" => {
             if !take_call_slot(
                 &cfg.calls,
@@ -499,13 +502,14 @@ async fn handle(State(state): State<Arc<AppState>>, headers: HeaderMap, body: By
     }
 }
 
-/// The twenty-four read tools and four write tools, in a fixed order so a client's menu does not move.
+/// Every managed MCP tool, in a fixed order so a client's menu does not move, before the
+/// active policy hides any of them.
 ///
 /// Nothing here says what a tool is to an agent: each entry's `annotations` come from its
 /// [`tool_class`] through [`annotations_for`], and the class itself is published in the tool
 /// definition's `_meta` (`stardelt.io/class`, MCP `2025-06-18`), so the hints and the class an
 /// agent's policy is written against cannot disagree (stardelt/stardelt#2876).
-pub(crate) fn tools() -> Value {
+pub(crate) fn all_tools() -> Value {
     let mut tools = json!([
         {
             "name": "platform_status",
@@ -955,6 +959,30 @@ pub(crate) fn tools() -> Value {
     tools
 }
 
+/// The managed tools under the built-in defaults (`tools_for(&AgentToolPolicy::default())`).
+#[cfg(test)]
+pub(crate) fn tools() -> Value {
+    tools_for(&crate::agent_tools::AgentToolPolicy::default())
+}
+
+/// The managed tools the active policy enables, in the fixed order of [`all_tools()`].
+/// Locked tools such as `harness_config` always stay in the list.
+pub(crate) fn tools_for(policy: &crate::agent_tools::AgentToolPolicy) -> Value {
+    let all = all_tools();
+    let kept: Vec<Value> = all
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|tool| {
+            let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+            policy.is_tool_enabled(name)
+        })
+        .cloned()
+        .collect();
+    Value::Array(kept)
+}
+
 /// The input of `dashboard_apply`: the dashboard file (`python/stardelt/dashboard_spec.py`, the
 /// format `superset_spec.rs` reads) and a reason. Its own function, so the `json!` literal of
 /// [`tools()`] stays within the macro recursion limit.
@@ -1060,14 +1088,22 @@ async fn engine_caller(state: &Arc<AppState>, caller: &Principal) -> Result<Prin
     })
 }
 
-/// Nova's canonical Agent loop specification, the same JSON the MCP tool `harness_config`
-/// answers.
+/// Nova's canonical Agent loop specification under the built-in defaults.
+#[cfg(test)]
 pub(crate) fn harness_config() -> Value {
+    harness_config_for(&crate::agent_tools::AgentToolPolicy::default())
+}
+
+/// Nova's canonical Agent loop specification, the same JSON the MCP tool `harness_config`
+/// answers, with the prompt, capability card and tool schemas built from the tools the
+/// active policy enables.
+pub(crate) fn harness_config_for(policy: &crate::agent_tools::AgentToolPolicy) -> Value {
+    let tools = tools_for(policy);
     let inline = crate::ask_agent::TaskBudget::inline();
     let pod = crate::ask_agent::TaskBudget::pod();
     json!({
-        "systemPrompt": crate::agent_prompt::agent_prompt(),
-        "capabilityCard": crate::agent_prompt::capability_card(),
+        "systemPrompt": crate::agent_prompt::agent_prompt_for(&tools),
+        "capabilityCard": crate::agent_prompt::capability_card_for(&tools),
         "workedExamples": crate::agent_prompt::worked_examples(),
         "budgets": {
             "inline": {
@@ -1091,7 +1127,7 @@ pub(crate) fn harness_config() -> Value {
             "notPlannable": crate::ask_agent::NOT_PLANNABLE_HINT,
             "budgetSpent": crate::ask_agent::BUDGET_HINT,
         },
-        "tools": crate::ask_agent::openai_tools(&tools(), true, true),
+        "tools": crate::ask_agent::openai_tools(&tools, true, true),
     })
 }
 
@@ -1103,6 +1139,19 @@ pub(crate) async fn call_tool(
     facts: &BearerFacts,
     id: Option<Value>,
     request: &Value,
+) -> Response {
+    let policy = crate::agent_tools::load_policy(state.db.as_ref()).await;
+    call_tool_with_policy(state, cfg, principal, facts, id, request, &policy).await
+}
+
+async fn call_tool_with_policy(
+    state: &Arc<AppState>,
+    cfg: &McpConfig,
+    principal: &Principal,
+    facts: &BearerFacts,
+    id: Option<Value>,
+    request: &Value,
+    policy: &crate::agent_tools::AgentToolPolicy,
 ) -> Response {
     let params = request.get("params").cloned().unwrap_or(Value::Null);
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -1155,6 +1204,57 @@ pub(crate) async fn call_tool(
         .unwrap_or("");
 
     let started = std::time::Instant::now();
+    let known = all_tools()
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .any(|tool| tool.get("name").and_then(Value::as_str) == Some(name));
+    if known && !policy.is_tool_enabled(name) {
+        let arguments_sha256 = arguments_hash(&arguments);
+        let duration_ms = started.elapsed().as_millis() as u64;
+        tracing::info!(
+            target: "audit",
+            sub = %principal.identity.sub,
+            client = facts.client_id.as_deref().unwrap_or(""),
+            tool = %name,
+            status = "denied",
+            duration_ms = duration_ms,
+            arguments_sha256 = %arguments_sha256,
+            reason = %reason,
+            "mcp tool call"
+        );
+        if let Some(pool) = state.db.as_ref() {
+            let agent = facts.agent.as_ref();
+            let target = target_of(name, &arguments);
+            let record = crate::mcp_audit::CallRecord {
+                sub: &principal.identity.sub,
+                client: facts.client_id.as_deref(),
+                tool: name,
+                status: "denied",
+                duration_ms,
+                arguments_sha256: &arguments_sha256,
+                class: tool_class(name),
+                target: target.as_deref(),
+                conversation_id: agent.and_then(|a| a.conversation_id),
+                endpoint: agent
+                    .map(|a| a.endpoint.as_str())
+                    .filter(|endpoint| !endpoint.is_empty()),
+                mode: agent
+                    .map(|a| a.mode.as_str())
+                    .filter(|mode| !mode.is_empty()),
+                approval_id: agent.and_then(|a| a.approval_id.as_deref()),
+            };
+            if let Err(e) = crate::mcp_audit::record(pool, record).await {
+                tracing::warn!(error = %e, "could not store the mcp call");
+            }
+        }
+        return tool_result(
+            id,
+            StatusCode::FORBIDDEN,
+            json!({ "error": format!("tool '{name}' is disabled by platform policy") }),
+        );
+    }
     let (status, body) = match name {
         "platform_status" => (StatusCode::OK, platform_status(state)),
         "catalog_list" => {
@@ -1817,7 +1917,7 @@ pub(crate) async fn call_tool(
         }
         "platform_read" => platform_read(state, principal, &arguments).await,
         "operation_schema" => operation_schema(&arguments),
-        "harness_config" => (StatusCode::OK, harness_config()),
+        "harness_config" => (StatusCode::OK, harness_config_for(policy)),
         "destinations_list" => {
             let response = crate::destinations::list(
                 State(state.clone()),
@@ -5240,6 +5340,138 @@ mod tests {
                 "{operation}: {result}"
             );
         }
+    }
+
+    #[test]
+    fn tools_for_hides_disabled_tools_but_keeps_locked_ones() {
+        let mut policy = crate::agent_tools::AgentToolPolicy::default();
+        assert_eq!(tools_for(&policy), all_tools());
+        policy.disabled_tools = vec!["catalog_list".into(), "harness_config".into()];
+        let tools = tools_for(&policy);
+        let names: Vec<&str> = tools
+            .as_array()
+            .expect("a tool list")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(!names.contains(&"catalog_list"), "{names:?}");
+        assert!(names.contains(&"harness_config"), "{names:?}");
+        assert_eq!(
+            names.len(),
+            all_tools().as_array().expect("all tools").len() - 1
+        );
+    }
+
+    #[test]
+    fn harness_config_for_follows_the_policy() {
+        let default = harness_config_for(&crate::agent_tools::AgentToolPolicy::default());
+        assert!(
+            default["systemPrompt"]
+                .as_str()
+                .expect("system prompt")
+                .contains("catalog_list"),
+            "{default}"
+        );
+        let policy = crate::agent_tools::AgentToolPolicy {
+            disabled_tools: vec!["catalog_list".into()],
+            ..Default::default()
+        };
+        let config = harness_config_for(&policy);
+        let prompt = config["systemPrompt"].as_str().expect("system prompt");
+        let card = config["capabilityCard"].as_str().expect("capability card");
+        assert!(!prompt.contains("catalog_list"), "{prompt}");
+        assert!(!card.contains("catalog_list"), "{card}");
+        let names: Vec<&str> = config["tools"]
+            .as_array()
+            .expect("a tool list")
+            .iter()
+            .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        assert!(!names.contains(&"catalog_list"), "{names:?}");
+        assert!(names.contains(&"catalog_search"), "{names:?}");
+        assert!(!names.contains(&"harness_config"), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn call_tool_denies_a_tool_disabled_by_policy() {
+        let state = crate::router_tests::test_state();
+        let cfg = McpConfig {
+            audience: "stardelt-mcp".into(),
+            max_rows: 200,
+            query_timeout: std::time::Duration::from_secs(60),
+            allowed_clients: vec![],
+            allowed_groups: vec![],
+            calls_per_minute: CALLS_PER_MINUTE,
+            calls: Arc::new(Mutex::new(HashMap::new())),
+            writes_per_hour: WRITES_PER_HOUR,
+            writes: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let principal = Principal {
+            identity: validate("good").expect("identity"),
+            via: "bearer",
+            access_token: Some(Secret::new("mcp-token")),
+            client_id: Some("stardelt-mcp".into()),
+        };
+        let facts = BearerFacts {
+            scopes: vec![READ_SCOPE.to_string()],
+            client_id: Some("stardelt-mcp".into()),
+            agent: None,
+        };
+        let policy = crate::agent_tools::AgentToolPolicy {
+            disabled_tools: vec!["catalog_list".into()],
+            ..Default::default()
+        };
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "catalog_list", "arguments": {} },
+        });
+        let response = call_tool_with_policy(
+            &state,
+            &cfg,
+            &principal,
+            &facts,
+            Some(json!(3)),
+            &request,
+            &policy,
+        )
+        .await;
+        let body = json_body(response).await;
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        assert_eq!(
+            body["result"]["content"][0]["text"],
+            "tool 'catalog_list' is disabled by platform policy",
+            "{body}"
+        );
+        // An unknown tool name is still a JSON-RPC -32602, not a policy denial.
+        let unknown = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "no_such_tool", "arguments": {} },
+        });
+        let body = json_body(
+            call_tool_with_policy(
+                &state,
+                &cfg,
+                &principal,
+                &facts,
+                Some(json!(4)),
+                &unknown,
+                &policy,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(body["error"]["code"], -32602, "{body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("unknown tool"),
+            "{body}"
+        );
     }
 
     #[tokio::test]

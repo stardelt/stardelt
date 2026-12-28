@@ -21,6 +21,14 @@
       "class": "admin",
       "exposed": false
     },
+    "admin_agent_tools_get": {
+      "class": "admin",
+      "exposed": false
+    },
+    "admin_agent_tools_put": {
+      "class": "admin",
+      "exposed": false
+    },
     "admin_catalogs_access_update": {
       "class": "admin",
       "exposed": false
