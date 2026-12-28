@@ -53,7 +53,9 @@ kind: Pod
 metadata:
   name: $pod
   namespace: $NAMESPACE
-  labels: { app.kubernetes.io/part-of: stardelt }
+  labels:
+    app.kubernetes.io/part-of: stardelt
+    app.kubernetes.io/name: s3-bucket-init
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false

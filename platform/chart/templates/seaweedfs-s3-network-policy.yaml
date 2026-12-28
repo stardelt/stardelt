@@ -1,0 +1,104 @@
+{{- if .Values.seaweedfs.enabled }}
+# The S3 gateway's ingress gate (stardelt/stardelt#4148, slice 5 of #3098).
+#
+# Mirrors manifests/seaweedfs-s3-network-policy.yaml for the umbrella chart:
+# 8333 admits only the named platform callers, the compute namespace's
+# Spark/Stream pods, the demo sandbox and the CNPG restore proof; 9327 admits
+# Prometheus from any namespace. The gateway's 9101 stays closed, and JupyterHub
+# single-user pods, Superset, Keycloak, OpenFGA, OpenBao and AgentPods are not peers.
+#
+# To debug from another client, delete the policy for the session:
+#   kubectl delete networkpolicy seaweedfs-s3-ingress -n {{ .Release.Namespace }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: seaweedfs-s3-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: seaweedfs
+      app.kubernetes.io/component: s3
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9327
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lakekeeper
+              app.kubernetes.io/component: catalog
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: trino
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nova
+        - podSelector:
+            matchLabels:
+              tier: airflow
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - pipeline-notebook
+                  - pipeline-spark-pipeline
+                  - pipeline-python
+                  - pipeline-dbt
+                  - pipeline-delta-snapshot
+                  - pipeline-delta-copy
+                  - lakehouse-backup
+                  - offsite-backup
+                  - superset-pg-dump
+                  - airflow-pg-dump
+                  - s3-bucket-init
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: seaweedfs
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}-compute
+          podSelector:
+            matchExpressions:
+              - key: spark-role
+                operator: Exists
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}-compute
+          podSelector:
+            matchLabels:
+              stardelt.io/component: stream
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}-compute
+          podSelector:
+            matchExpressions:
+              - key: sparkoperator.k8s.io/connect-name
+                operator: Exists
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-demo-spark
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: spark-demo
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: stardelt-restore
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: cloudnative-pg
+      ports:
+        - protocol: TCP
+          port: 8333
+{{- end }}

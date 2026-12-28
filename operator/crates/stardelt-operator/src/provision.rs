@@ -1376,6 +1376,38 @@ pub async fn ensure_seaweedfs_network_policy(
     Some(status(NAME, true, "applied: seaweedfs-internal"))
 }
 
+/// The object store's S3 gateway ingress policy (stardelt/stardelt#4148, slice 5 of #3098):
+/// 8333 admits only the named platform callers and 9327 admits Prometheus from any
+/// namespace. For a SeaweedFS lakehouse only; `byoS3` installs no gateway to select.
+pub async fn ensure_seaweedfs_s3_network_policy(
+    ctx: &Context,
+    lh: &Lakehouse,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "seaweedfs-s3-network-policy";
+    if lh.spec.storage.implementation != StorageImpl::Seaweedfs {
+        return None;
+    }
+    if let Err(e) = apply::<NetworkPolicy>(
+        &ctx.client,
+        namespace,
+        &network_policy::seaweedfs_s3_ingress(namespace),
+        lh.spec.dry_run,
+    )
+    .await
+    {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if lh.spec.dry_run {
+        return Some(status(
+            NAME,
+            false,
+            "planned (dry-run): NetworkPolicy seaweedfs-s3-ingress",
+        ));
+    }
+    Some(status(NAME, true, "applied: seaweedfs-s3-ingress"))
+}
+
 /// Trino's ingress policies (stardelt/stardelt#4129, slice 1 of #3098): the coordinator
 /// admits only the named in-cluster callers on 8080 and 8443, and workers accept only
 /// Trino pods on 8080. Applied on every reconcile: the policies select pods by label, so
