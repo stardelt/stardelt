@@ -440,6 +440,8 @@ struct Catalog<'a> {
     /// Whether the caller may write this catalog ([`may_write_table`]), resolved once by the
     /// route. Seeing a table is not enough to change its metadata.
     writable: bool,
+    /// Whether the catalog is an external read-only one (#71): refused even for administrators.
+    external_read_only: bool,
 }
 
 impl Catalog<'_> {
@@ -919,6 +921,7 @@ pub(crate) async fn run_health_once(state: &AppState) -> Result<usize, String> {
             name: &catalog,
             // The health round runs as Nova itself, never for a caller.
             writable: true,
+            external_read_only: false,
         };
         // A table that no longer loads is forgotten; a catalog that cannot be reached is not:
         // it keeps its row and its status, so the next tick tries again.
@@ -1156,10 +1159,16 @@ async fn mark(db: &sqlx::PgPool, catalog: &str, ns: &str, tbl: &str, status: &st
 }
 
 /// The read answer for a loaded table: the promise, its status and what the caller may do.
-fn health_of(loaded: &Loaded, who: &Identity, writable: bool) -> TableFreshness {
+fn health_of(
+    loaded: &Loaded,
+    who: &Identity,
+    writable: bool,
+    external_read_only: bool,
+) -> TableFreshness {
     let can_edit = may_edit(
         who,
         writable,
+        external_read_only,
         property(&loaded.properties, "stardelt.owner").as_deref(),
     )
     .is_ok();
@@ -1194,8 +1203,16 @@ fn health_of(loaded: &Loaded, who: &Identity, writable: bool) -> TableFreshness 
     }
 }
 
-/// The interim rule: who may roll back this table.
-pub fn may_rollback(identity: &Identity, catalog_owner: Option<&str>) -> bool {
+/// The interim rule: who may roll back this table. An external catalog is read-only in v1
+/// (#71), even for an administrator.
+pub fn may_rollback(
+    identity: &Identity,
+    external_read_only: bool,
+    catalog_owner: Option<&str>,
+) -> bool {
+    if external_read_only {
+        return false;
+    }
     if identity.is_admin {
         return true;
     }
@@ -1205,8 +1222,15 @@ pub fn may_rollback(identity: &Identity, catalog_owner: Option<&str>) -> bool {
     }
 }
 
-pub fn rollback_rule(identity: &Identity, catalog_owner: Option<&str>) -> String {
-    if may_rollback(identity, catalog_owner) {
+pub fn rollback_rule(
+    identity: &Identity,
+    external_read_only: bool,
+    catalog_owner: Option<&str>,
+) -> String {
+    if external_read_only {
+        return EXTERNAL_READ_ONLY_ROLLBACK.into();
+    }
+    if may_rollback(identity, external_read_only, catalog_owner) {
         if identity.is_admin {
             return "You can roll back because you are an administrator.".into();
         }
@@ -1228,11 +1252,12 @@ fn documentation(
     loaded: &Loaded,
     who: &Identity,
     writable: bool,
+    external_read_only: bool,
     can_rollback: bool,
     rollback_rule: String,
 ) -> TableDocumentation {
     let owner = property(&loaded.properties, "stardelt.owner");
-    let can_edit = may_edit(who, writable, owner.as_deref()).is_ok();
+    let can_edit = may_edit(who, writable, external_read_only, owner.as_deref()).is_ok();
     let classes = column_classes(&loaded.properties);
     TableDocumentation {
         description: property(&loaded.properties, "comment"),
@@ -1255,7 +1280,7 @@ fn documentation(
             })
             .collect(),
         can_edit,
-        edit_rule: edit_rule(who, writable, owner.as_deref()),
+        edit_rule: edit_rule(who, writable, external_read_only, owner.as_deref()),
         can_rollback,
         rollback_rule,
     }
@@ -1274,6 +1299,15 @@ const READ_ONLY_CATALOG: &str = "you may only read this catalog: changing its ta
 
 /// The `editRule` sentence for the same case.
 const READ_ONLY_RULE: &str = "You can only read this catalog. Changing its tables needs write access to the catalog: ask its owner group or an administrator.";
+
+/// The refusal when the catalog is external and read-only (#71): no caller may write it.
+const EXTERNAL_READ_ONLY_CATALOG: &str = "this catalog is external and read-only: its tables' documentation, owner, freshness, metrics and verified queries cannot be changed here";
+
+/// The `editRule` sentence for an external read-only catalog.
+const EXTERNAL_READ_ONLY_RULE: &str = "This catalog is external and read-only: its tables cannot be changed here, not even by an administrator.";
+
+/// The `rollbackRule` sentence for an external read-only catalog.
+const EXTERNAL_READ_ONLY_ROLLBACK: &str = "This catalog is external and read-only: tables cannot be rolled back here, not even by an administrator.";
 
 /// Whether `caller` may change the metadata of a table in `catalog` — its documentation,
 /// owner, freshness promise, column descriptions, metric definitions and verified queries:
@@ -1298,8 +1332,12 @@ pub(crate) async fn may_write_table(
 pub fn may_edit(
     identity: &Identity,
     catalog_writable: bool,
+    external_read_only: bool,
     current_owner: Option<&str>,
 ) -> Result<(), String> {
+    if external_read_only {
+        return Err(EXTERNAL_READ_ONLY_CATALOG.into());
+    }
     if identity.is_admin {
         return Ok(());
     }
@@ -1317,7 +1355,15 @@ pub fn may_edit(
 
 /// The sentence the read answer carries for `canEdit`. Success cases say why; a refusal
 /// repeats the rule in a sentence fit for a person.
-fn edit_rule(identity: &Identity, catalog_writable: bool, current_owner: Option<&str>) -> String {
+fn edit_rule(
+    identity: &Identity,
+    catalog_writable: bool,
+    external_read_only: bool,
+    current_owner: Option<&str>,
+) -> String {
+    if external_read_only {
+        return EXTERNAL_READ_ONLY_RULE.into();
+    }
     if identity.is_admin {
         return "You can edit because you are an administrator.".into();
     }
@@ -1634,12 +1680,13 @@ async fn read_documentation(
 ) -> Result<TableDocumentation, DocError> {
     let loaded = catalog.load(ns, tbl).await.map_err(catalog_fail)?;
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
-    let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
-    let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
+    let can_rollback_v = may_rollback(who, catalog.external_read_only, catalog_owner.as_deref());
+    let rollback_rule_v = rollback_rule(who, catalog.external_read_only, catalog_owner.as_deref());
     Ok(documentation(
         &loaded,
         who,
         catalog.writable,
+        catalog.external_read_only,
         can_rollback_v,
         rollback_rule_v,
     ))
@@ -1682,17 +1729,23 @@ async fn write_documentation(
 
     let loaded = catalog.load(ns, tbl).await.map_err(catalog_fail)?;
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
-    let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
-    let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
+    let can_rollback_v = may_rollback(who, catalog.external_read_only, catalog_owner.as_deref());
+    let rollback_rule_v = rollback_rule(who, catalog.external_read_only, catalog_owner.as_deref());
     let current = documentation(
         &loaded,
         who,
         catalog.writable,
+        catalog.external_read_only,
         can_rollback_v,
         rollback_rule_v,
     );
-    may_edit(who, catalog.writable, current.owner.as_deref())
-        .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
+    may_edit(
+        who,
+        catalog.writable,
+        catalog.external_read_only,
+        current.owner.as_deref(),
+    )
+    .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
     if !claim_allowed(who, current.owner.as_deref(), &requested.owner) {
         return Err(DocError::new(
             StatusCode::BAD_REQUEST,
@@ -1872,12 +1925,13 @@ async fn write_documentation(
     audit::catalog_doc_event(who, &format!("{ns}.{tbl}"), &changed);
     let loaded = catalog.load(ns, tbl).await.map_err(catalog_fail)?;
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
-    let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
-    let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
+    let can_rollback_v = may_rollback(who, catalog.external_read_only, catalog_owner.as_deref());
+    let rollback_rule_v = rollback_rule(who, catalog.external_read_only, catalog_owner.as_deref());
     let doc = documentation(
         &loaded,
         who,
         catalog.writable,
+        catalog.external_read_only,
         can_rollback_v,
         rollback_rule_v,
     );
@@ -1955,7 +2009,7 @@ async fn freshness_for(
     tbl: &str,
 ) -> Result<TableFreshness, DocError> {
     let loaded = catalog.load(ns, tbl).await.map_err(catalog_fail)?;
-    let mut view = health_of(&loaded, who, catalog.writable);
+    let mut view = health_of(&loaded, who, catalog.writable, catalog.external_read_only);
     view = with_pipeline_checks(state, who, catalog.name, ns, tbl, view).await;
     // A state-store hiccup must not turn a health read into an error: `null` already means
     // "no check information".
@@ -2046,7 +2100,7 @@ async fn health_list(
                 continue;
             };
             checked += 1;
-            let health = health_of(&loaded, who, catalog.writable);
+            let health = health_of(&loaded, who, catalog.writable, catalog.external_read_only);
             if health.promise.is_none() {
                 continue;
             }
@@ -2123,8 +2177,13 @@ async fn write_freshness(
 
     let loaded = catalog.load(ns, tbl).await.map_err(catalog_fail)?;
     let owner = property(&loaded.properties, "stardelt.owner");
-    may_edit(who, catalog.writable, owner.as_deref())
-        .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
+    may_edit(
+        who,
+        catalog.writable,
+        catalog.external_read_only,
+        owner.as_deref(),
+    )
+    .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
 
     // A promise that names destinations is checked against the state store's `destination`
     // rows now, so a typo is a sentence here and not silence later (#402 point 3).
@@ -2350,17 +2409,23 @@ where
 
     let loaded = catalog.load(ns, tbl).await.map_err(catalog_fail)?;
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
-    let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
-    let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
+    let can_rollback_v = may_rollback(who, catalog.external_read_only, catalog_owner.as_deref());
+    let rollback_rule_v = rollback_rule(who, catalog.external_read_only, catalog_owner.as_deref());
     let current = documentation(
         &loaded,
         who,
         catalog.writable,
+        catalog.external_read_only,
         can_rollback_v,
         rollback_rule_v,
     );
-    may_edit(who, catalog.writable, current.owner.as_deref())
-        .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
+    may_edit(
+        who,
+        catalog.writable,
+        catalog.external_read_only,
+        current.owner.as_deref(),
+    )
+    .map_err(|e| DocError::new(StatusCode::FORBIDDEN, e))?;
 
     let Some(field) = loaded.columns.iter().find(|c| c.name == column) else {
         return Err(DocError::new(StatusCode::NOT_FOUND, "no such column"));
@@ -2381,12 +2446,13 @@ where
         }
     };
     let catalog_owner = catalog_owner_from_kube(state, catalog.name).await;
-    let can_rollback_v = may_rollback(who, catalog_owner.as_deref());
-    let rollback_rule_v = rollback_rule(who, catalog_owner.as_deref());
+    let can_rollback_v = may_rollback(who, catalog.external_read_only, catalog_owner.as_deref());
+    let rollback_rule_v = rollback_rule(who, catalog.external_read_only, catalog_owner.as_deref());
     let doc = documentation(
         &loaded,
         who,
         catalog.writable,
+        catalog.external_read_only,
         can_rollback_v,
         rollback_rule_v,
     );
@@ -2514,6 +2580,7 @@ pub(crate) async fn documentation_for(
         authorization: authorization.as_deref(),
         name: &name,
         writable: may_write_table(s, caller, &name).await,
+        external_read_only: crate::catalog::catalog_external_read_only(s, &name).await,
     };
     match read_documentation(s, &client, &who, ns, tbl).await {
         Ok(doc) => Ok((name, doc)),
@@ -2567,6 +2634,7 @@ pub async fn update(
         authorization: authorization.as_deref(),
         name: &name,
         writable: may_write_table(&s, caller, &name).await,
+        external_read_only: crate::catalog::catalog_external_read_only(&s, &name).await,
     };
     match write_documentation(&s, &catalog, &who, &ns, &tbl, req).await {
         Ok(doc) => Json(doc).into_response(),
@@ -2617,6 +2685,7 @@ pub async fn health(
         authorization: authorization.as_deref(),
         name: &name,
         writable: may_write_table(&s, caller, &name).await,
+        external_read_only: crate::catalog::catalog_external_read_only(&s, &name).await,
     };
     match freshness_for(&s, &catalog, &who, &ns, &tbl).await {
         Ok(view) => Json(view).into_response(),
@@ -2662,6 +2731,7 @@ pub async fn list_health(
         authorization: authorization.as_deref(),
         name: &name,
         writable: may_write_table(&s, caller, &name).await,
+        external_read_only: crate::catalog::catalog_external_read_only(&s, &name).await,
     };
     match health_list(&s, &who, &catalog).await {
         Ok(answer) => Json(answer).into_response(),
@@ -2714,6 +2784,7 @@ pub async fn update_health(
         authorization: authorization.as_deref(),
         name: &name,
         writable: may_write_table(&s, caller, &name).await,
+        external_read_only: crate::catalog::catalog_external_read_only(&s, &name).await,
     };
     match write_freshness(&s, &catalog, &who, &ns, &tbl, req).await {
         Ok(view) => Json(view).into_response(),
@@ -2767,6 +2838,7 @@ pub async fn update_column(
         authorization: authorization.as_deref(),
         name: &name,
         writable: may_write_table(&s, caller, &name).await,
+        external_read_only: crate::catalog::catalog_external_read_only(&s, &name).await,
     };
     let trino_state = Arc::clone(&s);
     let result = write_column_description(
@@ -3136,6 +3208,7 @@ mod tests {
             authorization: None,
             name: "warehouse",
             writable: true,
+            external_read_only: false,
         }
     }
 
@@ -3860,22 +3933,25 @@ mod tests {
     #[tokio::test]
     async fn interim_rule_table() {
         let owner = Some("data-eng");
-        assert!(may_edit(&admin(), true, owner).is_ok(), "an administrator");
         assert!(
-            may_edit(&who("ada", &["data-eng"], false), true, owner).is_ok(),
+            may_edit(&admin(), true, false, owner).is_ok(),
+            "an administrator"
+        );
+        assert!(
+            may_edit(&who("ada", &["data-eng"], false), true, false, owner).is_ok(),
             "a member of the owner group"
         );
         assert!(
-            may_edit(&who("ada", &["/data-eng"], false), true, owner).is_ok(),
+            may_edit(&who("ada", &["/data-eng"], false), true, false, owner).is_ok(),
             "Keycloak's full group path matches"
         );
         assert_eq!(
-            may_edit(&who("bob", &["analytics"], false), true, owner)
+            may_edit(&who("bob", &["analytics"], false), true, false, owner)
                 .expect_err("not the owner group"),
             "only members of the owner group data-eng and administrators may edit this"
         );
         assert!(
-            may_edit(&who("bob", &[], false), true, None).is_ok(),
+            may_edit(&who("bob", &[], false), true, false, None).is_ok(),
             "anybody may edit an ownerless table"
         );
 
@@ -3985,10 +4061,10 @@ mod tests {
                         loaded.properties.remove("stardelt.owner");
                     }
                 }
-                let doc = documentation(&loaded, identity, true, false, "".to_string());
+                let doc = documentation(&loaded, identity, true, false, false, "".to_string());
                 assert_eq!(
                     doc.can_edit,
-                    may_edit(identity, true, owner).is_ok(),
+                    may_edit(identity, true, false, owner).is_ok(),
                     "canEdit must be the rule for {owner:?}"
                 );
                 assert!(!doc.edit_rule.is_empty());
@@ -4252,7 +4328,7 @@ mod tests {
         );
 
         let loaded = parse_loaded(&load_fixture().to_string()).expect("the fixture parses");
-        let view = health_of(&loaded, &admin(), true);
+        let view = health_of(&loaded, &admin(), true, false);
         assert_eq!(view.status, "grey");
         assert_eq!(view.detail, NO_PROMISE);
         assert!(view.promise.is_none());
@@ -4598,7 +4674,7 @@ mod tests {
                 ),
             );
         let loaded = parse_loaded(&body.to_string()).expect("the fixture parses");
-        let view = health_of(&loaded, &admin(), true);
+        let view = health_of(&loaded, &admin(), true, false);
         assert!(
             view.pipeline_checks.is_none(),
             "a promise without checkPipeline answers no checks"
@@ -4945,21 +5021,52 @@ mod tests {
     fn a_read_only_catalog_refuses_every_editor_but_an_administrator() {
         let member = who("ada", &["data-eng"], false);
         assert_eq!(
-            may_edit(&member, false, Some("data-eng")).expect_err("read-only catalog"),
+            may_edit(&member, false, false, Some("data-eng")).expect_err("read-only catalog"),
             READ_ONLY_CATALOG,
             "even the owner group needs write access to the catalog"
         );
         assert_eq!(
-            may_edit(&member, false, None).expect_err("read-only catalog"),
+            may_edit(&member, false, false, None).expect_err("read-only catalog"),
             READ_ONLY_CATALOG,
             "an ownerless table is no exception"
         );
-        assert!(may_edit(&admin(), false, None).is_ok(), "an administrator");
-        assert_eq!(edit_rule(&member, false, None), READ_ONLY_RULE);
+        assert!(
+            may_edit(&admin(), false, false, None).is_ok(),
+            "an administrator"
+        );
+        assert_eq!(edit_rule(&member, false, false, None), READ_ONLY_RULE);
         assert_eq!(
-            edit_rule(&admin(), false, None),
+            edit_rule(&admin(), false, false, None),
             "You can edit because you are an administrator."
         );
+    }
+
+    #[test]
+    fn an_external_read_only_catalog_refuses_everyone_including_an_administrator() {
+        let member = who("ada", &["data-eng"], false);
+        for identity in [&member, &admin()] {
+            assert_eq!(
+                may_edit(identity, true, true, Some("data-eng"))
+                    .expect_err("external read-only catalog"),
+                EXTERNAL_READ_ONLY_CATALOG,
+                "write access does not make an external catalog editable"
+            );
+            assert_eq!(
+                edit_rule(identity, true, true, None),
+                EXTERNAL_READ_ONLY_RULE
+            );
+            assert!(
+                !may_rollback(identity, true, Some("data-eng")),
+                "an external catalog cannot be rolled back"
+            );
+            assert_eq!(
+                rollback_rule(identity, true, Some("data-eng")),
+                EXTERNAL_READ_ONLY_ROLLBACK
+            );
+        }
+        // The same rules leave an internal catalog alone.
+        assert!(may_edit(&admin(), true, false, None).is_ok());
+        assert!(may_rollback(&admin(), false, None));
     }
 
     #[tokio::test]

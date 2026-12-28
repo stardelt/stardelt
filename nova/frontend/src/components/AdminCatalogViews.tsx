@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import type { AdminCatalog, AdminCatalogCondition } from '../api'
 import EnvironmentBadge from './EnvironmentBadge'
+import ExternalBadge from './ExternalBadge'
 import LayerBadge from './LayerBadge'
 import { StatusBadge } from './StatusBadge'
 import { Badge } from '@/components/ui/badge'
@@ -94,6 +95,7 @@ export function ByCatalog({
                     <span className="font-mono font-medium break-words">{catalog.name}</span>
                     <LayerBadge layer={catalog.layer} />
                     <EnvironmentBadge environment={catalog.environment} />
+                    <ExternalBadge external={catalog.external} />
                   </div>
                   {catalog.displayName && (
                     <div className="text-xs text-text-mute break-words">{catalog.displayName}</div>

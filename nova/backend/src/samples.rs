@@ -107,7 +107,7 @@ pub struct SampleLoaded {
         (status = 201, description = "The sample was created; `rows` is its row count", body = SampleLoaded),
         (status = 200, description = "The sample was already there; `created` is false", body = SampleLoaded),
         (status = 400, description = "The engine refused the statement, or the catalog name is invalid", body = crate::openapi::ErrorResponse),
-        (status = 403, description = "The caller may not browse that catalog", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "The caller may not browse that catalog, or the catalog is external and read-only", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such sample, or no such catalog", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The query engine is not reachable", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -133,6 +133,15 @@ pub async fn load(
         Ok(scope) => scope,
         Err(response) => return response,
     };
+    if crate::catalog::catalog_external_read_only(&s, &catalog).await {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": format!("catalog '{catalog}' is external and read-only: samples cannot be loaded into it")
+            })),
+        )
+            .into_response();
+    }
     let exists = match execute_from(&s, exists_sql(&catalog), caller, "nova-samples").await {
         Ok(answer) => {
             answer

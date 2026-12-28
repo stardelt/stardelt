@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../api'
+import { useCatalogs } from '../catalogList'
 import ErrorBox from './ErrorBox'
 import ObjectIcon from './ObjectIcon'
 import { buttonVariants } from '@/components/ui/button'
@@ -23,6 +24,8 @@ export default function SchemaOverview({ catalog, ns }: { catalog: string; ns: s
     queryFn: () => api.tables(ns, catalog),
   })
   const identifiers = tables.data?.identifiers ?? []
+  const catalogs = useCatalogs()
+  const isExternal = catalogs.data?.catalogs?.find((row) => row.name === catalog)?.source === 'external'
 
   const openTable = (tbl: string) => {
     setParams(new URLSearchParams({ catalog, ns, tbl }))
@@ -38,7 +41,9 @@ export default function SchemaOverview({ catalog, ns }: { catalog: string; ns: s
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">Tables and views ({identifiers.length})</h2>
-        <Link to="/data" className={cn(buttonVariants({ variant: 'raised' }))}>Load data</Link>
+        {!isExternal && (
+          <Link to="/data" className={cn(buttonVariants({ variant: 'raised' }))}>Load data</Link>
+        )}
       </div>
 
       {tables.isLoading ? (

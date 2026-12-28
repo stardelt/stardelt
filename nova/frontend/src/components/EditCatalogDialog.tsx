@@ -57,9 +57,16 @@ export function EditCatalogDialog({
   const ownerInput = useRef<HTMLInputElement>(null)
   const nextKey = useRef(catalog.grants.length)
 
+  const externalReadOnly = catalog.source === 'external' && catalog.external?.readOnly !== false
   const [owner, setOwner] = useState(catalog.owner ?? '')
   const [managedAccess, setManagedAccess] = useState(catalog.managedAccess)
-  const [rows, setRows] = useState<GrantRow[]>(() => grantRows(catalog.grants))
+  const [rows, setRows] = useState<GrantRow[]>(() =>
+    grantRows(
+      externalReadOnly
+        ? catalog.grants.filter((grant) => grant.verb !== 'write' && grant.verb !== 'create')
+        : catalog.grants,
+    ),
+  )
   const [tags, setTags] = useState<string[]>(() => catalog.tags ?? [])
   const [tagDraft, setTagDraft] = useState('')
   const [tagError, setTagError] = useState<string | null>(null)
@@ -117,6 +124,7 @@ export function EditCatalogDialog({
   ]
 
   function toggle(key: number, verb: Verb, checked: boolean) {
+    if (externalReadOnly && (verb === 'write' || verb === 'create')) return
     setConfirming(false)
     setRows((current) =>
       current.map((row) => {
@@ -289,6 +297,11 @@ export function EditCatalogDialog({
 
               <fieldset className="space-y-2">
                 <legend className="label">Grants</legend>
+                {externalReadOnly && (
+                  <p className="text-xs text-text-mute">
+                    This catalog is external and read-only: write and create cannot be granted.
+                  </p>
+                )}
                 {rows.length === 0 && (
                   <p className="text-sm text-text-mute">
                     No grants. Only administrators can use this catalog.
@@ -309,21 +322,29 @@ export function EditCatalogDialog({
                       </Button>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                      {VERBS.map((verb) => (
-                        <label key={verb} className="inline-flex items-center gap-1.5 text-xs">
-                          <input
-                            type="checkbox"
-                            className="accent-accent"
-                            checked={row.verbs.includes(verb)}
-                            aria-label={`${verb} for ${row.group}`}
-                            onChange={(event) => toggle(row.key, verb, event.target.checked)}
-                          />
-                          <span>{verb}</span>
-                          {verb === 'manage' && (
-                            <span className="text-text-mute">(grant and revoke on this catalog)</span>
-                          )}
-                        </label>
-                      ))}
+                      {VERBS.map((verb) => {
+                        const locked =
+                          externalReadOnly && (verb === 'write' || verb === 'create')
+                        return (
+                          <label key={verb} className="inline-flex items-center gap-1.5 text-xs">
+                            <input
+                              type="checkbox"
+                              className="accent-accent"
+                              checked={row.verbs.includes(verb) && !locked}
+                              disabled={locked}
+                              aria-label={`${verb} for ${row.group}`}
+                              onChange={(event) => toggle(row.key, verb, event.target.checked)}
+                            />
+                            <span>{verb}</span>
+                            {locked && (
+                              <span className="text-text-mute">(read-only catalog)</span>
+                            )}
+                            {verb === 'manage' && (
+                              <span className="text-text-mute">(grant and revoke on this catalog)</span>
+                            )}
+                          </label>
+                        )
+                      })}
                     </div>
                   </div>
                 ))}

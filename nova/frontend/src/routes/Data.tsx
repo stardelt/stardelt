@@ -77,7 +77,8 @@ function LoadForm() {
   const [content, setContent] = useState(SAMPLE_CSV)
   const [result, setResult] = useState<UploadResult | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const writable = (catalogs.data?.catalogs ?? []).filter((c: Catalog) => c.canWrite !== false)
+  const selectable = (catalogs.data?.catalogs ?? []).filter((c: Catalog) => c.source !== 'external')
+  const writable = selectable.filter((c: Catalog) => c.canWrite !== false)
   const [catalog, setCatalog] = useState('')
 
   const upload = useMutation({
@@ -98,7 +99,7 @@ function LoadForm() {
           <Field label="Catalog">
             <select value={catalog} onChange={e => setCatalog(e.target.value)} className="input">
               <option value="">Default (first writable)</option>
-              {(writable.length ? writable : catalogs.data?.catalogs ?? []).map((c: Catalog) => (
+              {(writable.length ? writable : selectable).map((c: Catalog) => (
                 <option key={c.name} value={c.name}>{c.name}</option>
               ))}
             </select>
@@ -221,7 +222,8 @@ function TransferForm() {
   const [result, setResult] = useState<TransferResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [catalog, setCatalog] = useState('')
-  const writable = (catalogs.data?.catalogs ?? []).filter((c: Catalog) => c.canWrite !== false)
+  const selectable = (catalogs.data?.catalogs ?? []).filter((c: Catalog) => c.source !== 'external')
+  const writable = selectable.filter((c: Catalog) => c.canWrite !== false)
 
   const transfer = useMutation({
     mutationFn: api.transfer,
@@ -242,7 +244,7 @@ function TransferForm() {
         <Field label="Catalog">
           <select value={catalog} onChange={e => setCatalog(e.target.value)} className="input">
             <option value="">Default (first writable)</option>
-            {(writable.length ? writable : catalogs.data?.catalogs ?? []).map((c: Catalog) => (
+            {(writable.length ? writable : selectable).map((c: Catalog) => (
               <option key={c.name} value={c.name}>{c.name}</option>
             ))}
           </select>

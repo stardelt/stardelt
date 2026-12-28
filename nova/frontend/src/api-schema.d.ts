@@ -3714,6 +3714,7 @@ export interface components {
              *     production`; absent otherwise (the default is development, #103).
              */
             environment?: string | null;
+            external?: components["schemas"]["ExternalCatalogInfo"] | null;
             /**
              * Format: int64
              * @description `metadata.generation`.
@@ -3747,6 +3748,8 @@ export interface components {
             phase: string;
             /** @description `metadata.resourceVersion`: the version this row was read at. */
             resourceVersion?: string | null;
+            /** @description `spec.source`: `internal` (the default) or `external` (#71). */
+            source: string;
             /** @description `spec.tags`, in the order the resource declares them, empty when it declares none. */
             tags: string[];
             /** @description `status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it. */
@@ -4433,6 +4436,16 @@ export interface components {
             /** @description `CatalogReady`, `GrantsReady` or `Drift`. */
             type: string;
         };
+        /**
+         * @description The remote source of an external catalog (#71): read-only in v1 and its optional source
+         *     environment. Never the connection's secret or remote catalog URI.
+         */
+        CatalogExternalInfo: {
+            /** @description `spec.external.environment`, or absent when the catalog declares none. */
+            environment?: string | null;
+            /** @description `spec.external.readOnly`: `true` in v1; foreign writes are refused even for admins. */
+            readOnly: boolean;
+        };
         /** @description One declared grant: a group and one verb. */
         CatalogGrant: {
             group: string;
@@ -4459,6 +4472,7 @@ export interface components {
              *     production`; absent otherwise (the default is development, #103).
              */
             environment?: string | null;
+            external?: components["schemas"]["CatalogExternalInfo"] | null;
             /**
              * @description `spec.grants` of the catalog's `Catalog` resource, in the order it declares them:
              *     one group and one verb each, empty when there is no resource or no grant.
@@ -4481,6 +4495,8 @@ export interface components {
              *     when there is no resource or it names no owner (stardelt-nova#577).
              */
             owner?: string | null;
+            /** @description Where the catalog's data comes from: `internal` (the default) or `external` (#71). */
+            source: string;
             /**
              * @description `spec.tags` of the catalog's `Catalog` resource, in the order it declares them:
              *     free `key` or `key=value` tags, empty when there is no resource or no tag.
@@ -5360,6 +5376,18 @@ export interface components {
             lastRun: components["schemas"]["EvalLastRun"] | null;
             ownerGroup: string;
             question: string;
+        };
+        /**
+         * @description The remote source of an external `Catalog` (#71): the connection it reads through, whether
+         *     it is read-only, and its optional source environment. Never the connection's secret or URI.
+         */
+        ExternalCatalogInfo: {
+            /** @description `spec.external.connectionRef`: the `iceberg-rest` `Connection` in the same namespace. */
+            connectionRef: string;
+            /** @description `spec.external.environment`, or absent when the catalog declares none. */
+            environment?: string | null;
+            /** @description `spec.external.readOnly`: `true` in v1. */
+            readOnly: boolean;
         };
         /** @description One label/value pair about an app, as Nova can honestly observe it. */
         Fact: {
@@ -19559,7 +19587,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The caller may not browse that catalog */
+            /** @description The caller may not browse that catalog, or the catalog is external and read-only */
             403: {
                 headers: {
                     [name: string]: unknown;
