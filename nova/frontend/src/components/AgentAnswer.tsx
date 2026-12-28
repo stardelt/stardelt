@@ -524,7 +524,7 @@ const HEADER: Record<'pending' | 'approved' | 'rejected' | 'failed' | 'expired',
   pending: { text: 'Not run — you decide', text_class: 'text-warn', box: 'border-warn/40 bg-warn/5' },
   approved: { text: 'Ran as you', text_class: 'text-ok', box: 'border-ok/40 bg-ok/5' },
   rejected: { text: 'Rejected — nothing ran', text_class: 'text-text-dim', box: 'border-border' },
-  failed: { text: 'Failed — the engine refused it', text_class: 'text-bad', box: 'border-red-400/40 bg-red-400/5' },
+  failed: { text: 'Failed — the engine refused it', text_class: 'text-bad', box: 'border-bad/40 bg-bad/5' },
   expired: { text: 'Expired — nothing ran', text_class: 'text-text-dim', box: 'border-border' },
 }
 

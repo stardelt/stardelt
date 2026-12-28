@@ -136,7 +136,7 @@ export default function Settings() {
           <Button type="button" variant="raised" size="sm" onClick={checkForUpdates} disabled={checking}>
             {checking ? 'Checking…' : 'Check for updates'}
           </Button>
-          {checkError && <span className="text-xs text-red-500">{checkError}</span>}
+          {checkError && <span className="text-xs text-bad">{checkError}</span>}
         </div>
       </section>
 

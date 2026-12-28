@@ -44,7 +44,7 @@ export function AgentThread({ turns, busy, variant, onAskAgain, onContinueInWork
             {turn.error && (
               turn.error.budget
                 ? <div role="status" className="rounded-[10px] border border-border bg-bg-soft p-3 text-sm text-text-dim">{turn.error.message}</div>
-                : <div role="alert" className="rounded-[10px] border border-red-400/40 bg-red-400/10 p-3 text-sm text-bad">{turn.error.message}</div>
+                : <div role="alert" className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad">{turn.error.message}</div>
             )}
             {turn.stopped && (
               <div className="flex items-center gap-3">

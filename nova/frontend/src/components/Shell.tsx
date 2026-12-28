@@ -264,7 +264,7 @@ export default function Shell() {
       collapsed ? 'md:grid-cols-[64px_minmax(0,1fr)]' : 'md:grid-cols-[250px_minmax(0,1fr)]',
     ].join(' ')}>
       {me.data?.stage_kind === 'prod' && me.data?.stage_name && (
-        <div aria-hidden="true" className="fixed inset-x-0 top-0 h-[3px] bg-amber-500 z-50 pointer-events-none" />
+        <div aria-hidden="true" className="fixed inset-x-0 top-0 h-[3px] bg-warn z-50 pointer-events-none" />
       )}
       <a
         href="#main"
