@@ -1410,6 +1410,22 @@
         "exposed": true
       }
     },
+    "pipelines_flow": {
+      "method": "GET",
+      "path": "/api/pipelines/{namespace}/{name}/flow",
+      "path_params": [
+        "namespace",
+        "name"
+      ],
+      "query_params": [
+        "days"
+      ],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
     "pipelines_get": {
       "method": "GET",
       "path": "/api/pipelines/{namespace}/{name}",
