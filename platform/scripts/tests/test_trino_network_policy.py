@@ -270,6 +270,16 @@ class WiringTest(unittest.TestCase):
             "every Trino TLS probe must carry app.kubernetes.io/name=nova",
         )
 
+    def test_trino_tls_probes_wait_for_the_network_policy_sync(self):
+        # A fresh pod's NetworkPolicy is programmed after the container starts
+        # (stardelt/stardelt#4161); the probe waits for the admitted path to answer.
+        text = VERIFY_TLS.read_text(encoding="utf-8")
+        self.assertIn(
+            '"command": ["sh", "-c", os.environ["READY"] + os.environ["SCRIPT"]]',
+            text,
+        )
+        self.assertIn("curl -ks -o /dev/null -m 2 $HTTPS_URL/v1/info", text)
+
 
 class VerifyPortsTest(unittest.TestCase):
     def run_verify_ports(self, shim):
