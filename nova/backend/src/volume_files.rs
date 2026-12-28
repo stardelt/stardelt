@@ -22,18 +22,25 @@ use kube::api::{Api, ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use stardelt_crds::connection::{
+    Connection, ConnectionType, join_s3_prefix, s3_settings_ok,
+};
 use stardelt_crds::volume::Volume as VolumeKind;
 use utoipa::ToSchema;
+use url::Url;
 
 use crate::AppState;
 use crate::auth::{Identity, Principal};
 use crate::notebooks::NotebookConfig;
 use crate::volumes::caller_verbs;
-use rusty_s3::S3Action;
+use rusty_s3::{S3Action, UrlStyle};
 
 const S3_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const PRESIGN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const S3_REGION: &str = "us-east-1";
+/// Where the operator projects external volume connection credentials:
+/// `<mount>/<connection>/{accessKeyId,secretAccessKey}`.
+const VOLUME_KEYS_PATH: &str = "/var/run/stardelt/volume-keys";
 pub(crate) const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
 /// Seconds since the Unix epoch from the standard library's clock: the workspace
@@ -57,7 +64,13 @@ pub struct VolumeStore {
     http: reqwest::Client,
     bucket: rusty_s3::Bucket,
     credentials: rusty_s3::Credentials,
-    link_key: [u8; 32],
+}
+
+/// A fresh per-process HMAC key for volume presigned links.
+pub(crate) fn new_link_key() -> Result<[u8; 32], String> {
+    let mut link_key = [0u8; 32];
+    getrandom::fill(&mut link_key).map_err(|_| "no randomness for the link key".to_string())?;
+    Ok(link_key)
 }
 
 impl VolumeStore {
@@ -69,20 +82,11 @@ impl VolumeStore {
             S3_REGION,
         )
         .map_err(|e| format!("the S3 endpoint or bucket is not usable: {e}"))?;
-        let mut link_key = [0u8; 32];
-        getrandom::fill(&mut link_key).map_err(|_| "no randomness for the link key".to_string())?;
         Ok(Self {
             http,
             bucket,
             credentials: rusty_s3::Credentials::new(config.access_key, config.secret_key.expose()),
-            link_key,
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_link_key(mut self, key: [u8; 32]) -> Self {
-        self.link_key = key;
-        self
     }
 
     pub fn from_env(http: reqwest::Client) -> Result<Option<Self>, String> {
@@ -105,21 +109,52 @@ impl VolumeStore {
         }
     }
 
-    async fn send(
-        &self,
-        request: reqwest::RequestBuilder,
-    ) -> Result<reqwest::Response, VolumeStoreError> {
-        let response = request.timeout(S3_TIMEOUT).send().await.map_err(|e| {
-            tracing::warn!(error = %e, "volume store request failed");
-            VolumeStoreError::Unreachable
-        })?;
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            tracing::warn!(status, "volume store refused a request");
-            return Err(VolumeStoreError::Refused(status));
-        }
-        Ok(response)
+}
+
+async fn send_s3(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, VolumeStoreError> {
+    let response = request.timeout(S3_TIMEOUT).send().await.map_err(|e| {
+        tracing::warn!(error = %e, "volume store request failed");
+        VolumeStoreError::Unreachable
+    })?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        tracing::warn!(status, "volume store refused a request");
+        return Err(VolumeStoreError::Refused(status));
     }
+    Ok(response)
+}
+
+/// Where the projected external-volume credentials live; `NOVA_VOLUME_KEYS_DIR` is the
+/// test seam, matching the operator's `/var/run/stardelt/volume-keys` mount.
+pub(crate) fn volume_keys_dir() -> std::path::PathBuf {
+    match std::env::var("NOVA_VOLUME_KEYS_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
+        _ => std::path::PathBuf::from(VOLUME_KEYS_PATH),
+    }
+}
+
+/// The S3 key pair projected for `connection`, or `None` when the mount does not hold both
+/// fields yet. The names can only be a resource name; a path separator is refused.
+pub(crate) fn read_connection_s3_creds(connection: &str) -> Option<rusty_s3::Credentials> {
+    if connection.is_empty()
+        || connection.len() > 40
+        || connection.contains('/')
+        || connection.contains('\\')
+        || connection.contains("..")
+    {
+        return None;
+    }
+    let base = volume_keys_dir().join(connection);
+    let key = std::fs::read_to_string(base.join("accessKeyId")).ok()?;
+    let secret = std::fs::read_to_string(base.join("secretAccessKey")).ok()?;
+    let key = key.trim();
+    let secret = secret.trim();
+    if key.is_empty() || secret.is_empty() {
+        return None;
+    }
+    Some(rusty_s3::Credentials::new(key.to_string(), secret.to_string()))
 }
 
 /// A Kubernetes object name (DNS-1123 label): the only shape a volume `{name}` may take.
@@ -212,12 +247,146 @@ pub(crate) fn refuse(
         .into_response()
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+/// Where the target's bytes live: the platform volume store, or the external connection's
+/// bucket and projected key pair.
+pub(crate) enum TargetBackend {
+    Managed,
+    External {
+        bucket: rusty_s3::Bucket,
+        credentials: rusty_s3::Credentials,
+    },
+}
+
 pub(crate) struct Target {
     pub name: String,
     pub prefix: String,
-    pub purpose: String,
+    pub backend: TargetBackend,
+}
+
+fn external_connection_unavailable(name: &str) -> Response {
+    refuse(
+        StatusCode::CONFLICT,
+        "external_connection_unavailable",
+        format!("volume {name} has no usable external storage connection"),
+    )
+}
+
+fn valid_connection_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 40
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && bytes.last().is_some_and(|&b| b != b'-')
+}
+
+/// Resolve the `s3` connection behind an external volume, re-verifying everything the
+/// operator checked: type, usability by the catalog owner, settings and readiness. Every
+/// refusal is the same volume-only sentence, so no connection, bucket, endpoint or prefix
+/// leaks. Missing projected credentials are a separate 503.
+#[allow(clippy::result_large_err)]
+async fn external_backend(
+    client: kube::Client,
+    name: &str,
+    catalog: &str,
+    external: &serde_json::Map<String, Value>,
+) -> Result<(String, TargetBackend), Response> {
+    let connection_name = external
+        .get("connection")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !valid_connection_name(connection_name) {
+        return Err(external_connection_unavailable(name));
+    }
+    let catalog_api = crate::admin_catalogs::catalogs_api(client.clone());
+    let owner = match catalog_api.get_opt(catalog).await {
+        Ok(Some(obj)) => serde_json::to_value(&obj)
+            .ok()
+            .and_then(|v| {
+                v.get("spec")
+                    .and_then(|s| s.get("owner"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            }),
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "catalog lookup for external volume failed");
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "cluster_unavailable",
+                "the cluster did not answer",
+            ));
+        }
+    };
+    let Some(owner) = owner.filter(|owner| !owner.is_empty()) else {
+        return Err(external_connection_unavailable(name));
+    };
+    let conn_api: Api<Connection> = Api::namespaced(client, &crate::cluster::namespace());
+    let connection = match conn_api.get_opt(connection_name).await {
+        Ok(Some(connection)) => connection,
+        Ok(None) => return Err(external_connection_unavailable(name)),
+        Err(e) => {
+            tracing::warn!(error = %e, "connection lookup for external volume failed");
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "cluster_unavailable",
+                "the cluster did not answer",
+            ));
+        }
+    };
+    if connection.spec.type_ != ConnectionType::S3
+        || !connection.spec.usable_by_group(&owner)
+        || s3_settings_ok(&connection.spec.config).is_err()
+        || !connection
+            .status
+            .as_ref()
+            .is_some_and(|status| status.ready)
+    {
+        return Err(external_connection_unavailable(name));
+    }
+    let Some(credentials) = read_connection_s3_creds(connection_name) else {
+        return Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "credentials_unavailable",
+            format!("the credentials for volume {name}'s external storage are not available yet"),
+        ));
+    };
+    let config = &connection.spec.config;
+    let bucket_name = config.get("bucket").cloned().unwrap_or_default();
+    let region = config
+        .get("region")
+        .cloned()
+        .unwrap_or_else(|| S3_REGION.to_string());
+    let custom_endpoint = config.get("endpoint").cloned();
+    let endpoint_url = match &custom_endpoint {
+        Some(endpoint) => endpoint.clone(),
+        None => format!("https://s3.{region}.amazonaws.com"),
+    };
+    let endpoint = Url::parse(&endpoint_url).map_err(|_| external_connection_unavailable(name))?;
+    let style = match config.get("pathStyle").map(String::as_str) {
+        Some("true") => UrlStyle::Path,
+        Some("false") => UrlStyle::VirtualHost,
+        _ if custom_endpoint.is_some() => UrlStyle::Path,
+        _ => UrlStyle::VirtualHost,
+    };
+    let bucket = rusty_s3::Bucket::new(endpoint, style, bucket_name, region)
+        .map_err(|_| external_connection_unavailable(name))?;
+    let ext_prefix = external.get("prefix").and_then(Value::as_str);
+    let joined = join_s3_prefix(config.get("prefix").map(String::as_str), ext_prefix);
+    let prefix = if joined.is_empty() {
+        String::new()
+    } else {
+        format!("{joined}/")
+    };
+    Ok((
+        prefix,
+        TargetBackend::External {
+            bucket,
+            credentials,
+        },
+    ))
 }
 
 /// The volume half of [`authorize`]: the Volume and catalog reads with their
@@ -282,39 +451,65 @@ pub(crate) async fn lookup(state: &AppState, name: &str) -> Result<Target, Respo
             format!("no volume {name}"),
         ));
     }
-    let purpose = spec
-        .get("purpose")
-        .and_then(Value::as_str)
-        .unwrap_or("data")
-        .to_string();
-    if spec
+    let (prefix, backend) = match spec
         .get("storage")
         .and_then(|s| s.get("external"))
         .and_then(Value::as_object)
-        .is_some()
     {
-        return Err(refuse(
-            StatusCode::CONFLICT,
-            "external_volume",
-            format!(
-                "volume {name} keeps its files in an external bucket, which the gateway does not serve yet"
-            ),
-        ));
-    }
-    let catalog_api = crate::admin_catalogs::catalogs_api(client);
-    if let Err(e) = catalog_api.get_opt(&catalog).await {
-        tracing::warn!(error = %e, "catalog lookup for volume owner failed");
-        return Err(refuse(
-            StatusCode::BAD_GATEWAY,
-            "cluster_unavailable",
-            "the cluster did not answer",
-        ));
-    }
+        Some(external) => external_backend(client.clone(), name, &catalog, external).await?,
+        None => {
+            let catalog_api = crate::admin_catalogs::catalogs_api(client);
+            if let Err(e) = catalog_api.get_opt(&catalog).await {
+                tracing::warn!(error = %e, "catalog lookup for volume owner failed");
+                return Err(refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "cluster_unavailable",
+                    "the cluster did not answer",
+                ));
+            }
+            (
+                format!("{catalog}/{volume_name}/"),
+                TargetBackend::Managed,
+            )
+        }
+    };
     Ok(Target {
         name: volume_name.clone(),
-        prefix: format!("{catalog}/{volume_name}/"),
-        purpose,
+        prefix,
+        backend,
     })
+}
+
+/// The client, bucket and key pair to reach `target`. A managed target needs the platform
+/// store; an external target carries its own bucket and projected credentials.
+#[allow(clippy::result_large_err)]
+fn resolve_s3<'a>(
+    state: &'a AppState,
+    target: &'a Target,
+) -> Result<
+    (
+        &'a reqwest::Client,
+        &'a rusty_s3::Bucket,
+        &'a rusty_s3::Credentials,
+    ),
+    Response,
+> {
+    match &target.backend {
+        TargetBackend::Managed => {
+            let Some(store) = state.volume_store.as_ref() else {
+                return Err(refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "store_not_configured",
+                    "volume storage is not configured",
+                ));
+            };
+            Ok((&store.http, &store.bucket, &store.credentials))
+        }
+        TargetBackend::External {
+            bucket,
+            credentials,
+        } => Ok((&state.http, bucket, credentials)),
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -479,9 +674,9 @@ pub(crate) struct UploadedFile {
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage or cluster not configured", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage or cluster not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 #[allow(clippy::result_large_err)]
@@ -527,18 +722,12 @@ pub(crate) async fn list(
         Err(resp) => return resp,
     };
 
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
+    let (http, bucket, credentials) = match resolve_s3(&state, &target) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
     };
 
-    let mut action = store.bucket.list_objects_v2(Some(&store.credentials));
+    let mut action = bucket.list_objects_v2(Some(credentials));
     action.with_prefix(format!("{}{}", target.prefix, prefix));
     action.with_delimiter("/".to_string());
     action.with_max_keys(limit);
@@ -547,7 +736,7 @@ pub(crate) async fn list(
     }
     let url = action.sign(PRESIGN_TTL);
 
-    let response = match store.send(store.http.get(url)).await {
+    let response = match send_s3(http.get(url)).await {
         Ok(r) => r,
         Err(_) => {
             return refuse(
@@ -635,23 +824,16 @@ async fn serve_file(
     who: &Identity,
     action: &str,
 ) -> Response {
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
+    let (http, bucket, credentials) = match resolve_s3(state, target) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
     };
 
     let key = format!("{}{}", target.prefix, path);
-    let url = store
-        .bucket
-        .get_object(Some(&store.credentials), &key)
+    let url = bucket
+        .get_object(Some(credentials), &key)
         .sign(PRESIGN_TTL);
-    let response = match store.send(store.http.get(url)).await {
+    let response = match send_s3(http.get(url)).await {
         Ok(r) => r,
         Err(VolumeStoreError::Refused(404)) => {
             return refuse(
@@ -703,15 +885,9 @@ async fn store_file(
     who: &Identity,
     action: &str,
 ) -> Response {
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
+    let (http, bucket, credentials) = match resolve_s3(state, target) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
     };
 
     let body = match axum::body::to_bytes(request.into_body(), MAX_UPLOAD_BYTES + 1).await {
@@ -728,9 +904,9 @@ async fn store_file(
 
     if !overwrite {
         let key = format!("{}{}", target.prefix, path);
-        let action = store.bucket.head_object(Some(&store.credentials), &key);
+        let action = bucket.head_object(Some(credentials), &key);
         let url = action.sign(PRESIGN_TTL);
-        match store.send(store.http.head(url)).await {
+        match send_s3(http.head(url)).await {
             Ok(_) => {
                 return refuse(
                     StatusCode::CONFLICT,
@@ -753,17 +929,16 @@ async fn store_file(
     }
 
     let key = format!("{}{}", target.prefix, path);
-    let mut action_req = store.bucket.put_object(Some(&store.credentials), &key);
+    let mut action_req = bucket.put_object(Some(credentials), &key);
     action_req
         .headers_mut()
         .insert("content-type", "application/octet-stream".to_string());
     let url = action_req.sign(PRESIGN_TTL);
-    let request_builder = store
-        .http
+    let request_builder = http
         .put(url)
         .header("content-type", "application/octet-stream")
         .body(body);
-    match store.send(request_builder).await {
+    match send_s3(request_builder).await {
         Ok(_) => {}
         Err(_) => {
             return refuse(
@@ -804,9 +979,9 @@ async fn store_file(
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn download(
@@ -860,10 +1035,10 @@ pub(crate) async fn download(
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "File already exists, or external volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "File already exists, or external storage connection unavailable", body = crate::openapi::ErrorResponse),
         (status = 413, description = "Larger than 25 MiB", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 #[allow(clippy::result_large_err)]
@@ -980,9 +1155,9 @@ pub(crate) struct PresignAnswer {
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage or cluster not configured", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage or cluster not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn presign(
@@ -1022,17 +1197,6 @@ pub(crate) async fn presign(
         Err(resp) => return resp,
     };
 
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
-    };
-
     let now = now_secs();
     let expiry = now + expires_in;
     let claims = LinkClaims {
@@ -1043,7 +1207,7 @@ pub(crate) async fn presign(
         s: identity.sub.clone(),
         n: identity.display_name.clone(),
     };
-    let token = sign_link(&store.link_key, &claims);
+    let token = sign_link(&state.volume_link_key, &claims);
     let expires_at = chrono::DateTime::from_timestamp(expiry, 0)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default();
@@ -1078,16 +1242,7 @@ async fn presigned(
     overwrite: bool,
     request: Option<Request>,
 ) -> Response {
-    let store_key = match state.volume_store.as_ref() {
-        Some(s) => s.link_key,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
-    };
+    let store_key = state.volume_link_key;
     let now = now_secs();
     let claims = match open_link(&store_key, &token, now) {
         Ok(c) => c,
@@ -1155,9 +1310,9 @@ async fn presigned(
         (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The link is not valid or has expired", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn presigned_get(
@@ -1186,10 +1341,10 @@ pub(crate) async fn presigned_get(
         (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The link is not valid or has expired", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "File already exists, or external volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "File already exists, or external storage connection unavailable", body = crate::openapi::ErrorResponse),
         (status = 413, description = "Larger than 25 MiB", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn presigned_put(
@@ -1227,8 +1382,9 @@ pub(crate) async fn presigned_put(
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 #[allow(clippy::result_large_err)]
@@ -1250,21 +1406,15 @@ pub(crate) async fn remove(
         Err(resp) => return resp,
     };
 
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
+    let (http, bucket, credentials) = match resolve_s3(&state, &target) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
     };
 
     let key = format!("{}{}", target.prefix, path);
-    let action = store.bucket.head_object(Some(&store.credentials), &key);
+    let action = bucket.head_object(Some(credentials), &key);
     let url = action.sign(PRESIGN_TTL);
-    match store.send(store.http.head(url)).await {
+    match send_s3(http.head(url)).await {
         Ok(_) => {}
         Err(VolumeStoreError::Refused(404)) => {
             return refuse(
@@ -1282,9 +1432,9 @@ pub(crate) async fn remove(
         }
     }
 
-    let action = store.bucket.delete_object(Some(&store.credentials), &key);
+    let action = bucket.delete_object(Some(credentials), &key);
     let url = action.sign(PRESIGN_TTL);
-    match store.send(store.http.delete(url)).await {
+    match send_s3(http.delete(url)).await {
         Ok(_) => {}
         Err(_) => {
             return refuse(

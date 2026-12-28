@@ -773,6 +773,7 @@ mod tests {
             people_touched: std::sync::Mutex::new(std::collections::HashMap::new()),
             notebooks: None,
             volume_store: None,
+            volume_link_key: [0u8; 32],
             workspace: None,
             statements: Default::default(),
         }

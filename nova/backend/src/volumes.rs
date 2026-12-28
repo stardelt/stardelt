@@ -46,6 +46,9 @@ pub(crate) struct VolumeView {
     /// The caller's verbs on it, in `read`, `write`, `manage` order; `manage` includes `read`
     /// and `write`.
     pub verbs: Vec<String>,
+    /// Where the files live: `managed` in the platform object store, or `external` in the
+    /// connection's bucket. Never carries a bucket, endpoint, prefix or connection name.
+    pub storage: String,
 }
 
 /// The caller's verbs on one volume, in the order the page shows them (`read`, `write`,
@@ -126,6 +129,16 @@ fn visible_volumes(
             if verbs.is_empty() {
                 return None;
             }
+            let storage = if spec
+                .get("storage")
+                .and_then(|storage| storage.get("external"))
+                .is_some()
+            {
+                "external"
+            } else {
+                "managed"
+            }
+            .to_string();
             Some(VolumeView {
                 name,
                 catalog,
@@ -135,6 +148,7 @@ fn visible_volumes(
                     .unwrap_or("data")
                     .to_string(),
                 verbs,
+                storage,
             })
         })
         .collect();
@@ -148,7 +162,7 @@ fn visible_volumes(
     operation_id = "volumes_list",
     path = "/api/volumes",
     tag = "public",
-    description = "The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.",
+    description = "The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs and its storage kind (`managed` or `external`). An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path, bucket, endpoint, prefix or connection name. Unset cluster connection is 503.",
     responses(
         (status = 200, description = "The volumes the caller may use", body = [VolumeView]),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -319,6 +333,25 @@ mod tests {
         let rows = visible_volumes(&person(&["analytics", "data"]), vec![doc], &BTreeMap::new());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].verbs, vec!["read".to_string(), "write".to_string()]);
+    }
+
+    #[test]
+    fn an_external_volume_reports_only_the_storage_kind() {
+        let doc = json!({
+            "metadata": { "name": "shared", "namespace": "stardelt" },
+            "spec": {
+                "catalog": "analytics",
+                "purpose": "data",
+                "storage": { "external": { "connection": "customer-bucket", "prefix": "team/files" } },
+                "grants": [{ "group": "analytics", "verbs": ["read"] }],
+            },
+        });
+        let rows = visible_volumes(&person(&["analytics"]), vec![doc], &BTreeMap::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].storage, "external");
+        let body = serde_json::to_string(&rows[0]).unwrap();
+        assert!(!body.contains("customer-bucket"), "{body}");
+        assert!(!body.contains("team/files"), "{body}");
     }
 
     #[test]
