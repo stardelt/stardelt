@@ -4525,6 +4525,8 @@ test.describe('schedule notebook', () => {
       detail,
       init: () => { (window as unknown as { __xss: number }).__xss = 0 },
     })
+    // The detail page opens on Flow at desktop width; the List tab carries the task rows.
+    await second.page.getByRole('tab', { name: 'List' }).click()
     const task = second.page.locator('section', { hasText: 'Tasks' }).locator('li')
     await expect(task).toContainText(`Notebook ${EVIL}.ipynb · version ${evilVersion.slice(0, 8)}`)
     await expect(task).toContainText(EVIL)

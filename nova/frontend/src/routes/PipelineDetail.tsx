@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
@@ -17,9 +17,11 @@ import ScheduleDialog, { DeletePipelineDialog } from '../components/ScheduleDial
 import DefinitionEditor from '../components/DefinitionEditor'
 import StopRunDialog from '../components/StopRunDialog'
 import RunTaskTable from '../components/RunTaskTable'
-import { shortRevision, shortVersion } from '../format'
+import PipelineFlowGraph, { PipelineTaskList } from '../components/PipelineFlowGraph'
+import { shortRevision } from '../format'
 import { toYaml } from '../yaml'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from 'cn'
 import {
   NOT_LOADED_NOTE,
@@ -56,6 +58,10 @@ export default function PipelineDetail() {
   const [editingDefinition, setEditingDefinition] = useState(false)
   const [backfillOpen, setBackfillOpen] = useState(false)
   const [backfill, setBackfill] = useState<BackfillView | null>(null)
+  const [view, setView] = useState<'flow' | 'list'>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 768 ? 'flow' : 'list',
+  )
+  const runsRef = useRef<HTMLElement>(null)
 
   const detail = useQuery({
     queryKey: ['pipeline', namespace, name],
@@ -63,6 +69,17 @@ export default function PipelineDetail() {
     refetchInterval: (query) => {
       const runs = query.state.data?.runs ?? []
       return runs.some((run) => run.state === 'queued' || run.state === 'running') ? 5_000 : false
+    },
+  })
+
+  const activeRunId = openRun ?? detail.data?.lastRun?.runId ?? null
+  const flowRun = useQuery({
+    queryKey: ['pipeline-run', namespace, name, activeRunId],
+    queryFn: () => api.pipelineRun(namespace, name, activeRunId!),
+    enabled: activeRunId != null && view === 'flow',
+    refetchInterval: (query) => {
+      const state = query.state.data?.run.state
+      return state === 'queued' || state === 'running' ? 5_000 : false
     },
   })
 
@@ -134,6 +151,9 @@ export default function PipelineDetail() {
 
   const audited = pipeline.tasks.flatMap((task) => task.writes ?? [])
   const hasNotes = pipeline.runs.some((run) => (run.note ?? '').trim() !== '')
+  const taskStates = Object.fromEntries(
+    (flowRun.data?.tasks ?? []).map((task) => [task.taskId, task]),
+  )
 
   return (
     <div className="max-w-6xl space-y-5">
@@ -295,64 +315,33 @@ export default function PipelineDetail() {
       </dl>
 
       <section className="card p-5">
-        <h2 className="text-lg font-semibold">Tasks</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold">Tasks</h2>
+          {pipeline.tasks.length > 0 && (
+            <Tabs value={view} onValueChange={(value) => setView(value as 'flow' | 'list')}>
+              <TabsList aria-label="Tasks view">
+                <TabsTrigger value="flow">Flow</TabsTrigger>
+                <TabsTrigger value="list">List</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
+        </div>
         {pipeline.tasks.length === 0 ? (
           <p className="mt-2 text-sm text-text-mute">This pipeline declares no tasks.</p>
+        ) : view === 'flow' ? (
+          <div className="mt-3">
+            <PipelineFlowGraph
+              pipeline={pipeline}
+              taskStates={taskStates}
+              runId={activeRunId}
+              onSelectTask={() => {
+                if (activeRunId && openRun !== activeRunId) setOpenRun(activeRunId)
+                runsRef.current?.scrollIntoView({ block: 'start' })
+              }}
+            />
+          </div>
         ) : (
-          <ul className="mt-3 space-y-2 text-sm">
-            {pipeline.tasks.map((task, index) => {
-              const params = task.kind === 'python' ? task.pythonParams : task.notebookParams
-              const stored = Object.entries(params ?? {}).sort(([a], [b]) => a.localeCompare(b))
-              return (
-                <li key={`${task.name}-${index}`} className="min-w-0">
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="font-mono text-xs break-all">{task.name}</span>
-                    <span className="badge border-border bg-bg-soft text-text-dim">{task.kind || 'Unknown'}</span>
-                  </div>
-                  {task.kind === 'notebook' && (task.notebook || task.objectVersion) && (
-                    <p className="mt-0.5 text-text-dim break-words">
-                      Notebook <span className="font-mono text-xs break-all">{task.notebook || '—'}</span>
-                      {' · '}version <span className="font-mono text-xs">{shortVersion(task.objectVersion)}</span>
-                      {task.connection && (
-                        <>
-                          {' · '}connection{' '}
-                          <span className="font-mono text-xs">{task.connection}</span>
-                        </>
-                      )}
-                    </p>
-                  )}
-                  {task.kind === 'python' && (task.pythonFile || task.pythonObjectVersion) && (
-                    <p className="mt-0.5 text-text-dim break-words">
-                      Python <span className="font-mono text-xs break-all">{task.pythonFile || '—'}</span>
-                      {' · '}version <span className="font-mono text-xs">{shortVersion(task.pythonObjectVersion)}</span>
-                    </p>
-                  )}
-                  {task.kind === 'dbt' && task.dbtProject && (
-                    <p className="mt-0.5 text-xs text-text-dim break-words">
-                      dbt {task.dbtProject}
-                      {task.dbtSelect ? ` · ${task.dbtSelect}` : ''}
-                    </p>
-                  )}
-                  {task.kind === 'spark-pipeline' && task.project && (
-                    <p className="mt-0.5 text-xs text-text-dim break-words">
-                      Spark <span className="font-mono break-all">{task.project}</span>
-                      {task.refresh === 'full' ? ' · full refresh' : ' · incremental'}
-                    </p>
-                  )}
-                  {stored.length > 0 && (
-                    <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
-                      {stored.map(([paramName, value]) => (
-                        <Fragment key={paramName}>
-                          <dt className="font-mono text-text-mute break-all">{paramName}</dt>
-                          <dd className="font-mono text-text-dim break-all">{value}</dd>
-                        </Fragment>
-                      ))}
-                    </dl>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
+          <PipelineTaskList tasks={pipeline.tasks} />
         )}
       </section>
 
@@ -440,7 +429,7 @@ export default function PipelineDetail() {
     </section>
 
       <div className="[container-type:inline-size]">
-      <section className="card relative overflow-x-auto">
+      <section ref={runsRef} className="card relative overflow-x-auto">
         <div className="px-5 pt-5 pb-3">
           <h2 className="text-lg font-semibold">Runs</h2>
           <p className="text-text-mute text-sm mt-1">The latest 20 runs, newest first.</p>
