@@ -103,7 +103,7 @@ export default function RunNowDialog({
             {error && (
               <div
                 role="alert"
-                className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad break-words"
+                className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad break-words"
               >
                 {error}
               </div>

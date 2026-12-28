@@ -27,6 +27,11 @@ const RULES = [
   { name: 'role="combobox"', re: /role=(?:"combobox"|'combobox')/ },
   { name: '<dialog', re: /<dialog\b/ },
   { name: 'showModal(', re: /showModal\(/ },
+  {
+    name: 'raw palette colour',
+    re: /\b(?:bg|text|border|ring|fill|stroke|from|to)-(?:red|amber|emerald|green|sky|blue|violet|yellow|orange|rose|slate|gray|zinc)-\d{2,3}\b/,
+  },
+  { name: 'Button with px-/py-', re: /<Button\b[^>]*\b(?:px|py)-\d/ },
 ]
 
 // The ratchet (#3111 §5.3): what is still hand-rolled. Each entry counts its hits in one line;
@@ -48,12 +53,6 @@ const RATCHET = [
     skip: (file) => file.endsWith('/ErrorBox.tsx'),
     count: (line) => (line.match(/role=(?:"alert"|'alert')/g) ?? []).length,
   },
-  {
-    name: 'raw palette colour',
-    count: (line) =>
-      (line.match(/\b(?:bg|text|border|ring|fill|stroke|from|to)-(?:red|amber|emerald|green|sky|blue|violet|yellow|orange|rose|slate|gray|zinc)-\d{2,3}\b/g) ?? []).length,
-  },
-  { name: 'Button with px-/py-', count: (line) => (/<Button\b[^>]*\b(?:px|py)-\d/.test(line) ? 1 : 0) },
   { name: 'text-[10px]', count: (line) => line.split('text-[10px]').length - 1 },
   { name: 'odd radius', count: (line) => (line.match(/rounded-\[(?:2|4|6|12)px\]/g) ?? []).length },
 ]

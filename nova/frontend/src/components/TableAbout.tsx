@@ -491,7 +491,7 @@ export default function TableAbout({
           </div>
 
           {saveError && (
-            <div role="alert" className="rounded-[10px] border border-red-500/40 bg-red-500/10 p-3 text-sm text-bad whitespace-pre-wrap break-words">
+            <div role="alert" className="rounded-[10px] border border-bad/40 bg-bad/10 p-3 text-sm text-bad whitespace-pre-wrap break-words">
               {saveError}
             </div>
           )}

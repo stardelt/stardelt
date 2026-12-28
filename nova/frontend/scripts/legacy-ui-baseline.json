@@ -123,6 +123,7 @@
     "components/EnvironmentBadge.tsx": 1,
     "components/LayerBadge.tsx": 1,
     "components/MetricDefinitions.tsx": 1,
+    "components/PipelineFlowGraph.tsx": 1,
     "components/ScheduleDialog.tsx": 1,
     "components/TableAbout.tsx": 3,
     "components/TableFreshness.tsx": 1,
@@ -132,7 +133,6 @@
     "routes/DeploymentDetail.tsx": 2,
     "routes/Deployments.tsx": 3,
     "routes/Destinations.tsx": 1,
-    "routes/PipelineDetail.tsx": 1,
     "routes/Pipelines.tsx": 2,
     "routes/Platform.tsx": 1,
     "routes/Profile.tsx": 1,
@@ -228,17 +228,6 @@
     "routes/Streams.tsx": 1,
     "routes/VolumeFiles.tsx": 1
   },
-  "raw palette colour": {
-    "components/AgentAnswer.tsx": 2,
-    "components/AgentThread.tsx": 2,
-    "components/BackfillDialog.tsx": 2,
-    "components/RunNowDialog.tsx": 2,
-    "components/Shell.tsx": 1,
-    "components/StopRunDialog.tsx": 2,
-    "components/TableAbout.tsx": 2,
-    "routes/Settings.tsx": 1
-  },
-  "Button with px-/py-": {},
   "text-[10px]": {
     "components/PulseCharts.tsx": 4,
     "components/StageCard.tsx": 1
