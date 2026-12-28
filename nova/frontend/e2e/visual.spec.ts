@@ -200,6 +200,40 @@ const RUN_DETAIL = {
   ],
 }
 
+/** The pipeline Flow page: declared triggers and tasks plus an observed flow answer. */
+async function stubPipelineFlow(page: Page) {
+  const pipeline = {
+    ...PIPELINE,
+    triggers: [{ tablesUpdated: ['warehouse.raw.events'], mode: 'any' }],
+  }
+  const flow = {
+    namespace: NS,
+    name: NAME,
+    days: 30,
+    truncated: false,
+    inputs: ['warehouse.raw.events', 'warehouse.raw.untracked'],
+    outputs: ['warehouse.archive.done'],
+    tasks: [
+      {
+        task: 'load', reads: ['warehouse.raw.events'],
+        writes: ['warehouse.bronze.orders'], lastSeen: '2026-11-14T10:02:00Z',
+      },
+      {
+        task: 'transform', reads: ['warehouse.bronze.orders'],
+        writes: ['warehouse.gold.orders'], lastSeen: '2026-11-14T10:03:05Z',
+      },
+    ],
+  }
+  await page.route('**/api/**', (route) => {
+    const url = new URL(route.request().url())
+    const path = decodeURIComponent(url.pathname)
+    if (url.pathname === '/api/me') return json(route, ME)
+    if (url.pathname === `/api/pipelines/${NS}/${NAME}`) return json(route, pipeline)
+    if (path === `/api/pipelines/${NS}/${NAME}/flow`) return json(route, flow)
+    return json(route, [])
+  })
+}
+
 /** The run page's API: the pipeline, the run, its tasks and an empty query log. */
 async function stubRun(page: Page) {
   const runPath = `/api/pipelines/${NS}/${NAME}/runs/${RUN_ID}`
@@ -238,6 +272,11 @@ const SCREENS: Screen[] = [
   { name: 'pipelines', open: async (p) => { await p.goto('/pipelines') } },
   { name: 'run-page', stub: stubRun, open: async (p) => {
       await p.goto(`/pipelines/${NS}/${NAME}/runs/${encodeURIComponent(RUN_ID)}`)
+    } },
+  { name: 'pipeline-flow', stub: stubPipelineFlow, open: async (p) => {
+      await p.goto(`/pipelines/${NS}/${NAME}`)
+      await expect(p.getByRole('tab', { name: 'Flow' })).toHaveAttribute('aria-selected', 'true')
+      await expect(p.getByText('Observed in the last 30 days.')).toBeVisible()
     } },
   { name: 'agent-page', stub: stubHistory, open: async (p) => {
       await p.goto('/agent')

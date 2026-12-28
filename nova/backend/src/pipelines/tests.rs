@@ -1538,21 +1538,58 @@ fn pipeline_flow_aggregates_observed_tasks_and_pipeline_tables() {
 
 #[test]
 fn pipeline_flow_reports_when_a_query_hit_its_limit() {
+    let allowed: BTreeSet<String> = ["warehouse".to_string()].into_iter().collect();
+    let response =
+        build_pipeline_flow("analytics", "daily", 30, &allowed, &[], &[], &[], &[], true);
+    assert!(response.truncated);
+    assert!(response.tasks.is_empty());
+    assert!(response.inputs.is_empty());
+    assert!(response.outputs.is_empty());
+}
+
+#[test]
+fn pipeline_flow_hides_every_table_when_no_catalog_is_allowed() {
+    let tasks = vec![FlowTaskRow {
+        task: "load".into(),
+        last_seen: Some("2026-12-28T09:00:10Z".into()),
+    }];
+    let tables = vec![
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "warehouse.raw.orders".into(),
+            output: false,
+        },
+        FlowTableRow {
+            task: Some("load".into()),
+            table: "warehouse.bronze.orders".into(),
+            output: true,
+        },
+    ];
+    let edges = vec![FlowEdgeRow {
+        namespace: "warehouse.raw".into(),
+        name: "events".into(),
+        output: false,
+    }];
+    let reads = vec![FlowReadRow {
+        namespace: "warehouse.raw".into(),
+        name: "late".into(),
+    }];
+
     let response = build_pipeline_flow(
         "analytics",
         "daily",
         30,
         &BTreeSet::new(),
-        &[],
-        &[],
-        &[],
-        &[],
-        true,
+        &tasks,
+        &tables,
+        &edges,
+        &reads,
+        false,
     );
-    assert!(response.truncated);
-    assert!(response.tasks.is_empty());
     assert!(response.inputs.is_empty());
     assert!(response.outputs.is_empty());
+    assert!(response.tasks.is_empty());
+    assert!(!response.truncated);
 }
 
 #[tokio::test]
@@ -14624,7 +14661,42 @@ async fn the_flow_reads_query_log_and_lineage_within_the_window() {
         .await
         .unwrap();
     }
+    // More hidden-catalog rows than any SQL cap, sorted before warehouse: the catalog and
+    // inspection filters must run in SQL before the limits, or the visible rows vanish.
+    sqlx::query(
+        "INSERT INTO query_log (query_id, state, principal, client_tags, sql_text, sql_hash, \
+           created_at, started_at, ended_at, tables_read, tables_written) \
+         SELECT 'hidden-' || g::text, 'FINISHED', 'svc-pipeline', $1::text[], 'select 1', \
+           'hidden-' || g::text, now(), now(), now(), \
+           ARRAY['aaa_hidden.raw.hidden_' || lpad(g::text, 3, '0')], ARRAY[]::text[] \
+         FROM generate_series(0, 500) AS g",
+    )
+    .bind(format!("{{{pipeline},stardelt-pipeline,task=load,run=r1}}"))
+    .execute(&pool)
+    .await
+    .unwrap();
     let run_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO lineage_edges (run_id, job_namespace, job_name, dataset_namespace, \
+           dataset_name, direction, event_time) \
+         SELECT $1::uuid, 'pipeline', 'stardelt/smoke', 'aaa_hidden.raw', \
+           'hidden_' || lpad(g::text, 3, '0'), 'input', now() \
+         FROM generate_series(0, 500) AS g",
+    )
+    .bind(run_id.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO lineage_reads (dataset_namespace, dataset_name, day, job_namespace, \
+           job_name, queries, last_read) \
+         SELECT 'aaa_hidden.raw', 'hidden_' || lpad(g::text, 3, '0'), now()::date, \
+           'pipeline', 'stardelt/smoke', 1, now() \
+         FROM generate_series(0, 500) AS g",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     for (ns, name, direction, days_ago) in [
         ("warehouse.raw", "events", "input", 0_i32),
         ("warehouse.gold", "report", "output", 0),

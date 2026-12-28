@@ -53,6 +53,8 @@ export type PipelineFlowEdge = Edge
 
 const COLUMN = 280
 const ROW = 104
+/** At most this many individual asset nodes are drawn per side; the rest share a summary. */
+const MAX_FLOW_ASSETS = 20
 
 type TableParts = { catalog: string; schema: string; table: string }
 
@@ -213,10 +215,31 @@ export function buildPipelineFlow(
     if (task.connection && !connections.includes(task.connection)) connections.push(task.connection)
   }
   const upstreamIds = new Set<string>()
-  for (const table of upstreamTables) {
+  const keptUpstreamTables = upstreamTables.slice(0, MAX_FLOW_ASSETS)
+  const moreUpstreamTables = upstreamTables.slice(MAX_FLOW_ASSETS)
+  for (const table of keptUpstreamTables) {
     const id = `asset:trigger:${table}`
     upstreamIds.add(id)
     addTableNode(0, id, table, triggerSet.has(table) ? 'Trigger' : 'Input')
+  }
+  if (moreUpstreamTables.length > 0) {
+    const id = 'asset:more:inputs'
+    upstreamIds.add(id)
+    addNode(0, {
+      id,
+      type: 'asset',
+      position: { x: 0, y: 0 },
+      className: 'nopan',
+      draggable: false,
+      selectable: false,
+      deletable: false,
+      style: { pointerEvents: 'all' },
+      data: {
+        role: 'Input',
+        identifier: `+${moreUpstreamTables.length} more inputs: ${moreUpstreamTables.join(', ')}`,
+        title: `+${moreUpstreamTables.length} more inputs`,
+      },
+    })
   }
   for (const name of connections) {
     const id = `asset:connection:${name}`
@@ -268,28 +291,22 @@ export function buildPipelineFlow(
   )
   for (const table of triggerTables) {
     if (writers.has(table)) continue
-    for (const task of rootTasks) addEdge(`asset:trigger:${table}`, `task:${task.name}`, 'declared')
+    const source = `asset:trigger:${table}`
+    if (!upstreamIds.has(source)) continue
+    for (const task of rootTasks) addEdge(source, `task:${task.name}`, 'declared')
   }
   for (const task of tasks) {
     if (task.connection) addEdge(`asset:connection:${task.connection}`, `task:${task.name}`, 'declared')
   }
 
-  // Observed reads: only tables attributed to a task get an edge; a table another task
-  // writes feeds from its table node, otherwise from the upstream node. Pipeline-level
-  // inputs without per-task attribution stay standalone input nodes.
-  const inputSource = (table: string) =>
-    writers.has(table) ? `asset:table:${table}` : `asset:trigger:${table}`
-  for (const task of tasks) {
-    for (const table of observedReads.get(task.name) ?? []) {
-      addEdge(inputSource(table), `task:${task.name}`, 'observed')
-    }
-  }
-
-  // Written tables (declared and observed), deduplicated across tasks.
+  // Written tables (declared and observed), deduplicated across tasks. At most
+  // MAX_FLOW_ASSETS individual output nodes are drawn; the rest are listed in a summary.
   const placedOutputs = new Set<string>()
   const outputTables = [...writers.keys(), ...pipelineOutputs.filter((table) => !writers.has(table))]
   const deepestTask = Math.max(offset, ...tasks.map((task) => taskColumn.get(task.name) ?? offset))
-  for (const table of outputTables) {
+  const keptOutputTables = outputTables.slice(0, MAX_FLOW_ASSETS)
+  const moreOutputTables = outputTables.slice(MAX_FLOW_ASSETS)
+  for (const table of keptOutputTables) {
     const id = `asset:table:${table}`
     if (placedOutputs.has(id)) continue
     placedOutputs.add(id)
@@ -307,6 +324,37 @@ export function buildPipelineFlow(
     }
     // A pipeline-level output with no producing task stays a standalone output node rather
     // than inventing an edge from every leaf task.
+  }
+  if (moreOutputTables.length > 0) {
+    addNode(deepestTask + 1, {
+      id: 'asset:more:outputs',
+      type: 'asset',
+      position: { x: 0, y: 0 },
+      className: 'nopan',
+      draggable: false,
+      selectable: false,
+      deletable: false,
+      style: { pointerEvents: 'all' },
+      data: {
+        role: 'Table',
+        identifier: `+${moreOutputTables.length} more tables: ${moreOutputTables.join(', ')}`,
+        title: `+${moreOutputTables.length} more tables`,
+      },
+    })
+  }
+
+  // Observed reads: only tables attributed to a task get an edge; a table another task
+  // writes feeds from its table node, otherwise from the upstream node. Pipeline-level
+  // inputs without per-task attribution stay standalone input nodes, and edges to a node
+  // hidden by the asset cap are omitted rather than left dangling.
+  const inputSource = (table: string) =>
+    writers.has(table) ? `asset:table:${table}` : `asset:trigger:${table}`
+  for (const task of tasks) {
+    for (const table of observedReads.get(task.name) ?? []) {
+      const source = inputSource(table)
+      if (!upstreamIds.has(source) && !placedOutputs.has(source)) continue
+      addEdge(source, `task:${task.name}`, 'observed')
+    }
   }
 
   // Lay each column out centre-aligned and vertically spaced in insertion order.
@@ -446,7 +494,7 @@ export default function PipelineFlowGraph({
   return (
     <div className="space-y-2">
       {flowQuery.isPending && (
-        <p role="status" className="text-xs text-text-mute">Loading observed flow…</p>
+        <p role="note" className="text-xs text-text-mute">Loading observed flow…</p>
       )}
       {flowQuery.isError && (
         <div className="space-y-1">
@@ -454,9 +502,12 @@ export default function PipelineFlowGraph({
           <ErrorBox error={flowQuery.error} onRetry={() => void flowQuery.refetch()} />
         </div>
       )}
-      {flow?.truncated && (
-        <p role="status" className="text-xs text-text-mute">
-          Showing a subset of the observed flow for this window.
+      {flow && typeof flow.days === 'number' && (
+        <p role="note" className="text-xs text-text-mute">
+          Observed in the last {flow.days} days.
+          {flow.truncated
+            ? ` Showing a subset of the observed flow from the last ${flow.days} days.`
+            : ''}
         </p>
       )}
       <div className="h-[360px] overflow-hidden rounded-lg border border-border bg-bg-soft/30">

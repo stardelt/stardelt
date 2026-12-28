@@ -3522,9 +3522,10 @@ pub(crate) struct FlowReadRow {
     pub name: String,
 }
 
-/// Whether `catalog` is one the caller may browse; an empty set means no restriction.
+/// Whether `catalog` is one the caller may browse. An empty set means the caller may browse
+/// no catalog, so every table is hidden.
 fn flow_catalog_allowed(catalog: &str, allowed_catalogs: &BTreeSet<String>) -> bool {
-    allowed_catalogs.is_empty() || allowed_catalogs.contains(catalog)
+    allowed_catalogs.contains(catalog)
 }
 
 /// A dotted table identifier with inspection datasets and unreadable catalogs removed
@@ -3582,6 +3583,18 @@ pub(crate) fn build_pipeline_flow(
     reads: &[FlowReadRow],
     truncated: bool,
 ) -> PipelineFlowResponse {
+    if allowed_catalogs.is_empty() {
+        return PipelineFlowResponse {
+            namespace: namespace.to_string(),
+            name: name.to_string(),
+            days,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            tasks: Vec::new(),
+            truncated: false,
+        };
+    }
+
     let mut inputs: BTreeSet<String> = BTreeSet::new();
     let mut outputs: BTreeSet<String> = BTreeSet::new();
     let mut tasks: BTreeMap<String, TaskFlowView> = BTreeMap::new();
@@ -5212,6 +5225,18 @@ async fn flow_answer(
             }
         };
 
+    if allowed_catalogs.is_empty() {
+        return Ok(PipelineFlowResponse {
+            namespace,
+            name,
+            days,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            tasks: Vec::new(),
+            truncated: false,
+        });
+    }
+    let allowed: Vec<String> = allowed_catalogs.iter().cloned().collect();
     let pipeline = format!("pipeline={namespace}/{name}");
     let mut truncated = false;
 
@@ -5250,7 +5275,8 @@ async fn flow_answer(
         task_rows.truncate(MAX_FLOW_TASKS);
     }
 
-    // Per-task tables: one distinct row per (task, table, direction), capped.
+    // Per-task tables: one distinct row per (task, table, direction), capped after the
+    // caller's catalog and inspection filters so hidden tables cannot fill the limit.
     let mut task_table_rows: Vec<(String, String, bool)> = sqlx::query_as(
         "WITH tagged AS ( \
              SELECT (SELECT substring(tag FROM 6) FROM unnest(client_tags) AS tag \
@@ -5271,20 +5297,31 @@ async fn flow_answer(
              FROM tagged t JOIN kept_tasks k ON k.task = t.task \
              CROSS JOIN LATERAL unnest(t.tables_read) AS r(table_name) \
              WHERE r.table_name IS NOT NULL AND r.table_name <> '' \
+               AND split_part(r.table_name, '.', 1) = ANY($4::text[]) \
+               AND strpos(r.table_name, '$') = 0 \
+               AND r.table_name NOT LIKE 'system.%' \
+               AND r.table_name NOT LIKE 'information_schema.%' \
+               AND r.table_name NOT LIKE '%.information_schema.%' \
              UNION ALL \
              SELECT t.task, w.table_name, true AS output \
              FROM tagged t JOIN kept_tasks k ON k.task = t.task \
              CROSS JOIN LATERAL unnest(t.tables_written) AS w(table_name) \
              WHERE w.table_name IS NOT NULL AND w.table_name <> '' \
+               AND split_part(w.table_name, '.', 1) = ANY($4::text[]) \
+               AND strpos(w.table_name, '$') = 0 \
+               AND w.table_name NOT LIKE 'system.%' \
+               AND w.table_name NOT LIKE 'information_schema.%' \
+               AND w.table_name NOT LIKE '%.information_schema.%' \
          ) \
          SELECT DISTINCT task, table_name, output \
          FROM pairs \
          ORDER BY task, table_name, output \
-         LIMIT $4",
+         LIMIT $5",
     )
     .bind(&pipeline)
     .bind(days)
     .bind(MAX_FLOW_TASKS as i64)
+    .bind(&allowed)
     .bind((MAX_FLOW_TASK_TABLES + 1) as i64)
     .fetch_all(pool)
     .await
@@ -5313,18 +5350,29 @@ async fn flow_answer(
              SELECT r.table_name, false AS output \
              FROM tagged t CROSS JOIN LATERAL unnest(t.tables_read) AS r(table_name) \
              WHERE r.table_name IS NOT NULL AND r.table_name <> '' \
+               AND split_part(r.table_name, '.', 1) = ANY($3::text[]) \
+               AND strpos(r.table_name, '$') = 0 \
+               AND r.table_name NOT LIKE 'system.%' \
+               AND r.table_name NOT LIKE 'information_schema.%' \
+               AND r.table_name NOT LIKE '%.information_schema.%' \
              UNION ALL \
              SELECT w.table_name, true AS output \
              FROM tagged t CROSS JOIN LATERAL unnest(t.tables_written) AS w(table_name) \
              WHERE w.table_name IS NOT NULL AND w.table_name <> '' \
+               AND split_part(w.table_name, '.', 1) = ANY($3::text[]) \
+               AND strpos(w.table_name, '$') = 0 \
+               AND w.table_name NOT LIKE 'system.%' \
+               AND w.table_name NOT LIKE 'information_schema.%' \
+               AND w.table_name NOT LIKE '%.information_schema.%' \
          ) \
          SELECT DISTINCT table_name, output \
          FROM tables \
          ORDER BY table_name, output \
-         LIMIT $3",
+         LIMIT $4",
     )
     .bind(&pipeline)
     .bind(days)
+    .bind(&allowed)
     .bind((MAX_FLOW_TABLES + 1) as i64)
     .fetch_all(pool)
     .await
@@ -5346,11 +5394,19 @@ async fn flow_answer(
          FROM lineage_edges \
          WHERE job_namespace = 'pipeline' AND job_name = $1 \
            AND event_time > now() - make_interval(days => $2::int) \
+           AND dataset_namespace <> '' AND dataset_name <> '' \
+           AND split_part(dataset_namespace, '.', 1) = ANY($3::text[]) \
+           AND strpos(dataset_name, '$') = 0 \
+           AND dataset_namespace <> 'system' \
+           AND dataset_namespace NOT LIKE 'system.%' \
+           AND dataset_namespace <> 'information_schema' \
+           AND dataset_namespace NOT LIKE '%.information_schema' \
          ORDER BY dataset_namespace, dataset_name, direction \
-         LIMIT $3",
+         LIMIT $4",
     )
     .bind(&pipeline_job)
     .bind(days)
+    .bind(&allowed)
     .bind((MAX_FLOW_LINEAGE_ROWS + 1) as i64)
     .fetch_all(pool)
     .await
@@ -5370,11 +5426,19 @@ async fn flow_answer(
          FROM lineage_reads \
          WHERE job_namespace = 'pipeline' AND job_name = $1 \
            AND day > (now() - make_interval(days => $2::int))::date \
+           AND dataset_namespace <> '' AND dataset_name <> '' \
+           AND split_part(dataset_namespace, '.', 1) = ANY($3::text[]) \
+           AND strpos(dataset_name, '$') = 0 \
+           AND dataset_namespace <> 'system' \
+           AND dataset_namespace NOT LIKE 'system.%' \
+           AND dataset_namespace <> 'information_schema' \
+           AND dataset_namespace NOT LIKE '%.information_schema' \
          ORDER BY dataset_namespace, dataset_name \
-         LIMIT $3",
+         LIMIT $4",
     )
     .bind(&pipeline_job)
     .bind(days)
+    .bind(&allowed)
     .bind((MAX_FLOW_LINEAGE_ROWS + 1) as i64)
     .fetch_all(pool)
     .await

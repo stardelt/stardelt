@@ -93,15 +93,19 @@ async function open(
   viewport: { width: number; height: number },
   flow: unknown = EMPTY_FLOW,
   flowStatus = 200,
+  onFlow?: (route: Route) => Promise<void> | void,
 ) {
   const runPath = `/api/pipelines/stardelt/flow-demo/runs/${RUN_ID}`
   const flowPath = '/api/pipelines/stardelt/flow-demo/flow'
-  await page.route('**/api/**', (route) => {
+  await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
     const path = decodeURIComponent(url.pathname)
     if (url.pathname === '/api/me') return json(route, ME)
     if (url.pathname === '/api/pipelines/stardelt/flow-demo') return json(route, PIPELINE)
-    if (path === flowPath) return json(route, flow, flowStatus)
+    if (path === flowPath) {
+      if (onFlow) return onFlow(route)
+      return json(route, flow, flowStatus)
+    }
     if (path === runPath) return json(route, RUN_DETAIL)
     if (path === `${runPath}/queries`) return json(route, { queries: [] })
     return json(route, [])
@@ -205,6 +209,66 @@ test('observed flow keeps long identifiers intact without sideways scroll at 360
     'title',
     /warehouse\.raw\.untracked/,
   )
+  const sizes = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }))
+  expect(sizes.scrollWidth).toBeLessThanOrEqual(sizes.clientWidth)
+})
+
+test('an unfinished flow request shows a loading state', async ({ page }) => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await open(page, { width: 1280, height: 800 }, EMPTY_FLOW, 200, async (route) => {
+    await gate
+    await json(route, EMPTY_FLOW)
+  })
+
+  await expect(page.getByText('Loading observed flow…', { exact: true })).toBeVisible()
+  release()
+  await expect(page.getByText('Loading observed flow…', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Observed in the last 30 days.')).toBeVisible()
+})
+
+test('a truncated flow response says so and names the period', async ({ page }) => {
+  await open(page, { width: 1280, height: 800 }, { ...EMPTY_FLOW, days: 7, truncated: true })
+
+  const status = page.getByRole('note')
+  await expect(status).toContainText('Observed in the last 7 days.')
+  await expect(status).toContainText('Showing a subset of the observed flow from the last 7 days.')
+})
+
+test('many tables collapse into summaries and long identifiers stay intact at 360 px', async ({ page }) => {
+  const longIdentifier = `warehouse.raw.${'orders_'.repeat(24)}done`
+  const manyFlow = {
+    namespace: 'stardelt', name: 'flow-demo', days: 30, truncated: false,
+    inputs: [
+      longIdentifier,
+      'warehouse.raw.events',
+      ...Array.from({ length: 23 }, (_, i) => `warehouse.raw.input_${String(i).padStart(2, '0')}`),
+    ],
+    outputs: [
+      'warehouse.bronze.orders',
+      'warehouse.silver.orders',
+      ...Array.from({ length: 23 }, (_, i) => `warehouse.gold.output_${String(i).padStart(2, '0')}`),
+    ],
+    tasks: [],
+  }
+  await open(page, { width: 360, height: 740 }, manyFlow)
+  await page.getByRole('tab', { name: 'Flow' }).click()
+
+  const longNode = page.getByLabel(`Input ${longIdentifier}`)
+  await expect(longNode).toBeVisible()
+  await expect(longNode).toHaveAttribute('title', new RegExp(longIdentifier))
+  const moreInputs = page.getByText('+5 more inputs', { exact: true })
+  await expect(moreInputs).toBeVisible()
+  await expect(moreInputs.locator('..')).toHaveAttribute('title', /warehouse\.raw\.input_22/)
+  const moreOutputs = page.getByText('+5 more tables', { exact: true })
+  await expect(moreOutputs).toBeVisible()
+  await expect(moreOutputs.locator('..')).toHaveAttribute('title', /warehouse\.gold\.output_22/)
+
   const sizes = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
