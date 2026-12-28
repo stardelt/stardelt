@@ -15,10 +15,10 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: A governed folder of files in the object store with an owner group and grants. Accepted by the release; no controller reads it yet — its gateway API in Nova is stardelt/stardelt#92.
+        description: A governed folder of files in the object store with an owner group and grants.
         properties:
           spec:
-            description: A governed folder of files in the object store with an owner group and grants. Accepted by the release; no controller reads it yet — its gateway API in Nova is stardelt/stardelt#92.
+            description: A governed folder of files in the object store with an owner group and grants.
             properties:
               catalog:
                 description: The catalog (Lakehouse) this volume belongs to; the owner group is inherited.
@@ -156,7 +156,9 @@ spec:
                 type: string
               ready:
                 default: false
-                description: True when the prefix exists and its grants apply; filled by a later controller.
+                description: |-
+                  True when the volume's storage is usable and its prefix is resolved: the catalog
+                  exists and, for an external volume, its connection is usable, valid and synced.
                 type: boolean
               sizeBytes:
                 format: int64

@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::condition::Condition;
+use crate::pipeline::connection_name_ok;
 
 /// What a volume holds. A `libraries` volume is code that every reader executes, so it
 /// restricts `write` to groups that also manage it (decision D28, internal note
@@ -78,7 +79,7 @@ pub struct VolumeStorage {
     pub external: Option<ExternalStorage>,
 }
 
-/// A governed folder of files in the object store with an owner group and grants. Accepted by the release; no controller reads it yet — its gateway API in Nova is stardelt/stardelt#92.
+/// A governed folder of files in the object store with an owner group and grants.
 #[derive(CustomResource, Serialize, Deserialize, Clone, Debug, JsonSchema)]
 #[kube(
     group = "stardelt.io",
@@ -87,7 +88,7 @@ pub struct VolumeStorage {
     namespaced,
     status = "VolumeStatus",
     shortname = "vol",
-    doc = "A governed folder of files in the object store with an owner group and grants. Accepted by the release; no controller reads it yet — its gateway API in Nova is stardelt/stardelt#92."
+    doc = "A governed folder of files in the object store with an owner group and grants."
 )]
 #[schemars(extend("x-kubernetes-validations" = [
     {
@@ -148,11 +149,27 @@ impl VolumeSpec {
                 "storage must be either managed or external, not both and not neither".to_string(),
             );
         }
-        if let Some(external) = &self.storage.external
-            && let Some(prefix) = &external.prefix
-            && (prefix.contains("..") || prefix.contains("//"))
-        {
-            return Err("an external prefix must not contain .. or //".to_string());
+        if let Some(external) = &self.storage.external {
+            if !connection_name_ok(&external.connection) {
+                return Err(format!(
+                    "external.connection `{}` must be 1 to 40 lower-case letters, digits and dashes, starting with a letter",
+                    external.connection
+                ));
+            }
+            if let Some(prefix) = &external.prefix {
+                if prefix.contains("..") || prefix.contains("//") {
+                    return Err("an external prefix must not contain .. or //".to_string());
+                }
+                if prefix.starts_with('/')
+                    || prefix.contains('\\')
+                    || prefix.chars().any(char::is_control)
+                {
+                    return Err(
+                        "an external prefix must not start with / or contain backslash or control characters"
+                            .to_string(),
+                    );
+                }
+            }
         }
         let groups: std::collections::BTreeSet<&str> =
             self.grants.iter().map(|g| g.group.as_str()).collect();
@@ -194,7 +211,8 @@ impl VolumeSpec {
 
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, Default)]
 pub struct VolumeStatus {
-    /// True when the prefix exists and its grants apply; filled by a later controller.
+    /// True when the volume's storage is usable and its prefix is resolved: the catalog
+    /// exists and, for an external volume, its connection is usable, valid and synced.
     #[serde(default)]
     pub ready: bool,
     /// The object-store prefix the volume maps to.
