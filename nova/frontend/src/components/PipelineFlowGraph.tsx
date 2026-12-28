@@ -372,7 +372,7 @@ export default function PipelineFlowGraph({
     [laid, onSelectTask],
   )
   const shownRun =
-    runId == null ? 'No runs yet' : runId === pipeline.lastRun?.runId ? 'Latest run' : `Run ${runId}`
+    runId == null ? 'No runs yet' : runId === pipeline.lastRun?.runId ? 'Latest run' : 'Selected run'
 
   return (
     <div className="space-y-2">

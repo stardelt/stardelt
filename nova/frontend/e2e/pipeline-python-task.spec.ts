@@ -55,6 +55,8 @@ test('a python task shows its file, version and parameters', async ({ page }) =>
       pythonParams: { day: '2026-12-01' },
     },
   ])
+  // The detail page opens on Flow at desktop width; the List tab carries the task details.
+  await page.getByRole('tab', { name: 'List' }).click()
 
   await expect(tasks.getByText(/^Python enrich\.py · version 671ba4bb$/)).toBeVisible()
   await expect(tasks.getByText('day', { exact: true })).toBeVisible()
