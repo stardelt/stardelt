@@ -372,9 +372,12 @@ pub struct AppState {
     /// all four `NOVA_S3_*` variables are set: the notebook routes then answer 503 and
     /// say so, never panic.
     pub notebooks: Option<notebooks::NotebookStore>,
-    /// The volume file gateway (stardelt/stardelt#92): `None` unless S3 is configured;
-    /// routes then answer 503.
+    /// The volume file gateway's managed store (stardelt/stardelt#92): `None` unless S3 is
+    /// configured; managed volumes then answer 503, while external ones use their connection.
     pub volume_store: Option<volume_files::VolumeStore>,
+    /// The HMAC key for volume presigned links. Always present, even when `volume_store` is
+    /// `None`, so external volumes can issue links too; a restart forgets every link.
+    pub volume_link_key: [u8; 32],
     /// The statements people submitted through `/api/statements` (`statements.rs`), in this
     /// process's memory: a restart forgets them, and one replica sees only its own.
     pub statements: statements::StatementStore,
@@ -1417,9 +1420,10 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => anyhow::bail!("refusing to start: notebook storage configuration: {e}"),
     };
 
-    // Volume files (stardelt/stardelt#92). Reuses the S3 endpoint and key pair, so the
-    // gateway is on exactly when notebook storage is; the bucket comes from
-    // NOVA_S3_VOLUME_BUCKET (default `volumes`).
+    // Volume files (stardelt/stardelt#92). Reuses the S3 endpoint and key pair for managed
+    // volumes; external volumes use their own connection. The presign key always exists.
+    let volume_link_key = volume_files::new_link_key()
+        .map_err(|e| anyhow::anyhow!("refusing to start: volume link key: {e}"))?;
     let volume_store = match volume_files::VolumeStore::from_env(http.clone()) {
         Ok(None) => {
             info!("NOVA_S3_URL is not set — volume files answer 503");
@@ -1653,6 +1657,7 @@ async fn main() -> anyhow::Result<()> {
         people_touched: Mutex::new(HashMap::new()),
         notebooks,
         volume_store,
+        volume_link_key,
         workspace,
         statements: Default::default(),
     });
@@ -1864,7 +1869,7 @@ mod router_tests {
         link_key: Option<[u8; 32]>,
     ) -> Arc<AppState> {
         let mut state = test_state_with_kube(kube);
-        let mut store = volume_files::VolumeStore::new(
+        let store = volume_files::VolumeStore::new(
             reqwest::Client::new(),
             notebooks::NotebookConfig {
                 endpoint: Url::parse(s3).expect("fake S3 URL"),
@@ -1874,12 +1879,12 @@ mod router_tests {
             },
         )
         .expect("volume store");
-        if let Some(key) = link_key {
-            store = store.with_link_key(key);
-        }
-        Arc::get_mut(&mut state)
-            .expect("a fresh state")
-            .volume_store = Some(store);
+        let key = link_key
+            .or_else(|| volume_files::new_link_key().ok())
+            .unwrap_or([0u8; 32]);
+        let state_mut = Arc::get_mut(&mut state).expect("a fresh state");
+        state_mut.volume_store = Some(store);
+        state_mut.volume_link_key = key;
         state
     }
 
@@ -2074,6 +2079,7 @@ mod router_tests {
             people_touched: Mutex::new(std::collections::HashMap::new()),
             notebooks: None,
             volume_store: None,
+            volume_link_key: [0u8; 32],
             workspace: None,
             statements: Default::default(),
         })
