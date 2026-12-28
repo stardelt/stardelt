@@ -34,6 +34,9 @@ const PIPELINE = {
       name: 'silver_clean', kind: 'spark-pipeline', dependsOn: ['bronze_load'],
       writes: ['warehouse.silver.orders'], project: 'silver',
     },
+    {
+      name: 'report', kind: 'notebook', connection: 'warehouse-pg', dependsOn: ['silver_clean'],
+    },
   ],
   runAs: 'pipeline-analytics', concurrency: 'Forbid', publish: 'direct',
   createdAt: null, runs: [RUN], params: {}, retries: null,
@@ -57,13 +60,45 @@ const RUN_DETAIL = {
   ],
 }
 
-async function open(page: Page, viewport: { width: number; height: number }) {
+const EMPTY_FLOW = {
+  namespace: 'stardelt', name: 'flow-demo', days: 30,
+  inputs: [], outputs: [], tasks: [],
+}
+
+const OBSERVED_FLOW = {
+  namespace: 'stardelt', name: 'flow-demo', days: 30,
+  inputs: ['warehouse.raw.events', 'warehouse.raw.untracked'],
+  outputs: ['warehouse.bronze.orders', 'warehouse.silver.orders', 'warehouse.gold.report'],
+  tasks: [
+    {
+      task: 'bronze_load', reads: ['warehouse.raw.events'],
+      writes: ['warehouse.bronze.orders'], lastSeen: '2026-12-28T08:00:20Z',
+    },
+    {
+      task: 'silver_clean', reads: ['warehouse.bronze.orders'],
+      writes: ['warehouse.silver.orders'], lastSeen: '2026-12-28T08:00:30Z',
+    },
+    {
+      task: 'report', reads: ['warehouse.silver.orders'],
+      writes: ['warehouse.gold.report'], lastSeen: '2026-12-28T08:00:40Z',
+    },
+  ],
+}
+
+async function open(
+  page: Page,
+  viewport: { width: number; height: number },
+  flow: unknown = EMPTY_FLOW,
+  flowStatus = 200,
+) {
   const runPath = `/api/pipelines/stardelt/flow-demo/runs/${RUN_ID}`
+  const flowPath = '/api/pipelines/stardelt/flow-demo/flow'
   await page.route('**/api/**', (route) => {
     const url = new URL(route.request().url())
     const path = decodeURIComponent(url.pathname)
     if (url.pathname === '/api/me') return json(route, ME)
     if (url.pathname === '/api/pipelines/stardelt/flow-demo') return json(route, PIPELINE)
+    if (path === flowPath) return json(route, flow, flowStatus)
     if (path === runPath) return json(route, RUN_DETAIL)
     if (path === `${runPath}/queries`) return json(route, { queries: [] })
     return json(route, [])
@@ -95,6 +130,38 @@ test('desktop starts on Flow with tasks, assets and run statuses', async ({ page
   await expect(page.getByTitle('bronze_load').getByText('Succeeded')).toBeVisible()
   await expect(page.getByTitle('silver_clean').getByText('Running')).toBeVisible()
   await expect(page.getByText('Latest run', { exact: true })).toBeVisible()
+})
+
+test('observed flow adds reads and writes for a task with no declared writes', async ({ page }) => {
+  await open(page, { width: 1280, height: 800 }, OBSERVED_FLOW)
+
+  await expect(page.getByRole('button', { name: 'Task report' })).toBeVisible()
+  await expect(page.getByRole('link', { name: /warehouse\.gold\.report/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Input warehouse\.raw\.untracked/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /warehouse\.silver\.orders/ })).toBeVisible()
+
+  // Edges only the observed flow supplies are dashed (stroke-dasharray: 3, 4).
+  await expect.poll(async () =>
+    page.locator('.react-flow__edge-path').evaluateAll((paths) =>
+      paths.some((path) => /stroke-dasharray:\s*3,\s*4/.test(path.getAttribute('style') ?? '')),
+    ),
+  ).toBe(true)
+})
+
+test('a 503 from the flow endpoint falls back to the declared graph', async ({ page }) => {
+  await open(
+    page,
+    { width: 1280, height: 800 },
+    { error: 'the state store is not configured' },
+    503,
+  )
+
+  await expect(page.getByTitle('bronze_load')).toBeVisible()
+  await expect(page.getByTitle('silver_clean')).toBeVisible()
+  await expect(page.getByRole('link', { name: /warehouse\.raw\.events/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /warehouse\.bronze\.orders/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /warehouse\.silver\.orders/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /warehouse\.gold\.report/ })).toHaveCount(0)
 })
 
 test('clicking a written table opens it in the catalog', async ({ page }) => {

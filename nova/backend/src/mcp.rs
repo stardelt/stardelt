@@ -2373,6 +2373,7 @@ pub(crate) const PLATFORM_READ_OPERATIONS: &[&str] = &[
     "nova_version",
     "pipelines_backfill_state",
     "pipelines_check",
+    "pipelines_flow",
     "pipelines_get",
     "pipelines_preview_schedule",
     "pipelines_principals",

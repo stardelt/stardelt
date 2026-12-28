@@ -3443,6 +3443,176 @@ pub struct RunQueriesResponse {
     pub queries: Vec<RunQueryView>,
 }
 
+/// The window of the pipeline flow: days to look back, 1 to 365, default 30.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FlowQuery {
+    pub days: Option<i32>,
+}
+
+/// What one task was observed reading and writing in the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskFlowView {
+    /// The task id from the `task=` client tag.
+    pub task: String,
+    /// Tables the task read (query log and lineage), sorted; inspection datasets removed.
+    pub reads: Vec<String>,
+    /// Tables the task wrote, sorted; inspection datasets removed.
+    pub writes: Vec<String>,
+    /// When the task last finished a query in the window, RFC 3339; `None` when no query did.
+    pub last_seen: Option<String>,
+}
+
+/// `GET /api/pipelines/{namespace}/{name}/flow` — the observed data flow of a pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineFlowResponse {
+    pub namespace: String,
+    pub name: String,
+    /// The window in days (1 to 365).
+    pub days: i32,
+    /// Every table the pipeline was observed reading, sorted.
+    pub inputs: Vec<String>,
+    /// Every table the pipeline was observed writing, sorted.
+    pub outputs: Vec<String>,
+    /// One row per observed task, sorted by task id.
+    pub tasks: Vec<TaskFlowView>,
+}
+
+/// One finished query of the pipeline, as the flow aggregation reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FlowQueryRow {
+    pub client_tags: Vec<String>,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+    pub last_seen: Option<String>,
+}
+
+/// One lineage edge of the pipeline, as the flow aggregation reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FlowEdgeRow {
+    pub namespace: String,
+    pub name: String,
+    pub output: bool,
+}
+
+/// One pipeline read in `lineage_reads`, as the flow aggregation reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FlowReadRow {
+    pub namespace: String,
+    pub name: String,
+}
+
+/// A dotted table identifier with inspection datasets removed (`None` for an empty or
+/// internal one).
+fn observed_dotted_table(dotted: &str) -> Option<String> {
+    if dotted.is_empty() {
+        return None;
+    }
+    let (ns, name) = match dotted.rsplit_once('.') {
+        Some((ns, name)) if !ns.is_empty() && !name.is_empty() => (ns, name),
+        _ => ("", dotted),
+    };
+    if crate::lineage_api::is_inspection_dataset(ns, name) {
+        return None;
+    }
+    Some(dotted.to_string())
+}
+
+/// A lineage dataset (namespace and name are separate) with inspection datasets removed.
+fn observed_lineage_table(namespace: &str, name: &str) -> Option<String> {
+    if namespace.is_empty()
+        || name.is_empty()
+        || crate::lineage_api::is_inspection_dataset(namespace, name)
+    {
+        return None;
+    }
+    Some(format!("{namespace}.{name}"))
+}
+
+/// Aggregate observed query-log rows, lineage edges and lineage reads into the flow response:
+/// per-task reads/writes with the latest finish time, plus the pipeline-level inputs/outputs.
+pub(crate) fn build_pipeline_flow(
+    namespace: &str,
+    name: &str,
+    days: i32,
+    queries: &[FlowQueryRow],
+    edges: &[FlowEdgeRow],
+    reads: &[FlowReadRow],
+) -> PipelineFlowResponse {
+    #[derive(Default)]
+    struct TaskAcc {
+        reads: BTreeSet<String>,
+        writes: BTreeSet<String>,
+        last_seen: Option<String>,
+    }
+    let mut inputs: BTreeSet<String> = BTreeSet::new();
+    let mut outputs: BTreeSet<String> = BTreeSet::new();
+    let mut tasks: BTreeMap<String, TaskAcc> = BTreeMap::new();
+
+    for row in queries {
+        let reads: Vec<String> = row
+            .reads
+            .iter()
+            .filter_map(|table| observed_dotted_table(table))
+            .collect();
+        let writes: Vec<String> = row
+            .writes
+            .iter()
+            .filter_map(|table| observed_dotted_table(table))
+            .collect();
+        inputs.extend(reads.iter().cloned());
+        outputs.extend(writes.iter().cloned());
+        let task = row
+            .client_tags
+            .iter()
+            .find_map(|tag| tag.strip_prefix("task="))
+            .filter(|task| !task.is_empty());
+        if let Some(task) = task {
+            let acc = tasks.entry(task.to_string()).or_default();
+            acc.reads.extend(reads);
+            acc.writes.extend(writes);
+            if let Some(last_seen) = &row.last_seen
+                && acc.last_seen.as_deref() < Some(last_seen.as_str())
+            {
+                acc.last_seen = Some(last_seen.clone());
+            }
+        }
+    }
+
+    for edge in edges {
+        if let Some(identifier) = observed_lineage_table(&edge.namespace, &edge.name) {
+            if edge.output {
+                outputs.insert(identifier);
+            } else {
+                inputs.insert(identifier);
+            }
+        }
+    }
+    for read in reads {
+        if let Some(identifier) = observed_lineage_table(&read.namespace, &read.name) {
+            inputs.insert(identifier);
+        }
+    }
+
+    PipelineFlowResponse {
+        namespace: namespace.to_string(),
+        name: name.to_string(),
+        days,
+        inputs: inputs.into_iter().collect(),
+        outputs: outputs.into_iter().collect(),
+        tasks: tasks
+            .into_iter()
+            .map(|(task, acc)| TaskFlowView {
+                task,
+                reads: acc.reads.into_iter().collect(),
+                writes: acc.writes.into_iter().collect(),
+                last_seen: acc.last_seen,
+            })
+            .collect(),
+    }
+}
+
 /// The note Nova writes when it starts a run. A deployed pipeline names its bundle, target and
 /// revision in a suffix the run view reads back (#105); a hand-made one keeps the plain sentence.
 fn run_note(who: &Identity, deployment: Option<&DeploymentView>) -> String {
@@ -4961,6 +5131,105 @@ async fn run_queries_for(
             },
         )
         .collect())
+}
+
+/// `GET …/flow`: what the pipeline's tasks were observed reading and writing. Access is the
+/// pipeline's (`load_visible`); `query_log` supplies per-task attribution, `lineage_edges` and
+/// `lineage_reads` keep the pipeline-level tables past query-log retention.
+async fn flow_answer(
+    signed: SignedIn,
+    namespace: String,
+    name: String,
+    query: FlowQuery,
+) -> Result<PipelineFlowResponse, Fail> {
+    let days = query.days.unwrap_or(30).clamp(1, 365);
+    let resources = resources(signed.state()).ok_or_else(no_cluster)?;
+    load_visible(&resources, signed.identity(), &namespace, &name).await?;
+    let Some(pool) = signed.state().db.as_ref() else {
+        return Err(Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the state store is not configured",
+        ));
+    };
+    let pipeline = format!("pipeline={namespace}/{name}");
+    type QueryLogFlowRow = (Vec<String>, Vec<String>, Vec<String>, Option<String>);
+    let query_rows: Vec<QueryLogFlowRow> = sqlx::query_as(
+        "SELECT client_tags, tables_read, tables_written, \
+            to_char(COALESCE(ended_at, started_at, created_at), 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+         FROM query_log \
+         WHERE client_tags @> ARRAY[$1]::text[] AND state = 'FINISHED' \
+           AND COALESCE(ended_at, started_at, created_at) > now() - make_interval(days => $2::int)",
+    )
+    .bind(&pipeline)
+    .bind(days)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "pipeline flow query log read failed");
+        Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the query log is not readable",
+        )
+    })?;
+    let pipeline_job = format!("{namespace}/{name}");
+    let edge_rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT dataset_namespace, dataset_name, direction \
+         FROM lineage_edges \
+         WHERE job_namespace = 'pipeline' AND job_name = $1 \
+           AND event_time > now() - make_interval(days => $2::int)",
+    )
+    .bind(&pipeline_job)
+    .bind(days)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "pipeline flow lineage edge read failed");
+        Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the lineage graph is not readable",
+        )
+    })?;
+    let read_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT dataset_namespace, dataset_name \
+         FROM lineage_reads \
+         WHERE job_namespace = 'pipeline' AND job_name = $1 \
+           AND day > (now() - make_interval(days => $2::int))::date",
+    )
+    .bind(&pipeline_job)
+    .bind(days)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "pipeline flow lineage read failed");
+        Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the lineage graph is not readable",
+        )
+    })?;
+    let queries: Vec<FlowQueryRow> = query_rows
+        .into_iter()
+        .map(|(client_tags, reads, writes, last_seen)| FlowQueryRow {
+            client_tags,
+            reads,
+            writes,
+            last_seen,
+        })
+        .collect();
+    let edges: Vec<FlowEdgeRow> = edge_rows
+        .into_iter()
+        .map(|(namespace, name, direction)| FlowEdgeRow {
+            namespace,
+            name,
+            output: direction == "output",
+        })
+        .collect();
+    let reads: Vec<FlowReadRow> = read_rows
+        .into_iter()
+        .map(|(namespace, name)| FlowReadRow { namespace, name })
+        .collect();
+    Ok(build_pipeline_flow(
+        &namespace, &name, days, &queries, &edges, &reads,
+    ))
 }
 
 /// `GET …/runs/{run_id}/queries`: the run's statements, slowest first. Access is the
@@ -8169,6 +8438,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
             get(detail).put(update).delete(remove),
         )
         .route("/pipelines/{namespace}/{name}/spec", get(spec))
+        .route("/pipelines/{namespace}/{name}/flow", get(flow))
         .route("/pipelines/{namespace}/{name}/runs", post(trigger_run))
         .route("/pipelines/{namespace}/{name}/pause", post(pause))
         .route("/pipelines/{namespace}/{name}/resume", post(resume))
@@ -8913,6 +9183,32 @@ pub(crate) async fn run_queries(
     Path((namespace, name, run_id)): Path<(String, String, String)>,
 ) -> Response {
     answer(run_queries_answer(signed, namespace, name, run_id).await)
+}
+
+#[utoipa::path(
+    get,
+    operation_id = "pipelines_flow",
+    path = "/api/pipelines/{namespace}/{name}/flow",
+    tag = "public",
+    description = "What a pipeline's tasks were observed reading and writing in the last `days` days (default 30, clamped 1 to 365): per-task `reads` and `writes` from finished query-log statements tagged `pipeline=<namespace>/<name>` and `task=<id>`, plus the pipeline-level `inputs` and `outputs` from lineage edges and lineage reads. Internal inspection datasets (`$` branches, `system.*`, `information_schema`) are left out. Access is the pipeline's (`load_visible`): an invisible or missing pipeline answers 404. Answers `Cache-Control: no-store`.",
+    params(
+        ("namespace" = String, Path, description = "The Pipeline's namespace (Nova's own)"),
+        ("name" = String, Path, description = "Pipeline name"),
+        ("days" = Option<i32>, Query, description = "Days to look back, 1 to 365, default 30"),
+    ),
+    responses(
+        (status = 200, description = "The pipeline's observed flow", body = PipelineFlowResponse),
+        (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
+        (status = 404, description = "No such pipeline for this caller", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "No cluster connection, the state store is not configured, or the flow is not readable", body = crate::openapi::ErrorResponse),
+    )
+)]
+pub(crate) async fn flow(
+    signed: SignedIn,
+    Path((namespace, name)): Path<(String, String)>,
+    Query(query): Query<FlowQuery>,
+) -> Response {
+    answer(flow_answer(signed, namespace, name, query).await)
 }
 
 #[utoipa::path(

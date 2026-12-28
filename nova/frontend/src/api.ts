@@ -1115,6 +1115,12 @@ export type PipelineDetail = PipelineView & {
   airflowUrl?: string | null
 }
 
+/** What one task was observed reading and writing in the flow window (`GET …/flow`). */
+export type TaskFlowView = Schema<'TaskFlowView'>
+
+/** `GET /api/pipelines/{namespace}/{name}/flow`: observed reads, writes and task flow. */
+export type PipelineFlowResponse = Schema<'PipelineFlowResponse'>
+
 /** The body of `POST …/runs`: a date and parameter values for this run only (nova#817). */
 export type RunStart = Schema<'RunStart'>
 
@@ -2069,6 +2075,11 @@ export const api = {
   pipeline:     (ns: string, name: string)    => jget<PipelineDetail>(`/api/pipelines/${seg(ns)}/${seg(name)}`),
   validatePipeline: (req: CreatePipelineRequest) => jpost<ValidatePipelineResponse>('/api/pipelines/validate', req),
   pipelineSpec: (ns: string, name: string)    => jget<PipelineSpec>(`/api/pipelines/${seg(ns)}/${seg(name)}/spec`),
+  /** Observed reads and writes of a pipeline's tasks; `days` defaults to 30 on the server. */
+  pipelineFlow: (namespace: string, name: string, days?: number) => {
+    const qs = days == null ? '' : `?days=${days}`
+    return jget<PipelineFlowResponse>(`/api/pipelines/${seg(namespace)}/${seg(name)}/flow${qs}`)
+  },
   startPipelineRun: (ns: string, name: string, start: RunStart = {}) =>
     jpost<RunView>(`/api/pipelines/${seg(ns)}/${seg(name)}/runs`, start),
   startBackfill: (ns: string, name: string, body: BackfillStart) =>

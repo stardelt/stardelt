@@ -533,6 +533,10 @@
       "class": "destructive",
       "exposed": true
     },
+    "pipelines_flow": {
+      "class": "read",
+      "exposed": true
+    },
     "pipelines_get": {
       "class": "read",
       "exposed": true

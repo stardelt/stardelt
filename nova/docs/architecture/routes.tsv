@@ -98,6 +98,7 @@ GET	/api/pipelines	pipelines	pipelines	signed-in
 GET	/api/pipelines/principals	pipelines	pipelines	signed-in
 GET	/api/pipelines/{namespace}/{name}	pipelines	pipelines	signed-in
 GET	/api/pipelines/{namespace}/{name}/backfills/{id}	pipelines	pipelines	signed-in
+GET	/api/pipelines/{namespace}/{name}/flow	pipelines	pipelines	signed-in
 GET	/api/pipelines/{namespace}/{name}/runs/{run_id}	pipelines	pipelines	signed-in
 GET	/api/pipelines/{namespace}/{name}/runs/{run_id}/checks	pipelines	pipelines	signed-in
 GET	/api/pipelines/{namespace}/{name}/runs/{run_id}/queries	pipelines	pipelines	signed-in

@@ -1387,6 +1387,169 @@ async fn run_queries_of_a_hidden_pipeline_is_404_before_the_state_store_is_read(
     );
 }
 
+#[test]
+fn pipeline_flow_aggregates_observed_tasks_and_pipeline_tables() {
+    let queries = vec![
+        FlowQueryRow {
+            client_tags: vec![
+                "pipeline=analytics/daily".into(),
+                "task=load".into(),
+                "run=r1".into(),
+            ],
+            reads: vec![
+                "warehouse.raw.orders".into(),
+                "warehouse.raw.orders$snapshots".into(),
+            ],
+            writes: vec![
+                "warehouse.bronze.orders".into(),
+                "system.default.tmp".into(),
+            ],
+            last_seen: Some("2026-12-28T08:00:10Z".into()),
+        },
+        FlowQueryRow {
+            client_tags: vec!["pipeline=analytics/daily".into(), "task=load".into()],
+            reads: vec!["warehouse.raw.orders".into()],
+            writes: vec!["warehouse.bronze.orders".into()],
+            last_seen: Some("2026-12-28T09:00:10Z".into()),
+        },
+        FlowQueryRow {
+            client_tags: vec!["pipeline=analytics/daily".into()],
+            reads: vec!["warehouse.raw.untagged".into()],
+            writes: vec!["warehouse.staging.untagged".into()],
+            last_seen: Some("2026-12-28T07:00:00Z".into()),
+        },
+        FlowQueryRow {
+            client_tags: vec!["pipeline=analytics/daily".into(), "task=report".into()],
+            reads: vec!["warehouse.gold.orders".into()],
+            writes: vec![],
+            last_seen: Some("2026-12-28T10:00:00Z".into()),
+        },
+    ];
+    let edges = vec![
+        FlowEdgeRow {
+            namespace: "warehouse.raw".into(),
+            name: "events".into(),
+            output: false,
+        },
+        FlowEdgeRow {
+            namespace: "warehouse.gold".into(),
+            name: "summary".into(),
+            output: true,
+        },
+        FlowEdgeRow {
+            namespace: "warehouse.raw".into(),
+            name: "orders$files".into(),
+            output: false,
+        },
+    ];
+    let reads = vec![FlowReadRow {
+        namespace: "warehouse.raw".into(),
+        name: "late".into(),
+    }];
+
+    let response = build_pipeline_flow("analytics", "daily", 7, &queries, &edges, &reads);
+
+    assert_eq!(response.namespace, "analytics");
+    assert_eq!(response.name, "daily");
+    assert_eq!(response.days, 7);
+    assert_eq!(
+        response.inputs,
+        vec![
+            "warehouse.gold.orders",
+            "warehouse.raw.events",
+            "warehouse.raw.late",
+            "warehouse.raw.orders",
+            "warehouse.raw.untagged",
+        ]
+    );
+    assert_eq!(
+        response.outputs,
+        vec![
+            "warehouse.bronze.orders",
+            "warehouse.gold.summary",
+            "warehouse.staging.untagged",
+        ]
+    );
+    assert_eq!(
+        response.tasks,
+        vec![
+            TaskFlowView {
+                task: "load".into(),
+                reads: vec!["warehouse.raw.orders".into()],
+                writes: vec!["warehouse.bronze.orders".into()],
+                last_seen: Some("2026-12-28T09:00:10Z".into()),
+            },
+            TaskFlowView {
+                task: "report".into(),
+                reads: vec!["warehouse.gold.orders".into()],
+                writes: vec![],
+                last_seen: Some("2026-12-28T10:00:00Z".into()),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn flow_of_a_hidden_pipeline_is_404_before_the_state_store_is_read() {
+    let kube = fake_kube::start(vec![resource("hidden", Some("finance"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let namespace = crate::cluster::namespace();
+    let app = router()
+        .with_state(test_state(Some(kube), airflow, store))
+        .layer(Extension(principal(who("sub-ada", &["analytics"], false))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/hidden/flow"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "no such pipeline");
+}
+
+#[tokio::test]
+async fn flow_of_a_visible_pipeline_without_a_state_store_is_503() {
+    let kube = fake_kube::start(vec![resource("smoke", Some("analytics"))]).await;
+    let (store, _store_fake) = crate::secret_store::fake::start().await;
+    let (airflow, _airflow_fake) = fake_airflow::start().await;
+    let namespace = crate::cluster::namespace();
+    let app = router()
+        .with_state(test_state(Some(kube), airflow, store))
+        .layer(Extension(principal(who("sub-ada", &["analytics"], false))));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/pipelines/{namespace}/smoke/flow?days=400"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "the state store is not configured");
+}
+
 #[tokio::test]
 async fn run_notebook_of_a_hidden_pipeline_is_404_not_403() {
     let resources = memory(&[("hidden", resource("hidden", Some("finance")))]);

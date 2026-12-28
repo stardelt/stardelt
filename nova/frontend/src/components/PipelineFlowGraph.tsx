@@ -1,5 +1,6 @@
 import { Fragment, useMemo } from 'react'
 import { Link } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import {
   Controls,
   Handle,
@@ -13,7 +14,7 @@ import {
   type NodeTypes,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import type { PipelineTaskSpec, PipelineView, TaskView } from '../api'
+import { api, type PipelineFlowResponse, type PipelineTaskSpec, type PipelineView, type TaskView } from '../api'
 import { shortVersion } from '../format'
 import { Badge } from '@/components/ui/badge'
 import { RunStateBadge, runDuration } from '../routes/Pipelines'
@@ -25,7 +26,7 @@ import { RunStateBadge, runDuration } from '../routes/Pipelines'
  * library is needed. The latest or selected run's task instances overlay the task nodes.
  */
 
-export type AssetRole = 'Trigger' | 'Connection' | 'Table'
+export type AssetRole = 'Trigger' | 'Input' | 'Connection' | 'Table'
 
 export type AssetFlowData = {
   role: AssetRole
@@ -64,23 +65,43 @@ function catalogPath(parts: TableParts): string {
   return `/catalog?${new URLSearchParams({ catalog: parts.catalog, ns: parts.schema, tbl: parts.table })}`
 }
 
-/** Deterministic left-to-right nodes and edges for a pipeline and the overlaid task states. */
+/** Deterministic left-to-right nodes and edges for a pipeline, task states and observed flow. */
 export function buildPipelineFlow(
   pipeline: Pick<PipelineView, 'tasks' | 'triggers'>,
   taskStates: Record<string, TaskView> = {},
+  flow: PipelineFlowResponse | null = null,
 ): { nodes: PipelineFlowNode[]; edges: PipelineFlowEdge[] } {
   const tasks = pipeline.tasks ?? []
   const taskNames = new Set(tasks.map((task) => task.name))
 
-  // Written tables, and every task that produces each one.
-  const writers = new Map<string, string[]>()
+  const declaredWrites = new Map<string, Set<string>>()
   for (const task of tasks) {
-    for (const table of task.writes ?? []) {
-      if (!table) continue
-      const list = writers.get(table) ?? []
-      if (!list.includes(task.name)) list.push(task.name)
-      writers.set(table, list)
-    }
+    declaredWrites.set(task.name, new Set((task.writes ?? []).filter(Boolean)))
+  }
+
+  // Observed per-task tables; only tasks the pipeline still declares get edges.
+  const observedReads = new Map<string, Set<string>>()
+  const observedWrites = new Map<string, Set<string>>()
+  for (const row of flow?.tasks ?? []) {
+    if (!taskNames.has(row.task)) continue
+    observedReads.set(row.task, new Set((row.reads ?? []).filter(Boolean)))
+    observedWrites.set(row.task, new Set((row.writes ?? []).filter(Boolean)))
+  }
+  const pipelineInputs = (flow?.inputs ?? []).filter(Boolean)
+  const pipelineOutputs = (flow?.outputs ?? []).filter(Boolean)
+
+  // Every task that produces a table, declared first then observed-only.
+  const writers = new Map<string, string[]>()
+  const addWriter = (table: string, task: string) => {
+    const list = writers.get(table) ?? []
+    if (!list.includes(task)) list.push(task)
+    writers.set(table, list)
+  }
+  for (const task of tasks) {
+    for (const table of declaredWrites.get(task.name) ?? []) addWriter(table, task.name)
+  }
+  for (const task of tasks) {
+    for (const table of observedWrites.get(task.name) ?? []) addWriter(table, task.name)
   }
 
   // Topological depth from dependsOn; missing references are ignored and a cycle stops at 0.
@@ -110,45 +131,43 @@ export function buildPipelineFlow(
 
   const edges: PipelineFlowEdge[] = []
   const edgeKeys = new Set<string>()
-  const addEdge = (source: string, target: string, dataFlow: boolean) => {
+  const addEdge = (
+    source: string,
+    target: string,
+    kind: 'order' | 'declared' | 'observed',
+  ) => {
     const key = `${source}->${target}`
     if (edgeKeys.has(key)) return
     edgeKeys.add(key)
+    const color =
+      kind === 'order'
+        ? 'rgb(var(--c-text-dim))'
+        : kind === 'declared'
+          ? 'rgb(var(--c-accent))'
+          : 'rgb(var(--c-info))'
+    const style =
+      kind === 'order'
+        ? { stroke: color, strokeWidth: 1.5 }
+        : { stroke: color, strokeWidth: 1.5, strokeDasharray: kind === 'declared' ? '5 4' : '3 4' }
     edges.push({
       id: key,
       source,
       target,
       type: 'default',
-      style: dataFlow
-        ? { stroke: 'rgb(var(--c-accent))', strokeWidth: 1.5, strokeDasharray: '5 4' }
-        : { stroke: 'rgb(var(--c-text-dim))', strokeWidth: 1.5 },
+      style,
       markerEnd: {
         type: MarkerType.ArrowClosed,
         width: 16,
         height: 16,
-        color: dataFlow ? 'rgb(var(--c-accent))' : 'rgb(var(--c-text-dim))',
+        color,
       },
     })
   }
 
-  // Upstream assets: trigger tables (unless a task writes that table) then task connections.
-  const triggerTables: string[] = []
-  for (const trigger of pipeline.triggers ?? []) {
-    for (const table of trigger.tablesUpdated ?? []) {
-      if (table && !triggerTables.includes(table)) triggerTables.push(table)
-    }
-  }
-  const connections: string[] = []
-  for (const task of tasks) {
-    if (task.connection && !connections.includes(task.connection)) connections.push(task.connection)
-  }
-  const upstreamIds = new Set<string>()
-  for (const table of triggerTables) {
-    if (writers.has(table)) continue
-    const id = `asset:trigger:${table}`
-    upstreamIds.add(id)
+  const addTableNode = (column: number, id: string, table: string, role: AssetRole) => {
     const parts = splitTable(table)
-    addNode(0, {
+    const written = role === 'Table'
+    addNode(column, {
       id,
       type: 'asset',
       position: { x: 0, y: 0 },
@@ -158,12 +177,44 @@ export function buildPipelineFlow(
       deletable: false,
       style: { pointerEvents: 'all' },
       data: {
-        role: 'Trigger',
+        role,
         identifier: table,
-        title: table,
-        to: parts && parts.catalog ? catalogPath(parts) : undefined,
+        title: written && parts ? `${parts.schema}.${parts.table}` : table,
+        subtitle: written ? parts?.catalog || undefined : undefined,
+        to: parts ? catalogPath(parts) : undefined,
       },
     })
+  }
+
+  // Upstream assets: declared trigger tables, observed reads and observed pipeline inputs,
+  // then task connections.
+  const triggerTables: string[] = []
+  for (const trigger of pipeline.triggers ?? []) {
+    for (const table of trigger.tablesUpdated ?? []) {
+      if (table && !triggerTables.includes(table)) triggerTables.push(table)
+    }
+  }
+  const triggerSet = new Set(triggerTables)
+  const upstreamTables: string[] = []
+  const addUpstream = (table: string) => {
+    if (!table || writers.has(table) || upstreamTables.includes(table)) return
+    upstreamTables.push(table)
+  }
+  for (const table of triggerTables) addUpstream(table)
+  for (const task of tasks) {
+    for (const table of observedReads.get(task.name) ?? []) addUpstream(table)
+  }
+  for (const table of pipelineInputs) addUpstream(table)
+
+  const connections: string[] = []
+  for (const task of tasks) {
+    if (task.connection && !connections.includes(task.connection)) connections.push(task.connection)
+  }
+  const upstreamIds = new Set<string>()
+  for (const table of upstreamTables) {
+    const id = `asset:trigger:${table}`
+    upstreamIds.add(id)
+    addTableNode(0, id, table, triggerSet.has(table) ? 'Trigger' : 'Input')
   }
   for (const name of connections) {
     const id = `asset:connection:${name}`
@@ -205,49 +256,64 @@ export function buildPipelineFlow(
     })
     for (const dep of task.dependsOn ?? []) {
       if (!taskNames.has(dep)) continue
-      addEdge(`task:${dep}`, id, false)
+      addEdge(`task:${dep}`, id, 'order')
     }
   }
 
-  // Upstream trigger tables start the root tasks; a connection feeds the tasks that name it.
+  // Declared trigger tables start the root tasks; a connection feeds the tasks that name it.
   const rootTasks = tasks.filter(
     (task) => !(task.dependsOn ?? []).some((dep) => taskNames.has(dep)),
   )
   for (const table of triggerTables) {
     if (writers.has(table)) continue
-    for (const task of rootTasks) addEdge(`asset:trigger:${table}`, `task:${task.name}`, true)
+    for (const task of rootTasks) addEdge(`asset:trigger:${table}`, `task:${task.name}`, 'declared')
   }
   for (const task of tasks) {
-    if (task.connection) addEdge(`asset:connection:${task.connection}`, `task:${task.name}`, true)
+    if (task.connection) addEdge(`asset:connection:${task.connection}`, `task:${task.name}`, 'declared')
   }
 
-  // Written tables, deduplicated across tasks and against trigger tables.
+  // Observed reads: a table another task writes feeds from its table node; otherwise from the
+  // upstream node. A table with no per-task attribution feeds the root tasks.
+  const inputSource = (table: string) =>
+    writers.has(table) ? `asset:table:${table}` : `asset:trigger:${table}`
+  const tablesWithObservedEdges = new Set<string>()
+  for (const task of tasks) {
+    for (const table of observedReads.get(task.name) ?? []) {
+      addEdge(inputSource(table), `task:${task.name}`, 'observed')
+      tablesWithObservedEdges.add(table)
+    }
+  }
+  for (const table of pipelineInputs) {
+    if (!table || tablesWithObservedEdges.has(table) || triggerSet.has(table)) continue
+    for (const task of rootTasks) addEdge(inputSource(table), `task:${task.name}`, 'observed')
+  }
+
+  // Written tables (declared and observed), deduplicated across tasks.
   const placedOutputs = new Set<string>()
-  for (const [table, producers] of writers) {
+  const outputTables = [...writers.keys(), ...pipelineOutputs.filter((table) => !writers.has(table))]
+  const deepestTask = Math.max(offset, ...tasks.map((task) => taskColumn.get(task.name) ?? offset))
+  for (const table of outputTables) {
     const id = `asset:table:${table}`
     if (placedOutputs.has(id)) continue
     placedOutputs.add(id)
-    const column =
-      Math.max(...producers.map((name) => taskColumn.get(name) ?? offset)) + 1
-    const parts = splitTable(table)
-    addNode(column, {
-      id,
-      type: 'asset',
-      position: { x: column * COLUMN, y: 0 },
-      className: 'nopan',
-      draggable: false,
-      selectable: false,
-      deletable: false,
-      style: { pointerEvents: 'all' },
-      data: {
-        role: 'Table',
-        identifier: table,
-        title: parts ? `${parts.schema}.${parts.table}` : table,
-        subtitle: parts?.catalog || undefined,
-        to: parts ? catalogPath(parts) : undefined,
-      },
-    })
-    for (const producer of producers) addEdge(`task:${producer}`, id, true)
+    const producers = writers.get(table) ?? []
+    const column = producers.length
+      ? Math.max(...producers.map((name) => taskColumn.get(name) ?? offset)) + 1
+      : deepestTask + 1
+    addTableNode(column, id, table, 'Table')
+    for (const producer of producers) {
+      addEdge(
+        `task:${producer}`,
+        id,
+        declaredWrites.get(producer)?.has(table) ? 'declared' : 'observed',
+      )
+    }
+    if (producers.length === 0) {
+      const leafTasks = tasks.filter(
+        (task) => !tasks.some((other) => (other.dependsOn ?? []).includes(task.name)),
+      )
+      for (const task of leafTasks) addEdge(`task:${task.name}`, id, 'observed')
+    }
   }
 
   // Lay each column out centre-aligned and vertically spaced in insertion order.
@@ -342,7 +408,7 @@ function TaskViewNode({ data }: NodeProps<Node<TaskFlowData, 'task'>>) {
 }
 
 export type PipelineFlowGraphProps = {
-  pipeline: Pick<PipelineView, 'tasks' | 'triggers' | 'lastRun'>
+  pipeline: Pick<PipelineView, 'namespace' | 'name' | 'tasks' | 'triggers' | 'lastRun'>
   taskStates?: Record<string, TaskView>
   /** The run whose task instances are overlaid; null when the pipeline has no run yet. */
   runId?: string | null
@@ -355,7 +421,17 @@ export default function PipelineFlowGraph({
   runId = null,
   onSelectTask,
 }: PipelineFlowGraphProps) {
-  const laid = useMemo(() => buildPipelineFlow(pipeline, taskStates), [pipeline, taskStates])
+  const flowQuery = useQuery({
+    queryKey: ['pipeline-flow', pipeline.namespace, pipeline.name],
+    queryFn: () => api.pipelineFlow(pipeline.namespace, pipeline.name),
+    retry: false,
+  })
+  // A missing or failed flow response leaves the declared graph in place.
+  const flow = flowQuery.data ?? null
+  const laid = useMemo(
+    () => buildPipelineFlow(pipeline, taskStates, flow),
+    [pipeline, taskStates, flow],
+  )
   const nodes = useMemo<PipelineFlowNode[]>(
     () =>
       laid.nodes.map((node) =>
@@ -399,7 +475,7 @@ export default function PipelineFlowGraph({
         <p>
           Task statuses: <span className="text-text-dim">{shownRun}</span>
         </p>
-        <p>Solid line: task order · Dashed line: data flow</p>
+        <p>Solid line: task order · Dashed line: declared data flow · Dashed blue: observed</p>
       </div>
     </div>
   )
