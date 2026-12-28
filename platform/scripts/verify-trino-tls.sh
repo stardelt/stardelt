@@ -74,8 +74,19 @@ fi
 # The pod's shell prints the check's variables; the caller parses them. A failing
 # curl must still leave the pod's output readable, so the script never sets -e.
 run_probe() {
-  local name="$1" script="$2" volumes="$3" mounts="$4" overrides merged
-  overrides="$(PROBE="$name" IMAGE="$PROBE_IMAGE" SCRIPT="$script" VOLUMES="$volumes" MOUNTS="$mounts" \
+  local name="$1" script="$2" volumes="$3" mounts="$4" overrides merged ready
+  # A freshly created pod's NetworkPolicy is programmed on its node a moment after the
+  # container starts; a probe that curls at once fails on that sync race instead of
+  # measuring Trino (stardelt/stardelt#4161). Wait, bounded, for the admitted path to answer.
+  ready="n=0
+while [ \"\$n\" -lt 15 ]; do
+  curl -ks -o /dev/null -m 2 $HTTPS_URL/v1/info && break
+  n=\$((n + 1))
+  sleep 1
+done
+"
+  overrides="$(PROBE="$name" IMAGE="$PROBE_IMAGE" SCRIPT="$script" READY="$ready" \
+    VOLUMES="$volumes" MOUNTS="$mounts" \
     python3 - <<'PY'
 import json, os
 mounts = json.loads(os.environ["MOUNTS"] or "[]")
@@ -89,7 +100,7 @@ print(json.dumps({
         "containers": [{
             "name": os.environ["PROBE"],
             "image": os.environ["IMAGE"],
-            "command": ["sh", "-c", os.environ["SCRIPT"]],
+            "command": ["sh", "-c", os.environ["READY"] + os.environ["SCRIPT"]],
             "volumeMounts": mounts,
         }],
     },
@@ -122,6 +133,7 @@ echo \"body=\$(head -c 200 /tmp/b | tr '\n' ' ')\"
 " '' '')"
 indent "$out"
 http_code="$(printf '%s' "$out" | sed -n 's/^http_code=//p')"
+[ "$http_code" != "000" ] || fail "the probe got no response from $HTTP_URL/v1/statement"
 [ "$http_code" != "200" ] || fail "plain HTTP answered 200 — the coordinator still trusts X-Trino-User in-cluster"
 printf '%s' "$out" | grep -q '^has_id=0$' || fail "the refusal still returned a query id"
 echo "  refused: HTTP $http_code, no query id"
