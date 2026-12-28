@@ -833,7 +833,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller. */
+        /** @description The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `managedAccess` is `spec.managedAccess` of the catalog's `Catalog` resource (false without a resource), and `resourceVersion` and `managedBy` are `metadata.resourceVersion` and the GitOps tool that owns the resource (absent without a resource or when Nova is the only writer); `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller. */
         get: operations["catalogs_list"];
         put?: never;
         post?: never;
@@ -1170,6 +1170,23 @@ export interface paths {
         /** @description The resolved warehouse name and id. */
         get: operations["warehouse_info"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/catalogs/{name}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to `stardelt-admins`, to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. A catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`. */
+        put: operations["catalog_grants_update"];
         post?: never;
         delete?: never;
         options?: never;
@@ -4469,6 +4486,48 @@ export interface components {
             /** @description One of `browse`, `select`, `write`, `create`, `manage`. */
             verb: string;
         };
+        /**
+         * @description What `PUT /api/catalogs/{name}/grants` answers: the catalog's identity and grants after
+         *     the write. Deliberately omits the administrator-only fields (`keyPrefix`,
+         *     `warehouseId`, `conditions`).
+         */
+        CatalogGrantsResponse: {
+            /**
+             * Format: int64
+             * @description `metadata.generation` after the write.
+             */
+            generation?: number | null;
+            /** @description `spec.grants` after the write, in the order the resource declares them. */
+            grants: components["schemas"]["CatalogGrant"][];
+            /** @description `spec.managedAccess`. */
+            managedAccess: boolean;
+            /** @description The GitOps tool that owns the resource, or `null`. */
+            managedBy?: string | null;
+            /** @description `metadata.name`. */
+            name: string;
+            /**
+             * Format: int64
+             * @description `status.observedGeneration`: the generation the last sync observed.
+             */
+            observedGeneration?: number | null;
+            /** @description `spec.owner`: the group that owns the catalog, or `null`. */
+            owner?: string | null;
+            /** @description `metadata.resourceVersion` of the patched resource. */
+            resourceVersion?: string | null;
+        };
+        /**
+         * @description One `PUT /api/catalogs/{name}/grants` body: the owner's own change to a catalog's
+         *     `spec.grants` (stardelt/stardelt#126 slice 1).
+         *
+         *     `resourceVersion` is the value the page read: the API server rejects the merge
+         *     patch with `409` when the object changed meanwhile.
+         */
+        CatalogGrantsUpdate: {
+            /** @description The whole `spec.grants` array, each `{group, verb}` once. */
+            grants: components["schemas"]["CatalogGrant"][];
+            /** @description `metadata.resourceVersion` from the catalog the page holds. */
+            resourceVersion: string;
+        };
         /** @description `GET /api/catalog/health`: every table that carries a freshness promise, worst first. */
         CatalogHealth: {
             /** @description How many tables were read; `tables` stops at 200. */
@@ -4505,6 +4564,16 @@ export interface components {
              */
             layer?: string | null;
             maintenance?: components["schemas"]["CatalogMaintenance"] | null;
+            /**
+             * @description `spec.managedAccess` of the catalog's `Catalog` resource: the owner cannot grant on
+             *     this catalog (false when there is no resource).
+             */
+            managedAccess: boolean;
+            /**
+             * @description The GitOps tool that owns the catalog's `Catalog` resource (`Argo CD` or `Flux`), or
+             *     absent when Nova is the only writer.
+             */
+            managedBy?: string | null;
             /** @description Catalog name, as the engine and the catalog spell it (`warehouse`, `finance`, …). */
             name: string;
             /**
@@ -4512,6 +4581,11 @@ export interface components {
              *     when there is no resource or it names no owner (stardelt-nova#577).
              */
             owner?: string | null;
+            /**
+             * @description `metadata.resourceVersion` of the catalog's `Catalog` resource, or absent when there
+             *     is no resource.
+             */
+            resourceVersion?: string | null;
             /** @description Where the catalog's data comes from: `internal` (the default) or `external` (#71). */
             source: string;
             /**
@@ -12525,6 +12599,105 @@ export interface operations {
                 };
             };
             /** @description The configured warehouse does not exist */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    catalog_grants_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The catalog's name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogGrantsUpdate"];
+            };
+        };
+        responses: {
+            /** @description The catalog's grants after the write */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogGrantsResponse"];
+                };
+            };
+            /** @description A group name, a verb or the grant list is invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller may not change this catalog's grants */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such catalog */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The catalog changed since the page read it, or a GitOps tool owns it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description More than 30 changes this hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The cluster did not answer, or Nova may not patch catalogs */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no cluster client */
             503: {
                 headers: {
                     [name: string]: unknown;

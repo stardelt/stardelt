@@ -239,6 +239,18 @@ pub struct CatalogInfo {
     /// Whether the caller may write to this catalog (has write/create/manage grant).
     #[serde(rename = "canWrite")]
     pub can_write: bool,
+    /// `spec.managedAccess` of the catalog's `Catalog` resource: the owner cannot grant on
+    /// this catalog (false when there is no resource).
+    #[serde(rename = "managedAccess")]
+    pub managed_access: bool,
+    /// `metadata.resourceVersion` of the catalog's `Catalog` resource, or absent when there
+    /// is no resource.
+    #[serde(rename = "resourceVersion", skip_serializing_if = "Option::is_none")]
+    pub resource_version: Option<String>,
+    /// The GitOps tool that owns the catalog's `Catalog` resource (`Argo CD` or `Flux`), or
+    /// absent when Nova is the only writer.
+    #[serde(rename = "managedBy", skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
     /// `spec.owner` of the catalog's `Catalog` resource: the group that owns it, or `null`
     /// when there is no resource or it names no owner (stardelt-nova#577).
     pub owner: Option<String>,
@@ -980,7 +992,7 @@ fn identity_can_write_row(
 
 /// Whether a person's group is the group a grant names: the same string, or the last segment
 /// of a directory path (`/org/demo` holds `demo`, #2553).
-fn group_matches(person_group: &str, grant_group: &str) -> bool {
+pub(crate) fn group_matches(person_group: &str, grant_group: &str) -> bool {
     person_group == grant_group || person_group.ends_with(&format!("/{grant_group}"))
 }
 
@@ -1068,7 +1080,7 @@ pub async fn first_writable_catalog(
     operation_id = "catalogs_list",
     path = "/api/catalog/catalogs",
     tag = "public",
-    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
+    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `managedAccess` is `spec.managedAccess` of the catalog's `Catalog` resource (false without a resource), and `resourceVersion` and `managedBy` are `metadata.resourceVersion` and the GitOps tool that owns the resource (absent without a resource or when Nova is the only writer); `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
     responses(
         (status = 200, description = "The browsable catalogs and the default one", body = CatalogsResponse),
         (status = 502, description = "The query engine or the catalog is not reachable", body = crate::openapi::ErrorResponse),
@@ -1133,6 +1145,9 @@ pub async fn list_catalogs(
         };
         let layer = layer_in(&layers, &name);
         let can_write = catalog_can_write(&s, caller, &name).await;
+        let managed_access = entry.map(|row| row.managed_access).unwrap_or(false);
+        let resource_version = entry.and_then(|row| row.resource_version.clone());
+        let managed_by = entry.and_then(|row| row.managed_by.clone());
         let owner = entry.and_then(|row| row.owner.clone());
         let description = entry.and_then(|row| row.description.clone());
         let grants = entry.map(|row| row.grants.clone()).unwrap_or_default();
@@ -1152,6 +1167,9 @@ pub async fn list_catalogs(
             source,
             external,
             can_write,
+            managed_access,
+            resource_version,
+            managed_by,
             owner,
             description,
             grants,
@@ -2475,6 +2493,7 @@ mod tests {
                     "id": "wid-warehouse",
                     "source": "internal",
                     "canWrite": true,
+                    "managedAccess": false,
                     "owner": null,
                     "description": null,
                     "grants": [],
@@ -2535,6 +2554,7 @@ mod tests {
                 "id": "wid-finance",
                 "source": "internal",
                 "canWrite": false,
+                "managedAccess": false,
                 "owner": "finance-team",
                 "description": "the finance lakehouse",
                 "grants": [
@@ -2547,6 +2567,7 @@ mod tests {
                 "id": "wid-warehouse",
                 "source": "internal",
                 "canWrite": false,
+                "managedAccess": false,
                 "owner": "platform-team",
                 "description": "the finance lakehouse",
                 "grants": [],

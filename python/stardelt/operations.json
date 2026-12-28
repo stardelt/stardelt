@@ -348,6 +348,19 @@
         "exposed": true
       }
     },
+    "catalog_grants_update": {
+      "method": "PUT",
+      "path": "/api/catalogs/{name}/grants",
+      "path_params": [
+        "name"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "admin",
+        "exposed": false
+      }
+    },
     "catalog_health_list": {
       "method": "GET",
       "path": "/api/catalog/health",

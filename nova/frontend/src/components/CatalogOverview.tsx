@@ -2,6 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError, api, type Catalog, type SampleLoaded } from '../api'
 import { useState } from 'react'
+import { useMe } from '../hooks'
+import EditCatalogGrantsDialog from './EditCatalogGrantsDialog'
+import { WAITING_SENTENCE, groupMatches } from './adminCatalogs'
 import ErrorBox from './ErrorBox'
 import EnvironmentBadge from './EnvironmentBadge'
 import ExternalBadge from './ExternalBadge'
@@ -53,8 +56,17 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
   const description = catalog.description || undefined
   const isExternal = catalog.source === 'external'
   const canWrite = catalog.canWrite === true && !isExternal
+  const me = useMe()
+  const ownerMember =
+    owner != null && (me.data?.groups ?? []).some((group) => groupMatches(group, owner))
+  const canEditAccess =
+    !catalog.managedAccess &&
+    !catalog.managedBy &&
+    (me.data?.auth_mode === 'static-dev' || ownerMember)
   const queryClient = useQueryClient()
   const [loaded, setLoaded] = useState<SampleLoaded | null>(null)
+  const [editingAccess, setEditingAccess] = useState(false)
+  const [accessNotice, setAccessNotice] = useState<string | null>(null)
   // The sample is created as the caller, into <catalog>.samples.trips; a read-only person
   // would get a 403, so the button is offered only where they may write.
   const loadSample = useMutation({
@@ -153,14 +165,44 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
         )}
       </dl>
 
-      {isExternal ? (
-        <p className="text-xs text-text-mute">
-          This catalog is external and read-only: writes are refused even for administrators.
-        </p>
-      ) : (
-        !canWrite && owner && (
-          <p className="text-xs text-text-mute">To write here, ask {owner} or an administrator to add your group.</p>
-        )
+      {(catalog.managedAccess || catalog.managedBy) && (
+        <div className="space-y-1 text-xs text-text-mute">
+          {catalog.managedAccess && <p>Managed by the platform administrators.</p>}
+          {catalog.managedBy && (
+            <p>Managed by {catalog.managedBy}; change its grants in Git.</p>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          {isExternal ? (
+            <p className="text-xs text-text-mute">
+              This catalog is external and read-only: writes are refused even for administrators.
+            </p>
+          ) : (
+            !canWrite && owner && (
+              <p className="text-xs text-text-mute">To write here, ask {owner} or an administrator to add your group.</p>
+            )
+          )}
+        </div>
+        {canEditAccess && (
+          <Button
+            type="button"
+            variant="raised"
+            size="sm"
+            onClick={() => {
+              setAccessNotice(null)
+              setEditingAccess(true)
+            }}
+          >
+            Edit access
+          </Button>
+        )}
+      </div>
+
+      {accessNotice && (
+        <p role="status" className="text-xs text-text-mute">{accessNotice}</p>
       )}
 
       <section className="space-y-2">
@@ -217,6 +259,18 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
           </ul>
         )}
       </section>
+
+      {editingAccess && (
+        <EditCatalogGrantsDialog
+          catalog={catalog}
+          onClose={() => setEditingAccess(false)}
+          onSaved={() => {
+            setEditingAccess(false)
+            setAccessNotice(`Grants saved. ${WAITING_SENTENCE}`)
+            void queryClient.invalidateQueries({ queryKey: ['catalog', 'catalogs'] })
+          }}
+        />
+      )}
     </div>
   )
 }
