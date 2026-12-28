@@ -60,19 +60,22 @@ use crate::prerequisites::{AIRFLOW_CLUSTER, CATALOG_CLUSTER, NOVA_CLUSTER, SUPER
 use crate::principal::reconcile_principal;
 use crate::provision::{
     ensure_access_sync, ensure_airflow_group_roles, ensure_airflow_network_policy,
-    ensure_airflow_pg, ensure_airflow_rbac, ensure_airflow_secrets, ensure_archive,
-    ensure_barman_cloud, ensure_bootstrap, ensure_catalog_database, ensure_catalog_principals,
-    ensure_discovery, ensure_external_group_stores, ensure_external_store, ensure_group_stores,
-    ensure_identity, ensure_identity_secrets, ensure_ingress, ensure_kafka_broker, ensure_keycloak,
-    ensure_keycloak_pg, ensure_lakekeeper_network_policy, ensure_namespace,
-    ensure_notebook_public_egress, ensure_notebooks_bucket, ensure_nova, ensure_nova_events,
-    ensure_nova_pg, ensure_nova_session, ensure_openbao_init, ensure_openbao_network_policy,
-    ensure_openbao_seal_key, ensure_openfga_database, ensure_openfga_network_policy,
-    ensure_pg_dumps, ensure_pipeline_notebook_egress, ensure_s3_secrets,
-    ensure_seaweedfs_network_policy, ensure_secrets_mode, ensure_spark,
-    ensure_superset_group_roles, ensure_superset_network_policy, ensure_superset_pg,
-    ensure_superset_rbac, ensure_superset_secrets, ensure_trino_auth_secrets,
-    ensure_trino_config_maps, ensure_trino_network_policy, ensure_trino_tls, ensure_volumes_bucket,
+    ensure_airflow_pg, ensure_airflow_pg_network_policy, ensure_airflow_rbac,
+    ensure_airflow_secrets, ensure_archive, ensure_barman_cloud, ensure_bootstrap,
+    ensure_catalog_database, ensure_catalog_principals, ensure_discovery,
+    ensure_external_group_stores, ensure_external_store, ensure_group_stores, ensure_identity,
+    ensure_identity_secrets, ensure_ingress, ensure_kafka_broker, ensure_keycloak,
+    ensure_keycloak_pg, ensure_keycloak_pg_network_policy, ensure_lakekeeper_network_policy,
+    ensure_lakekeeper_pg_network_policy, ensure_namespace, ensure_notebook_public_egress,
+    ensure_notebooks_bucket, ensure_nova, ensure_nova_events, ensure_nova_pg,
+    ensure_nova_pg_network_policy, ensure_nova_session, ensure_openbao_init,
+    ensure_openbao_network_policy, ensure_openbao_seal_key, ensure_openfga_database,
+    ensure_openfga_network_policy, ensure_openfga_pg_network_policy, ensure_pg_dumps,
+    ensure_pipeline_notebook_egress, ensure_s3_secrets, ensure_seaweedfs_network_policy,
+    ensure_secrets_mode, ensure_spark, ensure_superset_group_roles, ensure_superset_network_policy,
+    ensure_superset_pg, ensure_superset_pg_network_policy, ensure_superset_rbac,
+    ensure_superset_secrets, ensure_trino_auth_secrets, ensure_trino_config_maps,
+    ensure_trino_network_policy, ensure_trino_tls, ensure_volumes_bucket,
 };
 use crate::stop;
 use crate::values::{deep_merge, effective_values, identity_values, parse_values_document};
@@ -2998,6 +3001,10 @@ async fn reconcile_lakehouse(lh: Arc<Lakehouse>, ctx: Arc<Context>) -> Result<Ac
     // The permission store's policy: it has no authentication of its own, and the catalog is
     // its only caller.
     let openfga_policy = ensure_openfga_network_policy(&ctx, &lh, &namespace).await;
+    // The two CNPG Postgres clusters' ingress policies (stardelt/stardelt#4147): only the
+    // CNPG operator, Prometheus, same-cluster peers and the owning service reach 5432/8000/9187.
+    let lakekeeper_pg_policy = ensure_lakekeeper_pg_network_policy(&ctx, &lh, &namespace).await;
+    let openfga_pg_policy = ensure_openfga_pg_network_policy(&ctx, &lh, &namespace).await;
     // The object store's unsigned ports: only SeaweedFS's own pods may reach them.
     let seaweedfs_policy = ensure_seaweedfs_network_policy(&ctx, &lh, &namespace).await;
     // Egress from scheduled notebook pods: user code reaches the engine and the S3 gateway,
@@ -3022,6 +3029,8 @@ async fn reconcile_lakehouse(lh: Arc<Lakehouse>, ctx: Arc<Context>) -> Result<Ac
     components.extend(archive);
     components.extend(network_policy);
     components.extend(openfga_policy);
+    components.extend(lakekeeper_pg_policy);
+    components.extend(openfga_pg_policy);
     components.extend(seaweedfs_policy);
     components.extend(notebook_egress);
     components.extend(notebook_public_egress);
@@ -3463,6 +3472,28 @@ async fn reconcile_platform(
     // (stardelt/stardelt#4146).
     if let Some(policy) =
         ensure_airflow_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
+    {
+        outcome.components.push(policy);
+    }
+    // The CNPG Postgres clusters' ingress policies gate 5432, 8000 and 9187
+    // (stardelt/stardelt#4147).
+    if let Some(policy) =
+        ensure_keycloak_pg_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
+    {
+        outcome.components.push(policy);
+    }
+    if let Some(policy) =
+        ensure_nova_pg_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
+    {
+        outcome.components.push(policy);
+    }
+    if let Some(policy) =
+        ensure_superset_pg_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
+    {
+        outcome.components.push(policy);
+    }
+    if let Some(policy) =
+        ensure_airflow_pg_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
     {
         outcome.components.push(policy);
     }
@@ -5264,6 +5295,14 @@ mod tests {
             .iter()
             .position(|n| *n == "openfga-network-policy")
             .expect("the openfga network policy step");
+        let lakekeeper_pg_policy = names
+            .iter()
+            .position(|n| *n == "lakekeeper-pg-network-policy")
+            .expect("the lakekeeper Postgres ingress policy step");
+        let openfga_pg_policy = names
+            .iter()
+            .position(|n| *n == "openfga-pg-network-policy")
+            .expect("the OpenFGA Postgres ingress policy step");
         let seaweedfs_policy = names
             .iter()
             .position(|n| *n == "seaweedfs-network-policy")
@@ -5280,7 +5319,9 @@ mod tests {
         assert!(volumes < bootstrap);
         assert_eq!(archive + 1, policy, "{names:?}");
         assert_eq!(policy + 1, openfga_policy, "{names:?}");
-        assert_eq!(openfga_policy + 1, seaweedfs_policy, "{names:?}");
+        assert_eq!(openfga_policy + 1, lakekeeper_pg_policy, "{names:?}");
+        assert_eq!(lakekeeper_pg_policy + 1, openfga_pg_policy, "{names:?}");
+        assert_eq!(openfga_pg_policy + 1, seaweedfs_policy, "{names:?}");
         assert_eq!(seaweedfs_policy + 1, notebook_egress, "{names:?}");
         assert_eq!(notebook_egress + 1, notebook_public_egress, "{names:?}");
         assert_eq!(notebook_public_egress + 1, bootstrap, "{names:?}");

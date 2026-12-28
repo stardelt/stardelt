@@ -40,10 +40,13 @@ fn meta(name: &str, namespace: &str) -> ObjectMeta {
     ObjectMeta {
         name: Some(name.into()),
         namespace: Some(namespace.into()),
-        labels: Some(BTreeMap::from([(
-            "app.kubernetes.io/part-of".to_string(),
-            "stardelt".to_string(),
-        )])),
+        labels: Some(BTreeMap::from([
+            (
+                "app.kubernetes.io/part-of".to_string(),
+                "stardelt".to_string(),
+            ),
+            ("app.kubernetes.io/name".to_string(), name.to_string()),
+        ])),
         ..ObjectMeta::default()
     }
 }

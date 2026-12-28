@@ -86,7 +86,7 @@ BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 .PHONY: chart-deps chart-template chart-install
 .PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-compute-egress verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
-.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-airflow-openbao-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
+.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-airflow-openbao-ports verify-cnpg-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
 .PHONY: external-secrets verify-external-secrets eso-stores
 .PHONY: perf-baseline
 
@@ -693,6 +693,8 @@ step-barman-cloud-plugin: ## The barman-cloud CNPG plugin and the six ObjectStor
 step-cnpg-cluster: ## The catalog's Postgres cluster, its backup guard and the daily base backup
 	@echo "› CNPG Cluster (Lakekeeper Postgres)"
 	@kubectl apply -f manifests/cnpg-postgres.yaml
+	@echo "› Postgres ingress policies: manifests/cnpg-network-policy.yaml"
+	@kubectl apply -f manifests/cnpg-network-policy.yaml
 	@echo "› guard: the live Cluster must still declare its backup config"
 	@$(MAKE) --no-print-directory verify-backup-config
 	@kubectl -n $(NAMESPACE) wait --for=condition=Ready --timeout=300s cluster/lakekeeper-pg
@@ -883,6 +885,8 @@ install-core: deps _context _helm-repos ## Install the core only (storage+catalo
 
 	@echo "› [3/7] CNPG Cluster (Lakekeeper Postgres)"
 	@kubectl apply -f manifests/cnpg-postgres.yaml
+	@echo "› [3/7] Postgres ingress policies: manifests/cnpg-network-policy.yaml"
+	@kubectl apply -f manifests/cnpg-network-policy.yaml
 	@echo "› [3/7] guard: the live Cluster must still declare its backup config"
 	@$(MAKE) --no-print-directory verify-backup-config
 	@kubectl -n $(NAMESPACE) wait --for=condition=Ready --timeout=300s cluster/lakekeeper-pg
@@ -1729,6 +1733,9 @@ verify-superset-ports: _context ## Only admitted callers reach Superset web and 
 verify-airflow-openbao-ports: _context ## Only admitted callers reach Airflow and OpenBao ports (stardelt/stardelt#4146)
 	@NS=$(NAMESPACE) bash scripts/verify-airflow-openbao-ports.sh
 
+verify-cnpg-ports: _context ## Only admitted callers reach the CNPG Postgres ports (stardelt/stardelt#4147)
+	@NS=$(NAMESPACE) bash scripts/verify-cnpg-ports.sh
+
 # The path clients take, end to end: anonymous refusal, the service-account Secret,
 # the user's own token (TRINO_VERIFY_USER_PASSWORD=… adds that check), and
 # Superset's own stored connection — the one that went stale in platform#278.
@@ -1877,6 +1884,7 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@kubectl delete -f manifests/trino-network-policy.yaml    --ignore-not-found
 	@kubectl delete -f manifests/superset-network-policy.yaml --ignore-not-found
 	@kubectl delete -f manifests/airflow-network-policy.yaml  --ignore-not-found
+	@kubectl delete -f manifests/cnpg-network-policy.yaml     --ignore-not-found
 	@kubectl delete -f manifests/openbao-network-policy.yaml  --ignore-not-found
 	@kubectl delete -f manifests/trino-tls.yaml               --ignore-not-found
 	@kubectl delete -f manifests/nova-deployment.yaml        --ignore-not-found
