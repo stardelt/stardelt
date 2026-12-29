@@ -17,7 +17,7 @@ async function stub(page: Page, verbs: string[], pages: Pages, puts: string[]) {
     const url = new URL(route.request().url())
     if (url.pathname === '/api/me') return json(route, ME)
     if (url.pathname === '/api/volumes')
-      return json(route, [{ name: 'landing', catalog: 'playground', purpose: 'data', verbs }])
+      return json(route, [{ name: 'landing', catalog: 'playground', purpose: 'data', verbs, storage: 'managed' }])
     if (url.pathname === '/api/volumes/landing/list') {
       const key = `${url.searchParams.get('prefix') ?? ''}|${url.searchParams.get('cursor') ?? ''}`
       return json(

@@ -22,18 +22,23 @@ use kube::api::{Api, ApiResource, DynamicObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use stardelt_crds::connection::{Connection, ConnectionType, join_s3_prefix, s3_settings_ok};
 use stardelt_crds::volume::Volume as VolumeKind;
+use url::Url;
 use utoipa::ToSchema;
 
 use crate::AppState;
 use crate::auth::{Identity, Principal};
 use crate::notebooks::NotebookConfig;
 use crate::volumes::caller_verbs;
-use rusty_s3::S3Action;
+use rusty_s3::{S3Action, UrlStyle};
 
 const S3_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const PRESIGN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const S3_REGION: &str = "us-east-1";
+/// Where the operator projects external volume connection credentials:
+/// `<mount>/<connection>/{accessKeyId,secretAccessKey}`.
+const VOLUME_KEYS_PATH: &str = "/var/run/stardelt/volume-keys";
 pub(crate) const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
 /// Seconds since the Unix epoch from the standard library's clock: the workspace
@@ -57,7 +62,13 @@ pub struct VolumeStore {
     http: reqwest::Client,
     bucket: rusty_s3::Bucket,
     credentials: rusty_s3::Credentials,
-    link_key: [u8; 32],
+}
+
+/// A fresh per-process HMAC key for volume presigned links.
+pub(crate) fn new_link_key() -> Result<[u8; 32], String> {
+    let mut link_key = [0u8; 32];
+    getrandom::fill(&mut link_key).map_err(|_| "no randomness for the link key".to_string())?;
+    Ok(link_key)
 }
 
 impl VolumeStore {
@@ -69,20 +80,11 @@ impl VolumeStore {
             S3_REGION,
         )
         .map_err(|e| format!("the S3 endpoint or bucket is not usable: {e}"))?;
-        let mut link_key = [0u8; 32];
-        getrandom::fill(&mut link_key).map_err(|_| "no randomness for the link key".to_string())?;
         Ok(Self {
             http,
             bucket,
             credentials: rusty_s3::Credentials::new(config.access_key, config.secret_key.expose()),
-            link_key,
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_link_key(mut self, key: [u8; 32]) -> Self {
-        self.link_key = key;
-        self
     }
 
     pub fn from_env(http: reqwest::Client) -> Result<Option<Self>, String> {
@@ -104,22 +106,53 @@ impl VolumeStore {
             }
         }
     }
+}
 
-    async fn send(
-        &self,
-        request: reqwest::RequestBuilder,
-    ) -> Result<reqwest::Response, VolumeStoreError> {
-        let response = request.timeout(S3_TIMEOUT).send().await.map_err(|e| {
-            tracing::warn!(error = %e, "volume store request failed");
-            VolumeStoreError::Unreachable
-        })?;
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            tracing::warn!(status, "volume store refused a request");
-            return Err(VolumeStoreError::Refused(status));
-        }
-        Ok(response)
+async fn send_s3(request: reqwest::RequestBuilder) -> Result<reqwest::Response, VolumeStoreError> {
+    let response = request.timeout(S3_TIMEOUT).send().await.map_err(|e| {
+        tracing::warn!(error = %e, "volume store request failed");
+        VolumeStoreError::Unreachable
+    })?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        tracing::warn!(status, "volume store refused a request");
+        return Err(VolumeStoreError::Refused(status));
     }
+    Ok(response)
+}
+
+/// Where the projected external-volume credentials live; `NOVA_VOLUME_KEYS_DIR` is the
+/// test seam, matching the operator's `/var/run/stardelt/volume-keys` mount.
+pub(crate) fn volume_keys_dir() -> std::path::PathBuf {
+    match std::env::var("NOVA_VOLUME_KEYS_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
+        _ => std::path::PathBuf::from(VOLUME_KEYS_PATH),
+    }
+}
+
+/// The S3 key pair projected for `connection`, or `None` when the mount does not hold both
+/// fields yet. The names can only be a resource name; a path separator is refused.
+pub(crate) fn read_connection_s3_creds(connection: &str) -> Option<rusty_s3::Credentials> {
+    if connection.is_empty()
+        || connection.len() > 40
+        || connection.contains('/')
+        || connection.contains('\\')
+        || connection.contains("..")
+    {
+        return None;
+    }
+    let base = volume_keys_dir().join(connection);
+    let key = std::fs::read_to_string(base.join("accessKeyId")).ok()?;
+    let secret = std::fs::read_to_string(base.join("secretAccessKey")).ok()?;
+    let key = key.trim();
+    let secret = secret.trim();
+    if key.is_empty() || secret.is_empty() {
+        return None;
+    }
+    Some(rusty_s3::Credentials::new(
+        key.to_string(),
+        secret.to_string(),
+    ))
 }
 
 /// A Kubernetes object name (DNS-1123 label): the only shape a volume `{name}` may take.
@@ -212,12 +245,145 @@ pub(crate) fn refuse(
         .into_response()
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+/// Where the target's bytes live: the platform volume store, or the external connection's
+/// bucket and projected key pair.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum TargetBackend {
+    Managed,
+    External {
+        bucket: rusty_s3::Bucket,
+        credentials: rusty_s3::Credentials,
+    },
+}
+
 pub(crate) struct Target {
     pub name: String,
     pub prefix: String,
-    pub purpose: String,
+    pub backend: TargetBackend,
+}
+
+fn external_connection_unavailable(name: &str) -> Response {
+    refuse(
+        StatusCode::CONFLICT,
+        "external_connection_unavailable",
+        format!("volume {name} has no usable external storage connection"),
+    )
+}
+
+fn valid_connection_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 40
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && bytes.last().is_some_and(|&b| b != b'-')
+}
+
+/// Resolve the `s3` connection behind an external volume, re-verifying everything the
+/// operator checked: type, usability by the catalog owner, settings and readiness. Every
+/// refusal is the same volume-only sentence, so no connection, bucket, endpoint or prefix
+/// leaks. Missing projected credentials are a separate 503.
+#[allow(clippy::result_large_err)]
+async fn external_backend(
+    client: kube::Client,
+    name: &str,
+    catalog: &str,
+    external: &serde_json::Map<String, Value>,
+) -> Result<(String, TargetBackend), Response> {
+    let connection_name = external
+        .get("connection")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !valid_connection_name(connection_name) {
+        return Err(external_connection_unavailable(name));
+    }
+    let catalog_api = crate::admin_catalogs::catalogs_api(client.clone());
+    let owner = match catalog_api.get_opt(catalog).await {
+        Ok(Some(obj)) => serde_json::to_value(&obj).ok().and_then(|v| {
+            v.get("spec")
+                .and_then(|s| s.get("owner"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }),
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "catalog lookup for external volume failed");
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "cluster_unavailable",
+                "the cluster did not answer",
+            ));
+        }
+    };
+    let Some(owner) = owner.filter(|owner| !owner.is_empty()) else {
+        return Err(external_connection_unavailable(name));
+    };
+    let conn_api: Api<Connection> = Api::namespaced(client, &crate::cluster::namespace());
+    let connection = match conn_api.get_opt(connection_name).await {
+        Ok(Some(connection)) => connection,
+        Ok(None) => return Err(external_connection_unavailable(name)),
+        Err(e) => {
+            tracing::warn!(error = %e, "connection lookup for external volume failed");
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                "cluster_unavailable",
+                "the cluster did not answer",
+            ));
+        }
+    };
+    if connection.spec.type_ != ConnectionType::S3
+        || !connection.spec.usable_by_group(&owner)
+        || s3_settings_ok(&connection.spec.config).is_err()
+        || !connection
+            .status
+            .as_ref()
+            .is_some_and(|status| status.ready)
+    {
+        return Err(external_connection_unavailable(name));
+    }
+    let Some(credentials) = read_connection_s3_creds(connection_name) else {
+        return Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "credentials_unavailable",
+            format!("the credentials for volume {name}'s external storage are not available yet"),
+        ));
+    };
+    let config = &connection.spec.config;
+    let bucket_name = config.get("bucket").cloned().unwrap_or_default();
+    let region = config
+        .get("region")
+        .cloned()
+        .unwrap_or_else(|| S3_REGION.to_string());
+    let custom_endpoint = config.get("endpoint").cloned();
+    let endpoint_url = match &custom_endpoint {
+        Some(endpoint) => endpoint.clone(),
+        None => format!("https://s3.{region}.amazonaws.com"),
+    };
+    let endpoint = Url::parse(&endpoint_url).map_err(|_| external_connection_unavailable(name))?;
+    let style = match config.get("pathStyle").map(String::as_str) {
+        Some("true") => UrlStyle::Path,
+        Some("false") => UrlStyle::VirtualHost,
+        _ if custom_endpoint.is_some() => UrlStyle::Path,
+        _ => UrlStyle::VirtualHost,
+    };
+    let bucket = rusty_s3::Bucket::new(endpoint, style, bucket_name, region)
+        .map_err(|_| external_connection_unavailable(name))?;
+    let ext_prefix = external.get("prefix").and_then(Value::as_str);
+    let joined = join_s3_prefix(config.get("prefix").map(String::as_str), ext_prefix);
+    let prefix = if joined.is_empty() {
+        String::new()
+    } else {
+        format!("{joined}/")
+    };
+    Ok((
+        prefix,
+        TargetBackend::External {
+            bucket,
+            credentials,
+        },
+    ))
 }
 
 /// The volume half of [`authorize`]: the Volume and catalog reads with their
@@ -282,39 +448,62 @@ pub(crate) async fn lookup(state: &AppState, name: &str) -> Result<Target, Respo
             format!("no volume {name}"),
         ));
     }
-    let purpose = spec
-        .get("purpose")
-        .and_then(Value::as_str)
-        .unwrap_or("data")
-        .to_string();
-    if spec
+    let (prefix, backend) = match spec
         .get("storage")
         .and_then(|s| s.get("external"))
         .and_then(Value::as_object)
-        .is_some()
     {
-        return Err(refuse(
-            StatusCode::CONFLICT,
-            "external_volume",
-            format!(
-                "volume {name} keeps its files in an external bucket, which the gateway does not serve yet"
-            ),
-        ));
-    }
-    let catalog_api = crate::admin_catalogs::catalogs_api(client);
-    if let Err(e) = catalog_api.get_opt(&catalog).await {
-        tracing::warn!(error = %e, "catalog lookup for volume owner failed");
-        return Err(refuse(
-            StatusCode::BAD_GATEWAY,
-            "cluster_unavailable",
-            "the cluster did not answer",
-        ));
-    }
+        Some(external) => external_backend(client.clone(), name, &catalog, external).await?,
+        None => {
+            let catalog_api = crate::admin_catalogs::catalogs_api(client);
+            if let Err(e) = catalog_api.get_opt(&catalog).await {
+                tracing::warn!(error = %e, "catalog lookup for volume owner failed");
+                return Err(refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "cluster_unavailable",
+                    "the cluster did not answer",
+                ));
+            }
+            (format!("{catalog}/{volume_name}/"), TargetBackend::Managed)
+        }
+    };
     Ok(Target {
         name: volume_name.clone(),
-        prefix: format!("{catalog}/{volume_name}/"),
-        purpose,
+        prefix,
+        backend,
     })
+}
+
+/// The client, bucket and key pair to reach `target`. A managed target needs the platform
+/// store; an external target carries its own bucket and projected credentials.
+#[allow(clippy::result_large_err)]
+fn resolve_s3<'a>(
+    state: &'a AppState,
+    target: &'a Target,
+) -> Result<
+    (
+        &'a reqwest::Client,
+        &'a rusty_s3::Bucket,
+        &'a rusty_s3::Credentials,
+    ),
+    Response,
+> {
+    match &target.backend {
+        TargetBackend::Managed => {
+            let Some(store) = state.volume_store.as_ref() else {
+                return Err(refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "store_not_configured",
+                    "volume storage is not configured",
+                ));
+            };
+            Ok((&store.http, &store.bucket, &store.credentials))
+        }
+        TargetBackend::External {
+            bucket,
+            credentials,
+        } => Ok((&state.http, bucket, credentials)),
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -479,9 +668,9 @@ pub(crate) struct UploadedFile {
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage or cluster not configured", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage or cluster not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 #[allow(clippy::result_large_err)]
@@ -527,18 +716,12 @@ pub(crate) async fn list(
         Err(resp) => return resp,
     };
 
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
+    let (http, bucket, credentials) = match resolve_s3(&state, &target) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
     };
 
-    let mut action = store.bucket.list_objects_v2(Some(&store.credentials));
+    let mut action = bucket.list_objects_v2(Some(credentials));
     action.with_prefix(format!("{}{}", target.prefix, prefix));
     action.with_delimiter("/".to_string());
     action.with_max_keys(limit);
@@ -547,7 +730,7 @@ pub(crate) async fn list(
     }
     let url = action.sign(PRESIGN_TTL);
 
-    let response = match store.send(store.http.get(url)).await {
+    let response = match send_s3(http.get(url)).await {
         Ok(r) => r,
         Err(_) => {
             return refuse(
@@ -635,23 +818,14 @@ async fn serve_file(
     who: &Identity,
     action: &str,
 ) -> Response {
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
+    let (http, bucket, credentials) = match resolve_s3(state, target) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
     };
 
     let key = format!("{}{}", target.prefix, path);
-    let url = store
-        .bucket
-        .get_object(Some(&store.credentials), &key)
-        .sign(PRESIGN_TTL);
-    let response = match store.send(store.http.get(url)).await {
+    let url = bucket.get_object(Some(credentials), &key).sign(PRESIGN_TTL);
+    let response = match send_s3(http.get(url)).await {
         Ok(r) => r,
         Err(VolumeStoreError::Refused(404)) => {
             return refuse(
@@ -703,15 +877,9 @@ async fn store_file(
     who: &Identity,
     action: &str,
 ) -> Response {
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
+    let (http, bucket, credentials) = match resolve_s3(state, target) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
     };
 
     let body = match axum::body::to_bytes(request.into_body(), MAX_UPLOAD_BYTES + 1).await {
@@ -728,9 +896,9 @@ async fn store_file(
 
     if !overwrite {
         let key = format!("{}{}", target.prefix, path);
-        let action = store.bucket.head_object(Some(&store.credentials), &key);
+        let action = bucket.head_object(Some(credentials), &key);
         let url = action.sign(PRESIGN_TTL);
-        match store.send(store.http.head(url)).await {
+        match send_s3(http.head(url)).await {
             Ok(_) => {
                 return refuse(
                     StatusCode::CONFLICT,
@@ -753,17 +921,16 @@ async fn store_file(
     }
 
     let key = format!("{}{}", target.prefix, path);
-    let mut action_req = store.bucket.put_object(Some(&store.credentials), &key);
+    let mut action_req = bucket.put_object(Some(credentials), &key);
     action_req
         .headers_mut()
         .insert("content-type", "application/octet-stream".to_string());
     let url = action_req.sign(PRESIGN_TTL);
-    let request_builder = store
-        .http
+    let request_builder = http
         .put(url)
         .header("content-type", "application/octet-stream")
         .body(body);
-    match store.send(request_builder).await {
+    match send_s3(request_builder).await {
         Ok(_) => {}
         Err(_) => {
             return refuse(
@@ -804,9 +971,9 @@ async fn store_file(
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn download(
@@ -860,10 +1027,10 @@ pub(crate) async fn download(
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "File already exists, or external volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "File already exists, or external storage connection unavailable", body = crate::openapi::ErrorResponse),
         (status = 413, description = "Larger than 25 MiB", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 #[allow(clippy::result_large_err)]
@@ -980,9 +1147,9 @@ pub(crate) struct PresignAnswer {
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage or cluster not configured", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage or cluster not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn presign(
@@ -1021,17 +1188,9 @@ pub(crate) async fn presign(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
-    };
+    if let Err(resp) = resolve_s3(&state, &target) {
+        return resp;
+    }
 
     let now = now_secs();
     let expiry = now + expires_in;
@@ -1043,7 +1202,7 @@ pub(crate) async fn presign(
         s: identity.sub.clone(),
         n: identity.display_name.clone(),
     };
-    let token = sign_link(&store.link_key, &claims);
+    let token = sign_link(&state.volume_link_key, &claims);
     let expires_at = chrono::DateTime::from_timestamp(expiry, 0)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default();
@@ -1078,16 +1237,7 @@ async fn presigned(
     overwrite: bool,
     request: Option<Request>,
 ) -> Response {
-    let store_key = match state.volume_store.as_ref() {
-        Some(s) => s.link_key,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
-    };
+    let store_key = state.volume_link_key;
     let now = now_secs();
     let claims = match open_link(&store_key, &token, now) {
         Ok(c) => c,
@@ -1100,6 +1250,9 @@ async fn presigned(
         Ok(t) => t,
         Err(resp) => return resp,
     };
+    if let Err(resp) = resolve_s3(&state, &target) {
+        return resp;
+    }
     let who = Identity {
         sub: claims.s.clone(),
         display_name: claims.n.clone(),
@@ -1155,9 +1308,9 @@ async fn presigned(
         (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The link is not valid or has expired", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "External volume", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn presigned_get(
@@ -1186,10 +1339,10 @@ pub(crate) async fn presigned_get(
         (status = 400, description = "Bad path", body = crate::openapi::ErrorResponse),
         (status = 403, description = "The link is not valid or has expired", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume", body = crate::openapi::ErrorResponse),
-        (status = 409, description = "File already exists, or external volume", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "File already exists, or external storage connection unavailable", body = crate::openapi::ErrorResponse),
         (status = 413, description = "Larger than 25 MiB", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 pub(crate) async fn presigned_put(
@@ -1227,8 +1380,9 @@ pub(crate) async fn presigned_put(
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store did not answer", body = crate::openapi::ErrorResponse),
-        (status = 503, description = "Volume storage not configured", body = crate::openapi::ErrorResponse),
+        (status = 409, description = "External storage connection unavailable", body = crate::openapi::ErrorResponse),
+        (status = 502, description = "The volume store or cluster did not answer", body = crate::openapi::ErrorResponse),
+        (status = 503, description = "Volume storage not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
 #[allow(clippy::result_large_err)]
@@ -1250,21 +1404,15 @@ pub(crate) async fn remove(
         Err(resp) => return resp,
     };
 
-    let store = match state.volume_store.as_ref() {
-        Some(s) => s,
-        None => {
-            return refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "store_not_configured",
-                "volume storage is not configured",
-            );
-        }
+    let (http, bucket, credentials) = match resolve_s3(&state, &target) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
     };
 
     let key = format!("{}{}", target.prefix, path);
-    let action = store.bucket.head_object(Some(&store.credentials), &key);
+    let action = bucket.head_object(Some(credentials), &key);
     let url = action.sign(PRESIGN_TTL);
-    match store.send(store.http.head(url)).await {
+    match send_s3(http.head(url)).await {
         Ok(_) => {}
         Err(VolumeStoreError::Refused(404)) => {
             return refuse(
@@ -1282,9 +1430,9 @@ pub(crate) async fn remove(
         }
     }
 
-    let action = store.bucket.delete_object(Some(&store.credentials), &key);
+    let action = bucket.delete_object(Some(credentials), &key);
     let url = action.sign(PRESIGN_TTL);
-    match store.send(store.http.delete(url)).await {
+    match send_s3(http.delete(url)).await {
         Ok(_) => {}
         Err(_) => {
             return refuse(
@@ -1367,12 +1515,31 @@ mod tests {
     // --- fake API server -----------------------------------------------
 
     async fn start_fake_api() -> kube::Client {
+        start_fake_api_with(serde_json::json!({})).await
+    }
+
+    /// A fake API whose `connections` map names a `Connection` resource for each key.
+    async fn start_fake_api_with(connections: Value) -> kube::Client {
         use axum::{Json, Router, routing::get};
         use serde_json::json;
+        use std::collections::BTreeMap;
 
         async fn volume_handler(
             axum::extract::Path((_ns, name)): axum::extract::Path<(String, String)>,
         ) -> axum::response::Response {
+            let external_volume = |name: &str, connection: &str, prefix: &str| {
+                json!({
+                    "metadata": { "name": name, "namespace": "stardelt" },
+                    "spec": {
+                        "catalog": "playground",
+                        "purpose": "data",
+                        "storage": { "external": { "connection": connection, "prefix": prefix } },
+                        "grants": [
+                            { "group": "visitors", "verbs": ["read", "write"] }
+                        ]
+                    }
+                })
+            };
             let body = match name.as_str() {
                 "landing" => json!({
                     "metadata": { "name": "landing", "namespace": "stardelt" },
@@ -1419,6 +1586,19 @@ mod tests {
                         ]
                     }
                 }),
+                "ext-volume" => external_volume("ext-volume", "customer-bucket", "team/files"),
+                "ext-managed" => external_volume("ext-managed", "managed-bucket", "ext-managed"),
+                "ext-default" => external_volume("ext-default", "default-conn", ""),
+                "ext-us" => external_volume("ext-us", "default-region-conn", ""),
+                "ext-virtual" => external_volume("ext-virtual", "virtual-conn", ""),
+                "ext-wrong-group" => {
+                    external_volume("ext-wrong-group", "wrong-group-conn", "wg-prefix")
+                }
+                "ext-non-s3" => external_volume("ext-non-s3", "pg-conn", "pg-prefix"),
+                "ext-not-ready" => external_volume("ext-not-ready", "not-ready-conn", "nr-prefix"),
+                "ext-missing-creds" => {
+                    external_volume("ext-missing-creds", "no-creds-conn", "nc-prefix")
+                }
                 "reports" => json!({
                     "metadata": { "name": "reports", "namespace": "stardelt" },
                     "spec": {
@@ -1461,6 +1641,22 @@ mod tests {
                 .into_response()
         }
 
+        async fn connection_handler(
+            axum::extract::State(connections): axum::extract::State<Arc<BTreeMap<String, Value>>>,
+            axum::extract::Path((_ns, name)): axum::extract::Path<(String, String)>,
+        ) -> axum::response::Response {
+            match connections.get(&name) {
+                Some(body) => (StatusCode::OK, Json(body.clone())).into_response(),
+                None => (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "kind": "Status", "status": "Failure", "message": "not found", "code": 404 })),
+                )
+                    .into_response(),
+            }
+        }
+
+        let connections: BTreeMap<String, Value> =
+            serde_json::from_value(connections).unwrap_or_default();
         let app = Router::new()
             .route(
                 "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/volumes/{name}",
@@ -1469,7 +1665,12 @@ mod tests {
             .route(
                 "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/catalogs/{name}",
                 get(catalog_handler),
-            );
+            )
+            .route(
+                "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/connections/{name}",
+                get(connection_handler),
+            )
+            .with_state(Arc::new(connections));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1509,12 +1710,12 @@ mod tests {
             uri: axum::http::Uri,
             body: axum::body::Bytes,
         ) -> axum::response::Response {
-            if uri.path() != "/volumes" && uri.path() != "/volumes/" {
-                let key = percent_encoding::percent_decode_str(
-                    uri.path().trim_start_matches("/volumes/"),
-                )
-                .decode_utf8_lossy()
-                .to_string();
+            let trimmed = uri.path().trim_start_matches('/');
+            let (_bucket, rest) = trimmed.split_once('/').unwrap_or((trimmed, ""));
+            if !rest.is_empty() {
+                let key = percent_encoding::percent_decode_str(rest)
+                    .decode_utf8_lossy()
+                    .to_string();
                 match method {
                     m if m == axum::http::Method::GET => {
                         let stored = state.lock().unwrap().bodies.get(&key).cloned();
@@ -1675,6 +1876,18 @@ mod tests {
             "playground/landing/x.html".to_string(),
             b"<script>alert(1)</script>".to_vec(),
         );
+        bodies.insert(
+            "base/team/files/report.csv".to_string(),
+            b"id,value\n1,42\n".to_vec(),
+        );
+        bodies.insert(
+            "base/team/files/sub/nested.txt".to_string(),
+            b"nested".to_vec(),
+        );
+        bodies.insert(
+            "shared/ext-managed/data.txt".to_string(),
+            b"from customer".to_vec(),
+        );
         let state = Arc::new(std::sync::Mutex::new(S3State {
             objects: vec![
                 (
@@ -1686,6 +1899,21 @@ mod tests {
                     "playground/landing/raw/2026/a.csv".to_string(),
                     7,
                     "2026-12-02T00:00:00.000Z".to_string(),
+                ),
+                (
+                    "base/team/files/report.csv".to_string(),
+                    14,
+                    "2026-12-03T00:00:00.000Z".to_string(),
+                ),
+                (
+                    "base/team/files/sub/nested.txt".to_string(),
+                    6,
+                    "2026-12-04T00:00:00.000Z".to_string(),
+                ),
+                (
+                    "shared/ext-managed/data.txt".to_string(),
+                    13,
+                    "2026-12-05T00:00:00.000Z".to_string(),
                 ),
             ],
             bodies,
@@ -1776,6 +2004,193 @@ mod tests {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body = String::from_utf8_lossy(&bytes).to_string();
         (status, body, headers)
+    }
+
+    // --- external S3 connections ---------------------------------------
+
+    /// Serialises tests that point `NOVA_VOLUME_KEYS_DIR` at their own credential directory.
+    static KEYS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Points `NOVA_VOLUME_KEYS_DIR` at a fresh directory holding the given
+    /// `<connection>/{accessKeyId,secretAccessKey}` files; dropping restores the environment.
+    struct KeysDir {
+        dir: std::path::PathBuf,
+        previous: Option<String>,
+    }
+
+    impl Drop for KeysDir {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var("NOVA_VOLUME_KEYS_DIR", value),
+                    None => std::env::remove_var("NOVA_VOLUME_KEYS_DIR"),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn keys_dir(tag: &str, connections: &[(&str, &str, &str)]) -> KeysDir {
+        let dir =
+            std::env::temp_dir().join(format!("nova-volume-keys-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (connection, access, secret) in connections {
+            let base = dir.join(connection);
+            std::fs::create_dir_all(&base).unwrap();
+            std::fs::write(base.join("accessKeyId"), access).unwrap();
+            std::fs::write(base.join("secretAccessKey"), secret).unwrap();
+        }
+        let previous = std::env::var("NOVA_VOLUME_KEYS_DIR").ok();
+        unsafe {
+            std::env::set_var("NOVA_VOLUME_KEYS_DIR", &dir);
+        }
+        KeysDir { dir, previous }
+    }
+
+    /// The projected credential pairs of every external connection expected to succeed.
+    fn external_test_creds() -> Vec<(&'static str, &'static str, &'static str)> {
+        vec![
+            ("customer-bucket", "AK-CUSTOMER", "SK-CUSTOMER"),
+            ("managed-bucket", "AK-MANAGED", "SK-MANAGED"),
+            ("default-conn", "AK-DEFAULT", "SK-DEFAULT"),
+            ("default-region-conn", "AK-US", "SK-US"),
+            ("virtual-conn", "AK-VIRTUAL", "SK-VIRTUAL"),
+        ]
+    }
+
+    /// The `Connection` resources the external-volume tests serve from the fake API.
+    fn external_connections(endpoint: &str) -> serde_json::Value {
+        use serde_json::json;
+        let connection = |name: &str, spec: serde_json::Value, ready: bool| {
+            json!({
+                "apiVersion": "stardelt.io/v1alpha1",
+                "kind": "Connection",
+                "metadata": { "name": name, "namespace": "stardelt" },
+                "spec": spec,
+                "status": { "ready": ready },
+            })
+        };
+        json!({
+            "customer-bucket": connection(
+                "customer-bucket",
+                json!({
+                    "scope": "group",
+                    "ownerGroup": "demo",
+                    "type": "s3",
+                    "config": {
+                        "bucket": "customer-bucket",
+                        "endpoint": endpoint,
+                        "region": "eu-central-1",
+                        "prefix": "base/",
+                    },
+                    "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+                }),
+                true,
+            ),
+            "managed-bucket": connection(
+                "managed-bucket",
+                json!({
+                    "scope": "managed",
+                    "usableBy": ["demo"],
+                    "type": "s3",
+                    "config": {
+                        "bucket": "managed-bucket",
+                        "endpoint": endpoint,
+                        "prefix": "shared",
+                        "pathStyle": "true",
+                    },
+                    "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+                }),
+                true,
+            ),
+            "default-conn": connection(
+                "default-conn",
+                json!({
+                    "scope": "group",
+                    "ownerGroup": "demo",
+                    "type": "s3",
+                    "config": { "bucket": "default-bucket", "region": "eu-west-9" },
+                    "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+                }),
+                true,
+            ),
+            "default-region-conn": connection(
+                "default-region-conn",
+                json!({
+                    "scope": "group",
+                    "ownerGroup": "demo",
+                    "type": "s3",
+                    "config": { "bucket": "us-bucket" },
+                    "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+                }),
+                true,
+            ),
+            "virtual-conn": connection(
+                "virtual-conn",
+                json!({
+                    "scope": "group",
+                    "ownerGroup": "demo",
+                    "type": "s3",
+                    "config": {
+                        "bucket": "virtual-bucket",
+                        "endpoint": "http://s3.example.test:9000",
+                        "pathStyle": "false",
+                    },
+                    "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+                }),
+                true,
+            ),
+            "wrong-group-conn": connection(
+                "wrong-group-conn",
+                json!({
+                    "scope": "group",
+                    "ownerGroup": "analytics",
+                    "type": "s3",
+                    "config": { "bucket": "wrong-bucket", "endpoint": endpoint, "prefix": "wg" },
+                    "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+                }),
+                true,
+            ),
+            "pg-conn": connection(
+                "pg-conn",
+                json!({
+                    "scope": "group",
+                    "ownerGroup": "demo",
+                    "type": "postgresql",
+                    "config": { "host": "db.example.test", "port": "5432", "database": "app" },
+                    "secret": { "keys": ["user", "password"] },
+                }),
+                true,
+            ),
+            "not-ready-conn": connection(
+                "not-ready-conn",
+                json!({
+                    "scope": "group",
+                    "ownerGroup": "demo",
+                    "type": "s3",
+                    "config": { "bucket": "not-ready-bucket", "endpoint": endpoint, "prefix": "nr" },
+                    "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+                }),
+                false,
+            ),
+            "no-creds-conn": connection(
+                "no-creds-conn",
+                json!({
+                    "scope": "group",
+                    "ownerGroup": "demo",
+                    "type": "s3",
+                    "config": { "bucket": "no-creds-bucket", "endpoint": endpoint, "prefix": "nc" },
+                    "secret": { "keys": ["accessKeyId", "secretAccessKey"] },
+                }),
+                true,
+            ),
+        })
+    }
+
+    fn assert_no_storage_leak(body: &str, needles: &[&str]) {
+        for needle in needles {
+            assert!(!body.contains(needle), "{needle} leaked in: {body}");
+        }
     }
 
     #[tokio::test]
@@ -1893,14 +2308,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_external_volume_is_409() {
+    async fn an_external_volume_without_a_connection_is_409() {
         let kube = start_fake_api().await;
         let (s3_base, _) = start_fake_s3().await;
         let state = make_state(kube, &s3_base).await;
         let (status, body, _) =
             send_request(state, person(&["visitors"]), "/volumes/outside/list").await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert!(body.contains("\"code\":\"external_volume\""), "{body}");
+        assert!(
+            body.contains("\"code\":\"external_connection_unavailable\""),
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -2655,5 +3073,352 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&body)
         );
+    }
+
+    // --- external S3 volumes ------------------------------------------
+
+    #[tokio::test]
+    async fn an_external_volume_lists_downloads_uploads_deletes_and_presigns() {
+        let _lock = KEYS_ENV_LOCK.lock().await;
+        let _keys = keys_dir("full", &external_test_creds());
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let kube = start_fake_api_with(external_connections(&s3_base)).await;
+        let state = make_state(kube, &s3_base).await;
+        let leaks = [
+            "customer-bucket",
+            s3_base.as_str(),
+            "base/team/files",
+            "team/files",
+            "AK-CUSTOMER",
+            "SK-CUSTOMER",
+        ];
+
+        let (status, list_body, _) = send_request(
+            state.clone(),
+            person(&["visitors"]),
+            "/volumes/ext-volume/list?limit=10",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list_body}");
+        assert_no_storage_leak(&list_body, &leaks);
+        let v: serde_json::Value = serde_json::from_str(&list_body).unwrap();
+        assert_eq!(v.get("prefix").unwrap().as_str().unwrap(), "");
+        assert_eq!(
+            v.get("folders").unwrap().as_array().unwrap(),
+            &[serde_json::json!("sub/")]
+        );
+        let files = v.get("files").unwrap().as_array().unwrap();
+        assert_eq!(files.len(), 1, "{list_body}");
+        assert_eq!(files[0]["path"], "report.csv");
+
+        let (status, download_body, _) = send_request(
+            state.clone(),
+            person(&["visitors"]),
+            "/volumes/ext-volume/files/report.csv",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{download_body}");
+        assert_eq!(download_body, "id,value\n1,42\n");
+
+        let uploader = person(&["visitors"]);
+        let (status, upload_body, _) = send_with(
+            state.clone(),
+            uploader.clone(),
+            "PUT",
+            "/volumes/ext-volume/files/out/new.txt",
+            b"hello external".to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{upload_body}");
+        assert_no_storage_leak(&upload_body, &leaks);
+        {
+            let st = s3_state.lock().unwrap();
+            assert_eq!(
+                st.bodies
+                    .get("base/team/files/out/new.txt")
+                    .map(Vec::as_slice),
+                Some(&b"hello external"[..]),
+                "the upload did not land under the joined prefix"
+            );
+        }
+        let (status, body, _) = send_request(
+            state.clone(),
+            uploader.clone(),
+            "/volumes/ext-volume/files/out/new.txt",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, "hello external");
+
+        let (status, delete_body, _) = send_with(
+            state.clone(),
+            uploader.clone(),
+            "DELETE",
+            "/volumes/ext-volume/files/out/new.txt",
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{delete_body}");
+        assert!(
+            !s3_state
+                .lock()
+                .unwrap()
+                .bodies
+                .contains_key("base/team/files/out/new.txt")
+        );
+
+        let (status, presign, _) = send_json(
+            state.clone(),
+            uploader,
+            "/volumes/ext-volume/presign",
+            serde_json::json!({"path": "report.csv", "method": "GET"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{presign}");
+        let presign_text = presign.to_string();
+        assert_no_storage_leak(&presign_text, &leaks);
+        let url = presign["url"].as_str().unwrap();
+        assert!(
+            url.starts_with("/api/volumes/ext-volume/presigned/"),
+            "{url}"
+        );
+        assert!(!url.contains("http"), "{url}");
+        let (status, body, _) =
+            send_public(state, "GET", url.strip_prefix("/api").unwrap(), Vec::new()).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(body, b"id,value\n1,42\n");
+        assert_no_storage_leak(&String::from_utf8_lossy(&body), &leaks);
+    }
+
+    #[tokio::test]
+    async fn a_managed_external_connection_serves_the_volume_through_the_gateway() {
+        let _lock = KEYS_ENV_LOCK.lock().await;
+        let _keys = keys_dir("managed", &external_test_creds());
+        let (s3_base, _) = start_fake_s3().await;
+        let kube = start_fake_api_with(external_connections(&s3_base)).await;
+        let state = make_state(kube, &s3_base).await;
+        let leaks = [
+            "managed-bucket",
+            "shared/ext-managed",
+            "ext-managed",
+            "AK-MANAGED",
+            "SK-MANAGED",
+        ];
+        // `ext-managed` is the volume name, so do not treat it as a storage prefix leak.
+        let leaks = &leaks[..2]
+            .iter()
+            .chain(&leaks[3..])
+            .copied()
+            .collect::<Vec<_>>();
+
+        let (status, list_body, _) = send_request(
+            state.clone(),
+            person(&["visitors"]),
+            "/volumes/ext-managed/list",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list_body}");
+        assert_no_storage_leak(&list_body, leaks);
+        let v: serde_json::Value = serde_json::from_str(&list_body).unwrap();
+        let files = v.get("files").unwrap().as_array().unwrap();
+        assert_eq!(files.len(), 1, "{list_body}");
+        assert_eq!(files[0]["path"], "data.txt");
+
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/ext-managed/files/data.txt",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, "from customer");
+        assert_no_storage_leak(&body, leaks);
+    }
+
+    #[tokio::test]
+    async fn external_buckets_honour_region_endpoint_and_path_style() {
+        let _lock = KEYS_ENV_LOCK.lock().await;
+        let _keys = keys_dir("bucket-style", &external_test_creds());
+        let (s3_base, _) = start_fake_s3().await;
+        let kube = start_fake_api_with(external_connections(&s3_base)).await;
+        let state = make_state(kube, &s3_base).await;
+
+        let default = lookup(&state, "ext-default").await.expect("default target");
+        let TargetBackend::External { bucket, .. } = &default.backend else {
+            panic!("expected an external backend");
+        };
+        assert_eq!(bucket.name(), "default-bucket");
+        assert_eq!(bucket.region(), "eu-west-9");
+        assert_eq!(bucket.base_url().scheme(), "https");
+        assert_eq!(
+            bucket.base_url().host_str(),
+            Some("default-bucket.s3.eu-west-9.amazonaws.com")
+        );
+        assert_eq!(bucket.base_url().path(), "/");
+
+        let us = lookup(&state, "ext-us").await.expect("us target");
+        let TargetBackend::External { bucket, .. } = &us.backend else {
+            panic!("expected an external backend");
+        };
+        assert_eq!(bucket.region(), "us-east-1");
+        assert_eq!(
+            bucket.base_url().host_str(),
+            Some("us-bucket.s3.us-east-1.amazonaws.com")
+        );
+
+        // A custom endpoint without pathStyle defaults to path addressing.
+        let path = lookup(&state, "ext-volume").await.expect("path target");
+        let TargetBackend::External { bucket, .. } = &path.backend else {
+            panic!("expected an external backend");
+        };
+        assert_eq!(
+            bucket.base_url().path(),
+            "/customer-bucket/",
+            "{:?}",
+            bucket.base_url()
+        );
+
+        // pathStyle=false uses the bucket as a virtual host.
+        let virtual_host = lookup(&state, "ext-virtual").await.expect("virtual target");
+        let TargetBackend::External { bucket, .. } = &virtual_host.backend else {
+            panic!("expected an external backend");
+        };
+        assert_eq!(
+            bucket.base_url().host_str(),
+            Some("virtual-bucket.s3.example.test")
+        );
+        assert_eq!(bucket.base_url().path(), "/");
+    }
+
+    #[tokio::test]
+    async fn refused_external_connections_are_generic_and_leak_nothing() {
+        let _lock = KEYS_ENV_LOCK.lock().await;
+        let _keys = keys_dir("refusals", &[]);
+        let (s3_base, _) = start_fake_s3().await;
+        let kube = start_fake_api_with(external_connections(&s3_base)).await;
+        let state = make_state(kube, &s3_base).await;
+
+        for (volume, leaks) in [
+            (
+                "ext-wrong-group",
+                vec!["wrong-group-conn", "wrong-bucket", "wg-prefix", "analytics"],
+            ),
+            (
+                "ext-non-s3",
+                vec!["pg-conn", "pg-prefix", "postgresql", "db.example.test"],
+            ),
+            (
+                "ext-not-ready",
+                vec![
+                    "not-ready-conn",
+                    "not-ready-bucket",
+                    "nr-prefix",
+                    "not synced",
+                ],
+            ),
+        ] {
+            let (status, body, _) = send_request(
+                state.clone(),
+                person(&["visitors"]),
+                &format!("/volumes/{volume}/list"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{volume}: {body}");
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["code"], "external_connection_unavailable", "{volume}");
+            assert_no_storage_leak(&body, &leaks);
+            assert_no_storage_leak(&body, &[s3_base.as_str()]);
+
+            // Writes and presign links get the same generic refusal.
+            let (status, body, _) = send_with(
+                state.clone(),
+                person(&["visitors"]),
+                "PUT",
+                &format!("/volumes/{volume}/files/x.txt"),
+                b"hi".to_vec(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{volume} put: {body}");
+            assert_no_storage_leak(&body, &leaks);
+            let (status, body, _) = send_json(
+                state.clone(),
+                person(&["visitors"]),
+                &format!("/volumes/{volume}/presign"),
+                serde_json::json!({"path": "x.txt", "method": "GET"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{volume} presign: {body}");
+            assert_no_storage_leak(&body.to_string(), &leaks);
+        }
+
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/ext-missing-creds/list",
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], "credentials_unavailable");
+        assert_no_storage_leak(
+            &body,
+            &[
+                "no-creds-conn",
+                "no-creds-bucket",
+                "nc-prefix",
+                s3_base.as_str(),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn an_external_volume_and_its_presigned_link_work_without_the_managed_store() {
+        let _lock = KEYS_ENV_LOCK.lock().await;
+        let _keys = keys_dir("no-store", &external_test_creds());
+        let (s3_base, _) = start_fake_s3().await;
+        let kube = start_fake_api_with(external_connections(&s3_base)).await;
+        let state = crate::router_tests::test_state_with_kube(kube);
+        assert!(state.volume_store.is_none());
+
+        let (status, body, _) = send_request(
+            state.clone(),
+            person(&["visitors"]),
+            "/volumes/ext-volume/list",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, presign, _) = send_json(
+            state.clone(),
+            person(&["visitors"]),
+            "/volumes/ext-volume/presign",
+            serde_json::json!({"path": "report.csv", "method": "GET"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{presign}");
+        let uri = presign["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("/api")
+            .unwrap()
+            .to_string();
+        let (status, body, _) = send_public(state, "GET", &uri, Vec::new()).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(body, b"id,value\n1,42\n");
+    }
+
+    #[tokio::test]
+    async fn projected_credentials_are_read_only_for_plain_connection_names() {
+        let _lock = KEYS_ENV_LOCK.lock().await;
+        let _keys = keys_dir("partial", &[("complete", "AK", "SK")]);
+        assert!(read_connection_s3_creds("complete").is_some());
+        assert!(read_connection_s3_creds("missing").is_none());
+        for bad in ["", "../complete", "a/b", "a\\b", "a..b"] {
+            assert!(read_connection_s3_creds(bad).is_none(), "{bad}");
+        }
+        let partial = volume_keys_dir().join("partial");
+        std::fs::create_dir_all(&partial).unwrap();
+        std::fs::write(partial.join("accessKeyId"), "AK").unwrap();
+        assert!(read_connection_s3_creds("partial").is_none());
     }
 }

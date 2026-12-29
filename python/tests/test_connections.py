@@ -203,6 +203,29 @@ def test_s3_options_and_a_bearer_session(store):
     assert session.base_url == "https://api.example.com"
 
 
+def test_s3_options_sets_path_addressing_when_path_style_is_truthy(store):
+    for value in ("true", "1", "yes"):
+        store.add(
+            "connections/group/analytics/bucket",
+            {"accessKeyId": "AK", "secretAccessKey": "SK"},
+            "s3",
+            {"bucket": "b", "endpoint": "https://s3.example.com", "pathStyle": value},
+        )
+        assert stardelt.connection("bucket").s3_options() == {
+            "key": "AK",
+            "secret": "SK",
+            "client_kwargs": {"endpoint_url": "https://s3.example.com"},
+            "config_kwargs": {"s3": {"addressing_style": "path"}},
+        }, value
+    store.add(
+        "connections/group/analytics/bucket",
+        {"accessKeyId": "AK", "secretAccessKey": "SK"},
+        "s3",
+        {"bucket": "b", "pathStyle": "false"},
+    )
+    assert "config_kwargs" not in stardelt.connection("bucket").s3_options()
+
+
 def test_missing_configuration_and_a_refused_sign_in_are_one_line_errors(store, monkeypatch):
     store.refuse_login = True
     with pytest.raises(ConnectionUnavailable, match="refused your sign-in") as err:

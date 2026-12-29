@@ -10,11 +10,15 @@ const json = (route: Route, body: unknown) =>
   route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
 
 /** Every `/api/**` call the shell and the page make; the volumes are the page's own answer. */
-async function stub(page: Page, volumes: unknown) {
+async function stub(page: Page, volumes: unknown, pages: Record<string, unknown> = {}) {
   await page.route('**/api/**', (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === '/api/me') return json(route, ME)
     if (url.pathname === '/api/volumes') return json(route, volumes)
+    if (/^\/api\/volumes\/[^/]+\/list$/.test(url.pathname)) {
+      const key = `${url.searchParams.get('prefix') ?? ''}|${url.searchParams.get('cursor') ?? ''}`
+      return json(route, pages[key] ?? { prefix: '', folders: [], files: [], nextCursor: null })
+    }
     if (url.pathname === '/api/settings') return json(route, {})
     if (url.pathname === '/api/catalog/catalogs')
       return json(route, { catalogs: [], default: 'warehouse' })
@@ -27,8 +31,8 @@ async function stub(page: Page, volumes: unknown) {
 
 test('the_list_shows_each_volume_and_the_callers_verbs', async ({ page }) => {
   await stub(page, [
-    { name: 'models', catalog: 'lakehouse', purpose: 'libraries', verbs: ['read'] },
-    { name: 'scratch', catalog: 'lakehouse', purpose: 'data', verbs: ['read', 'write'] },
+    { name: 'models', catalog: 'lakehouse', purpose: 'libraries', verbs: ['read'], storage: 'managed' },
+    { name: 'scratch', catalog: 'lakehouse', purpose: 'data', verbs: ['read', 'write'], storage: 'managed' },
   ])
   await page.goto('/volumes')
 
@@ -61,7 +65,7 @@ test('an_empty_answer_says_what_a_volume_is', async ({ page }) => {
 
 test('a_row_without_verbs_says_no_grant', async ({ page }) => {
   await stub(page, [
-    { name: 'shared', catalog: 'lakehouse', purpose: 'data', verbs: [] },
+    { name: 'shared', catalog: 'lakehouse', purpose: 'data', verbs: [], storage: 'managed' },
   ])
   await page.goto('/volumes')
 
@@ -92,4 +96,44 @@ test('a_failed_list_shows_the_servers_sentence_and_a_retry', async ({ page }) =>
   await expect(alert.getByRole('button', { name: 'Retry' })).toBeVisible()
   await expect(page.getByText('No volumes yet')).toHaveCount(0)
   await expect(page.getByRole('table')).toHaveCount(0)
+})
+
+test('an_external_volume_shows_its_badge_and_opens_its_folder', async ({ page }) => {
+  await stub(
+    page,
+    [
+      { name: 'shared', catalog: 'lakehouse', purpose: 'data', verbs: ['read'], storage: 'external' },
+      { name: 'local', catalog: 'lakehouse', purpose: 'data', verbs: ['read'], storage: 'managed' },
+    ],
+    {
+      '|': {
+        prefix: '',
+        folders: ['raw/'],
+        files: [{ path: 'sample.csv', size: 3, lastModified: null }],
+        nextCursor: null,
+      },
+      'raw/|': {
+        prefix: 'raw/',
+        folders: [],
+        files: [{ path: 'raw/a.csv', size: 1, lastModified: null }],
+        nextCursor: null,
+      },
+    },
+  )
+  await page.goto('/volumes')
+
+  const shared = page.getByRole('row').filter({ hasText: 'shared' })
+  await expect(shared.getByText('External', { exact: true })).toBeVisible()
+  const local = page.getByRole('row').filter({ hasText: 'local' })
+  await expect(local.getByText('External', { exact: true })).toHaveCount(0)
+
+  await page.getByRole('link', { name: 'shared' }).click()
+  await expect(page).toHaveURL(/\/volumes\/shared$/)
+  await expect(page.getByRole('heading', { name: 'shared' })).toBeVisible()
+  await expect(page.getByText('External', { exact: true })).toBeVisible()
+
+  await page.getByRole('link', { name: 'raw' }).click()
+  await expect(page).toHaveURL(/prefix=raw%2F/)
+  await expect(page.getByText('a.csv', { exact: true })).toBeVisible()
+  await expect(page.getByText('External', { exact: true })).toBeVisible()
 })

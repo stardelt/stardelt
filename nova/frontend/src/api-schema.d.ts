@@ -3471,7 +3471,7 @@ export interface paths {
         };
         /**
          * `GET /api/volumes`: the volumes the signed-in person may use, sorted by name.
-         * @description The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.
+         * @description The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs and its storage kind (`managed` or `external`). An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path, bucket, endpoint, prefix or connection name. Unset cluster connection is 503.
          */
         get: operations["volumes_list"];
         put?: never;
@@ -8004,6 +8004,11 @@ export interface components {
             name: string;
             /** @description `data` or `libraries`. */
             purpose: string;
+            /**
+             * @description Where the files live: `managed` in the platform object store, or `external` in the
+             *     connection's bucket. Never carries a bucket, endpoint, prefix or connection name.
+             */
+            storage: string;
             /**
              * @description The caller's verbs on it, in `read`, `write`, `manage` order; `manage` includes `read`
              *     and `write`.
@@ -21624,7 +21629,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description External volume */
+            /** @description External storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21633,7 +21638,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -21642,7 +21647,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21719,7 +21724,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description File already exists, or external volume */
+            /** @description File already exists, or external storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21737,7 +21742,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -21746,7 +21751,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21814,7 +21819,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description External storage connection unavailable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -21823,7 +21837,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21898,7 +21912,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description External volume */
+            /** @description External storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21916,7 +21930,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage or cluster not configured */
+            /** @description Volume storage or cluster not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21988,7 +22002,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description External volume */
+            /** @description External storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22006,7 +22020,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage or cluster not configured */
+            /** @description Volume storage or cluster not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -22070,7 +22084,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description External volume */
+            /** @description External storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22079,7 +22093,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -22088,7 +22102,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -22156,7 +22170,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description File already exists, or external volume */
+            /** @description File already exists, or external storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22174,7 +22188,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -22183,7 +22197,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;

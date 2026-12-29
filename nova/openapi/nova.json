@@ -17043,7 +17043,7 @@
           "public"
         ],
         "summary": "`GET /api/volumes`: the volumes the signed-in person may use, sorted by name.",
-        "description": "The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.",
+        "description": "The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs and its storage kind (`managed` or `external`). An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path, bucket, endpoint, prefix or connection name. Unset cluster connection is 503.",
         "operationId": "volumes_list",
         "responses": {
           "200": {
@@ -17177,7 +17177,7 @@
             }
           },
           "409": {
-            "description": "External volume",
+            "description": "External storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17187,7 +17187,7 @@
             }
           },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17197,7 +17197,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17311,7 +17311,7 @@
             }
           },
           "409": {
-            "description": "File already exists, or external volume",
+            "description": "File already exists, or external storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17331,7 +17331,7 @@
             }
           },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17341,7 +17341,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17423,8 +17423,18 @@
               }
             }
           },
+          "409": {
+            "description": "External storage connection unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17434,7 +17444,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17546,7 +17556,7 @@
             }
           },
           "409": {
-            "description": "External volume",
+            "description": "External storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17566,7 +17576,7 @@
             }
           },
           "503": {
-            "description": "Volume storage or cluster not configured",
+            "description": "Volume storage or cluster not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17659,7 +17669,7 @@
             }
           },
           "409": {
-            "description": "External volume",
+            "description": "External storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17679,7 +17689,7 @@
             }
           },
           "503": {
-            "description": "Volume storage or cluster not configured",
+            "description": "Volume storage or cluster not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17766,7 +17776,7 @@
             }
           },
           "409": {
-            "description": "External volume",
+            "description": "External storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17776,7 +17786,7 @@
             }
           },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17786,7 +17796,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17891,7 +17901,7 @@
             }
           },
           "409": {
-            "description": "File already exists, or external volume",
+            "description": "File already exists, or external storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17911,7 +17921,7 @@
             }
           },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17921,7 +17931,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -29798,7 +29808,8 @@
           "name",
           "catalog",
           "purpose",
-          "verbs"
+          "verbs",
+          "storage"
         ],
         "properties": {
           "catalog": {
@@ -29812,6 +29823,10 @@
           "purpose": {
             "type": "string",
             "description": "`data` or `libraries`."
+          },
+          "storage": {
+            "type": "string",
+            "description": "Where the files live: `managed` in the platform object store, or `external` in the\nconnection's bucket. Never carries a bucket, endpoint, prefix or connection name."
           },
           "verbs": {
             "type": "array",

@@ -246,6 +246,8 @@ class Connection:
             client_kwargs["region_name"] = self.settings["region"]
         if client_kwargs:
             options["client_kwargs"] = client_kwargs
+        if str(self.settings.get("pathStyle", "")).strip().lower() in ("true", "1", "yes"):
+            options["config_kwargs"] = {"s3": {"addressing_style": "path"}}
         return options
 
 
