@@ -70,7 +70,7 @@ AREAS: dict[str, list[str]] = {
     "Connections": ["connections", "connection_routes", "secret_store"],
     "Lineage": ["lineage_api", "lineage_event", "lineage_store"],
     "AI (Ask, MCP, models)": [
-        "ask", "ask_agent", "agent_jobs", "agent_actions", "agent_evals", "agent_pods", "agent_prompt", "agent_routes", "agent_tools", "sql_class", "mcp", "mcp_audit",
+        "ask", "ask_agent", "agent_jobs", "agent_actions", "agent_evals", "agent_pods", "agent_prompt", "agent_routes", "agent_tools", "web_fetch", "sql_class", "mcp", "mcp_audit",
         "model_chat", "model_calls",
         "model_endpoints", "model_probe", "model_proxy", "model_usage",
     ],

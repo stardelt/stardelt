@@ -192,6 +192,7 @@ mod version;
 mod volume_files;
 mod volumes;
 mod warehouses;
+mod web_fetch;
 mod workspace;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
