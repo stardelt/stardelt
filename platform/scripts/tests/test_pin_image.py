@@ -303,6 +303,49 @@ class PinImageTest(unittest.TestCase):
             (catalogue.read_text(), fixture.read_text(), loader.read_text()), before
         )
 
+    def test_dev_refresh_spark_refuses_an_ambiguous_or_digestless_catalogue(self):
+        """The live ConfigMap rewrite must move exactly one spark image, not guess."""
+        zero = "00" * 32
+        cases = {
+            "second runtime entry": (
+                '{"spark-4.1-py3.13": {"image": "ghcr.io/stardelt/spark:dev@sha256:' + zero + '"},'
+                ' "spark-4.2": {"image": "ghcr.io/stardelt/spark:dev@sha256:' + zero + '"}}\n'
+            ),
+            "digestless image": (
+                '{"spark-4.1-py3.13": {"image": "ghcr.io/stardelt/spark:dev"}}\n'
+            ),
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                if self.log.exists():
+                    self.log.unlink()
+                catalogue, _, _ = self.spark_fixtures()
+                catalogue.write_text(text)
+                proc = self.run_pin("spark", env={"WRITE_MANIFEST": "0"})
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                self.assertIn("expected exactly one ghcr.io/stardelt/spark image", proc.stderr)
+                self.assertEqual(self.apply_payloads(), [], self.calls())
+                self.assertNotIn("image set to", proc.stdout)
+                self.assertEqual(catalogue.read_text(), text)
+
+    def test_dev_refresh_spark_leaves_a_foreign_image_untouched(self):
+        zero = "00" * 32
+        catalogue, _, _ = self.spark_fixtures()
+        catalogue.write_text(
+            '{"spark-4.1-py3.13": {"image": "ghcr.io/stardelt/spark:dev@sha256:' + zero + '"},'
+            ' "other": {"image": "ghcr.io/example/spark:dev@sha256:' + zero + '"}}\n'
+        )
+        proc = self.run_pin("spark", env={"WRITE_MANIFEST": "0"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        document = json.loads(self.apply_payloads()[0])
+        self.assertTrue(
+            json.loads(document["data"]["spark-4.1-py3.13"])["image"].endswith("@" + DIGEST)
+        )
+        self.assertEqual(
+            json.loads(document["data"]["other"])["image"],
+            "ghcr.io/example/spark:dev@sha256:" + zero,
+        )
+
     def airflow_fixtures(self):
         """The two files an airflow pin writes: helm-values/airflow.yaml and the group-roles CronJob."""
         zero = "00" * 32

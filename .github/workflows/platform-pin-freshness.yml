@@ -8,11 +8,13 @@ on:
   push:
     branches: [main]
     paths:
-      - platform/manifests/**
-      - platform/helm-values/**
+      - platform/manifests/nova-deployment.yaml
+      - platform/helm-values/operator.yaml
+      - platform/helm-values/superset.yaml
+      - platform/helm-values/airflow.yaml
+      - platform/helm-values/jupyterhub.yaml
       - platform/chart/values.yaml
       - platform/chart/files/spark-runtimes.json
-      - operator/crates/stardelt-operator/src/provision.rs
   schedule: [{cron: "17 5 * * 0"}]  # Sunday 05:17 UTC, backstop if the rollup did not run
   workflow_dispatch:
   pull_request:
@@ -97,24 +99,38 @@ jobs:
         if: steps.check.outputs.code != '0'
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
         run: |
           title='Pins are stale: an image pin or the operator’s golden values disagree'
           number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
             --search "in:title \"Pins are stale\"" --json number --jq '.[0].number // empty')"
+          label_args=(--label bug --label P2 --label ops --label area/platform)
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            # A full run judges the pinned operator golden checks too; mark the issue so a
+            # later reduced (push/schedule) run cannot close it without those checks.
+            gh label create pins/full --color D93F0B \
+              --description "A full pin check (including the pinned operator golden checks) failed" --force >/dev/null || true
+            label_args+=(--label pins/full)
+          fi
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/pins.txt"
+            if [ "$EVENT" = "workflow_dispatch" ]; then
+              gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --add-label pins/full
+            fi
           else
             milestone="$(gh api "repos/$GITHUB_REPOSITORY/milestones?state=open&per_page=100" \
               --jq '[.[].title | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(split(".") | map(tonumber)) | first')"
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
-              --label bug --label P2 --label ops --label area/platform --milestone "$milestone" --body-file "$RUNNER_TEMP/pins.txt"
+              "${label_args[@]}" --milestone "$milestone" --body-file "$RUNNER_TEMP/pins.txt"
           fi
       - name: Close the issue when all checks pass
-        # Only a dispatch judges every check that can file the issue; a schedule/push run
-        # that skipped the pinned-image golden checks must not close an issue they raised.
-        if: steps.check.outputs.code == '0' && github.event_name == 'workflow_dispatch'
+        # A push or scheduled run skipped the pinned-image golden checks, so it can close
+        # only an issue raised by the reduced check set; one marked `pins/full` waits for a
+        # manual workflow_dispatch that judges every check.
+        if: steps.check.outputs.code == '0'
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
         run: |
           number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
             --search 'in:title "Pins are stale"' --json number --jq '.[0].number // empty')"
@@ -122,7 +138,18 @@ jobs:
             echo "no open pin issue"
             exit 0
           fi
-          gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "All four checks pass again at ${GITHUB_SHA}: \`check_pin_freshness.py\`, \`check-operator-pins.sh\`, \`check_golden_image.py\` and \`check_golden_values.py\` are green, so this issue is closed. The maintenance CLI image decision is platform#1571."
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "All four checks pass again at ${GITHUB_SHA}: \`check_pin_freshness.py\`, \`check-operator-pins.sh\`, \`check_golden_image.py\` and \`check_golden_values.py\` are green, so this issue is closed. The maintenance CLI image decision is platform#1571."
+          else
+            labels="$(gh issue view "$number" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')"
+            case ",$labels," in
+              *,pins/full,*)
+                echo "pin issue #$number needs a full workflow_dispatch check before it can close"
+                exit 0
+                ;;
+            esac
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "The reduced pin checks pass again at ${GITHUB_SHA}: \`check_pin_freshness.py\` (all apps but the one-cycle operator pin) and \`check-operator-pins.sh\` are green, so this issue is closed. A manual workflow_dispatch still judges the pinned operator golden checks. The maintenance CLI image decision is platform#1571."
+          fi
           gh issue close "$number" --repo "$GITHUB_REPOSITORY"
 
   pr-pins:

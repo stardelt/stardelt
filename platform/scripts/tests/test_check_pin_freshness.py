@@ -329,6 +329,17 @@ class SkipAppTest(unittest.TestCase):
         self.assertIn("✗ nova", out)
         self.assertNotIn("stardelt-operator", out)
 
+    def test_the_default_origin_main_path_also_skips_the_operator(self):
+        # The scheduled/push workflow names no --rev: pin_text reads origin/main when it exists.
+        subprocess.run(
+            ["git", "-C", str(self.dir), "branch", "origin/main", "HEAD"],
+            capture_output=True, check=True,
+        )
+        code, out = self.run_main(["--skip-app", "stardelt-operator"])
+        self.assertEqual(code, 1)
+        self.assertIn("✗ nova", out)
+        self.assertNotIn("stardelt-operator", out)
+
     def test_skipping_every_app_is_green(self):
         code, out = self.run_main(
             ["--skip-app", "stardelt-operator", "--skip-app", "nova", "--rev", "HEAD"]

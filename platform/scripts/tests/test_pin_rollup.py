@@ -12,6 +12,7 @@ Standard library only, no network and no cluster; discovered by
 `python3 -m unittest discover -s scripts/tests`.
 """
 
+import fnmatch
 import os
 import re
 import subprocess
@@ -205,61 +206,186 @@ class RollupMergesAsASquashTest(unittest.TestCase):
                 self.assertIn("branches: [main]", text)
         freshness = (workflows / "platform-pin-freshness.yml").read_text()
         golden = (workflows / "operator-golden-pins.yml").read_text()
-        for path in ("platform/manifests/**", "platform/helm-values/**",
-                     "operator/crates/stardelt-operator/src/provision.rs"):
-            self.assertIn(f"- {path}", freshness)
+        push = freshness.split("  push:", 1)[1].split("  schedule:", 1)[0]
+        pin_files = [
+            "platform/manifests/nova-deployment.yaml",
+            "platform/helm-values/operator.yaml",
+            "platform/helm-values/superset.yaml",
+            "platform/helm-values/airflow.yaml",
+            "platform/helm-values/jupyterhub.yaml",
+            "platform/chart/values.yaml",
+            "platform/chart/files/spark-runtimes.json",
+        ]
+        for path in pin_files:
+            self.assertIn(f"- {path}", push)
+        # A non-pin edit that reaches main mid-week must not run the freshness check: the
+        # pins are allowed to trail the live tags until the Sunday rollup (#4257).
+        self.assertNotIn("platform/manifests/**", push)
+        self.assertNotIn("platform/helm-values/**", push)
+        self.assertNotIn("operator/crates/stardelt-operator/src/provision.rs", push)
+        patterns = [line.strip()[2:] for line in push.splitlines() if line.strip().startswith("- ")]
+        self.assertFalse(
+            any(fnmatch.fnmatch("platform/helm-values/trino.yaml", pattern) for pattern in patterns),
+            f"a trino values edit must not trigger the pin check: {patterns}",
+        )
         self.assertIn("- platform/manifests/nova-deployment.yaml", golden)
         self.assertIn("- operator/crates/stardelt-operator/src/provision.rs", golden)
 
-    def test_a_scheduled_freshness_run_never_closes_an_issue_it_did_not_judge(self):
+    def run_close_step(self, event, labels):
         workflows = REPO.parent / ".github" / "workflows"
-        freshness = (workflows / "platform-pin-freshness.yml").read_text()
-        close = freshness.index("Close the issue when all checks pass")
-        step = freshness[close:close + 500]
-        self.assertIn("github.event_name == 'workflow_dispatch'", step)
+        text = (workflows / "platform-pin-freshness.yml").read_text()
+        script = step_run_script(text, "Close the issue when all checks pass")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            log = root / "gh.log"
+            fake_gh = root / "bin" / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf '%s\\n' \"$*\" >> \"$GH_LOG\"\n"
+                "if [ \"$1\" = issue ] && [ \"$2\" = list ]; then echo 123; exit 0; fi\n"
+                "if [ \"$1\" = issue ] && [ \"$2\" = view ]; then echo \"$FAKE_LABELS\"; exit 0; fi\n"
+                "exit 0\n"
+            )
+            fake_gh.chmod(0o755)
+            env = dict(os.environ)
+            env.update({
+                "PATH": f"{root / 'bin'}:{env['PATH']}",
+                "GH_LOG": str(log),
+                "EVENT": event,
+                "FAKE_LABELS": labels,
+                "GITHUB_REPOSITORY": "stardelt/stardelt",
+                "GITHUB_SHA": "abc123",
+            })
+            proc = subprocess.run(
+                ["bash", "-c", script], cwd=root, env=env,
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return log.read_text(), proc.stdout
 
-    def test_the_freshness_compare_step_branches_on_the_event(self):
-        """Run the workflow's Compare step body with a stubbed python3 and check log."""
+    def test_the_close_step_respects_which_check_set_raised_the_issue(self):
+        """A reduced run may close its own issue only; a full check still owns `pins/full`."""
+        for event in ("schedule", "push"):
+            with self.subTest(event=event, raised_by="full"):
+                log, out = self.run_close_step(event, "bug,P2,pins/full")
+                self.assertNotIn("issue close", log)
+                self.assertIn("needs a full workflow_dispatch", out)
+            with self.subTest(event=event, raised_by="reduced"):
+                log, _ = self.run_close_step(event, "bug,P2")
+                self.assertIn("issue close 123", log)
+                self.assertIn("The reduced pin checks pass again", log)
+
+        for labels in ("bug,P2", "bug,P2,pins/full"):
+            with self.subTest(event="workflow_dispatch", labels=labels):
+                log, _ = self.run_close_step("workflow_dispatch", labels)
+                self.assertIn("issue close 123", log)
+                self.assertIn("All four checks pass again", log)
+
+    def run_file_step(self, event, existing=""):
+        workflows = REPO.parent / ".github" / "workflows"
+        text = (workflows / "platform-pin-freshness.yml").read_text()
+        script = step_run_script(text, "File or refresh the issue")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            log = root / "gh.log"
+            fake_gh = root / "bin" / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf '%s\\n' \"$*\" >> \"$GH_LOG\"\n"
+                "if [ \"$1\" = issue ] && [ \"$2\" = list ]; then echo \"$FAKE_EXISTING\"; exit 0; fi\n"
+                "if [ \"$1\" = api ]; then echo 0.1.0; exit 0; fi\n"
+                "exit 0\n"
+            )
+            fake_gh.chmod(0o755)
+            (root / "pins.txt").write_text("✗ nova pinned 00000000…\n")
+            env = dict(os.environ)
+            env.update({
+                "PATH": f"{root / 'bin'}:{env['PATH']}",
+                "GH_LOG": str(log),
+                "EVENT": event,
+                "FAKE_EXISTING": existing,
+                "RUNNER_TEMP": str(root),
+                "GITHUB_REPOSITORY": "stardelt/stardelt",
+            })
+            proc = subprocess.run(
+                ["bash", "-c", script], cwd=root, env=env,
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return log.read_text()
+
+    def test_only_a_full_run_labels_the_issue_pins_full(self):
+        for event in ("schedule", "push", "workflow_dispatch"):
+            with self.subTest(event=event, mode="create"):
+                log = self.run_file_step(event)
+                if event == "workflow_dispatch":
+                    self.assertIn("--label pins/full", log)
+                else:
+                    self.assertNotIn("pins/full", log)
+            with self.subTest(event=event, mode="refresh"):
+                log = self.run_file_step(event, existing="99")
+                if event == "workflow_dispatch":
+                    self.assertIn("issue edit 99", log)
+                    self.assertIn("--add-label pins/full", log)
+                else:
+                    self.assertNotIn("issue edit", log)
+                    self.assertNotIn("pins/full", log)
+
+    def run_compare_step(self, event, fail=""):
         workflows = REPO.parent / ".github" / "workflows"
         text = (workflows / "platform-pin-freshness.yml").read_text()
         script = step_run_script(text, "Compare")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            calls = root / "calls"
+            fake_python = root / "bin" / "python3"
+            fake_python.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf 'python3 %s\\n' \"$*\" >> \"$CALLS\"\n"
+                "if [ -n \"$FAIL\" ]; then\n"
+                "  case \"$*\" in *\"$FAIL\"*) echo \"FAILED python3 $*\" >&2; exit 1 ;; esac\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            fake_python.chmod(0o755)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            operator = scripts / "check-operator-pins.sh"
+            operator.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf 'bash %s\\n' \"$0\" >> \"$CALLS\"\n"
+                "if [ \"$FAIL\" = check-operator-pins.sh ]; then echo 'FAILED check-operator-pins.sh' >&2; exit 1; fi\n"
+                "exit 0\n"
+            )
+            operator.chmod(0o755)
+            env = dict(os.environ)
+            env.update({
+                "PATH": f"{root / 'bin'}:{env['PATH']}",
+                "CALLS": str(calls),
+                "EVENT": event,
+                "FAIL": fail,
+                "RUNNER_TEMP": str(root),
+                "GITHUB_OUTPUT": str(root / "output"),
+                "OPERATOR_DIR": str(root / "operator"),
+            })
+            proc = subprocess.run(
+                ["bash", "-c", script], cwd=root, env=env,
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            output = (root / "output").read_text()
+            pins = (root / "pins.txt").read_text()
+            logged = calls.read_text()
+            return logged, output, pins
 
+    def test_the_freshness_compare_step_branches_on_the_event(self):
+        """Run the workflow's Compare step body with stubbed checks and a call log."""
         for event in ("schedule", "push", "workflow_dispatch"):
-            with self.subTest(event=event), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root / "bin").mkdir()
-                calls = root / "calls"
-                fake_python = root / "bin" / "python3"
-                fake_python.write_text(
-                    "#!/usr/bin/env bash\n"
-                    "printf 'python3 %s\\n' \"$*\" >> \"$CALLS\"\n"
-                    "exit 0\n"
-                )
-                fake_python.chmod(0o755)
-                scripts = root / "scripts"
-                scripts.mkdir()
-                operator = scripts / "check-operator-pins.sh"
-                operator.write_text(
-                    "#!/usr/bin/env bash\n"
-                    "printf 'bash %s\\n' \"$0\" >> \"$CALLS\"\n"
-                    "exit 0\n"
-                )
-                operator.chmod(0o755)
-                env = dict(os.environ)
-                env.update({
-                    "PATH": f"{root / 'bin'}:{env['PATH']}",
-                    "CALLS": str(calls),
-                    "EVENT": event,
-                    "RUNNER_TEMP": str(root),
-                    "GITHUB_OUTPUT": str(root / "output"),
-                    "OPERATOR_DIR": str(root / "operator"),
-                })
-                proc = subprocess.run(
-                    ["bash", "-c", script], cwd=root, env=env,
-                    capture_output=True, text=True, timeout=30,
-                )
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                logged = calls.read_text()
+            with self.subTest(event=event):
+                logged, output, _ = self.run_compare_step(event)
                 if event == "workflow_dispatch":
                     self.assertIn("python3 scripts/check_pin_freshness.py\n", logged)
                     self.assertNotIn("--skip-app", logged)
@@ -273,7 +399,19 @@ class RollupMergesAsASquashTest(unittest.TestCase):
                     self.assertNotIn("check_golden_image.py", logged)
                     self.assertNotIn("check_golden_values.py", logged)
                 self.assertIn("bash scripts/check-operator-pins.sh", logged)
-                self.assertIn("code=0", (root / "output").read_text())
+                self.assertIn("code=0", output)
+
+    def test_a_failing_check_sets_code_one_for_every_event(self):
+        for event in ("schedule", "push", "workflow_dispatch"):
+            checks = ["check_pin_freshness.py", "check-operator-pins.sh"]
+            if event == "workflow_dispatch":
+                checks += ["check_golden_image.py", "check_golden_values.py"]
+            for check in checks:
+                with self.subTest(event=event, fail=check):
+                    _, output, pins = self.run_compare_step(event, fail=check)
+                    self.assertIn("code=1", output)
+                    self.assertIn("FAILED", pins)
+                    self.assertIn(check, pins)
 
     def test_pinned_golden_checks_run_on_dispatch_not_on_the_scheduled_freshness_run(self):
         """The pinned operator image trails the weekly rollup by one cycle (#4257)."""

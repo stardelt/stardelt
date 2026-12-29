@@ -406,13 +406,25 @@ if [ "$APP" = "spark" ] && [ "${WRITE_MANIFEST_ONLY:-0}" != "1" ] \
   # The resolved digest is written into the applied ConfigMap even when WRITE_MANIFEST=0
   # leaves the tracked catalogue untouched (`make dev-refresh`): applying the on-disk file
   # would put the previous digest back on the cluster.
-  python3 - chart/files/spark-runtimes.json "$digest" <<'PYEOF' | kubectl -n "$NS" apply -f - >/dev/null
+  rendered="$(python3 - chart/files/spark-runtimes.json "$digest" <<'PYEOF'
 import json, re, sys
 data = json.load(open(sys.argv[1]))
 digest = sys.argv[2]
+count = 0
 for entry in data.values():
     if isinstance(entry, dict) and isinstance(entry.get("image"), str):
-        entry["image"] = re.sub(r"@sha256:[0-9a-f]{64}", "@" + digest, entry["image"])
+        image, n = re.subn(
+            r"^(ghcr\.io/stardelt/spark:[^\s@]+)@sha256:[0-9a-f]{64}$",
+            lambda m: f"{m.group(1)}@{digest}",
+            entry["image"],
+        )
+        if n:
+            entry["image"] = image
+            count += n
+if count != 1:
+    sys.exit(
+        f"expected exactly one ghcr.io/stardelt/spark image in {sys.argv[1]}, found {count}"
+    )
 print(json.dumps({
     "apiVersion": "v1",
     "kind": "ConfigMap",
@@ -420,6 +432,8 @@ print(json.dumps({
     "data": {key: json.dumps(value) for key, value in data.items()},
 }))
 PYEOF
+)"
+  kubectl -n "$NS" apply -f - >/dev/null <<<"$rendered"
   echo "› $NS/configmap stardelt-spark-runtimes: image set to …@${digest:0:19}…"
 fi
 
