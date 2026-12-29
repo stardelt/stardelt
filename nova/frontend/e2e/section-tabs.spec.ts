@@ -21,7 +21,7 @@ test('an admin page shows the Admin tabs as links and marks the current one', as
   await stub(page, ADMIN)
   await page.goto('/admin/models')
   const tabs = page.getByRole('navigation', { name: 'Admin pages' })
-  await expect(tabs.getByRole('link')).toHaveText(['Platform', 'Catalogs', 'Models', 'Evals', 'Agent calls', 'Deployments', 'Settings'])
+  await expect(tabs.getByRole('link')).toHaveText(['Platform', 'Catalogs', 'Models', 'Evals', 'Agent calls', 'Agent tools', 'Deployments', 'Settings'])
   await expect(tabs.getByRole('link', { name: 'Models' })).toHaveAttribute('aria-current', 'page')
   await expect(tabs.getByRole('link', { name: 'Catalogs' })).not.toHaveAttribute('aria-current', 'page')
   // Links, not a tablist: the strip has no tab role.
