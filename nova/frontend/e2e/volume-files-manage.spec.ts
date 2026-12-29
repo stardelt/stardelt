@@ -22,10 +22,10 @@
      page: Page,
      verbs: string[],
      writes: string[],
-     onMove?: (body: { from: string; to: string; overwrite?: boolean }) => MoveAnswer,
+     onMove?: (body: { from: string; to: string; overwrite?: boolean }) => MoveAnswer | Promise<MoveAnswer>,
      lists?: string[],
    ) {
-     await page.route('**/api/**', (route) => {
+     await page.route('**/api/**', async (route) => {
        const request = route.request()
        const url = new URL(request.url())
        if (url.pathname === '/api/me') return json(route, ME)
@@ -38,9 +38,9 @@
        if (url.pathname === '/api/volumes/landing/move' && request.method() === 'POST') {
          const body = request.postDataJSON() as { from: string; to: string; overwrite?: boolean }
          writes.push(`POST /api/volumes/landing/move ${JSON.stringify(body)}`)
-         const answer = onMove?.(body) ?? {
+         const answer = await (onMove?.(body) ?? {
            body: { from: body.from, to: body.to, moved: [{ from: body.from, to: body.to }] },
-         }
+         })
          return json(route, answer.body, answer.status ?? 200)
        }
        if (url.pathname.startsWith('/api/volumes/landing/files/') && request.method() !== 'GET') {
@@ -96,7 +96,7 @@
      await expect(field).toHaveValue('sample-orders.csv')
      await expect(dialog.getByRole('button', { name: 'Move' })).toBeDisabled()
      await field.fill('archive/orders.csv')
-     await dialog.getByRole('checkbox', { name: 'Replace existing files at the destination' }).check()
+     await dialog.getByRole('checkbox', { name: 'Replace existing files' }).check()
      await dialog.getByRole('button', { name: 'Move' }).click()
      await expect(dialog).toHaveCount(0)
      expect(writes).toEqual([
@@ -125,7 +125,7 @@
      const writes: string[] = []
      await stub(page, ['read', 'write'], writes, () => ({
        status: 409,
-       body: { error: 'volume landing already has archive/orders.csv. Tick "Replace existing files at the destination" to replace it.', code: 'file_exists' },
+       body: { error: 'volume landing already has archive/orders.csv; retry with overwrite to replace it', code: 'file_exists' },
      }))
      await page.goto('/volumes/landing')
      await page.getByRole('button', { name: 'Move sample-orders.csv' }).click()
@@ -133,10 +133,52 @@
      await dialog.getByRole('textbox', { name: 'Destination' }).fill('archive/orders.csv')
      await dialog.getByRole('button', { name: 'Move' }).click()
      await expect(dialog).toBeVisible()
-     await expect(dialog.getByText('volume landing already has archive/orders.csv. Tick "Replace existing files at the destination" to replace it.')).toBeVisible()
+     await expect(dialog.getByText('volume landing already has archive/orders.csv; retry with overwrite to replace it')).toBeVisible()
      expect(writes).toEqual([
        'POST /api/volumes/landing/move {"from":"sample-orders.csv","to":"archive/orders.csv","overwrite":false}',
      ])
+   })
+
+   test('a_move_shows_the_busy_button_and_a_refused_path_clears_when_edited', async ({ page }) => {
+     const writes: string[] = []
+     let answer: MoveAnswer = {
+       status: 400,
+       body: { error: 'the path has an empty, "." or ".." segment', code: 'bad_path' },
+     }
+     await stub(page, ['read', 'write'], writes, async () => {
+       if (answer.status !== 400) await new Promise((resolve) => setTimeout(resolve, 400))
+       return answer
+     })
+     await page.goto('/volumes/landing')
+     await page.getByRole('button', { name: 'Move sample-orders.csv' }).click()
+     const dialog = page.getByRole('dialog', { name: 'Move “sample-orders.csv”' })
+     const field = dialog.getByRole('textbox', { name: 'Destination' })
+     await field.fill('a/../b.csv')
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog).toBeVisible()
+     await expect(dialog.getByText('the path has an empty, "." or ".." segment')).toBeVisible()
+     await field.fill('renamed.csv')
+     await expect(dialog.getByText('the path has an empty, "." or ".." segment')).toHaveCount(0)
+     answer = {
+       body: { from: 'sample-orders.csv', to: 'renamed.csv', moved: [{ from: 'sample-orders.csv', to: 'renamed.csv' }] },
+     }
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog.getByRole('button', { name: 'Moving…' })).toBeDisabled()
+     await expect(dialog).toHaveCount(0)
+     expect(writes).toEqual([
+       'POST /api/volumes/landing/move {"from":"sample-orders.csv","to":"a/../b.csv","overwrite":false}',
+       'POST /api/volumes/landing/move {"from":"sample-orders.csv","to":"renamed.csv","overwrite":false}',
+     ])
+   })
+
+   test('a_move_dialog_closes_on_escape', async ({ page }) => {
+     await stub(page, ['read', 'write'], [])
+     await page.goto('/volumes/landing')
+     await page.getByRole('button', { name: 'Move sample-orders.csv' }).click()
+     const dialog = page.getByRole('dialog', { name: 'Move “sample-orders.csv”' })
+     await expect(dialog).toBeVisible()
+     await page.keyboard.press('Escape')
+     await expect(dialog).toHaveCount(0)
    })
 
    test('a_partial_folder_move_keeps_the_dialog_open_and_refreshes_the_list', async ({ page }) => {

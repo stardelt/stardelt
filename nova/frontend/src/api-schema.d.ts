@@ -3558,7 +3558,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/volumes/{name}/move`
-         * @description Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`); without overwrite an existing destination answers 409 `file_exists` before anything is copied. A folder move that fails halfway answers 502 with `{error, code: "move_partial", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved. Audited as a move with person, volume, from, to and count.
+         * @description Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`); without overwrite an existing destination answers 409 `file_exists` before anything is copied. A folder move that fails halfway answers 502 with `{error, code: "move_partial", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved; other store failures answer 502 with `{error, code}`. Audited as a move with person, volume, from, to and count.
          */
         post: operations["volume_files_move"];
         delete?: never;
@@ -6032,14 +6032,14 @@ export interface components {
             month: string;
         };
         /**
-         * @description A folder move that failed partway (502), naming how many objects moved and the source
-         *     that failed.
+         * @description A move refusal (502). Every 502 from the move route carries `error` and `code`; a folder
+         *     move that failed partway also names how many objects moved and the source that failed.
          */
         MovePartialResponse: {
             code: string;
             error: string;
-            failed: string;
-            moved: number;
+            failed?: string | null;
+            moved?: number | null;
         };
         MoveRequest: {
             from: string;

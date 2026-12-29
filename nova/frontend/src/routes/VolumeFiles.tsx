@@ -381,13 +381,16 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
                 id={inputId}
                 autoFocus
                 value={to}
-                onChange={(event) => setTo(event.target.value)}
+                onChange={(event) => {
+                  setTo(event.target.value)
+                  move.reset()
+                }}
                 placeholder={folder ? 'archive/raw/' : 'renamed.csv'}
                 aria-invalid={blocked && to !== entry.path ? true : undefined}
               />
               <p className="text-xs text-text-mute">
                 {folder
-                  ? 'A folder path ends with "/". Every file inside moves with it.'
+                  ? 'A folder path ends with "/". Every file inside moves with it, the originals are deleted, and one move holds at most 200 files.'
                   : 'The full path from the volume root.'}
               </p>
             </div>
@@ -396,9 +399,12 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
                 type="checkbox"
                 className="accent-accent"
                 checked={overwrite}
-                onChange={(event) => setOverwrite(event.target.checked)}
+                onChange={(event) => {
+                  setOverwrite(event.target.checked)
+                  move.reset()
+                }}
               />
-              Replace existing files at the destination
+              Replace existing files
             </label>
             {move.isError && <ErrorBox error={move.error} />}
           </div>

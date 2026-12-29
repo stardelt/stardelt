@@ -1284,9 +1284,10 @@ mod tests {
     /// `post /api/migrations/apply` `409`, which answers an `ApplyAnswer` with
     /// the `errors` list of a changed or reordered migration file (the CLI
     /// reads it, `stardelt migrations apply`), `post /api/volumes/{name}/move`
-    /// `502`, which answers a `MovePartialResponse` when a folder move stopped
-    /// partway (stardelt/stardelt#4144), and the four Delta Sharing
-    /// protocol routes, which answer the protocol's `DeltaSharingError`.
+    /// `502`, which answers a `MovePartialResponse` whose `moved`/`failed` fields
+    /// are set only when a folder move stopped partway (stardelt/stardelt#4144),
+    /// and the four Delta Sharing protocol routes, which answer the protocol's
+    /// `DeltaSharingError`.
     #[test]
     fn every_error_response_names_a_body() {
         const METHODS: &[&str] = &["get", "put", "post", "delete", "patch", "head", "options"];

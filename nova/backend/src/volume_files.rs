@@ -1703,10 +1703,13 @@ mod tests {
         bodies: std::collections::HashMap<String, Vec<u8>>,
         content_types: std::collections::HashMap<String, String>,
         /// When set to a source key, a copy from that key answers 200 OK with an `<Error>`
-        /// XML body, like S3 sometimes does (stardelt/stardelt#4144).
+        /// XML body (with a namespace attribute), like S3 sometimes does
+        /// (stardelt/stardelt#4144).
         fail_copy: Option<String>,
         /// When set to a key, deleting that key answers 500 (stardelt/stardelt#4144).
         fail_delete: Option<String>,
+        /// Requests handled, so a test can assert a folder move stays linear.
+        requests: usize,
     }
 
     fn upsert_object(objects: &mut Vec<(String, u64, String)>, key: &str, size: u64) {
@@ -1732,6 +1735,8 @@ mod tests {
             max_keys: Option<usize>,
             #[serde(rename = "continuation-token")]
             continuation_token: Option<String>,
+            #[serde(rename = "X-Amz-SignedHeaders")]
+            signed_headers: Option<String>,
         }
 
         async fn handler(
@@ -1742,6 +1747,7 @@ mod tests {
             uri: axum::http::Uri,
             body: axum::body::Bytes,
         ) -> axum::response::Response {
+            state.lock().unwrap().requests += 1;
             let trimmed = uri.path().trim_start_matches('/');
             let (_bucket, rest) = trimmed.split_once('/').unwrap_or((trimmed, ""));
             if !rest.is_empty() {
@@ -1784,6 +1790,20 @@ mod tests {
                             .get("x-amz-copy-source")
                             .and_then(|v| v.to_str().ok())
                         {
+                            // The copy source header must be part of the SigV4 presigned
+                            // request, or real S3 rejects the copy (stardelt/stardelt#4144).
+                            let signed = q.signed_headers.as_deref().unwrap_or("");
+                            assert!(
+                                signed
+                                    .split(';')
+                                    .any(|h| h.eq_ignore_ascii_case("x-amz-copy-source")),
+                                "X-Amz-SignedHeaders must include x-amz-copy-source: {signed:?}"
+                            );
+                            assert_eq!(
+                                headers.get("content-length").and_then(|v| v.to_str().ok()),
+                                Some("0"),
+                                "a copy request must send content-length 0"
+                            );
                             let source = source.strip_prefix('/').unwrap_or(source);
                             let (_src_bucket, src_rest) =
                                 source.split_once('/').unwrap_or((source, ""));
@@ -1794,7 +1814,7 @@ mod tests {
                                 return (
                                     StatusCode::OK,
                                     [("content-type", "application/xml")],
-                                    "<Error><Code>InternalError</Code><Message>injected copy failure</Message></Error>"
+                                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Code>InternalError</Code><Message>injected copy failure</Message></Error>"
                                         .to_string(),
                                 )
                                     .into_response();
@@ -2001,6 +2021,7 @@ mod tests {
             content_types: std::collections::HashMap::new(),
             fail_copy: None,
             fail_delete: None,
+            requests: 0,
         }));
         let app = Router::new()
             .fallback(axum::routing::any(handler))
@@ -3171,6 +3192,11 @@ mod tests {
         let st = s3_state.lock().unwrap();
         assert!(st.bodies.contains_key("playground/landing/moved/f000.txt"));
         assert!(!st.bodies.contains_key("playground/landing/many/f000.txt"));
+        // One list for the refused 201 move, then list + 200 HEADs + 200 copies + 200 deletes.
+        assert_eq!(
+            st.requests, 602,
+            "a 200-object move must stay linear in S3 calls"
+        );
     }
 
     #[tokio::test]

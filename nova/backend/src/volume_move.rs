@@ -55,14 +55,14 @@ pub(crate) struct MoveResponse {
     pub moved: Vec<MovedObject>,
 }
 
-/// A folder move that failed partway (502), naming how many objects moved and the source
-/// that failed.
+/// A move refusal (502). Every 502 from the move route carries `error` and `code`; a folder
+/// move that failed partway also names how many objects moved and the source that failed.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct MovePartialResponse {
     pub error: String,
     pub code: String,
-    pub moved: usize,
-    pub failed: String,
+    pub moved: Option<usize>,
+    pub failed: Option<String>,
 }
 
 async fn object_exists(
@@ -110,7 +110,10 @@ async fn copy_object(
         .text()
         .await
         .map_err(|_| VolumeStoreError::Malformed)?;
-    if body.contains("<Error>") {
+    let lower = body.to_ascii_lowercase();
+    // S3 may answer 200 OK with an `<Error>` document (possibly with attributes or a
+    // namespace prefix). Require the success document instead of trusting the status.
+    if lower.contains("<error") || !body.contains("<CopyObjectResult") {
         return Err(VolumeStoreError::Malformed);
     }
     Ok(())
@@ -133,8 +136,8 @@ fn move_partial(moved: usize, failed: &str, error: impl Into<String>) -> Respons
         Json(MovePartialResponse {
             error: error.into(),
             code: "move_partial".to_string(),
-            moved,
-            failed: failed.to_string(),
+            moved: Some(moved),
+            failed: Some(failed.to_string()),
         }),
     )
         .into_response()
@@ -150,7 +153,7 @@ fn move_partial(moved: usize, failed: &str, error: impl Into<String>) -> Respons
         ("name" = String, Path, description = "Volume name"),
     ),
     request_body = MoveRequest,
-    description = "Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`); without overwrite an existing destination answers 409 `file_exists` before anything is copied. A folder move that fails halfway answers 502 with `{error, code: \"move_partial\", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved. Audited as a move with person, volume, from, to and count.",
+    description = "Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`); without overwrite an existing destination answers 409 `file_exists` before anything is copied. A folder move that fails halfway answers 502 with `{error, code: \"move_partial\", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved; other store failures answer 502 with `{error, code}`. Audited as a move with person, volume, from, to and count.",
     responses(
         (status = 200, description = "The moved objects", body = MoveResponse),
         (status = 400, description = "Bad path, kind mismatch, target inside the source, or too many objects (too_many_objects)", body = crate::openapi::ErrorResponse),
@@ -240,7 +243,7 @@ pub(crate) async fn move_objects(
                         StatusCode::CONFLICT,
                         "file_exists",
                         format!(
-                            "volume {} already has {to}. Tick \"Replace existing files at the destination\" to replace it.",
+                            "volume {} already has {to}; retry with overwrite to replace it",
                             target.name
                         ),
                     );
@@ -354,7 +357,7 @@ pub(crate) async fn move_objects(
                         StatusCode::CONFLICT,
                         "file_exists",
                         format!(
-                            "volume {} already has {}. Tick \"Replace existing files at the destination\" to replace it.",
+                            "volume {} already has {}; retry with overwrite to replace it",
                             target.name, pair.to
                         ),
                     );

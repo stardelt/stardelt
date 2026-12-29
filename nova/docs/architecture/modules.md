@@ -16,7 +16,7 @@
 | `query_log_api.rs` ⚠ | SQL & query log | 1726 | 587 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog.rs` ⚠ | Catalog | 1719 | 1602 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
 | `agent_jobs.rs` | AI (Ask, MCP, models) | 1495 | 1835 | 3 | PostgreSQL state store |
-| `volume_files.rs` | Catalog | 1485 | 2616 | 7 | Kubernetes API (CRDs), S3 (SeaweedFS) |
+| `volume_files.rs` | Catalog | 1485 | 2642 | 7 | Kubernetes API (CRDs), S3 (SeaweedFS) |
 | `admin_catalogs.rs` | Catalog | 1377 | 2486 | 4 | Kubernetes API (CRDs) |
 | `agent_pods.rs` | AI (Ask, MCP, models) | 1330 | 1706 | 6 | Kubernetes API (CRDs), PostgreSQL state store |
 | `compute.rs` | Notebooks & compute | 1317 | 1126 | 6 | Kubernetes API (CRDs) |
@@ -37,7 +37,7 @@
 | `statements.rs` | SQL & query log | 744 | 816 | 5 | Trino |
 | `secret_store.rs` | Connections | 699 | 363 | 0 | Secret store (OpenBao) |
 | `query_log_collector.rs` | SQL & query log | 656 | 633 | 3 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store |
-| `openapi.rs` | Core & identity | 646 | 814 | 1 | - |
+| `openapi.rs` | Core & identity | 646 | 815 | 1 | - |
 | `destinations.rs` | Pipelines & delivery | 642 | 354 | 4 | PostgreSQL state store |
 | `superset_person.rs` | Pipelines & delivery | 633 | 442 | 2 | Superset |
 | `web_fetch.rs` | AI (Ask, MCP, models) | 621 | 301 | 0 | - |
@@ -52,8 +52,8 @@
 | `warehouses.rs` | SQL & query log | 422 | 697 | 2 | Kubernetes API (CRDs) |
 | `access_requests.rs` | Catalog | 416 | 232 | 4 | PostgreSQL state store |
 | `token_exchange.rs` | Core & identity | 415 | 270 | 0 | OIDC provider |
+| `volume_move.rs` | Catalog | 400 | 0 | 1 | S3 (SeaweedFS) |
 | `metric_definitions.rs` | Catalog | 398 | 69 | 3 | PostgreSQL state store |
-| `volume_move.rs` | Catalog | 397 | 0 | 1 | S3 (SeaweedFS) |
 | `model_proxy.rs` | AI (Ask, MCP, models) | 390 | 83 | 2 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `saved_queries.rs` | SQL & query log | 384 | 62 | 5 | PostgreSQL state store |
 | `workspace.rs` | Notebooks & compute | 380 | 460 | 3 | JupyterHub |
@@ -94,4 +94,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (93 files)** | | **79377** | **77329** | **236** | |
+| **total (93 files)** | | **79380** | **77356** | **236** | |
