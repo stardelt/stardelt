@@ -63,9 +63,9 @@ use crate::provision::{
     ensure_access_sync, ensure_airflow_group_roles, ensure_airflow_network_policy,
     ensure_airflow_pg, ensure_airflow_pg_network_policy, ensure_airflow_rbac,
     ensure_airflow_secrets, ensure_archive, ensure_barman_cloud, ensure_bootstrap,
-    ensure_catalog_database, ensure_catalog_principals, ensure_discovery,
-    ensure_external_group_stores, ensure_external_store, ensure_group_stores, ensure_identity,
-    ensure_identity_secrets, ensure_ingress, ensure_kafka_broker, ensure_keycloak,
+    ensure_catalog_database, ensure_catalog_principals, ensure_control_plane_network_policies,
+    ensure_discovery, ensure_external_group_stores, ensure_external_store, ensure_group_stores,
+    ensure_identity, ensure_identity_secrets, ensure_ingress, ensure_kafka_broker, ensure_keycloak,
     ensure_keycloak_pg, ensure_keycloak_pg_network_policy, ensure_lakekeeper_network_policy,
     ensure_lakekeeper_pg_network_policy, ensure_namespace, ensure_notebook_public_egress,
     ensure_notebooks_bucket, ensure_nova, ensure_nova_events, ensure_nova_pg,
@@ -3531,6 +3531,13 @@ async fn reconcile_platform(
     // (stardelt/stardelt#4146).
     if let Some(policy) =
         ensure_openbao_network_policy(&ctx, &instance.spec, &instance.spec.namespace).await
+    {
+        outcome.components.push(policy);
+    }
+    // The control plane's ingress policies gate the operator pods' webhook and metrics
+    // ports (stardelt/stardelt#4207, slice 6 of #3098).
+    if let Some(policy) =
+        ensure_control_plane_network_policies(&ctx, &instance.spec, &instance.spec.namespace).await
     {
         outcome.components.push(policy);
     }

@@ -901,6 +901,176 @@ pub fn openbao_ingress(namespace: &str) -> NetworkPolicy {
     }
 }
 
+/// The control plane's ingress policies (stardelt/stardelt#4207, slice 6 of #3098): each
+/// selects its pods by label and gates every serving port on the ports the webhooks and
+/// Prometheus need. Mirrors stardelt-platform/manifests/control-plane-network-policy.yaml.
+pub const CNPG_OPERATOR_POLICY: &str = "cnpg-operator-ingress";
+/// External Secrets operator policy.
+pub const EXTERNAL_SECRETS_POLICY: &str = "external-secrets-ingress";
+/// Spark Operator policy.
+pub const SPARK_OPERATOR_POLICY: &str = "spark-operator-ingress";
+/// Strimzi cluster operator policy.
+pub const STRIMZI_OPERATOR_POLICY: &str = "strimzi-operator-ingress";
+/// The stardelt operator's own metrics policy.
+pub const OPERATOR_METRICS_POLICY: &str = "stardelt-operator-ingress";
+/// barman-cloud CNPG plugin policy.
+pub const BARMAN_CLOUD_POLICY: &str = "barman-cloud-ingress";
+
+/// The CNPG operator's webhook port.
+pub const CNPG_OPERATOR_WEBHOOK_PORT: i32 = 9443;
+/// The CNPG operator's metrics port.
+pub const CNPG_OPERATOR_METRICS_PORT: i32 = 8080;
+/// External Secrets' webhook port.
+pub const EXTERNAL_SECRETS_WEBHOOK_PORT: i32 = 10250;
+/// External Secrets' metrics port.
+pub const EXTERNAL_SECRETS_METRICS_PORT: i32 = 8080;
+/// External Secrets' ready endpoint port.
+pub const EXTERNAL_SECRETS_READY_PORT: i32 = 8081;
+/// The Spark Operator's webhook port.
+pub const SPARK_OPERATOR_WEBHOOK_PORT: i32 = 9443;
+/// The Spark Operator's metrics port.
+pub const SPARK_OPERATOR_METRICS_PORT: i32 = 8080;
+/// Strimzi's metrics port.
+pub const STRIMZI_OPERATOR_METRICS_PORT: i32 = 8080;
+/// The stardelt operator's metrics port.
+pub const OPERATOR_METRICS_PORT: i32 = 8082;
+/// barman-cloud's gRPC plugin server port.
+pub const BARMAN_CLOUD_GRPC_PORT: i32 = 9090;
+
+fn control_plane_policy(
+    name: &str,
+    namespace: &str,
+    selector: &[(&str, &str)],
+    ingress: Vec<NetworkPolicyIngressRule>,
+) -> NetworkPolicy {
+    let mut metadata = meta(name, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(BTreeMap::from_iter(
+                    selector
+                        .iter()
+                        .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
+                )),
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: Some(ingress),
+            egress: None,
+        }),
+    }
+}
+
+/// A webhook rule with no `from`: the kube-apiserver calls from a node address no peer
+/// selector can name reliably across CNIs, so the port is the restriction (the same
+/// reasoning as Keycloak's 8080).
+fn port_only_rule(number: i32) -> NetworkPolicyIngressRule {
+    NetworkPolicyIngressRule {
+        from: None,
+        ports: Some(vec![port(number)]),
+    }
+}
+
+/// A rule admitting a Prometheus-labelled scraper in any namespace on `ports`.
+fn prometheus_rule(ports: &[i32]) -> NetworkPolicyIngressRule {
+    NetworkPolicyIngressRule {
+        from: Some(vec![peer_any_namespace(&[(
+            "app.kubernetes.io/name",
+            "prometheus",
+        )])]),
+        ports: Some(ports.iter().copied().map(port).collect()),
+    }
+}
+
+/// CNPG operator ingress: 9443 admits the kube-apiserver's webhook calls and 8080 the
+/// Prometheus scraper.
+pub fn cnpg_operator_ingress(namespace: &str) -> NetworkPolicy {
+    control_plane_policy(
+        CNPG_OPERATOR_POLICY,
+        namespace,
+        &[("app.kubernetes.io/name", "cloudnative-pg")],
+        vec![
+            port_only_rule(CNPG_OPERATOR_WEBHOOK_PORT),
+            prometheus_rule(&[CNPG_OPERATOR_METRICS_PORT]),
+        ],
+    )
+}
+
+/// External Secrets ingress: the selector covers the controller, cert-controller and
+/// webhook pods; 10250 admits the kube-apiserver's webhook calls and 8080/8081 the
+/// Prometheus scraper.
+pub fn external_secrets_ingress(namespace: &str) -> NetworkPolicy {
+    control_plane_policy(
+        EXTERNAL_SECRETS_POLICY,
+        namespace,
+        &[("app.kubernetes.io/instance", "external-secrets")],
+        vec![
+            port_only_rule(EXTERNAL_SECRETS_WEBHOOK_PORT),
+            prometheus_rule(&[EXTERNAL_SECRETS_METRICS_PORT, EXTERNAL_SECRETS_READY_PORT]),
+        ],
+    )
+}
+
+/// Spark Operator ingress: 9443 admits the kube-apiserver's webhook calls and 8080 the
+/// Prometheus scraper (controller metrics and webhook metrics/health).
+pub fn spark_operator_ingress(namespace: &str) -> NetworkPolicy {
+    control_plane_policy(
+        SPARK_OPERATOR_POLICY,
+        namespace,
+        &[("app.kubernetes.io/instance", "spark-operator")],
+        vec![
+            port_only_rule(SPARK_OPERATOR_WEBHOOK_PORT),
+            prometheus_rule(&[SPARK_OPERATOR_METRICS_PORT]),
+        ],
+    )
+}
+
+/// Strimzi ingress: 8080 admits the Prometheus scraper.
+pub fn strimzi_operator_ingress(namespace: &str) -> NetworkPolicy {
+    control_plane_policy(
+        STRIMZI_OPERATOR_POLICY,
+        namespace,
+        &[
+            ("name", "strimzi-cluster-operator"),
+            ("strimzi.io/kind", "cluster-operator"),
+        ],
+        vec![prometheus_rule(&[STRIMZI_OPERATOR_METRICS_PORT])],
+    )
+}
+
+/// The stardelt operator's own ingress: 8082 admits the Prometheus scraper.
+pub fn operator_metrics_ingress(namespace: &str) -> NetworkPolicy {
+    control_plane_policy(
+        OPERATOR_METRICS_POLICY,
+        namespace,
+        &[("app", "stardelt-operator")],
+        vec![prometheus_rule(&[OPERATOR_METRICS_PORT])],
+    )
+}
+
+/// barman-cloud ingress: 9090 (the CNPG plugin gRPC server) admits the CNPG instance pods
+/// and the CNPG operator in the same namespace. Port 8081 is only the kubelet probe and
+/// needs no rule.
+pub fn barman_cloud_ingress(namespace: &str) -> NetworkPolicy {
+    control_plane_policy(
+        BARMAN_CLOUD_POLICY,
+        namespace,
+        &[("app.kubernetes.io/name", "plugin-barman-cloud")],
+        vec![NetworkPolicyIngressRule {
+            from: Some(vec![
+                peer(&[("app.kubernetes.io/managed-by", "cloudnative-pg")]),
+                peer(&[("app.kubernetes.io/name", "cloudnative-pg")]),
+            ]),
+            ports: Some(vec![port(BARMAN_CLOUD_GRPC_PORT)]),
+        }],
+    )
+}
+
 /// The CNPG Postgres clusters' ingress policies (stardelt/stardelt#4147, slice 4 of
 /// #3098): TCP 8000 (the instance manager) admits the CNPG operator and same-cluster peers,
 /// 9187 (the Prometheus exporter) admits a Prometheus scraper in any namespace, and 5432
@@ -2683,6 +2853,219 @@ mod tests {
                 .any(|p| p.port == Some(IntOrString::Int(8202)))),
             "8202 must stay closed"
         );
+    }
+
+    #[test]
+    fn control_plane_policies_select_their_pods_and_gate_the_ports() {
+        struct Case {
+            name: &'static str,
+            policy: NetworkPolicy,
+            selector: &'static [(&'static str, &'static str)],
+            webhook_port: Option<i32>,
+            prometheus_ports: &'static [i32],
+        }
+        let cases = [
+            Case {
+                name: CNPG_OPERATOR_POLICY,
+                policy: cnpg_operator_ingress("data"),
+                selector: &[("app.kubernetes.io/name", "cloudnative-pg")],
+                webhook_port: Some(CNPG_OPERATOR_WEBHOOK_PORT),
+                prometheus_ports: &[CNPG_OPERATOR_METRICS_PORT],
+            },
+            Case {
+                name: EXTERNAL_SECRETS_POLICY,
+                policy: external_secrets_ingress("data"),
+                selector: &[("app.kubernetes.io/instance", "external-secrets")],
+                webhook_port: Some(EXTERNAL_SECRETS_WEBHOOK_PORT),
+                prometheus_ports: &[EXTERNAL_SECRETS_METRICS_PORT, EXTERNAL_SECRETS_READY_PORT],
+            },
+            Case {
+                name: SPARK_OPERATOR_POLICY,
+                policy: spark_operator_ingress("data"),
+                selector: &[("app.kubernetes.io/instance", "spark-operator")],
+                webhook_port: Some(SPARK_OPERATOR_WEBHOOK_PORT),
+                prometheus_ports: &[SPARK_OPERATOR_METRICS_PORT],
+            },
+            Case {
+                name: STRIMZI_OPERATOR_POLICY,
+                policy: strimzi_operator_ingress("data"),
+                selector: &[
+                    ("name", "strimzi-cluster-operator"),
+                    ("strimzi.io/kind", "cluster-operator"),
+                ],
+                webhook_port: None,
+                prometheus_ports: &[STRIMZI_OPERATOR_METRICS_PORT],
+            },
+            Case {
+                name: OPERATOR_METRICS_POLICY,
+                policy: operator_metrics_ingress("data"),
+                selector: &[("app", "stardelt-operator")],
+                webhook_port: None,
+                prometheus_ports: &[OPERATOR_METRICS_PORT],
+            },
+            Case {
+                name: BARMAN_CLOUD_POLICY,
+                policy: barman_cloud_ingress("data"),
+                selector: &[("app.kubernetes.io/name", "plugin-barman-cloud")],
+                webhook_port: None,
+                prometheus_ports: &[],
+            },
+        ];
+        for case in cases {
+            let policy = case.policy;
+            assert_eq!(
+                policy.metadata.name.as_deref(),
+                Some(case.name),
+                "{}",
+                case.name
+            );
+            assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+            assert_eq!(
+                policy
+                    .metadata
+                    .labels
+                    .as_ref()
+                    .unwrap()
+                    .get("app.kubernetes.io/part-of")
+                    .map(String::as_str),
+                Some("stardelt"),
+                "{}",
+                case.name
+            );
+            let spec = policy.spec.as_ref().expect("spec");
+            let selector: BTreeMap<String, String> = case
+                .selector
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect();
+            assert_eq!(
+                spec.pod_selector
+                    .as_ref()
+                    .unwrap()
+                    .match_labels
+                    .as_ref()
+                    .unwrap(),
+                &selector,
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                spec.policy_types.as_ref().unwrap(),
+                &vec!["Ingress".to_string()],
+                "{}",
+                case.name
+            );
+            assert!(spec.egress.is_none(), "{}", case.name);
+            let rules = spec.ingress.as_ref().expect("rules");
+            let expected_rules = usize::from(case.webhook_port.is_some())
+                + usize::from(!case.prometheus_ports.is_empty())
+                + usize::from(case.name == BARMAN_CLOUD_POLICY);
+            assert_eq!(rules.len(), expected_rules, "{}", case.name);
+            let mut webhooks = rules.iter().filter(|r| r.from.is_none());
+            if let Some(port_number) = case.webhook_port {
+                let rule = webhooks
+                    .next()
+                    .unwrap_or_else(|| panic!("{} has no port-only webhook rule", case.name));
+                assert_eq!(
+                    rule.ports.as_ref().unwrap(),
+                    &vec![port(port_number)],
+                    "{}",
+                    case.name
+                );
+            }
+            assert!(
+                webhooks.next().is_none(),
+                "{} has an unexpected port-only rule",
+                case.name
+            );
+            let prometheus: Vec<_> = rules
+                .iter()
+                .filter_map(|r| r.from.as_ref())
+                .flatten()
+                .filter(|p| {
+                    p.namespace_selector.is_some()
+                        && owner_labels(p)
+                            .get("app.kubernetes.io/name")
+                            .map(String::as_str)
+                            == Some("prometheus")
+                })
+                .collect();
+            if case.prometheus_ports.is_empty() {
+                assert!(prometheus.is_empty(), "{}", case.name);
+            } else {
+                assert_eq!(prometheus.len(), 1, "{}", case.name);
+                let peer = prometheus[0];
+                let ns = peer.namespace_selector.as_ref().unwrap();
+                assert!(ns.match_labels.is_none() && ns.match_expressions.is_none());
+                assert_eq!(
+                    owner_labels(peer),
+                    BTreeMap::from([(
+                        "app.kubernetes.io/name".to_string(),
+                        "prometheus".to_string()
+                    )]),
+                    "{}",
+                    case.name
+                );
+                let rule = rules
+                    .iter()
+                    .find(|r| r.from.as_ref().is_some_and(|from| from.contains(peer)))
+                    .expect("the Prometheus rule");
+                assert_eq!(
+                    rule.from.as_ref().unwrap().len(),
+                    1,
+                    "{} has extra peers on the Prometheus rule",
+                    case.name
+                );
+                assert_eq!(
+                    rule.ports.as_ref().unwrap(),
+                    &case
+                        .prometheus_ports
+                        .iter()
+                        .copied()
+                        .map(port)
+                        .collect::<Vec<_>>(),
+                    "{}",
+                    case.name
+                );
+            }
+            for rule in rules {
+                for peer in rule.from.iter().flatten() {
+                    assert!(peer.ip_block.is_none(), "{}", case.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn barman_cloud_ingress_admits_the_cnpg_instance_pods_and_operator_on_9090() {
+        let policy = barman_cloud_ingress("data");
+        let spec = policy.spec.as_ref().unwrap();
+        let rules = spec.ingress.as_ref().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(
+            rules[0].ports.as_ref().unwrap(),
+            &vec![port(BARMAN_CLOUD_GRPC_PORT)]
+        );
+        let peers = rules[0].from.as_ref().expect("peers");
+        assert_eq!(peers.len(), 2);
+        assert_eq!(
+            owner_labels(&peers[0]),
+            BTreeMap::from([(
+                "app.kubernetes.io/managed-by".to_string(),
+                "cloudnative-pg".to_string()
+            )])
+        );
+        assert_eq!(
+            owner_labels(&peers[1]),
+            BTreeMap::from([(
+                "app.kubernetes.io/name".to_string(),
+                "cloudnative-pg".to_string()
+            )])
+        );
+        for peer in peers {
+            assert!(peer.namespace_selector.is_none());
+            assert!(peer.ip_block.is_none());
+        }
     }
 
     #[test]

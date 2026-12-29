@@ -1,0 +1,234 @@
+# The control plane's ingress gate (stardelt/stardelt#4207, #3098 slice 6).
+#
+# The application pods already have ingress policies, but the cluster-scoped and
+# control-plane pods below answer on ports any pod in the namespace could reach.
+# Each policy selects its own pods by label and gates every serving port:
+#
+#   - `cnpg-operator-ingress` (`app.kubernetes.io/name: cloudnative-pg`): 9443
+#     is the conversion/validating webhook the kube-apiserver calls; 8080 is its
+#     metrics endpoint.
+#   - `external-secrets-ingress` (`app.kubernetes.io/instance: external-secrets`):
+#     the selector covers all three pods — `external-secrets-*` (metrics 8080,
+#     ready 8081), `external-secrets-cert-controller-*` (metrics 8080, ready
+#     8081), `external-secrets-webhook-*` (webhook 10250, ready 8081, metrics
+#     8080). 10250 is the validating webhook; 8080 and 8081 answer Prometheus.
+#   - `spark-operator-ingress` (`app.kubernetes.io/instance: spark-operator`):
+#     9443 is the mutating webhook; 8080 is controller and webhook
+#     metrics/health.
+#   - `strimzi-operator-ingress` (`name: strimzi-cluster-operator`,
+#     `strimzi.io/kind: cluster-operator`): 8080 is the metrics endpoint (no
+#     Service).
+#   - `stardelt-operator-ingress` (`app: stardelt-operator`): 8082 is the
+#     operator's metrics endpoint.
+#   - `reloader-ingress` (`app.kubernetes.io/name: reloader`): 9090 serves its
+#     metrics; the live args do not enable the webhook receiver. Enabling
+#     `--webhook-url` later requires admitting the webhook sender on 9090 too.
+#   - `barman-cloud-ingress` (`app.kubernetes.io/name: plugin-barman-cloud`):
+#     9090 is the gRPC plugin server the CNPG instance pods call for backups and
+#     restores, so it admits the CNPG instance pods and the operator only. Port
+#     8081 is only the kubelet probe (node-sourced) and needs no rule.
+#
+# The webhook ports (9443, 10250) are port-scoped only: the kube-apiserver calls
+# them from a node address that no peer selector can name reliably across CNIs
+# (the same reasoning as Keycloak's 8080 in `keycloak-network-policy.yaml`), and
+# a port-only rule also keeps them working under slice 7's namespace-wide
+# default-deny. Every other port answers only a Prometheus scraper in any
+# namespace (`app.kubernetes.io/name: prometheus`) or the named same-namespace
+# callers. No rule uses an `ipBlock` peer.
+#
+# These policies are ingress-only: they do not restrict what the control-plane
+# pods themselves reach. Kubelet probes and node-sourced traffic (including the
+# apiserver's admission calls) come from the node and are unaffected on a CNI
+# that bypasses host traffic — k3s does. To remove a gate, e.g. while debugging
+# admission:
+#
+#   kubectl delete networkpolicy cnpg-operator-ingress -n stardelt
+#
+# Re-apply with `kubectl apply -f manifests/control-plane-network-policy.yaml`;
+# `make uninstall` removes them too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cnpg-operator-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cloudnative-pg
+  policyTypes: [Ingress]
+  ingress:
+    # Conversion/validating webhook: the kube-apiserver calls 9443. Port-scoped
+    # only — a peer selector cannot name the apiserver across CNIs.
+    - ports:
+        - protocol: TCP
+          port: 9443
+    # Metrics: Prometheus scrapes 8080 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: external-secrets-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: external-secrets
+  policyTypes: [Ingress]
+  ingress:
+    # Validating webhook (`external-secrets-webhook-*`): the kube-apiserver calls
+    # 10250. Port-scoped only, like the CNPG webhook.
+    - ports:
+        - protocol: TCP
+          port: 10250
+    # Metrics and health: Prometheus scrapes the controller, cert-controller and
+    # webhook pods on 8080 and reads the ready endpoint on 8081.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8081
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spark-operator-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: spark-operator
+  policyTypes: [Ingress]
+  ingress:
+    # Mutating webhook (the webhook pod): the kube-apiserver calls 9443.
+    # Port-scoped only.
+    - ports:
+        - protocol: TCP
+          port: 9443
+    # Controller metrics and webhook metrics/health: Prometheus scrapes 8080.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: strimzi-operator-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      name: strimzi-cluster-operator
+      strimzi.io/kind: cluster-operator
+  policyTypes: [Ingress]
+  ingress:
+    # Metrics: Prometheus scrapes 8080 (`http`).
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stardelt-operator-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app: stardelt-operator
+  policyTypes: [Ingress]
+  ingress:
+    # Metrics: Prometheus scrapes the operator's 8082.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8082
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: reloader-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: reloader
+  policyTypes: [Ingress]
+  ingress:
+    # Reloader's metrics and health endpoint: Prometheus scrapes 9090.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9090
+    # The webhook receiver is not enabled (the live args do not carry
+    # `--webhook-url`). Enabling it later needs a rule admitting the webhook
+    # sender on 9090.
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: barman-cloud-ingress
+  namespace: stardelt
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: plugin-barman-cloud
+  policyTypes: [Ingress]
+  ingress:
+    # The CNPG plugin gRPC server (9090): the instance pods (whose plugin
+    # sidecars call it for backups and restores) and the CNPG operator only.
+    # Port 8081 is the kubelet probe only, served from the node, and needs no
+    # rule.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+      ports:
+        - protocol: TCP
+          port: 9090
