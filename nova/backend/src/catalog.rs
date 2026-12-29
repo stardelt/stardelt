@@ -253,26 +253,29 @@ pub struct CatalogInfo {
     /// `NOVA_OIDC_ADMIN_GROUP` (default `stardelt-admins`); absent when administrators
     /// are decided by role only or the group mechanism is turned off. Present only when
     /// `canEditGrants` is true; when absent, no group name is reserved on the owner route.
+    /// The owner group's own grants and `write`/`create`/`manage` are locked separately.
     #[serde(rename = "adminGroup", skip_serializing_if = "Option::is_none")]
     pub admin_group: Option<String>,
-    /// `metadata.resourceVersion` of the catalog's `Catalog` resource, or absent when there
-    /// is no resource.
+    /// `metadata.resourceVersion` of the catalog's `Catalog` resource, absent for a caller
+    /// who cannot edit the catalog's grants or when there is no resource.
     #[serde(rename = "resourceVersion", skip_serializing_if = "Option::is_none")]
     pub resource_version: Option<String>,
     /// The GitOps tool that owns the catalog's `Catalog` resource (`Argo CD` or `Flux`), or
     /// absent when Nova is the only writer.
     #[serde(rename = "managedBy", skip_serializing_if = "Option::is_none")]
     pub managed_by: Option<String>,
-    /// `metadata.generation` of the catalog's `Catalog` resource, or absent when there is no
-    /// resource.
+    /// `metadata.generation` of the catalog's `Catalog` resource, absent for a caller who
+    /// cannot edit the catalog's grants or when there is no resource.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<i64>,
     /// `status.observedGeneration` of the catalog's `Catalog` resource: the generation the
-    /// last sync observed, or absent when the resource has no status.
+    /// last sync observed; absent for a caller who cannot edit the catalog's grants or when
+    /// the resource has no status.
     #[serde(rename = "observedGeneration", skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,
     /// `status.conditions` of the catalog's `Catalog` resource: what the access-sync job
-    /// last reported, absent when there is no resource or no condition.
+    /// last reported, absent for a caller who cannot edit the catalog's grants or when
+    /// there is no resource or no condition.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<crate::admin_catalogs::CatalogCondition>,
     /// `spec.owner` of the catalog's `Catalog` resource: the group that owns it, or `null`
@@ -1104,7 +1107,7 @@ pub async fn first_writable_catalog(
     operation_id = "catalogs_list",
     path = "/api/catalog/catalogs",
     tag = "public",
-    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `managedAccess` is `spec.managedAccess` of the catalog's `Catalog` resource (false without a resource), and `resourceVersion` and `managedBy` are `metadata.resourceVersion` and the GitOps tool that owns the resource (absent without a resource or when Nova is the only writer); `canEditGrants` says whether the caller may use `PUT /api/catalogs/{name}/grants` as the catalog's owner group (a resource is present, the catalog is not external, `managedAccess` is false, Nova owns it and the caller is a member of `spec.owner` or the dev-mode operator), and `adminGroup` is the group whose grants only administrators may change (`NOVA_OIDC_ADMIN_GROUP`, default `stardelt-admins`; absent when no group is configured, the group mechanism is turned off, or `canEditGrants` is false, in which case no group name is reserved on the owner route); `generation`, `observedGeneration` and `conditions` are `metadata.generation`, `status.observedGeneration` and `status.conditions` of the resource (absent without a resource or status), so an owner can poll until the access-sync job has applied a grant change; `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
+    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `managedAccess` is `spec.managedAccess` of the catalog's `Catalog` resource (false without a resource), and `managedBy` is the GitOps tool that owns the resource (absent when Nova is the only writer); `canEditGrants` says whether the caller may use `PUT /api/catalogs/{name}/grants` as the catalog's owner group (a resource is present, the catalog is not external, `managedAccess` is false, Nova owns it and the caller is a member of `spec.owner` or the dev-mode operator); `adminGroup`, `resourceVersion`, `generation`, `observedGeneration` and `conditions` are the group whose grants only administrators may change (`NOVA_OIDC_ADMIN_GROUP`, default `stardelt-admins`; absent when no group is configured or the group mechanism is turned off), `metadata.resourceVersion`, `metadata.generation`, `status.observedGeneration` and `status.conditions` of the resource, present only when `canEditGrants` is true (so an owner can poll until the access-sync job has applied a grant change; the owner group's own grants and `write`/`create`/`manage` are locked separately); `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
     responses(
         (status = 200, description = "The browsable catalogs and the default one", body = CatalogsResponse),
         (status = 502, description = "The query engine or the catalog is not reachable", body = crate::openapi::ErrorResponse),
@@ -1170,7 +1173,6 @@ pub async fn list_catalogs(
         let layer = layer_in(&layers, &name);
         let can_write = catalog_can_write(&s, caller, &name).await;
         let managed_access = entry.map(|row| row.managed_access).unwrap_or(false);
-        let resource_version = entry.and_then(|row| row.resource_version.clone());
         let managed_by = entry.and_then(|row| row.managed_by.clone());
         let owner = entry.and_then(|row| row.owner.clone());
         let description = entry.and_then(|row| row.description.clone());
@@ -1190,11 +1192,20 @@ pub async fn list_catalogs(
                             .any(|group| crate::catalog::group_matches(group, owner))
                     })
             });
-        let admin_group = if can_edit_grants {
-            crate::admin_catalogs::admin_group(&s)
-        } else {
-            None
-        };
+        // Internal resource metadata and the polling fields are only for the caller who
+        // may edit the grants; every other member sees the owner-facing fields above.
+        let (admin_group, resource_version, generation, observed_generation, conditions) =
+            if can_edit_grants {
+                (
+                    crate::admin_catalogs::admin_group(&s),
+                    entry.and_then(|row| row.resource_version.clone()),
+                    entry.and_then(|row| row.generation),
+                    entry.and_then(|row| row.observed_generation),
+                    entry.map(|row| row.conditions.clone()).unwrap_or_default(),
+                )
+            } else {
+                (None, None, None, None, Vec::new())
+            };
         let external =
             entry
                 .and_then(|row| row.external.as_ref())
@@ -1215,9 +1226,9 @@ pub async fn list_catalogs(
             admin_group,
             resource_version,
             managed_by,
-            generation: entry.and_then(|row| row.generation),
-            observed_generation: entry.and_then(|row| row.observed_generation),
-            conditions: entry.map(|row| row.conditions.clone()).unwrap_or_default(),
+            generation,
+            observed_generation,
+            conditions,
             owner,
             description,
             grants,

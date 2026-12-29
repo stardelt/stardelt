@@ -291,7 +291,7 @@ pub(crate) async fn list(State(state): State<Arc<AppState>>) -> Response {
     operation_id = "admin_catalogs_access_update",
     path = "/api/admin/catalogs/{name}/access",
     tag = "internal",
-    description = "Change one catalog's `spec.owner`, `spec.managedAccess`, `spec.grants` and `spec.tags` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb, tag or a duplicate grant or tag, or an empty or non-numeric `resourceVersion`, is a 400 in the words the form shows (`resourceVersion is required; reload the page` for the version); every check runs against the object at that version, and a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`.",
+    description = "Change one catalog's `spec.owner`, `spec.managedAccess`, `spec.grants` and `spec.tags` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb, tag or a duplicate grant or tag, or an empty or non-numeric `resourceVersion`, is a 400 in the words the form shows (`reload the page before saving` for the version); every check runs against the object at that version, and a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`.",
     params(("name" = String, Path, description = "The catalog's name")),
     request_body = CatalogAccessUpdate,
     responses(
@@ -440,7 +440,7 @@ pub(crate) async fn update_access(
     operation_id = "catalog_grants_update",
     path = "/api/catalogs/{name}/grants",
     tag = "public",
-    description = "Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to the configured administrator group (`NOVA_OIDC_ADMIN_GROUP`, default `stardelt-admins`, when a group is configured), to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant, or an empty or non-numeric `resourceVersion` (`resourceVersion is required; reload the page`), is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. An external catalog answers 403 `external catalogs are read-only: their grants cannot be changed here`; a catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; every check runs against the object at the submitted `resourceVersion`, and a catalog that changed meanwhile (including between the read and the patch) is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`.",
+    description = "Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to the configured administrator group (`NOVA_OIDC_ADMIN_GROUP`, default `stardelt-admins`, when a group is configured), to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant, or an empty or non-numeric `resourceVersion` (`reload the page before saving`), is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. An external catalog answers 403 `external catalogs are read-only: their grants cannot be changed here`; a catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; every check runs against the object at the submitted `resourceVersion`, and a catalog that changed meanwhile (including between the read and the patch) is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`.",
     params(("name" = String, Path, description = "The catalog's name")),
     request_body = CatalogGrantsUpdate,
     responses(
@@ -979,7 +979,7 @@ fn actor(principal: Option<axum::Extension<Principal>>, state: &AppState) -> Ide
 /// optimistic-concurrency check the write relies on.
 fn validate_resource_version(resource_version: &str) -> Result<(), Fail> {
     if resource_version.is_empty() || !resource_version.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(bad_request("resourceVersion is required; reload the page"));
+        return Err(bad_request("reload the page before saving"));
     }
     Ok(())
 }
@@ -3368,23 +3368,37 @@ mod tests {
         )
         .await;
         let state = crate::router_tests::test_state_with_kube(client);
-        for _ in 0..30 {
-            assert!(take_access_change_slot(
-                &state.catalog_access_changes,
-                "owner-sub"
-            ));
-        }
         let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
+        // Thirty real writes fill the window; each reads the version the previous answer
+        // carried, so the limit is exercised through the handler, not the limiter directly.
+        let mut version = "4211".to_string();
+        for attempt in 1..=30 {
+            let update = CatalogGrantsUpdate {
+                resource_version: version,
+                grants: owner_base_grants(),
+            };
+            let (status, body, _) =
+                call_owner_grants(Arc::clone(&state), "finance", Some(owner.clone()), update).await;
+            assert_eq!(status, StatusCode::OK, "write {attempt}: {body}");
+            version = body["resourceVersion"]
+                .as_str()
+                .expect("the answer carries the new resourceVersion")
+                .to_string();
+        }
+        assert_eq!(fake.lock().unwrap().patches.len(), 30);
         let (status, body, _) = call_owner_grants(
             Arc::clone(&state),
             "finance",
             Some(owner),
-            owner_update(owner_base_grants()),
+            CatalogGrantsUpdate {
+                resource_version: version,
+                grants: owner_base_grants(),
+            },
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
         assert_eq!(body["error"], "too many catalog changes this hour; wait");
-        assert!(fake.lock().unwrap().patches.is_empty());
+        assert_eq!(fake.lock().unwrap().patches.len(), 30);
 
         // A changed catalog is 409 with the reload sentence.
         let (client, fake) = fake_kube::start_with_patch(
@@ -3496,10 +3510,7 @@ mod tests {
             let (status, body, _) =
                 call_owner_grants(Arc::clone(&state), "finance", Some(owner.clone()), update).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
-            assert_eq!(
-                body["error"],
-                "resourceVersion is required; reload the page"
-            );
+            assert_eq!(body["error"], "reload the page before saving");
         }
         assert!(fake.lock().unwrap().patches.is_empty());
 
@@ -3508,12 +3519,12 @@ mod tests {
         update.resource_version.clear();
         assert_eq!(
             validate_access(&update).unwrap_err().message(),
-            "resourceVersion is required; reload the page"
+            "reload the page before saving"
         );
         update.resource_version = "12a".into();
         assert_eq!(
             validate_access(&update).unwrap_err().message(),
-            "resourceVersion is required; reload the page"
+            "reload the page before saving"
         );
     }
 
