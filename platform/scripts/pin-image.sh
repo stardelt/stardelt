@@ -113,7 +113,7 @@ if [ "${PRINT_DIGEST:-0}" = "1" ]; then
   exit 0
 fi
 
-# `WRITE_MANIFEST_ONLY=1` rewrites the pinned files and exits without a cluster: the daily
+# `WRITE_MANIFEST_ONLY=1` rewrites the pinned files and exits without a cluster: the weekly
 # pin rollup (scripts/pin-rollup.sh) runs on a GitHub runner with no kubeconfig and needs
 # the airflow writer below, which needs only the digest (platform#739).
 CRDS_DIR=""

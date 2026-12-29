@@ -139,8 +139,8 @@ jobs:
         run: python3 scripts/check_golden_image.py --source
 
       # A pull request cannot prove a build that does not exist yet: the pinned operator image is
-      # the build of an earlier commit. `main` is where the shipped half is knowable, and the
-      # merge -> operator / Image -> pin rollup cycle brings it level within minutes.
+      # the build of an earlier commit. `main` is where the shipped half is knowable; the next
+      # scheduler or manual pin rollup pins the operator build made from this commit.
       - name: The pinned operator image ships this repository's Nova pin
         if: github.event_name == 'push'
         run: python3 scripts/check_golden_image.py

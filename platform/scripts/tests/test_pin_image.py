@@ -1,10 +1,10 @@
 """The pin script: which deployment it targets and which image form it writes.
 
-``scripts/pin-image.sh`` resolves a tag to a digest and pins the deployment that runs
-it. Two things about it are easy to get wrong and expensive when they are: the
-deployment an app actually runs in (Spark runs in ``spark-connect``, not ``spark``), and
-the form of the reference it writes — the manifests carry ``repo:dev@sha256:…``, and a
-live Deployment written as ``repo@sha256:…`` disagrees with them, so the next
+``scripts/pin-image.sh`` resolves a tag to a digest and pins the object that runs it
+(a Deployment for most apps, the Spark runtime ConfigMap for Spark). Two things about it
+are easy to get wrong and expensive when they are: the object an app actually runs in,
+and the form of the reference it writes — the manifests carry ``repo:dev@sha256:…``, and
+a live Deployment written as ``repo@sha256:…`` disagrees with them, so the next
 ``kubectl apply`` flips the pod spec and rolls the pods for nothing (platform#414).
 
 The script is exercised against a fake ``kubectl`` and a fake ``curl``, the pattern the
@@ -495,6 +495,30 @@ class PinImageTest(unittest.TestCase):
         )
         self.assertEqual(pinned.returncode, 0, pinned.stderr)
         self.assertIn("TAG=sha-1234567", pinned.stdout)
+
+    def test_make_dev_refresh_uses_the_spark_configmap_and_operator_chart_sync(self):
+        env = dict(os.environ)
+        env.pop("APP", None)
+        env.pop("TAG", None)
+        all_apps = subprocess.run(
+            ["make", "-n", "dev-refresh"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(all_apps.returncode, 0, all_apps.stderr)
+        self.assertIn("get configmap stardelt-spark-runtimes", all_apps.stdout)
+        self.assertNotIn("deploy spark-connect", all_apps.stdout,
+                         "spark runs from the runtime catalogue ConfigMap, not spark-connect (#1829)")
+        self.assertIn("for app in nova stardelt-operator", all_apps.stdout)
+
+        spark = subprocess.run(
+            ["make", "-n", "dev-refresh", "APP=spark"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(spark.returncode, 0, spark.stderr)
+        self.assertIn("APP=spark", spark.stdout)
+        self.assertIn("WRITE_MANIFEST=0", spark.stdout)
+        self.assertNotIn("DEPLOY=spark-connect", spark.stdout)
+        self.assertNotIn("DEPLOY=", spark.stdout)
 
     def test_superset_moves_the_worker_and_the_group_roles_job(self):
         zero = "00" * 32

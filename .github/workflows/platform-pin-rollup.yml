@@ -6,7 +6,7 @@ name: "platform / Pin rollup"
 # from platform / Image, operator / Image, nova / Image, demos / CI (the Airflow loader and
 # demo tool images) and python / CI (the agent image).
 on:
-  schedule: [{ cron: "0 3 * * 0" }]  # Sunday 03:00 UTC
+  schedule: [{cron: "0 3 * * 0"}]  # Sunday 03:00 UTC
   workflow_dispatch:
 permissions:
   contents: write

@@ -277,12 +277,12 @@ git config user.email "41898282+github-actions[bot]@users.noreply.github.com" 2>
 # The roll must describe a tree that contains origin/main: a branch created from the run's
 # checkout pins images built from a commit main has moved past (#1644, where the operator pin
 # predated #1629 and `verify-pins` still said PASS). A rebase is not the fix — the branch's
-# images were built from its own commit — so this refuses and lets the push to main, which made
-# it stale, start the next run from the new head.
+# images were built from its own commit — so this refuses and leaves the next scheduled or
+# manual run to start from the new main head.
 require_current_main() {
   git fetch --quiet origin main
   if ! git merge-base --is-ancestor origin/main HEAD; then
-    echo "pin-rollup: origin/main has moved past this run's checkout ($(git rev-parse --short HEAD)); refusing to pin images older than main. Re-run the rollup from main: gh workflow run platform-pin-rollup.yml --ref main (or wait for the next push to main)." >&2
+    echo "pin-rollup: origin/main has moved past this run's checkout ($(git rev-parse --short HEAD)); refusing to pin images older than main. Re-run the rollup from main: gh workflow run platform-pin-rollup.yml --ref main (or wait for the next weekly run)." >&2
     exit 1
   fi
 }
@@ -326,7 +326,7 @@ if [ -n "$pr_number" ]; then
 else
   # The repository forbids Actions from creating pull requests (platform#648, option 2):
   # keep the pushed branch, say how to open the PR, and do not fail the roll for a
-  # repository setting. The daily `pin-freshness` workflow files the visible issue
+  # repository setting. The weekly `pin-freshness` workflow files the visible issue
   # while the pins on `main` are behind.
   if pr_out="$(gh pr create --head "$branch" --base main --title "$title" --body-file "$body_file" 2>&1)"; then
     printf '%s\n' "$pr_out"

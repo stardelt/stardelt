@@ -122,7 +122,7 @@ class RollupMergesAsASquashTest(unittest.TestCase):
         text = wf.read_text()
         # #4257: per-PR workflow_run rollups made pin commits half of main's history. The
         # rollup is now a weekly checkpoint plus manual dispatch for release cuts.
-        self.assertIn('schedule: [{ cron: "0 3 * * 0" }]', text)
+        self.assertIn('schedule: [{cron: "0 3 * * 0"}]', text)
         self.assertIn("workflow_dispatch:", text)
         self.assertNotIn("workflow_run:", text)
         self.assertNotIn("*/30", text)
@@ -133,6 +133,27 @@ class RollupMergesAsASquashTest(unittest.TestCase):
         self.assertIn("group: platform-pin-rollup", text)
         self.assertIn("cancel-in-progress: false", text)
         self.assertNotIn("cancel-in-progress: true", text)
+
+    def test_pin_checks_run_weekly_after_the_rollup_not_daily(self):
+        """#4257: daily pin checks would file stale-pin issues between weekly rollups."""
+        workflows = REPO.parent / ".github" / "workflows"
+        for name in ("platform-pin-freshness.yml", "operator-golden-pins.yml"):
+            with self.subTest(workflow=name):
+                text = (workflows / name).read_text()
+                schedules = re.findall(r'cron:\s*"([^"]+)"', text)
+                self.assertEqual(len(schedules), 1, f"expected one schedule in {name}: {schedules}")
+                fields = schedules[0].split()
+                self.assertEqual(fields[4], "0", "the check runs on Sunday, after the rollup")
+                self.assertNotIn("0 0 * * *", text)
+                self.assertIn("workflow_dispatch:", text)
+        rollup = (workflows / "platform-pin-rollup.yml").read_text()
+        freshness = (workflows / "platform-pin-freshness.yml").read_text()
+        golden = (workflows / "operator-golden-pins.yml").read_text()
+        def minute_hour(text):
+            m = re.search(r'cron:\s*"([^"]+)"', text)
+            return int(m.group(1).split()[1]), int(m.group(1).split()[0])
+        self.assertLess(minute_hour(rollup), minute_hour(freshness))
+        self.assertLess(minute_hour(freshness), minute_hour(golden))
 
 
 if __name__ == "__main__":

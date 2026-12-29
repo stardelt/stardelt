@@ -2039,8 +2039,8 @@ dev-refresh: _context ## The fast channel: newest `dev`/`demo` build of every st
 	@# The loader is the demos image (`demo`, airflow-api-server); `pin-image.sh` moves all
 	@# four Airflow Deployments and their task-pod worker tag without writing a file.
 	@if [ -n "$(APP)" ]; then \
-	  WRITE_MANIFEST=0 APP=$(APP) DEPLOY=$(if $(filter spark,$(APP)),spark-connect) \
-	    NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh; \
+	  WRITE_MANIFEST=0 APP=$(APP) NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) \
+	    bash scripts/pin-image.sh; \
 	else \
 	  for app in nova stardelt-operator; do \
 	    if kubectl -n $(NAMESPACE) get deploy $$app >/dev/null 2>&1; then \
@@ -2048,8 +2048,8 @@ dev-refresh: _context ## The fast channel: newest `dev`/`demo` build of every st
 	        echo "  › could not refresh $$app — leaving the current digest in place"; \
 	    fi; \
 	  done; \
-	  if kubectl -n $(NAMESPACE) get deploy spark-connect >/dev/null 2>&1; then \
-	    WRITE_MANIFEST=0 APP=spark DEPLOY=spark-connect NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh || \
+	  if kubectl -n $(NAMESPACE) get configmap stardelt-spark-runtimes >/dev/null 2>&1; then \
+	    WRITE_MANIFEST=0 APP=spark NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh || \
 	      echo "  › could not refresh spark — leaving the current digest in place"; \
 	  fi; \
 	  if kubectl -n $(NAMESPACE) get deploy airflow-api-server >/dev/null 2>&1; then \

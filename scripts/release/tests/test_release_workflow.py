@@ -60,6 +60,21 @@ class ReleaseFreshPinsTest(unittest.TestCase):
             "fresh pins are verified before releases/v0.0.N is written",
         )
 
+    def test_the_freshness_check_cannot_be_skipped_or_weakened(self) -> None:
+        self.assertIn(
+            '(cd platform && python3 scripts/check_pin_freshness.py --rev "$commit")',
+            self.cut,
+            "the check is unconditional, not inside NO_STAMP_CHECK/NO_FRESH_NODE_CHECK",
+        )
+        self.assertNotIn("--allow-offline", self.cut)
+
+    def test_publish_verifies_the_release_commit_pins_before_tagging(self) -> None:
+        publish = PUBLISH.read_text(encoding="utf-8")
+        self.assertIn("check_pin_freshness.py --rev \"$COMMIT\"", publish)
+        verify = publish.index("Verify the checked-in pins are fresh before tagging")
+        self.assertLess(verify, publish.index("Tag every image v0.0.N on its digest"))
+        self.assertLess(verify, publish.index("git tag -a \"$V\" \"$COMMIT\""))
+
 
 class ReleaseArchitectureMapTest(unittest.TestCase):
     """Every release carries Nova's architecture map of its own commit (#1619)."""
