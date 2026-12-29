@@ -130,6 +130,45 @@ async fn delete_object(
     send_s3(http.delete(url)).await.map(|_| ())
 }
 
+/// Best-effort cleanup of a destination this move created when the copy or the source delete
+/// did not complete. Checks the key first so it never removes a pre-existing destination.
+async fn remove_orphan_destination(
+    http: &reqwest::Client,
+    bucket: &rusty_s3::Bucket,
+    credentials: &rusty_s3::Credentials,
+    volume: &str,
+    key: &str,
+) {
+    match object_exists(http, bucket, credentials, key).await {
+        Ok(true) => {
+            if let Err(e) = delete_object(http, bucket, credentials, key).await {
+                tracing::warn!(
+                    volume = %volume,
+                    key = %key,
+                    error = ?e,
+                    "a failed move cleanup left an orphan destination copy"
+                );
+            }
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            volume = %volume,
+            key = %key,
+            error = ?e,
+            "a failed move cleanup could not check the destination"
+        ),
+    }
+}
+
+fn partial_error(moved: usize, total: usize, failed: &str, replaced: Option<&str>) -> String {
+    match replaced {
+        Some(to) => format!(
+            "the move stopped after {moved} of {total} objects; {failed} did not move and the existing {to} was replaced"
+        ),
+        None => format!("the move stopped after {moved} of {total} objects; {failed} did not move"),
+    }
+}
+
 fn move_partial(moved: usize, failed: &str, error: impl Into<String>) -> Response {
     (
         StatusCode::BAD_GATEWAY,
@@ -153,15 +192,15 @@ fn move_partial(moved: usize, failed: &str, error: impl Into<String>) -> Respons
         ("name" = String, Path, description = "Volume name"),
     ),
     request_body = MoveRequest,
-    description = "Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`); without overwrite an existing destination answers 409 `file_exists` before anything is copied. A folder move that fails halfway answers 502 with `{error, code: \"move_partial\", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved; other store failures answer 502 with `{error, code}`. Audited as a move with person, volume, from, to and count.",
+    description = "Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`) and cannot move into itself or into a parent folder. Without overwrite an existing destination answers 409 `file_exists` before anything is copied. A move that fails partway answers 502 with `{error, code: \"move_partial\", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved; other store failures answer 502 with `{error, code}`. Audited as a move with person, volume, from, to and count.",
     responses(
         (status = 200, description = "The moved objects", body = MoveResponse),
-        (status = 400, description = "Bad path, kind mismatch, target inside the source, or too many objects (too_many_objects)", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "Bad path, kind mismatch, target inside or above the source, or too many objects (too_many_objects)", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
         (status = 403, description = "No grant or missing verb", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such volume or file", body = crate::openapi::ErrorResponse),
         (status = 409, description = "Destination exists, or external storage connection unavailable", body = crate::openapi::ErrorResponse),
-        (status = 502, description = "The volume store or cluster did not answer, or a folder move stopped partway (move_partial)", body = MovePartialResponse),
+        (status = 502, description = "The volume store or cluster did not answer, or a move stopped partway (move_partial)", body = MovePartialResponse),
         (status = 503, description = "Volume storage or cluster not configured, or external credentials not available", body = crate::openapi::ErrorResponse),
     )
 )]
@@ -212,6 +251,13 @@ pub(crate) async fn move_objects(
             "a folder cannot be moved into itself",
         );
     }
+    if from_is_folder && from.starts_with(&to) {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "bad_path",
+            "a folder cannot be moved into a parent folder",
+        );
+    }
 
     let target = match authorize(&state, &identity, &name, "write").await {
         Ok(t) => t,
@@ -236,9 +282,9 @@ pub(crate) async fn move_objects(
             }
             Err(_) => return store_unavailable(),
         }
-        if !body.overwrite {
-            match object_exists(http, bucket, credentials, &dst_key).await {
-                Ok(true) => {
+        let dst_existed = match object_exists(http, bucket, credentials, &dst_key).await {
+            Ok(true) => {
+                if !body.overwrite {
                     return refuse(
                         StatusCode::CONFLICT,
                         "file_exists",
@@ -248,28 +294,33 @@ pub(crate) async fn move_objects(
                         ),
                     );
                 }
-                Ok(false) => {}
-                Err(_) => return store_unavailable(),
+                true
             }
-        }
+            Ok(false) => false,
+            Err(_) => return store_unavailable(),
+        };
         if copy_object(http, bucket, credentials, &src_key, &dst_key)
             .await
             .is_err()
         {
-            return store_unavailable();
+            if !dst_existed {
+                remove_orphan_destination(http, bucket, credentials, &target.name, &dst_key).await;
+            }
+            crate::audit::volume_file_move_event(&identity, &target.name, &from, &to, 0);
+            return move_partial(0, &from, partial_error(0, 1, &from, None));
         }
         if delete_object(http, bucket, credentials, &src_key)
             .await
             .is_err()
         {
-            // Best-effort rollback so a delete failure does not leave a copy at the destination.
-            let _ = delete_object(http, bucket, credentials, &dst_key).await;
+            // Roll back only a destination this move created; an overwritten destination
+            // cannot be restored and must not be deleted.
+            if !dst_existed {
+                remove_orphan_destination(http, bucket, credentials, &target.name, &dst_key).await;
+            }
             crate::audit::volume_file_move_event(&identity, &target.name, &from, &to, 0);
-            return move_partial(
-                0,
-                &from,
-                format!("the move stopped after 0 of 1 objects; {from} did not move"),
-            );
+            let replaced = dst_existed.then_some(to.as_str());
+            return move_partial(0, &from, partial_error(0, 1, &from, replaced));
         }
         crate::audit::volume_file_move_event(&identity, &target.name, &from, &to, 1);
         let pair = MovedObject {
@@ -350,11 +401,12 @@ pub(crate) async fn move_objects(
         );
     }
 
-    if !body.overwrite {
-        for pair in &pairs {
-            let dst_key = format!("{}{}", target.prefix, pair.to);
-            match object_exists(http, bucket, credentials, &dst_key).await {
-                Ok(true) => {
+    let mut dst_existed: Vec<bool> = Vec::with_capacity(pairs.len());
+    for pair in &pairs {
+        let dst_key = format!("{}{}", target.prefix, pair.to);
+        match object_exists(http, bucket, credentials, &dst_key).await {
+            Ok(true) => {
+                if !body.overwrite {
                     return refuse(
                         StatusCode::CONFLICT,
                         "file_exists",
@@ -364,28 +416,46 @@ pub(crate) async fn move_objects(
                         ),
                     );
                 }
-                Ok(false) => {}
-                Err(_) => return store_unavailable(),
+                dst_existed.push(true);
             }
+            Ok(false) => dst_existed.push(false),
+            Err(_) => return store_unavailable(),
         }
     }
 
     let total = pairs.len();
     let mut moved: Vec<MovedObject> = Vec::with_capacity(total);
-    for pair in &pairs {
+    for (index, pair) in pairs.iter().enumerate() {
         let src_key = format!("{}{}", target.prefix, pair.from);
         let dst_key = format!("{}{}", target.prefix, pair.to);
+        let existed = dst_existed[index];
         let copied = copy_object(http, bucket, credentials, &src_key, &dst_key).await;
-        let done = match copied {
+        let (done, replaced) = match copied {
             Ok(()) => match delete_object(http, bucket, credentials, &src_key).await {
-                Ok(()) => true,
+                Ok(()) => (true, None),
                 Err(_) => {
-                    // Best-effort rollback so a failed delete does not leave an orphan copy.
-                    let _ = delete_object(http, bucket, credentials, &dst_key).await;
-                    false
+                    if !existed {
+                        remove_orphan_destination(
+                            http,
+                            bucket,
+                            credentials,
+                            &target.name,
+                            &dst_key,
+                        )
+                        .await;
+                        (false, None)
+                    } else {
+                        (false, Some(pair.to.as_str()))
+                    }
                 }
             },
-            Err(_) => false,
+            Err(_) => {
+                if !existed {
+                    remove_orphan_destination(http, bucket, credentials, &target.name, &dst_key)
+                        .await;
+                }
+                (false, None)
+            }
         };
         if !done {
             let moved_count = moved.len();
@@ -393,10 +463,7 @@ pub(crate) async fn move_objects(
             return move_partial(
                 moved_count,
                 &pair.from,
-                format!(
-                    "the move stopped after {moved_count} of {total} objects; {} did not move",
-                    pair.from
-                ),
+                partial_error(moved_count, total, &pair.from, replaced),
             );
         }
         moved.push(pair.clone());

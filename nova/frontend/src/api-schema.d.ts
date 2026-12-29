@@ -3558,7 +3558,7 @@ export interface paths {
         put?: never;
         /**
          * `POST /api/volumes/{name}/move`
-         * @description Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`); without overwrite an existing destination answers 409 `file_exists` before anything is copied. A folder move that fails halfway answers 502 with `{error, code: "move_partial", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved; other store failures answer 502 with `{error, code}`. Audited as a move with person, volume, from, to and count.
+         * @description Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`) and cannot move into itself or into a parent folder. Without overwrite an existing destination answers 409 `file_exists` before anything is copied. A move that fails partway answers 502 with `{error, code: "move_partial", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved; other store failures answer 502 with `{error, code}`. Audited as a move with person, volume, from, to and count.
          */
         post: operations["volume_files_move"];
         delete?: never;
@@ -22217,7 +22217,7 @@ export interface operations {
                     "application/json": components["schemas"]["MoveResponse"];
                 };
             };
-            /** @description Bad path, kind mismatch, target inside the source, or too many objects (too_many_objects) */
+            /** @description Bad path, kind mismatch, target inside or above the source, or too many objects (too_many_objects) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -22262,7 +22262,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store or cluster did not answer, or a folder move stopped partway (move_partial) */
+            /** @description The volume store or cluster did not answer, or a move stopped partway (move_partial) */
             502: {
                 headers: {
                     [name: string]: unknown;

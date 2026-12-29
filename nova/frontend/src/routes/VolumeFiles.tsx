@@ -344,7 +344,7 @@ function moveErrorMessage(error: unknown, volume: string): string {
     case 'too_many_objects':
       return 'A folder move can hold at most 200 files. Split it into smaller moves.'
     case 'move_partial':
-      return 'The move stopped partway. Check the folder, tick “Replace existing files”, and try again.'
+      return 'The move stopped partway. Check the folder and try again.'
     case 'store_unavailable':
     case 'cluster_unavailable':
       return 'The volume storage did not answer. Try again.'
@@ -365,17 +365,16 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
   const folder = entry.path.endsWith('/')
   const [to, setTo] = useState(entry.path)
   const [overwrite, setOverwrite] = useState(false)
-  // A folder destination always ends with `/`; the API refuses a file/folder mismatch.
-  const destination = folder && to !== '' && !to.endsWith('/') ? `${to}/` : to
+  // A folder destination always ends with `/`; a file destination ending in `/` keeps its
+  // file name inside that folder. The API refuses a file/folder mismatch.
+  const destination = folder
+    ? (to !== '' && !to.endsWith('/') ? `${to}/` : to)
+    : (to.endsWith('/') ? `${to}${leaf(entry.path)}` : to)
   const blocked = destination === '' || destination === entry.path
   const queryClient = useQueryClient()
   const move = useMutation({
     mutationFn: () => api.volumeMove(volume, { from: entry.path, to: destination, overwrite }),
     onSuccess: onMoved,
-    onError: (error) => {
-      // A partial folder move moved some files; the retry should be allowed to replace them.
-      if (error instanceof ApiError && error.code === 'move_partial') setOverwrite(true)
-    },
     // A partial folder move (502) moved some files before it failed; refresh even on error.
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ['volume-files', volume] })
@@ -407,6 +406,7 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
                 value={to}
                 onChange={(event) => {
                   setTo(event.target.value)
+                  setOverwrite(false)
                   move.reset()
                 }}
                 placeholder={folder ? 'archive/raw/' : 'renamed.csv'}
@@ -415,7 +415,7 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
               <p className="text-xs text-text-mute">
                 {folder
                   ? 'A folder path ends with "/". Every file inside moves with it, the originals are deleted, and one move holds at most 200 files.'
-                  : 'The full path from the volume root.'}
+                  : 'The full path from the volume root. A destination ending in "/" keeps the file name.'}
               </p>
             </div>
             <label className="flex items-center gap-2 text-sm">

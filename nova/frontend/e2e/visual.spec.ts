@@ -324,6 +324,12 @@ const SCREENS: Screen[] = [
       await p.goto('/volumes/landing')
       await expect(p.getByRole('button', { name: 'Move sample-orders.csv' })).toBeVisible()
     } },
+  { name: 'volume-files-move-dialog', stub: stubVolumeFiles, target: (p) => p.getByRole('dialog'), open: async (p) => {
+      await p.setViewportSize({ width: 360, height: 740 })
+      await p.goto('/volumes/landing')
+      await p.getByRole('button', { name: 'Move sample-orders.csv' }).click()
+      await expect(p.getByRole('dialog')).toBeVisible()
+    } },
   // The connections dialog: the component dialogs are the generated Dialog (phase 1 slice 6b).
   { name: 'dialog', target: (p) => p.getByRole('dialog'), open: async (p) => {
       await p.goto('/connections')

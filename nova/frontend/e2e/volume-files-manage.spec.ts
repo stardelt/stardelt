@@ -104,6 +104,21 @@
      ])
    })
 
+   test('a_writer_moves_a_file_into_a_folder_path_keeping_its_name', async ({ page }) => {
+     const writes: string[] = []
+     await stub(page, ['read', 'write'], writes)
+     await page.goto('/volumes/landing')
+     await page.getByRole('button', { name: 'Move sample-orders.csv' }).click()
+     const dialog = page.getByRole('dialog', { name: 'Move “sample-orders.csv”' })
+     const field = dialog.getByRole('textbox', { name: 'Destination' })
+     await field.fill('archive/')
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog).toHaveCount(0)
+     expect(writes).toEqual([
+       'POST /api/volumes/landing/move {"from":"sample-orders.csv","to":"archive/sample-orders.csv","overwrite":false}',
+     ])
+   })
+
    test('a_writer_moves_a_folder_and_the_destination_gets_its_slash', async ({ page }) => {
      const writes: string[] = []
      await stub(page, ['read', 'write'], writes)
@@ -181,11 +196,11 @@
      await expect(dialog).toHaveCount(0)
    })
 
-   test('a_partial_folder_move_keeps_the_dialog_open_and_offers_an_overwrite_retry', async ({ page }) => {
+   test('a_partial_folder_move_keeps_the_dialog_open_and_editing_the_destination_clears_overwrite', async ({ page }) => {
      const writes: string[] = []
      const lists: string[] = []
      let attempts = 0
-     await stub(page, ['read', 'write'], writes, () => {
+     await stub(page, ['read', 'write'], writes, (body) => {
        attempts += 1
        if (attempts === 1) return {
          status: 502,
@@ -196,23 +211,28 @@
            failed: 'raw/b.txt',
          },
        }
-       return { body: { from: 'raw/', to: 'archive/raw/', moved: [{ from: 'raw/a.txt', to: 'archive/raw/a.txt' }] } }
+       return { body: { from: 'raw/', to: body.to, moved: [{ from: 'raw/a.txt', to: `${body.to}a.txt` }] } }
      }, lists)
      await page.goto('/volumes/landing')
      await expect.poll(() => lists.length).toBe(1)
      await page.getByRole('button', { name: 'Move raw' }).click()
      const dialog = page.getByRole('dialog', { name: 'Move “raw”' })
-     await dialog.getByRole('textbox', { name: 'Destination' }).fill('archive/raw')
+     const field = dialog.getByRole('textbox', { name: 'Destination' })
+     const overwrite = dialog.getByRole('checkbox', { name: 'Replace existing files' })
+     await field.fill('archive/raw')
      await dialog.getByRole('button', { name: 'Move' }).click()
      await expect(dialog).toBeVisible()
-     await expect(dialog.getByText('The move stopped partway. Check the folder, tick “Replace existing files”, and try again.')).toBeVisible()
-     await expect(dialog.getByRole('checkbox', { name: 'Replace existing files' })).toBeChecked()
+     await expect(dialog.getByText('The move stopped partway. Check the folder and try again.')).toBeVisible()
+     await expect(overwrite).not.toBeChecked()
      await expect.poll(() => lists.length).toBeGreaterThan(1)
+     await overwrite.check()
+     await field.fill('archive/other')
+     await expect(overwrite).not.toBeChecked()
      await dialog.getByRole('button', { name: 'Move' }).click()
      await expect(dialog).toHaveCount(0)
      expect(writes).toEqual([
        'POST /api/volumes/landing/move {"from":"raw/","to":"archive/raw/","overwrite":false}',
-       'POST /api/volumes/landing/move {"from":"raw/","to":"archive/raw/","overwrite":true}',
+       'POST /api/volumes/landing/move {"from":"raw/","to":"archive/other/","overwrite":false}',
      ])
    })
 

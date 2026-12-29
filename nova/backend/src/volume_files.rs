@@ -1706,6 +1706,12 @@ mod tests {
         /// XML body (with a namespace attribute), like S3 sometimes does
         /// (stardelt/stardelt#4144).
         fail_copy: Option<String>,
+        /// When set to a source key, a copy writes the destination then answers 200 OK with
+        /// an empty body (stardelt/stardelt#4144).
+        empty_copy: Option<String>,
+        /// When set to a source key, a copy answers 500 without writing the destination
+        /// (stardelt/stardelt#4144).
+        deny_copy: Option<String>,
         /// When set to a key, deleting that key answers 500 (stardelt/stardelt#4144).
         fail_delete: Option<String>,
         /// Requests handled, so a test can assert a folder move stays linear.
@@ -1812,6 +1818,15 @@ mod tests {
                             let src_key = percent_encoding::percent_decode_str(src_rest)
                                 .decode_utf8_lossy()
                                 .to_string();
+                            if st.deny_copy.as_deref() == Some(src_key.as_str()) {
+                                return (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    [("content-type", "application/xml")],
+                                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>InternalError</Code><Message>injected refused copy</Message></Error>"
+                                        .to_string(),
+                                )
+                                    .into_response();
+                            }
                             if st.fail_copy.as_deref() == Some(src_key.as_str()) {
                                 return (
                                     StatusCode::OK,
@@ -1821,6 +1836,7 @@ mod tests {
                                 )
                                     .into_response();
                             }
+                            let empty_answer = st.empty_copy.as_deref() == Some(src_key.as_str());
                             let Some(bytes) = st.bodies.get(&src_key).cloned() else {
                                 return (
                                     StatusCode::NOT_FOUND,
@@ -1837,6 +1853,9 @@ mod tests {
                             st.bodies.insert(key.clone(), bytes.clone());
                             st.content_types.insert(key.clone(), ct);
                             upsert_object(&mut st.objects, &key, bytes.len() as u64);
+                            if empty_answer {
+                                return (StatusCode::OK, axum::body::Body::empty()).into_response();
+                            }
                             return (
                                 StatusCode::OK,
                                 [("content-type", "application/xml")],
@@ -2022,6 +2041,8 @@ mod tests {
             bodies,
             content_types: std::collections::HashMap::new(),
             fail_copy: None,
+            empty_copy: None,
+            deny_copy: None,
             fail_delete: None,
             requests: 0,
             truncate_list: false,
@@ -3348,21 +3369,237 @@ mod tests {
         let state = make_state(kube, &s3_base).await;
         s3_state.lock().unwrap().fail_copy =
             Some("playground/landing/sample-orders.csv".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "copy-error-200".to_string();
+        id.display_name = "copy-error-200".to_string();
         let (status, v, _) = send_json(
             state,
-            person(&["visitors"]),
+            id,
             "/volumes/landing/move",
             serde_json::json!({"from": "sample-orders.csv", "to": "renamed.csv"}),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
-        assert_eq!(v["code"], "store_unavailable");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "sample-orders.csv");
         let st = s3_state.lock().unwrap();
         assert!(
             st.bodies
                 .contains_key("playground/landing/sample-orders.csv")
         );
         assert!(!st.bodies.contains_key("playground/landing/renamed.csv"));
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("copy-error-200");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_into_its_parent_is_refused_before_copying() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/a/b/x.txt", b"x");
+        seed_fake(&s3_state, "playground/landing/a/b/b/x.txt", b"nested");
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "a/b/", "to": "a/", "overwrite": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], "bad_path");
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/a/b/x.txt")
+                .map(Vec::as_slice),
+            Some(&b"x"[..])
+        );
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/a/b/b/x.txt")
+                .map(Vec::as_slice),
+            Some(&b"nested"[..]),
+            "moving a folder into its parent must not overwrite its own sources"
+        );
+        assert!(!st.bodies.contains_key("playground/landing/a/x.txt"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_200_copy_body_is_refused_and_removes_the_orphan_destination() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src.txt", b"source");
+        s3_state.lock().unwrap().empty_copy = Some("playground/landing/src.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "empty-copy".to_string();
+        id.display_name = "empty-copy".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src.txt", "to": "dst.txt"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "src.txt");
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/src.txt")
+                .map(Vec::as_slice),
+            Some(&b"source"[..])
+        );
+        assert!(
+            !st.bodies.contains_key("playground/landing/dst.txt"),
+            "an empty 200 copy answer must not leave an orphan destination"
+        );
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("empty-copy");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_refused_copy_is_move_partial_and_leaves_no_orphan_destination() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src.txt", b"source");
+        s3_state.lock().unwrap().deny_copy = Some("playground/landing/src.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "denied-copy".to_string();
+        id.display_name = "denied-copy".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src.txt", "to": "dst.txt"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "src.txt");
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/src.txt")
+                .map(Vec::as_slice),
+            Some(&b"source"[..])
+        );
+        assert!(!st.bodies.contains_key("playground/landing/dst.txt"));
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("denied-copy");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_overwrite_move_whose_delete_fails_keeps_the_replaced_destination() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/sample-orders.csv", b"new");
+        seed_fake(&s3_state, "playground/landing/renamed.csv", b"old");
+        s3_state.lock().unwrap().fail_delete =
+            Some("playground/landing/sample-orders.csv".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "overwrite-delete-fails".to_string();
+        id.display_name = "overwrite-delete-fails".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({
+                "from": "sample-orders.csv",
+                "to": "renamed.csv",
+                "overwrite": true
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "sample-orders.csv");
+        assert!(
+            v["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("existing renamed.csv was replaced")),
+            "{v}"
+        );
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/sample-orders.csv")
+                .map(Vec::as_slice),
+            Some(&b"new"[..])
+        );
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/renamed.csv")
+                .map(Vec::as_slice),
+            Some(&b"new"[..]),
+            "a destination that existed before overwrite must not be deleted on rollback"
+        );
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("overwrite-delete-fails");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_folder_overwrite_move_whose_delete_fails_keeps_the_replaced_destination() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"new");
+        seed_fake(&s3_state, "playground/landing/dst/a.txt", b"old");
+        s3_state.lock().unwrap().fail_delete = Some("playground/landing/src/a.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "folder-overwrite-delete-fails".to_string();
+        id.display_name = "folder-overwrite-delete-fails".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/", "overwrite": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "src/a.txt");
+        assert!(
+            v["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("existing dst/a.txt was replaced")),
+            "{v}"
+        );
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/src/a.txt")
+                .map(Vec::as_slice),
+            Some(&b"new"[..])
+        );
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/dst/a.txt")
+                .map(Vec::as_slice),
+            Some(&b"new"[..]),
+            "a folder overwrite must not delete a pre-existing destination on rollback"
+        );
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("folder-overwrite-delete-fails");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
     }
 
     #[tokio::test]
