@@ -27,7 +27,7 @@ catalogs:
     iceberg.catalog.type=rest
     iceberg.rest-catalog.uri=http://lakekeeper:8181/catalog
     iceberg.rest-catalog.warehouse=warehouse
-    iceberg.rest-catalog.vended-credentials-enabled=false
+    iceberg.rest-catalog.vended-credentials-enabled=true
     # The caller's own identity: client id and secret come from Secret sp-catalog-trino through
     # the process environment, and each Trino JVM does its own client-credentials exchange.
     iceberg.rest-catalog.security=OAUTH2

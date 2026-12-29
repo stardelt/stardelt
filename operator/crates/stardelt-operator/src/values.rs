@@ -935,6 +935,10 @@ mod tests {
                 "profile {profile:?}: {warehouse}"
             );
             assert!(
+                warehouse.contains("iceberg.rest-catalog.vended-credentials-enabled=true"),
+                "profile {profile:?}: the warehouse catalog must enable vended credentials: {warehouse}"
+            );
+            assert!(
                 warehouse.contains("s3.endpoint=http://seaweedfs-s3:8333"),
                 "profile {profile:?}: {warehouse}"
             );

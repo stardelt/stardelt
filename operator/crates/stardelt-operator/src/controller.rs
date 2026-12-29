@@ -7425,7 +7425,7 @@ metadata:
             "every property except the warehouse name is copied byte-for-byte"
         );
         assert!(journey.contains("iceberg.rest-catalog.warehouse=journey"));
-        assert!(journey.contains("iceberg.rest-catalog.vended-credentials-enabled=false"));
+        assert!(journey.contains("iceberg.rest-catalog.vended-credentials-enabled=true"));
         assert!(journey.contains(
             "iceberg.rest-catalog.oauth2.credential=${ENV:CATALOG_CLIENT_ID}:${ENV:CATALOG_CLIENT_SECRET}"
         ));
