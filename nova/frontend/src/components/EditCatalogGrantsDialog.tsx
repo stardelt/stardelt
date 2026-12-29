@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
-import { api, type Catalog, type CatalogGrantsResponse } from '../api'
+import { ApiError, api, type Catalog, type CatalogGrantsResponse } from '../api'
 import ErrorBox from './ErrorBox'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -25,12 +25,16 @@ import {
 
 /** The verbs a catalog owner may change; every other verb stays with administrators. */
 const OWNER_VERBS: readonly Verb[] = ['browse', 'select']
+/** `resourceVersion` is a positive integer from the Kubernetes API; an empty or odd one
+ * cannot be sent as a precondition. */
+const VERSION_RE = /^\d+$/
+const STALE_VERSION_SENTENCE = 'This catalog is out of date; reload the page before changing access.'
 
 /**
- * The owner's access dialog (stardelt/stardelt#126 slice 1): the same grants list as the
- * administrator's Edit dialog, without owner, managed access or tags. Grants for
- * `stardelt-admins` and the owner group stay locked, and only `browse` and `select` on
- * other groups can change. The body is the whole `spec.grants` array plus the
+ * The owner's access dialog (stardelt/stardelt#126 slice 1): only `browse` and `select`
+ * on other groups can change. Grants for the configured administrator group and the
+ * owner group are shown read-only, and a group's existing `write`, `create` or `manage`
+ * grants stay administrator-managed. The body is the whole `spec.grants` array plus the
  * `resourceVersion` the page read.
  */
 export default function EditCatalogGrantsDialog({
@@ -45,7 +49,6 @@ export default function EditCatalogGrantsDialog({
   const titleId = useId()
   const addId = useId()
   const groupErrorId = useId()
-  const addInput = useRef<HTMLInputElement>(null)
   const nextKey = useRef(catalog.grants.length)
 
   const [rows, setRows] = useState<GrantRow[]>(() => grantRows(catalog.grants))
@@ -55,13 +58,17 @@ export default function EditCatalogGrantsDialog({
   const [error, setError] = useState<unknown>(null)
 
   const owner = catalog.owner ?? null
+  const adminGroup = catalog.adminGroup ?? null
+  const version = catalog.resourceVersion ?? ''
+  const versionValid = VERSION_RE.test(version)
   const grants = grantsOf(rows)
   const problems: string[] = []
   if (rows.some((row) => !validGroup(row.group))) problems.push(GROUP_SENTENCE)
   if (grants.length > MAX_GRANTS) problems.push(TOO_MANY_GRANTS)
+  if (!versionValid) problems.push(STALE_VERSION_SENTENCE)
 
-  function lockedHint(group: string): string | null {
-    if (group === 'stardelt-admins') return 'Platform administrators only.'
+  function lockedReason(group: string): string | null {
+    if (adminGroup && group === adminGroup) return 'Platform administrators only.'
     if (owner && group === owner) {
       return "The owner group's grants are managed by platform administrators."
     }
@@ -91,10 +98,21 @@ export default function EditCatalogGrantsDialog({
       setGroupError(GROUP_SENTENCE)
       return
     }
+    if (rows.some((row) => row.group === group)) {
+      setGroupError('That group is already listed.')
+      return
+    }
+    if (adminGroup && group === adminGroup) {
+      setGroupError(`Only platform administrators can change grants for ${group}.`)
+      return
+    }
+    if (owner && group === owner) {
+      setGroupError("Only platform administrators can change the owner group's grants.")
+      return
+    }
     setNewGroup('')
     setGroupError(null)
     setRows((current) => {
-      if (current.some((row) => row.group === group)) return current
       const row = { key: nextKey.current, group, verbs: [] as Verb[] }
       nextKey.current += 1
       return [...current, row]
@@ -108,7 +126,7 @@ export default function EditCatalogGrantsDialog({
     setError(null)
     try {
       const answer = await api.putCatalogGrants(catalog.name, {
-        resourceVersion: catalog.resourceVersion ?? '',
+        resourceVersion: version,
         grants,
       })
       onSaved(answer)
@@ -118,13 +136,16 @@ export default function EditCatalogGrantsDialog({
     }
   }
 
+  const conflict = error instanceof ApiError && error.status === 409
+  const lockedRows = rows.filter((row) => lockedReason(row.group) !== null)
+  const editableRows = rows.filter((row) => lockedReason(row.group) === null)
+
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
       <DialogContent
         aria-labelledby={titleId}
         showCloseButton={false}
-        initialFocus={addInput}
-        className="max-h-dvh overflow-y-auto sm:max-w-lg"
+        className="max-h-dvh w-[calc(100vw-2rem)] max-w-lg overflow-y-auto"
       >
         <DialogHeader>
           <DialogTitle id={titleId} className="text-lg font-semibold break-words">
@@ -137,24 +158,43 @@ export default function EditCatalogGrantsDialog({
         </DialogHeader>
 
         <form onSubmit={submit} className="space-y-4">
+          {lockedRows.length > 0 && (
+            <section className="space-y-2" aria-label="Administrator-managed grants">
+              <h3 className="text-sm font-medium">Administrator-managed grants</h3>
+              {lockedRows.map((row) => {
+                const hint = lockedReason(row.group)
+                return (
+                  <div
+                    key={row.key}
+                    className="rounded-[10px] border border-border/70 bg-bg-soft/30 p-3"
+                  >
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="min-w-0 font-mono text-sm break-words">{row.group}</span>
+                      <span className="text-xs text-text-mute">
+                        {row.verbs.length > 0 ? row.verbs.join(', ') : 'no grants'}
+                      </span>
+                    </div>
+                    {hint && <p className="mt-1 text-xs text-text-mute">{hint}</p>}
+                  </div>
+                )
+              })}
+            </section>
+          )}
+
           <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">Grants</legend>
-            {rows.length === 0 && (
+            <legend className="text-sm font-medium">Editable grants</legend>
+            {editableRows.length === 0 && (
               <p className="text-sm text-text-mute">
-                No grants yet. Add a group to grant browse or select.
+                No groups to change yet. Add a group to grant browse or select.
               </p>
             )}
-            {rows.map((row) => {
-              const locked = lockedHint(row.group)
-              const privileged = row.verbs.some((verb) => !OWNER_VERBS.includes(verb))
-              const hint =
-                locked ?? 'Write, create and manage are managed by platform administrators.'
-              const removable = !locked && !privileged
+            {editableRows.map((row) => {
+              const privileged = row.verbs.filter((verb) => !OWNER_VERBS.includes(verb))
               return (
                 <div key={row.key} className="rounded-[10px] border border-border/70 p-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <span className="min-w-0 font-mono text-sm break-words">{row.group}</span>
-                    {removable && (
+                    {privileged.length === 0 && (
                       <Button
                         type="button"
                         variant="raised"
@@ -166,25 +206,25 @@ export default function EditCatalogGrantsDialog({
                       </Button>
                     )}
                   </div>
+                  {privileged.length > 0 && (
+                    <p className="mt-1 text-xs text-text-mute break-words">
+                      Administrator-managed: {privileged.join(', ')}.
+                    </p>
+                  )}
                   <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                    {VERBS.map((verb) => {
-                      const editable = !locked && OWNER_VERBS.includes(verb)
-                      return (
-                        <label key={verb} className="inline-flex items-center gap-1.5 text-xs">
-                          <input
-                            type="checkbox"
-                            className="accent-accent"
-                            checked={row.verbs.includes(verb)}
-                            disabled={!editable}
-                            aria-label={`${verb} for ${row.group}`}
-                            onChange={(event) => toggle(row.key, verb, event.target.checked)}
-                          />
-                          <span>{verb}</span>
-                        </label>
-                      )
-                    })}
+                    {OWNER_VERBS.map((verb) => (
+                      <label key={verb} className="inline-flex items-center gap-1.5 text-xs">
+                        <input
+                          type="checkbox"
+                          className="accent-accent"
+                          checked={row.verbs.includes(verb)}
+                          aria-label={`${verb} for ${row.group}`}
+                          onChange={(event) => toggle(row.key, verb, event.target.checked)}
+                        />
+                        <span>{verb}</span>
+                      </label>
+                    ))}
                   </div>
-                  {hint && <p className="mt-2 text-xs text-text-mute">{hint}</p>}
                 </div>
               )
             })}
@@ -195,7 +235,6 @@ export default function EditCatalogGrantsDialog({
             <div className="flex flex-wrap gap-2">
               <Input
                 id={addId}
-                ref={addInput}
                 className="min-w-40 flex-1"
                 value={newGroup}
                 autoComplete="off"
@@ -233,10 +272,21 @@ export default function EditCatalogGrantsDialog({
             </div>
           )}
 
-          {error != null && <ErrorBox error={error} />}
+          {error != null && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <ErrorBox error={error} />
+              </div>
+              {conflict && (
+                <Button type="button" variant="raised" size="sm" onClick={() => window.location.reload()}>
+                  Reload
+                </Button>
+              )}
+            </div>
+          )}
 
           <DialogFooter className="flex-wrap items-center">
-            <Button type="button" variant="raised" onClick={onClose}>
+            <Button type="button" variant="raised" disabled={saving} onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" disabled={saving || problems.length > 0}>

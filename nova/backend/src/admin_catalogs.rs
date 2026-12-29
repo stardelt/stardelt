@@ -291,7 +291,7 @@ pub(crate) async fn list(State(state): State<Arc<AppState>>) -> Response {
     operation_id = "admin_catalogs_access_update",
     path = "/api/admin/catalogs/{name}/access",
     tag = "internal",
-    description = "Change one catalog's `spec.owner`, `spec.managedAccess`, `spec.grants` and `spec.tags` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb, tag or a duplicate grant or tag is a 400 in the words the form shows; a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`, and a catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`.",
+    description = "Change one catalog's `spec.owner`, `spec.managedAccess`, `spec.grants` and `spec.tags` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb, tag or a duplicate grant or tag, or an empty or non-numeric `resourceVersion`, is a 400 in the words the form shows (`resourceVersion is required; reload the page` for the version); every check runs against the object at that version, and a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`.",
     params(("name" = String, Path, description = "The catalog's name")),
     request_body = CatalogAccessUpdate,
     responses(
@@ -346,6 +346,12 @@ pub(crate) async fn update_access(
             return cluster_unavailable().into_response();
         }
     };
+    // The checks below run on this read, so it must be the version the page held. A
+    // mismatch means the object changed between the page's read and this request: refuse
+    // rather than check and patch a newer object under an older decision.
+    if before.resource_version.as_deref() != Some(update.resource_version.as_str()) {
+        return catalog_changed().into_response();
+    }
 
     // An external catalog is read-only in v1 (#71): it cannot be granted write or create.
     // Nothing is patched, so the refusal spends none of the thirty slots.
@@ -378,7 +384,7 @@ pub(crate) async fn update_access(
     }
 
     let patch = json!({
-        "metadata": { "resourceVersion": update.resource_version },
+        "metadata": { "resourceVersion": before.resource_version.clone().unwrap_or_default() },
         "spec": {
             "owner": update.owner,
             "managedAccess": update.managed_access,
@@ -434,7 +440,7 @@ pub(crate) async fn update_access(
     operation_id = "catalog_grants_update",
     path = "/api/catalogs/{name}/grants",
     tag = "public",
-    description = "Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to `stardelt-admins`, to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. A catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`.",
+    description = "Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to `stardelt-admins`, to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant, or an empty or non-numeric `resourceVersion` (`resourceVersion is required; reload the page`), is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. A catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; every check runs against the object at the submitted `resourceVersion`, and a catalog that changed meanwhile (including between the read and the patch) is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`.",
     params(("name" = String, Path, description = "The catalog's name")),
     request_body = CatalogGrantsUpdate,
     responses(
@@ -459,6 +465,9 @@ pub(crate) async fn update_owner_grants(
     // the read routes: it is a 404, never an API-server detail.
     if !crate::catalog::valid_catalog(&name) {
         return no_such_catalog().into_response();
+    }
+    if let Err(fail) = validate_resource_version(&update.resource_version) {
+        return fail.into_response();
     }
     if let Err(fail) = validate_grants(&update.grants) {
         return fail.into_response();
@@ -498,6 +507,12 @@ pub(crate) async fn update_owner_grants(
             return cluster_unavailable().into_response();
         }
     };
+    // Bind the authorization checks below to the version the page held. Kubernetes only
+    // checks the patch's precondition; a mismatch here means the grants checked are not the
+    // grants being written, so refuse with the same reload sentence.
+    if before.resource_version.as_deref() != Some(update.resource_version.as_str()) {
+        return catalog_changed().into_response();
+    }
 
     if before.managed_access {
         return Fail::new(
@@ -539,6 +554,7 @@ pub(crate) async fn update_owner_grants(
     // Option (b) of #126: an owner may only add or remove `browse`/`select` pairs on other
     // groups. Anything else in the symmetric difference is administrator-only. Nothing is
     // patched, so the refusal spends none of the thirty slots.
+    let admin_group = admin_group(&state);
     let before_pairs: std::collections::BTreeSet<(&str, &str)> = before
         .grants
         .iter()
@@ -550,10 +566,10 @@ pub(crate) async fn update_owner_grants(
         .map(|grant| (grant.group.as_str(), grant.verb.as_str()))
         .collect();
     for (group, verb) in before_pairs.symmetric_difference(&after_pairs) {
-        if *group == "stardelt-admins" {
+        if admin_group.as_deref() == Some(*group) {
             return Fail::new(
                 StatusCode::FORBIDDEN,
-                "only platform administrators can change grants for stardelt-admins",
+                format!("only platform administrators can change grants for {group}"),
             )
             .into_response();
         }
@@ -580,7 +596,7 @@ pub(crate) async fn update_owner_grants(
     }
 
     let patch = json!({
-        "metadata": { "resourceVersion": update.resource_version },
+        "metadata": { "resourceVersion": before.resource_version.clone().unwrap_or_default() },
         "spec": { "grants": update.grants }
     });
     let object = match api
@@ -609,16 +625,17 @@ pub(crate) async fn update_owner_grants(
         }
     };
 
-    let tags = before.tags.join(",");
+    let tags_before = before.tags.join(",");
+    let tags_after = after.tags.join(",");
     audit_change(
         &who,
         &name,
         owner,
-        owner.unwrap_or(""),
+        after.owner.as_deref().unwrap_or(""),
         &before.grants,
-        &update.grants,
-        &tags,
-        &tags,
+        &after.grants,
+        &tags_before,
+        &tags_after,
     );
     let answer = CatalogGrantsResponse {
         name: after.name,
@@ -930,12 +947,35 @@ fn so_far(created: &[String]) -> String {
 /// The administrator the audit line names and the rate limit counts. In `oidc` mode the
 /// principal is always there (`require_admin` ran); in `dev` mode the one operator is the
 /// actor, with `sub` the configured dev user so the limiter has a stable key.
+/// The group whose grants only platform administrators may change: the configured
+/// `NOVA_OIDC_ADMIN_GROUP` (default `stardelt-admins`); in dev mode (no sign-in
+/// configuration) the default name is reserved too. `None` when administrators are
+/// decided by a role only or the group mechanism is turned off.
+pub(crate) fn admin_group(state: &AppState) -> Option<String> {
+    match state.auth.as_deref() {
+        Some(auth) => auth.config.claims.admin_group.clone(),
+        None => Some("stardelt-admins".to_string()),
+    }
+}
+
 fn actor(principal: Option<axum::Extension<Principal>>, state: &AppState) -> Identity {
     crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0))
 }
 
 /// The body rules the `Catalog` CRD (and its CEL rule) enforces, repeated as 400 sentences
 /// so the dialog can show the same words before the request leaves the browser.
+/// `resourceVersion` must be a real version: an empty string is an unconditional merge
+/// patch to the Kubernetes API server (version 0), which would silently drop the
+/// optimistic-concurrency check the write relies on.
+fn validate_resource_version(resource_version: &str) -> Result<(), Fail> {
+    if resource_version.is_empty() || !resource_version.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad_request(
+            "resourceVersion is required; reload the page",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_grants(grants: &[CatalogGrant]) -> Result<(), Fail> {
     if grants.len() > 50 {
         return Err(bad_request("at most 50 grants"));
@@ -962,6 +1002,7 @@ fn validate_grants(grants: &[CatalogGrant]) -> Result<(), Fail> {
 }
 
 fn validate_access(update: &CatalogAccessUpdate) -> Result<(), Fail> {
+    validate_resource_version(&update.resource_version)?;
     if update.owner.is_empty() {
         return Err(bad_request("the owner is one group name"));
     }
@@ -1749,6 +1790,10 @@ mod tests {
             pub status: StatusCode,
             pub patch_status: StatusCode,
             pub patches: Vec<Value>,
+            /// Simulate a writer between the handler's read and its patch: the next patch
+            /// sees a newer object than the one the handler checked and must fail its
+            /// `resourceVersion` precondition with 409.
+            pub bump_before_patch: bool,
         }
 
         type Shared = Arc<Mutex<Fake>>;
@@ -1823,11 +1868,29 @@ mod tests {
                     "Operation cannot be fulfilled on catalogs.stardelt.io \"finance\": the object has been modified",
                 ));
             }
+            let bump = std::mem::take(&mut state.bump_before_patch);
             let item = state
                 .items
                 .iter_mut()
                 .find(|item| item["metadata"]["name"] == name)
                 .ok_or_else(|| failure(StatusCode::NOT_FOUND, "not found"))?;
+            if bump {
+                item["metadata"]["resourceVersion"] = json!("4299");
+            }
+            // The API server enforces the merge patch's resourceVersion precondition: an
+            // empty version is unconditional, a different one is a 409.
+            let patch_version = body
+                .get("metadata")
+                .and_then(|metadata| metadata.get("resourceVersion"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let current_version = item["metadata"]["resourceVersion"].as_str().unwrap_or("");
+            if !patch_version.is_empty() && patch_version != current_version {
+                return Err(failure(
+                    StatusCode::CONFLICT,
+                    "Operation cannot be fulfilled on catalogs.stardelt.io: the object has been modified",
+                ));
+            }
             // A JSON merge patch merges objects and replaces arrays and scalars.
             fn merge(target: &mut Value, patch: &Value) {
                 match (target, patch) {
@@ -1949,6 +2012,7 @@ mod tests {
                 status,
                 patch_status,
                 patches: Vec::new(),
+                bump_before_patch: false,
             }));
             let app = Router::new()
                 .route(
@@ -2410,21 +2474,29 @@ mod tests {
         )
         .await;
         let state = crate::router_tests::test_state_with_kube(client);
+        let mut version = "4211".to_string();
         for _ in 0..ACCESS_CHANGE_LIMIT {
+            let mut update = wanted_update();
+            update.resource_version = version;
             let response = update_access(
                 State(state.clone()),
                 Path("finance".to_string()),
                 None,
-                ApiJson(wanted_update()),
+                ApiJson(update),
             )
             .await;
             assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let row: Value = serde_json::from_slice(&body).unwrap();
+            version = row["resourceVersion"].as_str().unwrap().to_string();
         }
+        let mut update = wanted_update();
+        update.resource_version = version;
         let response = update_access(
             State(state),
             Path("finance".to_string()),
             None,
-            ApiJson(wanted_update()),
+            ApiJson(update),
         )
         .await;
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -3363,6 +3435,216 @@ mod tests {
             call_owner_grants(state, "finance", None, owner_update(owner_base_grants())).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["owner"], "stardelt-finops");
+    }
+
+    #[tokio::test]
+    async fn owner_rejects_empty_or_non_numeric_resource_version_before_the_rate_slot() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![owner_catalog_object("finance")],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        // Fill all thirty slots: an invalid version must still be a 400, not a 429, and
+        // must spend none of them.
+        for _ in 0..30 {
+            assert!(take_access_change_slot(
+                &state.catalog_access_changes,
+                "owner-sub"
+            ));
+        }
+        let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
+        for bad in ["", "abc", "12a"] {
+            let update = CatalogGrantsUpdate {
+                resource_version: bad.into(),
+                grants: owner_base_grants(),
+            };
+            let (status, body, _) = call_owner_grants(
+                Arc::clone(&state),
+                "finance",
+                Some(owner.clone()),
+                update,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
+            assert_eq!(body["error"], "resourceVersion is required; reload the page");
+        }
+        assert!(fake.lock().unwrap().patches.is_empty());
+
+        // The same guard applies to the administrator route.
+        let state = crate::router_tests::test_state();
+        let mut update = wanted_update();
+        update.resource_version.clear();
+        assert_eq!(
+            validate_access(&update).unwrap_err().message(),
+            "resourceVersion is required; reload the page"
+        );
+        update.resource_version = "12a".into();
+        assert_eq!(
+            validate_access(&update).unwrap_err().message(),
+            "resourceVersion is required; reload the page"
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_rejects_a_resource_version_that_does_not_match_the_read() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![owner_catalog_object("finance")],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
+        let update = CatalogGrantsUpdate {
+            resource_version: "4212".into(),
+            grants: owner_base_grants(),
+        };
+        let (status, body, _) = call_owner_grants(
+            Arc::clone(&state),
+            "finance",
+            Some(owner.clone()),
+            update,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(
+            body["error"],
+            "this catalog changed since you opened it; reload"
+        );
+        assert!(fake.lock().unwrap().patches.is_empty());
+
+        // The refusal happened before the rate slot: the same caller can still change the
+        // catalog with the current version.
+        let (status, body, _) =
+            call_owner_grants(state, "finance", Some(owner), owner_update(owner_base_grants()))
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn owner_patch_after_a_concurrent_change_is_409() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![owner_catalog_object("finance")],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        fake.lock().unwrap().bump_before_patch = true;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
+        let (status, body, _) =
+            call_owner_grants(state, "finance", Some(owner), owner_update(owner_base_grants()))
+                .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(
+            body["error"],
+            "this catalog changed since you opened it; reload"
+        );
+        assert_eq!(fake.lock().unwrap().patches.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn admin_rejects_a_resource_version_that_does_not_match_the_read() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![catalog_object("finance", Some("Ready"))],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let mut update = wanted_update();
+        update.resource_version = "4212".into();
+        let response = update_access(
+            State(state),
+            Path("finance".to_string()),
+            None,
+            ApiJson(update),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(String::from_utf8_lossy(&body)
+            .contains("this catalog changed since you opened it; reload"));
+        assert!(fake.lock().unwrap().patches.is_empty());
+    }
+
+    #[tokio::test]
+    async fn owner_patch_404_is_no_such_catalog() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![owner_catalog_object("finance")],
+            StatusCode::OK,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
+        let (status, body, _) =
+            call_owner_grants(state, "finance", Some(owner), owner_update(owner_base_grants()))
+                .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"], "no such catalog");
+        assert_eq!(fake.lock().unwrap().patches.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn owner_refuses_a_flux_managed_catalog() {
+        let mut catalog = owner_catalog_object("finance");
+        catalog["metadata"]["labels"] =
+            json!({ "kustomize.toolkit.fluxcd.io/name": "stardelt-platform" });
+        let (client, fake) =
+            fake_kube::start_with_patch(vec![catalog], StatusCode::OK, StatusCode::OK).await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
+        let (status, body, _) =
+            call_owner_grants(state, "finance", Some(owner), owner_update(owner_base_grants()))
+                .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(
+            body["error"],
+            "finance is managed by Flux: change its grants in Git"
+        );
+        assert!(fake.lock().unwrap().patches.is_empty());
+    }
+
+    #[tokio::test]
+    async fn owner_change_writes_an_audit_line_with_the_applied_grants() {
+        let (client, _) = fake_kube::start_with_patch(
+            vec![owner_catalog_object("finance")],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let owner = owner_principal("owner-audit-sub", &["stardelt-finops"], false);
+        let grants = vec![
+            grant("stardelt-finops", "browse"),
+            grant("new-team", "browse"),
+            grant("new-team", "select"),
+        ];
+        let (status, body, _) =
+            call_owner_grants(state, "finance", Some(owner), owner_update(grants)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let records = crate::audit::catalog_test_sink::take_for("owner-audit-sub");
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.catalog, "finance");
+        assert_eq!(record.owner_before.as_deref(), Some("stardelt-finops"));
+        assert_eq!(record.owner_after, "stardelt-finops");
+        assert_eq!(
+            record.added,
+            vec![
+                ("new-team".into(), "browse".into()),
+                ("new-team".into(), "select".into())
+            ]
+        );
+        assert_eq!(
+            record.removed,
+            vec![("stardelt-analytics".into(), "select".into())]
+        );
+        assert_eq!(record.unchanged, 1);
+        assert_eq!(record.actor, "Owner");
     }
 
     #[tokio::test]

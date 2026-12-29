@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ApiError, api, type Catalog, type SampleLoaded } from '../api'
+import { ApiError, api, type Catalog, type CatalogList, type SampleLoaded } from '../api'
 import { useState } from 'react'
-import { useMe } from '../hooks'
+import { useCatalogApply } from '../hooks'
+import { useCatalogs } from '../catalogList'
 import EditCatalogGrantsDialog from './EditCatalogGrantsDialog'
-import { WAITING_SENTENCE, groupMatches } from './adminCatalogs'
+import { WAITING_SENTENCE } from './adminCatalogs'
 import ErrorBox from './ErrorBox'
 import EnvironmentBadge from './EnvironmentBadge'
 import ExternalBadge from './ExternalBadge'
@@ -56,17 +57,21 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
   const description = catalog.description || undefined
   const isExternal = catalog.source === 'external'
   const canWrite = catalog.canWrite === true && !isExternal
-  const me = useMe()
-  const ownerMember =
-    owner != null && (me.data?.groups ?? []).some((group) => groupMatches(group, owner))
-  const canEditAccess =
-    !catalog.managedAccess &&
-    !catalog.managedBy &&
-    (me.data?.auth_mode === 'static-dev' || ownerMember)
+  // The API decides whether this caller may change the grants as the owner group; the
+  // resourceVersion check keeps a catalog without a Catalog resource from opening a
+  // dialog whose Save could only be refused.
+  const canEditAccess = catalog.canEditGrants === true && catalog.resourceVersion != null
   const queryClient = useQueryClient()
+  const catalogs = useCatalogs()
+  const { pending, outcomes, markPending, clearOutcome } = useCatalogApply(
+    catalogs.data?.catalogs ?? [],
+    catalogs.refetch,
+  )
+  const accessOutcome = outcomes[catalog.name]
+  const accessPending = pending[catalog.name] != null
   const [loaded, setLoaded] = useState<SampleLoaded | null>(null)
   const [editingAccess, setEditingAccess] = useState(false)
-  const [accessNotice, setAccessNotice] = useState<string | null>(null)
+  const [savedWithoutGeneration, setSavedWithoutGeneration] = useState(false)
   // The sample is created as the caller, into <catalog>.samples.trips; a read-only person
   // would get a 403, so the button is offered only where they may write.
   const loadSample = useMutation({
@@ -192,7 +197,8 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
             variant="raised"
             size="sm"
             onClick={() => {
-              setAccessNotice(null)
+              clearOutcome(catalog.name)
+              setSavedWithoutGeneration(false)
               setEditingAccess(true)
             }}
           >
@@ -201,8 +207,21 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
         )}
       </div>
 
-      {accessNotice && (
-        <p role="status" className="text-xs text-text-mute">{accessNotice}</p>
+      {accessOutcome?.kind === 'applied' && (
+        <p role="status" className="text-xs text-text-mute">Grants saved and applied.</p>
+      )}
+      {accessOutcome?.kind === 'waiting' && (
+        <p role="status" className="text-xs text-text-mute">
+          Grants saved, but the access-sync job has not reported back yet; reload to check.
+        </p>
+      )}
+      {accessOutcome?.kind === 'alert' && (
+        <p role="alert" className="text-xs text-warn break-words">{accessOutcome.message}</p>
+      )}
+      {!accessOutcome && (accessPending || savedWithoutGeneration) && (
+        <p role="status" className="text-xs text-text-mute">
+          Grants saved. {WAITING_SENTENCE}
+        </p>
       )}
 
       <section className="space-y-2">
@@ -264,10 +283,35 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
         <EditCatalogGrantsDialog
           catalog={catalog}
           onClose={() => setEditingAccess(false)}
-          onSaved={() => {
+          onSaved={(answer) => {
             setEditingAccess(false)
-            setAccessNotice(`Grants saved. ${WAITING_SENTENCE}`)
+            clearOutcome(answer.name)
+            queryClient.setQueryData<CatalogList>(['catalog', 'catalogs'], (current) =>
+              current
+                ? {
+                    ...current,
+                    catalogs: current.catalogs.map((row) =>
+                      row.name === answer.name
+                        ? {
+                            ...row,
+                            owner: answer.owner,
+                            managedAccess: answer.managedAccess,
+                            grants: answer.grants,
+                            resourceVersion: answer.resourceVersion ?? row.resourceVersion,
+                            generation: answer.generation ?? row.generation,
+                          }
+                        : row,
+                    ),
+                  }
+                : current,
+            )
             void queryClient.invalidateQueries({ queryKey: ['catalog', 'catalogs'] })
+            if (typeof answer.generation === 'number') {
+              setSavedWithoutGeneration(false)
+              markPending(answer.name, answer.generation)
+            } else {
+              setSavedWithoutGeneration(true)
+            }
           }}
         />
       )}
