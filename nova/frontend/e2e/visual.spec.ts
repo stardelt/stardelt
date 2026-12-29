@@ -271,6 +271,21 @@ async function stubRun(page: Page) {
   })
 }
 
+/** One volume with a folder and a file, so the volume files page and its row actions paint. */
+async function stubVolumeFiles(page: Page) {
+  await stubShell(page)
+  await page.route('**/api/me', (route) => json(route, { ...ME, groups: ['visitors'] }))
+  await page.route('**/api/volumes', (route) =>
+    json(route, [{ name: 'landing', catalog: 'playground', purpose: 'data', verbs: ['read', 'write'] }]))
+  await page.route('**/api/volumes/landing/list*', (route) =>
+    json(route, {
+      prefix: '',
+      folders: ['raw/'],
+      files: [{ path: 'sample-orders.csv', size: 412, lastModified: '2026-12-03T11:12:00.000Z' }],
+      nextCursor: null,
+    }))
+}
+
 type Screen = {
   name: string
   stub?: (page: Page) => Promise<void>
@@ -305,6 +320,10 @@ const SCREENS: Screen[] = [
       await expect(p.getByTestId('agent-history').locator('[data-testid=history-row]')).toHaveCount(HISTORY.length)
     } },
   { name: 'preferences', open: async (p) => { await p.goto('/preferences') } },
+  { name: 'volume-files', stub: stubVolumeFiles, open: async (p) => {
+      await p.goto('/volumes/landing')
+      await expect(p.getByRole('button', { name: 'Move sample-orders.csv' })).toBeVisible()
+    } },
   // The connections dialog: the component dialogs are the generated Dialog (phase 1 slice 6b).
   { name: 'dialog', target: (p) => p.getByRole('dialog'), open: async (p) => {
       await p.goto('/connections')

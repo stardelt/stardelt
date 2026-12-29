@@ -133,7 +133,7 @@
      await dialog.getByRole('textbox', { name: 'Destination' }).fill('archive/orders.csv')
      await dialog.getByRole('button', { name: 'Move' }).click()
      await expect(dialog).toBeVisible()
-     await expect(dialog.getByText('volume landing already has archive/orders.csv; retry with overwrite to replace it')).toBeVisible()
+     await expect(dialog.getByText('That path already exists in landing. Tick “Replace existing files” to replace it.')).toBeVisible()
      expect(writes).toEqual([
        'POST /api/volumes/landing/move {"from":"sample-orders.csv","to":"archive/orders.csv","overwrite":false}',
      ])
@@ -156,9 +156,9 @@
      await field.fill('a/../b.csv')
      await dialog.getByRole('button', { name: 'Move' }).click()
      await expect(dialog).toBeVisible()
-     await expect(dialog.getByText('the path has an empty, "." or ".." segment')).toBeVisible()
+     await expect(dialog.getByText('That destination path is not valid. Check it and try again.')).toBeVisible()
      await field.fill('renamed.csv')
-     await expect(dialog.getByText('the path has an empty, "." or ".." segment')).toHaveCount(0)
+     await expect(dialog.getByText('That destination path is not valid. Check it and try again.')).toHaveCount(0)
      answer = {
        body: { from: 'sample-orders.csv', to: 'renamed.csv', moved: [{ from: 'sample-orders.csv', to: 'renamed.csv' }] },
      }
@@ -181,18 +181,23 @@
      await expect(dialog).toHaveCount(0)
    })
 
-   test('a_partial_folder_move_keeps_the_dialog_open_and_refreshes_the_list', async ({ page }) => {
+   test('a_partial_folder_move_keeps_the_dialog_open_and_offers_an_overwrite_retry', async ({ page }) => {
      const writes: string[] = []
      const lists: string[] = []
-     await stub(page, ['read', 'write'], writes, () => ({
-       status: 502,
-       body: {
-         error: 'the move stopped after 1 of 2 objects; raw/b.txt did not move',
-         code: 'move_partial',
-         moved: 1,
-         failed: 'raw/b.txt',
-       },
-     }), lists)
+     let attempts = 0
+     await stub(page, ['read', 'write'], writes, () => {
+       attempts += 1
+       if (attempts === 1) return {
+         status: 502,
+         body: {
+           error: 'the move stopped after 1 of 2 objects; raw/b.txt did not move',
+           code: 'move_partial',
+           moved: 1,
+           failed: 'raw/b.txt',
+         },
+       }
+       return { body: { from: 'raw/', to: 'archive/raw/', moved: [{ from: 'raw/a.txt', to: 'archive/raw/a.txt' }] } }
+     }, lists)
      await page.goto('/volumes/landing')
      await expect.poll(() => lists.length).toBe(1)
      await page.getByRole('button', { name: 'Move raw' }).click()
@@ -200,8 +205,30 @@
      await dialog.getByRole('textbox', { name: 'Destination' }).fill('archive/raw')
      await dialog.getByRole('button', { name: 'Move' }).click()
      await expect(dialog).toBeVisible()
-     await expect(dialog.getByText('the move stopped after 1 of 2 objects; raw/b.txt did not move')).toBeVisible()
+     await expect(dialog.getByText('The move stopped partway. Check the folder, tick “Replace existing files”, and try again.')).toBeVisible()
+     await expect(dialog.getByRole('checkbox', { name: 'Replace existing files' })).toBeChecked()
      await expect.poll(() => lists.length).toBeGreaterThan(1)
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog).toHaveCount(0)
+     expect(writes).toEqual([
+       'POST /api/volumes/landing/move {"from":"raw/","to":"archive/raw/","overwrite":false}',
+       'POST /api/volumes/landing/move {"from":"raw/","to":"archive/raw/","overwrite":true}',
+     ])
+   })
+
+   test('a_folder_move_over_the_cap_shows_the_limit', async ({ page }) => {
+     const writes: string[] = []
+     await stub(page, ['read', 'write'], writes, () => ({
+       status: 400,
+       body: { error: 'a folder move may touch at most 200 objects; split the move into smaller ones', code: 'too_many_objects' },
+     }))
+     await page.goto('/volumes/landing')
+     await page.getByRole('button', { name: 'Move raw' }).click()
+     const dialog = page.getByRole('dialog', { name: 'Move “raw”' })
+     await dialog.getByRole('textbox', { name: 'Destination' }).fill('archive/raw')
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog).toBeVisible()
+     await expect(dialog.getByText('A folder move can hold at most 200 files. Split it into smaller moves.')).toBeVisible()
      expect(writes).toEqual([
        'POST /api/volumes/landing/move {"from":"raw/","to":"archive/raw/","overwrite":false}',
      ])

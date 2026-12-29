@@ -1278,10 +1278,13 @@ export type NewConnectionRequest = {
 /** A non-2xx answer from the backend; `status` lets callers tell 404 from 5xx. */
 export class ApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  /** The backend `code` field when the error body carries one (e.g. `move_partial`). */
+  code?: string
+  constructor(message: string, status: number, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
 
@@ -1309,6 +1312,24 @@ function errorText(body: string): string {
     /* not JSON: it carries no sentence */
   }
   return ''
+}
+
+/** The backend `code` field from an error body, when present. */
+function errorCode(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (parsed && typeof parsed === 'object' && 'code' in parsed && typeof parsed.code === 'string') {
+      return parsed.code
+    }
+  } catch {
+    /* not JSON: no code */
+  }
+  return undefined
+}
+
+/** Build an `ApiError` from a non-2xx response body and status. */
+function apiError(body: string, status: number): ApiError {
+  return new ApiError(errorText(body) || statusSentence(status), status, errorCode(body))
 }
 
 /** One request; a refused connection is Nova being unreachable, not the browser's TypeError text. */
@@ -1348,7 +1369,7 @@ async function jget<T>(path: string, keep401 = false): Promise<T> {
   if (!(keep401 && r.status === 401)) checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
   return readJson<T>(path, r)
 }
@@ -1368,7 +1389,7 @@ async function jsend<T>(
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
   return readJson<T>(path, r)
 }
@@ -1391,7 +1412,7 @@ async function jdel(path: string): Promise<void> {
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
 }
 
@@ -1405,7 +1426,7 @@ async function putBytes(path: string, body: Blob): Promise<void> {
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
 }
 
@@ -1415,7 +1436,7 @@ async function getText(path: string): Promise<string> {
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
   return r.text()
 }
@@ -1426,7 +1447,7 @@ async function jdelete<T>(path: string): Promise<T> {
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
   return readJson<T>(path, r)
 }
@@ -1441,7 +1462,7 @@ async function jpostNoContent(path: string, body: unknown): Promise<void> {
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
 }
 
@@ -1455,7 +1476,7 @@ async function jsendNoContent(path: string, body: unknown): Promise<void> {
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
 }
 
@@ -1776,7 +1797,7 @@ async function readAnswerStream(path: string, init: RequestInit, handlers: AskSt
   checkAuth(path, r)
   if (!r.ok) {
     console.debug('api', path, r.status)
-    throw new ApiError(errorText(await r.text().catch(() => '')) || statusSentence(r.status), r.status)
+    throw apiError(await r.text().catch(() => ''), r.status)
   }
   if (!r.body) throw new ApiError('Nova answered with something unexpected. Try again.', r.status)
   const reader = r.body.getReader()

@@ -16,7 +16,7 @@
 | `query_log_api.rs` ⚠ | SQL & query log | 1726 | 587 | 7 | Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog.rs` ⚠ | Catalog | 1719 | 1602 | 8 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), Trino |
 | `agent_jobs.rs` | AI (Ask, MCP, models) | 1495 | 1835 | 3 | PostgreSQL state store |
-| `volume_files.rs` | Catalog | 1485 | 2642 | 7 | Kubernetes API (CRDs), S3 (SeaweedFS) |
+| `volume_files.rs` | Catalog | 1485 | 2710 | 7 | Kubernetes API (CRDs), S3 (SeaweedFS) |
 | `admin_catalogs.rs` | Catalog | 1377 | 2486 | 4 | Kubernetes API (CRDs) |
 | `agent_pods.rs` | AI (Ask, MCP, models) | 1330 | 1706 | 6 | Kubernetes API (CRDs), PostgreSQL state store |
 | `compute.rs` | Notebooks & compute | 1317 | 1126 | 6 | Kubernetes API (CRDs) |
@@ -52,7 +52,7 @@
 | `warehouses.rs` | SQL & query log | 422 | 697 | 2 | Kubernetes API (CRDs) |
 | `access_requests.rs` | Catalog | 416 | 232 | 4 | PostgreSQL state store |
 | `token_exchange.rs` | Core & identity | 415 | 270 | 0 | OIDC provider |
-| `volume_move.rs` | Catalog | 400 | 0 | 1 | S3 (SeaweedFS) |
+| `volume_move.rs` | Catalog | 407 | 0 | 1 | S3 (SeaweedFS) |
 | `metric_definitions.rs` | Catalog | 398 | 69 | 3 | PostgreSQL state store |
 | `model_proxy.rs` | AI (Ask, MCP, models) | 390 | 83 | 2 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
 | `saved_queries.rs` | SQL & query log | 384 | 62 | 5 | PostgreSQL state store |
@@ -94,4 +94,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (93 files)** | | **79380** | **77356** | **236** | |
+| **total (93 files)** | | **79387** | **77424** | **236** | |

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, errorMessage, volumeFileUrl, type VolumeEntry } from '../api'
+import { ApiError, api, errorMessage, volumeFileUrl, type VolumeEntry } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
@@ -333,6 +333,26 @@ function NewFolderForm({ value, onChange, onCancel, onCreate }: {
   )
 }
 
+/** Short user-facing words for a move refusal, from the backend code. */
+function moveErrorMessage(error: unknown, volume: string): string {
+  if (!(error instanceof ApiError)) return 'Something went wrong. Try again.'
+  switch (error.code) {
+    case 'file_exists':
+      return `That path already exists in ${volume}. Tick “Replace existing files” to replace it.`
+    case 'bad_path':
+      return 'That destination path is not valid. Check it and try again.'
+    case 'too_many_objects':
+      return 'A folder move can hold at most 200 files. Split it into smaller moves.'
+    case 'move_partial':
+      return 'The move stopped partway. Check the folder, tick “Replace existing files”, and try again.'
+    case 'store_unavailable':
+    case 'cluster_unavailable':
+      return 'The volume storage did not answer. Try again.'
+    default:
+      return error.message
+  }
+}
+
 /** Move or rename one file or folder to another path in the same volume (#4144). */
 function MoveDialog({ volume, entry, onClose, onMoved }: {
   volume: string
@@ -352,6 +372,10 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
   const move = useMutation({
     mutationFn: () => api.volumeMove(volume, { from: entry.path, to: destination, overwrite }),
     onSuccess: onMoved,
+    onError: (error) => {
+      // A partial folder move moved some files; the retry should be allowed to replace them.
+      if (error instanceof ApiError && error.code === 'move_partial') setOverwrite(true)
+    },
     // A partial folder move (502) moved some files before it failed; refresh even on error.
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ['volume-files', volume] })
@@ -362,7 +386,7 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
       <DialogContent
         aria-labelledby={titleId}
         showCloseButton={false}
-        className="volume-form-dialog gap-0 p-0"
+        className="sm:max-w-[min(30rem,calc(100vw-2rem))] gap-0 p-0"
       >
         <DialogHeader className="px-5 pt-5">
           <DialogTitle id={titleId} className="text-lg font-semibold break-all">Move “{leaf(entry.path)}”</DialogTitle>
@@ -406,7 +430,7 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
               />
               Replace existing files
             </label>
-            {move.isError && <ErrorBox error={move.error} />}
+            {move.isError && <ErrorBox error={move.error} message={moveErrorMessage(move.error, volume)} />}
           </div>
           <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
             <Button type="button" variant="raised" onClick={onClose}>Cancel</Button>
@@ -439,7 +463,8 @@ function DeleteFileDialog({ volume, path, onClose, onDeleted }: {
         aria-labelledby={titleId}
         showCloseButton={false}
         initialFocus={cancel}
-        className="volume-form-dialog gap-0 p-0"
+        overlayClassName="bg-black/60 backdrop-blur-none!"
+        className="sm:max-w-[min(30rem,calc(100vw-2rem))] gap-0 p-0"
       >
         <DialogHeader className="px-5 pt-5">
           <DialogTitle id={titleId} className="text-lg font-semibold break-all">Delete “{leaf(path)}”?</DialogTitle>

@@ -262,6 +262,8 @@ pub(crate) async fn move_objects(
             .await
             .is_err()
         {
+            // Best-effort rollback so a delete failure does not leave a copy at the destination.
+            let _ = delete_object(http, bucket, credentials, &dst_key).await;
             crate::audit::volume_file_move_event(&identity, &target.name, &from, &to, 0);
             return move_partial(
                 0,
@@ -375,9 +377,14 @@ pub(crate) async fn move_objects(
         let dst_key = format!("{}{}", target.prefix, pair.to);
         let copied = copy_object(http, bucket, credentials, &src_key, &dst_key).await;
         let done = match copied {
-            Ok(()) => delete_object(http, bucket, credentials, &src_key)
-                .await
-                .is_ok(),
+            Ok(()) => match delete_object(http, bucket, credentials, &src_key).await {
+                Ok(()) => true,
+                Err(_) => {
+                    // Best-effort rollback so a failed delete does not leave an orphan copy.
+                    let _ = delete_object(http, bucket, credentials, &dst_key).await;
+                    false
+                }
+            },
             Err(_) => false,
         };
         if !done {

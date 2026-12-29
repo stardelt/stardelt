@@ -1710,6 +1710,8 @@ mod tests {
         fail_delete: Option<String>,
         /// Requests handled, so a test can assert a folder move stays linear.
         requests: usize,
+        /// When true, every list answer sets a continuation token (stardelt/stardelt#4144).
+        truncate_list: bool,
     }
 
     fn upsert_object(objects: &mut Vec<(String, u64, String)>, key: &str, size: u64) {
@@ -1919,7 +1921,7 @@ mod tests {
             let total = entries.len();
             let end = (offset + max_keys).min(total);
             let page = &entries[offset..end];
-            let truncated = end < total;
+            let truncated = end < total || state.lock().unwrap().truncate_list;
 
             let mut xml = String::from(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
@@ -2022,6 +2024,7 @@ mod tests {
             fail_copy: None,
             fail_delete: None,
             requests: 0,
+            truncate_list: false,
         }));
         let app = Router::new()
             .fallback(axum::routing::any(handler))
@@ -3413,7 +3416,10 @@ mod tests {
             st.bodies
                 .contains_key("playground/landing/sample-orders.csv")
         );
-        assert!(st.bodies.contains_key("playground/landing/renamed.csv"));
+        assert!(
+            !st.bodies.contains_key("playground/landing/renamed.csv"),
+            "a delete failure must roll back the destination copy"
+        );
         drop(st);
 
         let recs = crate::audit::volume_move_test_sink::take_for("move-delete-fails");
@@ -3422,6 +3428,68 @@ mod tests {
         assert_eq!(recs[0].from, "sample-orders.csv");
         assert_eq!(recs[0].to, "renamed.csv");
         assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_whose_delete_fails_rolls_back_and_reports_move_partial() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"a");
+        seed_fake(&s3_state, "playground/landing/src/b.txt", b"b");
+        seed_fake(&s3_state, "playground/landing/src/c.txt", b"c");
+        s3_state.lock().unwrap().fail_delete = Some("playground/landing/src/b.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "folder-delete-fails".to_string();
+        id.display_name = "folder-delete-fails".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial");
+        assert_eq!(v["moved"], 1);
+        assert_eq!(v["failed"], "src/b.txt");
+        let st = s3_state.lock().unwrap();
+        assert!(st.bodies.contains_key("playground/landing/dst/a.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/src/a.txt"));
+        assert!(st.bodies.contains_key("playground/landing/src/b.txt"));
+        assert!(
+            !st.bodies.contains_key("playground/landing/dst/b.txt"),
+            "a folder delete failure must roll back the destination copy"
+        );
+        assert!(st.bodies.contains_key("playground/landing/src/c.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/dst/c.txt"));
+        drop(st);
+
+        let recs = crate::audit::volume_move_test_sink::take_for("folder-delete-fails");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 1);
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_with_a_truncated_listing_is_refused() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"a");
+        seed_fake(&s3_state, "playground/landing/src/b.txt", b"b");
+        s3_state.lock().unwrap().truncate_list = true;
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], "too_many_objects");
+        let st = s3_state.lock().unwrap();
+        assert!(st.bodies.contains_key("playground/landing/src/a.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/dst/a.txt"));
     }
 
     #[tokio::test]
