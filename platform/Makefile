@@ -86,7 +86,7 @@ BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 .PHONY: chart-deps chart-template chart-install
 .PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-compute-egress verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
-.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-airflow-openbao-ports verify-cnpg-ports verify-control-plane-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
+.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-airflow-openbao-ports verify-cnpg-ports verify-control-plane-ports verify-default-deny-ingress verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
 .PHONY: external-secrets verify-external-secrets eso-stores
 .PHONY: perf-baseline
 
@@ -646,6 +646,8 @@ install: step-preflight ## Install all stardelt components (idempotent)
 	@$(MAKE) --no-print-directory step-superset
 	@$(MAKE) --no-print-directory step-pgdump
 	@$(MAKE) --no-print-directory step-nova
+	@echo "› Default-deny ingress NetworkPolicy: manifests/default-deny-ingress-network-policy.yaml"
+	@kubectl apply -f manifests/default-deny-ingress-network-policy.yaml
 	@$(MAKE) --no-print-directory step-pins
 	@echo ""
 	@echo "stardelt installed. Run 'make pf' to open port-forwards."
@@ -857,6 +859,8 @@ step-nova: ## Nova (state store first, then the base domain, then the Deployment
 	@kubectl apply -f manifests/nova-deployment.yaml
 
 step-apps: step-app-secrets step-airflow step-superset step-pgdump step-nova ## The apps: Airflow, Superset and Nova
+	@echo "› Default-deny ingress NetworkPolicy: manifests/default-deny-ingress-network-policy.yaml"
+	@kubectl apply -f manifests/default-deny-ingress-network-policy.yaml
 
 step-pins: ## The image digests this cluster runs
 	@if [ "$(SKIP_PINS)" = "1" ]; then \
@@ -931,6 +935,9 @@ install-core: deps _context _helm-repos ## Install the core only (storage+catalo
 	@$(MAKE) --no-print-directory verify-backup-config PG_CLUSTER=nova-pg
 	@kubectl -n $(NAMESPACE) wait --for=condition=Ready --timeout=300s cluster/nova-pg
 	@kubectl apply -f manifests/nova-deployment.yaml
+
+	@echo "› Default-deny ingress NetworkPolicy: manifests/default-deny-ingress-network-policy.yaml"
+	@kubectl apply -f manifests/default-deny-ingress-network-policy.yaml
 
 	@echo "› [8/8] Pin images to the digests CI published"
 	@$(MAKE) --no-print-directory pin-images
@@ -1755,6 +1762,9 @@ verify-cnpg-ports: _context ## Only admitted callers reach the CNPG Postgres por
 verify-control-plane-ports: _context ## Only admitted callers reach the control-plane ports (stardelt/stardelt#4207)
 	@NS=$(NAMESPACE) bash scripts/verify-control-plane-ports.sh
 
+verify-default-deny-ingress: _context ## Only admitted callers reach any platform port and the ingress controller is admitted (stardelt/stardelt#4208)
+	@NS=$(NAMESPACE) bash scripts/verify-default-deny-ingress.sh
+
 # The path clients take, end to end: anonymous refusal, the service-account Secret,
 # the user's own token (TRINO_VERIFY_USER_PASSWORD=… adds that check), and
 # Superset's own stored connection — the one that went stale in platform#278.
@@ -1907,6 +1917,7 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@kubectl delete -f manifests/airflow-network-policy.yaml  --ignore-not-found
 	@kubectl delete -f manifests/cnpg-network-policy.yaml     --ignore-not-found
 	@kubectl delete -f manifests/control-plane-network-policy.yaml --ignore-not-found
+	@kubectl delete -f manifests/default-deny-ingress-network-policy.yaml --ignore-not-found
 	@kubectl delete -f manifests/openbao-network-policy.yaml  --ignore-not-found
 	@kubectl delete -f manifests/trino-tls.yaml               --ignore-not-found
 	@kubectl delete -f manifests/nova-deployment.yaml        --ignore-not-found
