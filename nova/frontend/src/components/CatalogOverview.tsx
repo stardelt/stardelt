@@ -1,7 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ApiError, api, type Catalog, type SampleLoaded } from '../api'
+import { ApiError, api, type Catalog, type CatalogList, type SampleLoaded } from '../api'
 import { useState } from 'react'
+import { useCatalogApply } from '../hooks'
+import { useCatalogs } from '../catalogList'
+import EditCatalogGrantsDialog from './EditCatalogGrantsDialog'
+import { WAITING_SENTENCE } from './adminCatalogs'
 import ErrorBox from './ErrorBox'
 import EnvironmentBadge from './EnvironmentBadge'
 import ExternalBadge from './ExternalBadge'
@@ -53,8 +57,29 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
   const description = catalog.description || undefined
   const isExternal = catalog.source === 'external'
   const canWrite = catalog.canWrite === true && !isExternal
+  // The API decides whether this caller may change the grants as the owner group; the
+  // resourceVersion check keeps a catalog without a Catalog resource from opening a
+  // dialog whose Save could only be refused.
+  const canEditAccess = catalog.canEditGrants === true && catalog.resourceVersion != null
   const queryClient = useQueryClient()
+  const catalogs = useCatalogs()
+  const knownGroups = [
+    ...new Set(
+      (catalogs.data?.catalogs ?? []).flatMap((row) => [
+        ...(row.owner ? [row.owner] : []),
+        ...(row.grants ?? []).map((grant) => grant.group),
+      ]),
+    ),
+  ].sort((a, b) => a.localeCompare(b))
+  const { pending, outcomes, markPending, clearOutcome } = useCatalogApply(
+    catalogs.data?.catalogs ?? [],
+    catalogs.refetch,
+  )
+  const accessOutcome = outcomes[catalog.name]
+  const accessPending = pending[catalog.name] != null
   const [loaded, setLoaded] = useState<SampleLoaded | null>(null)
+  const [editingAccess, setEditingAccess] = useState(false)
+  const [savedWithoutGeneration, setSavedWithoutGeneration] = useState(false)
   // The sample is created as the caller, into <catalog>.samples.trips; a read-only person
   // would get a 403, so the button is offered only where they may write.
   const loadSample = useMutation({
@@ -153,14 +178,58 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
         )}
       </dl>
 
-      {isExternal ? (
-        <p className="text-xs text-text-mute">
-          This catalog is external and read-only: writes are refused even for administrators.
+      {(catalog.managedAccess || catalog.managedBy) && (
+        <div className="space-y-1 text-xs text-text-mute">
+          {catalog.managedAccess && <p>Managed by the platform administrators.</p>}
+          {catalog.managedBy && (
+            <p>Managed by {catalog.managedBy}; change its grants in Git.</p>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          {isExternal ? (
+            <p className="text-xs text-text-mute">
+              This catalog is external and read-only: writes are refused even for administrators.
+            </p>
+          ) : (
+            !canWrite && owner && (
+              <p className="text-xs text-text-mute">To write here, ask {owner} or an administrator to add your group.</p>
+            )
+          )}
+        </div>
+        {canEditAccess && (
+          <Button
+            type="button"
+            variant="raised"
+            size="sm"
+            onClick={() => {
+              clearOutcome(catalog.name)
+              setSavedWithoutGeneration(false)
+              setEditingAccess(true)
+            }}
+          >
+            Edit access
+          </Button>
+        )}
+      </div>
+
+      {accessOutcome?.kind === 'applied' && (
+        <p role="status" className="text-xs text-text-mute">Grants saved and applied.</p>
+      )}
+      {accessOutcome?.kind === 'waiting' && (
+        <p role="status" className="text-xs text-text-mute">
+          Grants saved, but the access-sync job has not reported back yet; reload to check.
         </p>
-      ) : (
-        !canWrite && owner && (
-          <p className="text-xs text-text-mute">To write here, ask {owner} or an administrator to add your group.</p>
-        )
+      )}
+      {accessOutcome?.kind === 'alert' && (
+        <ErrorBox error={new ApiError(accessOutcome.message, 502)} />
+      )}
+      {!accessOutcome && (accessPending || savedWithoutGeneration) && (
+        <p role="status" className="text-xs text-text-mute">
+          Grants saved. {WAITING_SENTENCE}
+        </p>
       )}
 
       <section className="space-y-2">
@@ -217,6 +286,44 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
           </ul>
         )}
       </section>
+
+      {editingAccess && (
+        <EditCatalogGrantsDialog
+          catalog={catalog}
+          knownGroups={knownGroups}
+          onClose={() => setEditingAccess(false)}
+          onSaved={(answer) => {
+            setEditingAccess(false)
+            clearOutcome(answer.name)
+            queryClient.setQueryData<CatalogList>(['catalog', 'catalogs'], (current) =>
+              current
+                ? {
+                    ...current,
+                    catalogs: current.catalogs.map((row) =>
+                      row.name === answer.name
+                        ? {
+                            ...row,
+                            owner: answer.owner,
+                            managedAccess: answer.managedAccess,
+                            grants: answer.grants,
+                            resourceVersion: answer.resourceVersion ?? row.resourceVersion,
+                            generation: answer.generation ?? row.generation,
+                          }
+                        : row,
+                    ),
+                  }
+                : current,
+            )
+            void queryClient.invalidateQueries({ queryKey: ['catalog', 'catalogs'] })
+            if (typeof answer.generation === 'number') {
+              setSavedWithoutGeneration(false)
+              markPending(answer.name, answer.generation)
+            } else {
+              setSavedWithoutGeneration(true)
+            }
+          }}
+        />
+      )}
     </div>
   )
 }

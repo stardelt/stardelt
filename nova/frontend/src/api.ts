@@ -624,6 +624,19 @@ export type MyModelUsage = Schema<'MyModelUsage'>
 export type CatalogAccessUpdate = Schema<'CatalogAccessUpdate'>
 
 /**
+ * The body of `PUT /api/catalogs/{name}/grants` (stardelt/stardelt#126 slice 1): the
+ * whole `spec.grants` an owner group may change, plus the `resourceVersion` the page
+ * read. Only `browse` and `select` on other groups may differ from the current grants.
+ */
+export type CatalogGrantsUpdate = Schema<'CatalogGrantsUpdate'>
+
+/**
+ * What `PUT /api/catalogs/{name}/grants` answers: the catalog's identity, owner, grants
+ * and generation numbers after the write, without administrator-only fields.
+ */
+export type CatalogGrantsResponse = Schema<'CatalogGrantsResponse'>
+
+/**
  * The body of `POST /api/admin/teams` (stardelt-nova#596): one new team space. The group
  * must already exist in the company's sign-in provider — stardelt never creates groups;
  * `description` becomes `spec.description` of the production catalog only.
@@ -2238,6 +2251,9 @@ export const api = {
   /** Change one catalog's owner, managed access and grants (#253); the resource stays the source. */
   putCatalogAccess: (name: string, body: CatalogAccessUpdate) =>
     jput<AdminCatalog>(`/api/admin/catalogs/${seg(name)}/access`, body),
+  /** Change a catalog's browse/select grants as its owner group (#126 slice 1). */
+  putCatalogGrants: (name: string, body: CatalogGrantsUpdate) =>
+    jput<CatalogGrantsResponse>(`/api/catalogs/${seg(name)}/grants`, body),
   /** Create a new team space: three catalogs and the group's pipeline principal (#596). */
   createTeam: (body: NewTeamRequest) => jpost<NewTeamResponse>('/api/admin/teams', body),
   workloads:    ()                            => jget<WorkloadSnapshot>('/api/workloads'),

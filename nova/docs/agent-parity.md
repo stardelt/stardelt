@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 24 |
 | excluded | 9 |
-| not exposed | 74 |
+| not exposed | 75 |
 | tool | 116 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -61,6 +61,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `auth_config` | `GET /api/auth/config` | read | no | — | — | yes | not exposed | — |
 | `catalog_eval_create` | `POST /api/catalog/evals` | metadata | yes | createEval | eval_create | yes | tool | — |
 | `catalog_eval_list` | `GET /api/catalog/evals` | read | yes | evals | evals | yes | tool | — |
+| `catalog_grants_update` | `PUT /api/catalogs/{name}/grants` | admin | no | putCatalogGrants | — | yes | not exposed | — |
 | `catalog_health_list` | `GET /api/catalog/health` | read | yes | catalogHealth | tables_at_risk | yes | tool | — |
 | `catalog_metrics_get` | `GET /api/catalog/metrics` | read | yes | catalogMetrics | platform_read | yes | tool | — |
 | `catalog_metrics_refresh` | `POST /api/catalog/metrics/refresh` | metadata | yes | refreshCatalogMetrics | propose_actions | yes | tool | — |

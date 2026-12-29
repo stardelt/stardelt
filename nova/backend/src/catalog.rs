@@ -239,6 +239,45 @@ pub struct CatalogInfo {
     /// Whether the caller may write to this catalog (has write/create/manage grant).
     #[serde(rename = "canWrite")]
     pub can_write: bool,
+    /// `spec.managedAccess` of the catalog's `Catalog` resource: the owner cannot grant on
+    /// this catalog (false when there is no resource).
+    #[serde(rename = "managedAccess")]
+    pub managed_access: bool,
+    /// Whether the caller may change this catalog's grants as its owner group
+    /// (`PUT /api/catalogs/{name}/grants`): the catalog has a `Catalog` resource, is not
+    /// external, is not managed (`managedAccess`, `managedBy`), and the caller belongs to
+    /// `spec.owner` (or is the dev-mode operator).
+    #[serde(rename = "canEditGrants")]
+    pub can_edit_grants: bool,
+    /// The group whose grants only platform administrators may change, from
+    /// `NOVA_OIDC_ADMIN_GROUP` (default `stardelt-admins`); absent when administrators
+    /// are decided by role only or the group mechanism is turned off. Present only when
+    /// `canEditGrants` is true; when absent, no group name is reserved on the owner route.
+    /// The owner group's own grants and `write`/`create`/`manage` are locked separately.
+    #[serde(rename = "adminGroup", skip_serializing_if = "Option::is_none")]
+    pub admin_group: Option<String>,
+    /// `metadata.resourceVersion` of the catalog's `Catalog` resource, absent for a caller
+    /// who cannot edit the catalog's grants or when there is no resource.
+    #[serde(rename = "resourceVersion", skip_serializing_if = "Option::is_none")]
+    pub resource_version: Option<String>,
+    /// The GitOps tool that owns the catalog's `Catalog` resource (`Argo CD` or `Flux`), or
+    /// absent when Nova is the only writer.
+    #[serde(rename = "managedBy", skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
+    /// `metadata.generation` of the catalog's `Catalog` resource, absent for a caller who
+    /// cannot edit the catalog's grants or when there is no resource.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<i64>,
+    /// `status.observedGeneration` of the catalog's `Catalog` resource: the generation the
+    /// last sync observed; absent for a caller who cannot edit the catalog's grants or when
+    /// the resource has no status.
+    #[serde(rename = "observedGeneration", skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+    /// `status.conditions` of the catalog's `Catalog` resource: what the access-sync job
+    /// last reported, absent for a caller who cannot edit the catalog's grants or when
+    /// there is no resource or no condition.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<crate::admin_catalogs::CatalogCondition>,
     /// `spec.owner` of the catalog's `Catalog` resource: the group that owns it, or `null`
     /// when there is no resource or it names no owner (stardelt-nova#577).
     pub owner: Option<String>,
@@ -980,7 +1019,7 @@ fn identity_can_write_row(
 
 /// Whether a person's group is the group a grant names: the same string, or the last segment
 /// of a directory path (`/org/demo` holds `demo`, #2553).
-fn group_matches(person_group: &str, grant_group: &str) -> bool {
+pub(crate) fn group_matches(person_group: &str, grant_group: &str) -> bool {
     person_group == grant_group || person_group.ends_with(&format!("/{grant_group}"))
 }
 
@@ -1068,7 +1107,7 @@ pub async fn first_writable_catalog(
     operation_id = "catalogs_list",
     path = "/api/catalog/catalogs",
     tag = "public",
-    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
+    description = "The catalogs the caller may browse, each with its Lakekeeper warehouse id and its medallion layer when it has one, plus the catalog a request without `?catalog=` uses. Its `owner` is `spec.owner` of the catalog's `Catalog` resource and `description` is `spec.description` (null without a resource); `grants` is `spec.grants` in declared order — one group and one verb (`browse`, `select`, `write`, `create`, `manage`) each — and empty when the catalog declares none, so a member can see whose data it is and which groups may read or write it; `managedAccess` is `spec.managedAccess` of the catalog's `Catalog` resource (false without a resource), and `managedBy` is the GitOps tool that owns the resource (absent when Nova is the only writer); `canEditGrants` says whether the caller may use `PUT /api/catalogs/{name}/grants` as the catalog's owner group (a resource is present, the catalog is not external, `managedAccess` is false, Nova owns it and the caller is a member of `spec.owner` or the dev-mode operator); `adminGroup`, `resourceVersion`, `generation`, `observedGeneration` and `conditions` are the group whose grants only administrators may change (`NOVA_OIDC_ADMIN_GROUP`, default `stardelt-admins`; absent when no group is configured or the group mechanism is turned off), `metadata.resourceVersion`, `metadata.generation`, `status.observedGeneration` and `status.conditions` of the resource, present only when `canEditGrants` is true (so an owner can poll until the access-sync job has applied a grant change; the owner group's own grants and `write`/`create`/`manage` are locked separately); `tags` is `spec.tags` of the `Catalog` resource in declared order, empty when the catalog declares none. The order is the configured layer order (`NOVA_CATALOG_LAYERS`) first (in that order), then the rest alphabetically; `layer` is `stardelt.io/layer` from the catalog's `Catalog` resource, else the catalog's own name when that is a configured layer, and absent otherwise; `layers` is the configured layer order (`NOVA_CATALOG_LAYERS`), empty when layers are off; `environment` is `production` when the resource carries `stardelt.io/environment: production`, and absent otherwise. The list is what the engine's `SHOW CATALOGS` shows the caller (through the caller's own token), minus the engine's own catalogs (`system`, `information_schema`, `memory`, `tpch`, `tpcds`, `jmx`) and the operator's Trino-only `src_*` source catalogs (which have no Lakekeeper warehouse); it is cached for 30 s (the layer for 60 s; the owner and grants are read on every request). Every other `/api/catalog/*` route takes the same `?catalog=`; a catalog the caller may not browse answers 403 there and is never proxied. Empty when no catalog is open to the caller.",
     responses(
         (status = 200, description = "The browsable catalogs and the default one", body = CatalogsResponse),
         (status = 502, description = "The query engine or the catalog is not reachable", body = crate::openapi::ErrorResponse),
@@ -1133,10 +1172,41 @@ pub async fn list_catalogs(
         };
         let layer = layer_in(&layers, &name);
         let can_write = catalog_can_write(&s, caller, &name).await;
+        let managed_access = entry.map(|row| row.managed_access).unwrap_or(false);
+        let managed_by = entry.and_then(|row| row.managed_by.clone());
         let owner = entry.and_then(|row| row.owner.clone());
         let description = entry.and_then(|row| row.description.clone());
         let grants = entry.map(|row| row.grants.clone()).unwrap_or_default();
         let tags = entry.map(|row| row.tags.clone()).unwrap_or_default();
+        let can_edit_grants = entry.is_some()
+            && source != "external"
+            && !managed_access
+            && managed_by.is_none()
+            && owner.as_deref().is_some_and(|owner| {
+                s.auth_dev
+                    || caller.is_some_and(|caller| {
+                        !caller.identity.groups_overage
+                            && caller
+                                .identity
+                                .groups
+                                .iter()
+                                .any(|group| crate::catalog::group_matches(group, owner))
+                    })
+            });
+        // Internal resource metadata and the polling fields are only for the caller who
+        // may edit the grants; every other member sees the owner-facing fields above.
+        let (admin_group, resource_version, generation, observed_generation, conditions) =
+            if can_edit_grants {
+                (
+                    crate::admin_catalogs::admin_group(&s),
+                    entry.and_then(|row| row.resource_version.clone()),
+                    entry.and_then(|row| row.generation),
+                    entry.and_then(|row| row.observed_generation),
+                    entry.map(|row| row.conditions.clone()).unwrap_or_default(),
+                )
+            } else {
+                (None, None, None, None, Vec::new())
+            };
         let external =
             entry
                 .and_then(|row| row.external.as_ref())
@@ -1152,6 +1222,14 @@ pub async fn list_catalogs(
             source,
             external,
             can_write,
+            managed_access,
+            can_edit_grants,
+            admin_group,
+            resource_version,
+            managed_by,
+            generation,
+            observed_generation,
+            conditions,
             owner,
             description,
             grants,
@@ -2475,6 +2553,8 @@ mod tests {
                     "id": "wid-warehouse",
                     "source": "internal",
                     "canWrite": true,
+                    "managedAccess": false,
+                    "canEditGrants": false,
                     "owner": null,
                     "description": null,
                     "grants": [],
@@ -2535,6 +2615,8 @@ mod tests {
                 "id": "wid-finance",
                 "source": "internal",
                 "canWrite": false,
+                "managedAccess": false,
+                "canEditGrants": false,
                 "owner": "finance-team",
                 "description": "the finance lakehouse",
                 "grants": [
@@ -2547,6 +2629,8 @@ mod tests {
                 "id": "wid-warehouse",
                 "source": "internal",
                 "canWrite": false,
+                "managedAccess": false,
+                "canEditGrants": false,
                 "owner": "platform-team",
                 "description": "the finance lakehouse",
                 "grants": [],
@@ -2555,6 +2639,180 @@ mod tests {
         );
         // A catalog whose resource carries no `status.maintenance` has no key at all.
         assert!(!body.to_string().contains("maintenance"));
+    }
+
+    /// A `Catalog` object with the resource metadata and status the owner edit dialog polls.
+    fn owner_edit_catalog_object(name: &str, owner: &str) -> Value {
+        json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": {
+                "name": name,
+                "resourceVersion": "4211",
+                "generation": 8
+            },
+            "spec": {
+                "owner": owner,
+                "managedAccess": false,
+                "grants": [
+                    {"group": owner, "verb": "browse"},
+                    {"group": "analysts", "verb": "select"}
+                ]
+            },
+            "status": {
+                "phase": "Ready",
+                "observedGeneration": 7,
+                "conditions": [{
+                    "type": "GrantsReady",
+                    "status": "True",
+                    "reason": "Synced",
+                    "message": "grants applied"
+                }]
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_group_sees_the_edit_fields_and_their_gated_metadata() {
+        let (trino, _) = fake_trino(&[
+            ("ada", &["finance", "product", "sandbox", "partner"]),
+            ("bob", &["finance", "product", "sandbox", "partner"]),
+        ])
+        .await;
+        let lakekeeper = fake_lakekeeper().await;
+        let mut managed = owner_edit_catalog_object("product", "finance-team");
+        managed["spec"]["managedAccess"] = json!(true);
+        let mut flux = owner_edit_catalog_object("sandbox", "finance-team");
+        flux["metadata"]["labels"] = json!({"kustomize.toolkit.fluxcd.io/name": "platform"});
+        let mut partner = external_catalog_object("partner");
+        partner["spec"]["owner"] = json!("finance-team");
+        let (kube, _) = fake_catalog_api::start(vec![
+            owner_edit_catalog_object("finance", "finance-team"),
+            managed,
+            flux,
+            partner,
+        ])
+        .await;
+        let state = state_with_catalogs(&trino, &lakekeeper, kube);
+
+        let mut owner = person("ada");
+        owner.identity.groups = vec!["/org/finance-team".into()];
+        let response = list_catalogs(State(Arc::clone(&state)), Some(Extension(owner))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let catalogs = body["catalogs"].as_array().expect("catalogs");
+        let finance = catalogs
+            .iter()
+            .find(|row| row["name"] == "finance")
+            .expect("finance");
+        assert_eq!(
+            finance,
+            &json!({
+                "name": "finance",
+                "id": "wid-finance",
+                "source": "internal",
+                "canWrite": false,
+                "managedAccess": false,
+                "canEditGrants": true,
+                "adminGroup": "stardelt-admins",
+                "resourceVersion": "4211",
+                "generation": 8,
+                "observedGeneration": 7,
+                "conditions": [{
+                    "type": "GrantsReady",
+                    "status": "True",
+                    "reason": "Synced",
+                    "message": "grants applied"
+                }],
+                "owner": "finance-team",
+                "description": null,
+                "grants": [
+                    {"group": "finance-team", "verb": "browse"},
+                    {"group": "analysts", "verb": "select"}
+                ],
+                "tags": []
+            })
+        );
+        for name in ["product", "sandbox"] {
+            let row = catalogs.iter().find(|row| row["name"] == name).expect(name);
+            assert_eq!(row["canEditGrants"], false, "{name}: {row}");
+            for key in [
+                "adminGroup",
+                "resourceVersion",
+                "generation",
+                "observedGeneration",
+                "conditions",
+            ] {
+                assert!(row.get(key).is_none(), "{name} carries {key}: {row}");
+            }
+        }
+        let partner = catalogs
+            .iter()
+            .find(|row| row["name"] == "partner")
+            .expect("partner");
+        assert_eq!(partner["source"], "external");
+        assert!(partner.get("managedBy").is_none(), "partner: {partner}");
+        let flux = catalogs
+            .iter()
+            .find(|row| row["name"] == "sandbox")
+            .unwrap();
+        assert_eq!(flux["managedBy"], "Flux");
+        for key in [
+            "adminGroup",
+            "resourceVersion",
+            "generation",
+            "observedGeneration",
+            "conditions",
+        ] {
+            assert!(
+                partner.get(key).is_none(),
+                "partner carries {key}: {partner}"
+            );
+        }
+
+        let bob = person("bob");
+        let response = list_catalogs(State(state), Some(Extension(bob))).await;
+        let body = json_body(response).await;
+        for row in body["catalogs"].as_array().expect("catalogs") {
+            assert_eq!(row["canEditGrants"], false, "{row}");
+            for key in [
+                "adminGroup",
+                "resourceVersion",
+                "generation",
+                "observedGeneration",
+                "conditions",
+            ] {
+                assert!(row.get(key).is_none(), "{row} carries {key}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_overage_token_is_not_offered_the_owner_edit() {
+        let (trino, _) = fake_trino(&[("ada", &["finance"])]).await;
+        let lakekeeper = fake_lakekeeper().await;
+        let (kube, _) =
+            fake_catalog_api::start(vec![owner_edit_catalog_object("finance", "finance-team")])
+                .await;
+        let state = state_with_catalogs(&trino, &lakekeeper, kube);
+        let mut overage = person("ada");
+        overage.identity.groups = vec!["/org/finance-team".into()];
+        overage.identity.groups_overage = true;
+
+        let response = list_catalogs(State(state), Some(Extension(overage))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let finance = &body["catalogs"][0];
+        assert_eq!(finance["canEditGrants"], false, "{finance}");
+        for key in [
+            "adminGroup",
+            "resourceVersion",
+            "generation",
+            "observedGeneration",
+            "conditions",
+        ] {
+            assert!(finance.get(key).is_none(), "{finance} carries {key}");
+        }
     }
 
     /// An external `Catalog` object (#71) carrying fields Nova must never expose (a URI and a

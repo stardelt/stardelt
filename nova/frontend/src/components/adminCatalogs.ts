@@ -104,6 +104,15 @@ export function validGroup(group: string): boolean {
   return group.length > 0 && group.length <= 64 && GROUP_RE.test(group)
 }
 
+/**
+ * Whether a person's group is the group a grant names: the same string, or the last
+ * segment of a directory path (`/org/demo` holds `demo`). Matches the API's
+ * `catalog::group_matches`.
+ */
+export function groupMatches(personGroup: string, grantGroup: string): boolean {
+  return personGroup === grantGroup || personGroup.endsWith(`/${grantGroup}`)
+}
+
 export function groupedGrants(catalog: AdminCatalog): Map<string, string[]> {  const groups = new Map<string, string[]>()
   for (const grant of catalog.grants) {
     const verbs = groups.get(grant.group) ?? []

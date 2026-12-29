@@ -886,6 +886,12 @@ fn api_router() -> Router<Arc<AppState>> {
         .route("/version", get(version::version))
         .route("/catalog/warehouse", get(catalog::warehouse_info))
         .route("/catalog/catalogs", get(catalog::list_catalogs))
+        // A catalog owner group changes only the browse/select grants of other groups
+        // (stardelt/stardelt#126 slice 1): same table as the catalog routes, not admin-only.
+        .route(
+            "/catalogs/{name}/grants",
+            put(admin_catalogs::update_owner_grants),
+        )
         // The SQL compute classes and the one this caller lands in (stardelt-nova#236): read
         // from the `SqlWarehouse` objects, non-authoritative — the engine selects by identity.
         .route("/warehouses", get(warehouses::list))

@@ -6,16 +6,8 @@ import { Button } from '@/components/ui/button'
 import { ViewChoice, ByCatalog, Matrix } from '../components/AdminCatalogViews'
 import { EditCatalogDialog } from '../components/EditCatalogDialog'
 import { NewTeamDialog } from '../components/NewTeamDialog'
-import {
-  POLL_LIMIT_MS,
-  POLL_MS,
-  UNKNOWN_GROUP_SENTENCE,
-  andList,
-  omit,
-  type Outcome,
-  type Pending,
-  type View,
-} from '../components/adminCatalogs'
+import { andList, type View } from '../components/adminCatalogs'
+import { useCatalogApply } from '../hooks'
 
 // Administrator view of every catalog and its grants (stardelt-nova#251), and the one
 // write (stardelt-nova#253): an administrator changes the owner, managed access, grants and
@@ -41,8 +33,6 @@ export default function AdminCatalogs() {
   // join the same pending poll as an edited catalog, so the sync's GrantsReady appears
   // without a reload.
   const [awaitingCreate, setAwaitingCreate] = useState<string[]>([])
-  const [pending, setPending] = useState<Record<string, Pending>>({})
-  const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({})
 
   // The API orders the rows (stardelt-nova#109): configured layers first, then
   // alphabetically. Both views use that order, so a list the API already sorted is never
@@ -59,65 +49,16 @@ export default function AdminCatalogs() {
     return [...all].sort((a, b) => a.localeCompare(b))
   }, [rows])
 
-  const pendingCount = Object.keys(pending).length
-  const refetch = catalogs.refetch
-
-  // While a change waits for the access-sync job, ask the list every 5 s. At three
-  // minutes the honest answer is that the sync has not reported back, not a spinner.
-  useEffect(() => {
-    if (pendingCount === 0) return
-    const timer = window.setInterval(() => {
-      const now = Date.now()
-      const expired = Object.entries(pending)
-        .filter(([, state]) => now - state.startedAt >= POLL_LIMIT_MS)
-        .map(([name]) => name)
-      if (expired.length > 0) {
-        setPending((current) => omit(current, expired))
-        setOutcomes((current) => ({
-          ...current,
-          ...Object.fromEntries(expired.map((name) => [name, { kind: 'waiting' as const }])),
-        }))
-      }
-      void refetch()
-    }, POLL_MS)
-    return () => window.clearInterval(timer)
-  }, [pending, pendingCount, refetch])
-
-  // A change is applied when the sync ran and `observedGeneration` equals the generation
-  // the save answered. GrantsReady is the sync's verdict on the grants themselves.
-  useEffect(() => {
-    const answer = catalogs.data
-    if (!answer || pendingCount === 0) return
-    const done: Record<string, Outcome> = {}
-    for (const [name, state] of Object.entries(pending)) {
-      const row = answer.find((catalog) => catalog.name === name)
-      if (!row || row.generation !== state.generation) continue
-      if (row.observedGeneration !== state.generation) continue
-      const grants = row.conditions.find((condition) => condition.type === 'GrantsReady')
-      if (grants?.status === 'True') {
-        done[name] = { kind: 'applied' }
-      } else if (grants?.reason === 'UnknownGroup') {
-        done[name] = { kind: 'alert', message: UNKNOWN_GROUP_SENTENCE }
-      } else {
-        done[name] = {
-          kind: 'alert',
-          message:
-            grants?.message ?? 'The access-sync job could not apply this change; its conditions show why.',
-        }
-      }
-    }
-    if (Object.keys(done).length > 0) {
-      setPending((current) => omit(current, Object.keys(done)))
-      setOutcomes((current) => ({ ...current, ...done }))
-    }
-  }, [catalogs.data, pending, pendingCount])
+  const { pending, outcomes, markPending, clearOutcome } = useCatalogApply(
+    catalogs.data ?? [],
+    catalogs.refetch,
+  )
 
   // A new team space's rows arrive with the refetch the create triggered; each one joins
   // the same pending poll as an edited catalog, so the sync's GrantsReady shows on the row.
   useEffect(() => {
     const answer = catalogs.data
     if (!answer || awaitingCreate.length === 0) return
-    const now = Date.now()
     const ready = awaitingCreate.flatMap((name) => {
       const row = answer.find((catalog) => catalog.name === name)
       return row && typeof row.generation === 'number'
@@ -125,14 +66,13 @@ export default function AdminCatalogs() {
         : []
     })
     if (ready.length === 0) return
-    setPending((current) => {
-      const next = { ...current }
-      for (const { name, generation } of ready) {
-        if (!next[name]) next[name] = { generation, startedAt: now }
-      }
-      return next
-    })
+    for (const { name, generation } of ready) {
+      if (!pending[name]) markPending(name, generation)
+    }
     setAwaitingCreate((current) => current.filter((name) => !ready.some((row) => row.name === name)))
+    // `pending` is intentionally read at the moment the rows arrive; adding it to the
+    // dependencies would re-run the effect on every poll.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalogs.data, awaitingCreate])
 
   /** A successful save: show the returned row at once, then wait for the sync to catch up. */
@@ -140,13 +80,10 @@ export default function AdminCatalogs() {
     queryClient.setQueryData<AdminCatalog[]>(['admin-catalogs'], (current) =>
       current ? current.map((catalog) => (catalog.name === row.name ? row : catalog)) : [row],
     )
-    setOutcomes((current) => omit(current, [row.name]))
+    clearOutcome(row.name)
     setEditing(null)
     if (typeof row.generation === 'number') {
-      setPending((current) => ({
-        ...current,
-        [row.name]: { generation: row.generation as number, startedAt: Date.now() },
-      }))
+      markPending(row.name, row.generation)
     }
   }
 

@@ -92,6 +92,28 @@ async function openAgentWorking(page: Page, theme: string) {
   await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
 }
 
+/** One owner-editable catalog, so the `Edit access` entry point and dialog are visible. */
+async function stubOwnerCatalog(page: Page) {
+  await stubShell(page)
+  await page.route('**/api/catalog/catalogs', (route) =>
+    json(route, {
+      catalogs: [{
+        name: 'finance', id: '1', source: 'internal', canWrite: false, managedAccess: false,
+        canEditGrants: true, adminGroup: 'stardelt-admins', resourceVersion: '4211',
+        owner: 'stardelt-finops', description: 'The finance lakehouse.',
+        grants: [
+          { group: 'stardelt-finops', verb: 'browse' },
+          { group: 'stardelt-admins', verb: 'browse' },
+          { group: 'data-eng', verb: 'write' },
+          { group: 'analytics', verb: 'select' },
+        ],
+        tags: [], generation: 8, observedGeneration: 7, conditions: [],
+      }],
+      default: 'finance',
+      layers: [],
+    }))
+}
+
 /** Two catalogs, so `/products` renders the switcher (`CatalogSelect` needs two or more). */
 async function stubProducts(page: Page) {
   await stubShell(page)
@@ -287,6 +309,11 @@ const SCREENS: Screen[] = [
   { name: 'dialog', target: (p) => p.getByRole('dialog'), open: async (p) => {
       await p.goto('/connections')
       await p.getByRole('button', { name: 'New connection' }).click()
+      await expect(p.getByRole('dialog')).toBeVisible()
+    } },
+  { name: 'owner-grants-dialog', stub: stubOwnerCatalog, target: (p) => p.getByRole('dialog'), open: async (p) => {
+      await p.goto('/catalog?catalog=finance')
+      await p.getByRole('button', { name: 'Edit access' }).click()
       await expect(p.getByRole('dialog')).toBeVisible()
     } },
   // The three overlays later slices replace: the Agent panel, the command palette (slice 4)

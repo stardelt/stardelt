@@ -223,6 +223,7 @@ PUT	/api/ask/history/{id}/pin	ask	main	signed-in
 PUT	/api/catalog/tables/{ns}/{tbl}/columns/{column}/description	catalog_docs	main	signed-in
 PUT	/api/catalog/tables/{ns}/{tbl}/documentation	catalog_docs	main	signed-in
 PUT	/api/catalog/tables/{ns}/{tbl}/health	catalog_docs	main	signed-in
+PUT	/api/catalogs/{name}/grants	admin_catalogs	main	signed-in
 PUT	/api/connections/group/{group}/{name}/secret	connection_routes	main	signed-in
 PUT	/api/connections/managed/{name}/secret	connection_routes	main	signed-in
 PUT	/api/connections/personal/{name}/secret	connection_routes	main	signed-in

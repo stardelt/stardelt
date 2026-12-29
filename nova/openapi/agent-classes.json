@@ -193,6 +193,10 @@
       "class": "read",
       "exposed": true
     },
+    "catalog_grants_update": {
+      "class": "admin",
+      "exposed": false
+    },
     "catalog_health_list": {
       "class": "read",
       "exposed": true
