@@ -169,17 +169,39 @@ test('an owner edits browse/select, sees admin and privileged grants locked, and
   ).toBeVisible()
 })
 
-test('a 409 shows the reload sentence, keeps the dialog open and lets Save be used again', async ({
+test('a 409 disables Save until Reload fetches the new resourceVersion and Save succeeds', async ({
   page,
 }) => {
   const row = catalog()
+  const versions: string[] = []
   let puts = 0
   await stubCatalogPage(page, row, me(), (route, method, path) => {
+    if (path === '/api/catalog/catalogs') {
+      return json(route, { catalogs: [row], default: row.name, layers: [] }).then(() => true)
+    }
     if (path === '/api/catalogs/finance/grants' && method === 'PUT') {
       puts += 1
-      return json(route, { error: 'this catalog changed since you opened it; reload' }, 409).then(
-        () => true,
-      )
+      const body = route.request().postDataJSON() as { resourceVersion: string; grants: Row['grants'] }
+      versions.push(body.resourceVersion)
+      if (puts === 1) {
+        // The catalog changed between the page's read and the save: the old version is refused.
+        row.resourceVersion = '4212'
+        return json(route, { error: 'this catalog changed since you opened it; reload' }, 409).then(
+          () => true,
+        )
+      }
+      row.grants = body.grants
+      row.resourceVersion = '4213'
+      return json(route, {
+        name: row.name,
+        owner: row.owner,
+        managedAccess: false,
+        grants: body.grants,
+        generation: 8,
+        observedGeneration: 7,
+        resourceVersion: row.resourceVersion,
+        managedBy: null,
+      }).then(() => true)
     }
     return false
   })
@@ -195,18 +217,26 @@ test('a 409 shows the reload sentence, keeps the dialog open and lets Save be us
   await expect(dialog.getByRole('button', { name: 'Reload' })).toBeVisible()
   await expect(dialog).toBeVisible()
   await expect(page.getByRole('status').filter({ hasText: 'Grants saved' })).toHaveCount(0)
-  await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
+  // Retrying the stale version cannot succeed, so Save stays locked until Reload.
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
 
+  await dialog.getByRole('button', { name: 'Reload' }).click()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
+  await dialog.getByRole('checkbox', { name: 'browse for data-eng' }).check()
   await dialog.getByRole('button', { name: 'Save' }).click()
-  await expect.poll(() => puts).toBe(2)
+  await expect(dialog).toHaveCount(0)
+  expect(versions).toEqual(['4211', '4212'])
 })
 
 for (const [status, sentence] of [
   [403, 'only members of stardelt-finops can change access to finance'],
-  [429, 'more than 30 changes this hour'],
-  [502, 'The catalog could not be changed.'],
+  [403, 'access to finance is managed by the platform administrators'],
+  [409, 'finance is managed by Argo CD: change its grants in Git'],
+  [429, 'too many catalog changes this hour; wait'],
+  [502, 'the cluster did not answer'],
 ] as const) {
-  test(`a failed save (${status}) shows the API sentence and re-enables Save`, async ({ page }) => {
+  test(`a failed save (${status}: ${sentence}) shows the API sentence and re-enables Save`, async ({ page }) => {
     const row = catalog()
     await stubCatalogPage(page, row, me(), (route, method, path) => {
       if (path === '/api/catalogs/finance/grants' && method === 'PUT') {
@@ -220,7 +250,13 @@ for (const [status, sentence] of [
     await dialog.getByRole('checkbox', { name: 'browse for data-eng' }).check()
     await dialog.getByRole('button', { name: 'Save' }).click()
     await expect(dialog.getByRole('alert')).toContainText(sentence)
-    await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
+    if (status === 409) {
+      // A GitOps-owned catalog is also a conflict: only Reload is offered.
+      await expect(dialog.getByRole('button', { name: 'Reload' })).toBeVisible()
+      await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+    } else {
+      await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
+    }
     await expect(page.getByRole('status').filter({ hasText: 'Grants saved' })).toHaveCount(0)
   })
 }

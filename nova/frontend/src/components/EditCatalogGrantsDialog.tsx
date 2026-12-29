@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
-import { ApiError, api, type Catalog, type CatalogGrantsResponse } from '../api'
+import { useQueryClient } from '@tanstack/react-query'
+import { ApiError, api, type Catalog, type CatalogGrantsResponse, type CatalogList } from '../api'
 import ErrorBox from './ErrorBox'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -49,17 +50,20 @@ export default function EditCatalogGrantsDialog({
   const titleId = useId()
   const addId = useId()
   const groupErrorId = useId()
+  const queryClient = useQueryClient()
   const nextKey = useRef(catalog.grants.length)
 
+  const [current, setCurrent] = useState<Catalog>(catalog)
   const [rows, setRows] = useState<GrantRow[]>(() => grantRows(catalog.grants))
   const [newGroup, setNewGroup] = useState('')
   const [groupError, setGroupError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [reloading, setReloading] = useState(false)
   const [error, setError] = useState<unknown>(null)
 
-  const owner = catalog.owner ?? null
-  const adminGroup = catalog.adminGroup ?? null
-  const version = catalog.resourceVersion ?? ''
+  const owner = current.owner ?? null
+  const adminGroup = current.adminGroup ?? null
+  const version = current.resourceVersion ?? ''
   const versionValid = VERSION_RE.test(version)
   const grants = grantsOf(rows)
   const problems: string[] = []
@@ -119,9 +123,31 @@ export default function EditCatalogGrantsDialog({
     })
   }
 
+  async function reload() {
+    setReloading(true)
+    setError(null)
+    try {
+      await queryClient.refetchQueries({ queryKey: ['catalog', 'catalogs'] })
+      const fresh = queryClient
+        .getQueryData<CatalogList>(['catalog', 'catalogs'])
+        ?.catalogs.find((row) => row.name === catalog.name)
+      if (fresh) {
+        setCurrent(fresh)
+        setRows(grantRows(fresh.grants))
+        nextKey.current = Math.max(nextKey.current, fresh.grants.length)
+      } else {
+        setError(new ApiError('this catalog is no longer open to you; reload the page', 409))
+      }
+    } catch (e) {
+      setError(e)
+    } finally {
+      setReloading(false)
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (saving || problems.length > 0) return
+    if (saving || reloading || problems.length > 0 || conflict) return
     setSaving(true)
     setError(null)
     try {
@@ -149,7 +175,7 @@ export default function EditCatalogGrantsDialog({
       >
         <DialogHeader>
           <DialogTitle id={titleId} className="text-lg font-semibold break-words">
-            Edit access to {catalog.name}
+            Edit access to {current.name}
           </DialogTitle>
           <p className="text-xs text-text-mute">
             Grant or revoke browse and select for other groups. The access-sync job applies
@@ -278,8 +304,8 @@ export default function EditCatalogGrantsDialog({
                 <ErrorBox error={error} />
               </div>
               {conflict && (
-                <Button type="button" variant="raised" size="sm" onClick={() => window.location.reload()}>
-                  Reload
+                <Button type="button" variant="raised" size="sm" disabled={reloading} onClick={() => void reload()}>
+                  {reloading ? 'Reloading…' : 'Reload'}
                 </Button>
               )}
             </div>
@@ -289,7 +315,7 @@ export default function EditCatalogGrantsDialog({
             <Button type="button" variant="raised" disabled={saving} onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={saving || problems.length > 0}>
+            <Button type="submit" disabled={saving || reloading || problems.length > 0 || conflict}>
               {saving ? 'Saving…' : 'Save'}
             </Button>
           </DialogFooter>

@@ -440,7 +440,7 @@ pub(crate) async fn update_access(
     operation_id = "catalog_grants_update",
     path = "/api/catalogs/{name}/grants",
     tag = "public",
-    description = "Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to `stardelt-admins`, to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant, or an empty or non-numeric `resourceVersion` (`resourceVersion is required; reload the page`), is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. A catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; every check runs against the object at the submitted `resourceVersion`, and a catalog that changed meanwhile (including between the read and the patch) is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`.",
+    description = "Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to the configured administrator group (`NOVA_OIDC_ADMIN_GROUP`, default `stardelt-admins`, when a group is configured), to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant, or an empty or non-numeric `resourceVersion` (`resourceVersion is required; reload the page`), is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. An external catalog answers 403 `external catalogs are read-only: their grants cannot be changed here`; a catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; every check runs against the object at the submitted `resourceVersion`, and a catalog that changed meanwhile (including between the read and the patch) is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`.",
     params(("name" = String, Path, description = "The catalog's name")),
     request_body = CatalogGrantsUpdate,
     responses(
@@ -512,6 +512,16 @@ pub(crate) async fn update_owner_grants(
     // grants being written, so refuse with the same reload sentence.
     if before.resource_version.as_deref() != Some(update.resource_version.as_str()) {
         return catalog_changed().into_response();
+    }
+
+    // External catalogs are read-only in v1 (#71), and `canEditGrants` is false for them.
+    // A direct call must get the same refusal instead of rewriting their grants.
+    if before.source == "external" {
+        return Fail::new(
+            StatusCode::FORBIDDEN,
+            "external catalogs are read-only: their grants cannot be changed here",
+        )
+        .into_response();
     }
 
     if before.managed_access {
@@ -944,9 +954,6 @@ fn so_far(created: &[String]) -> String {
     }
 }
 
-/// The administrator the audit line names and the rate limit counts. In `oidc` mode the
-/// principal is always there (`require_admin` ran); in `dev` mode the one operator is the
-/// actor, with `sub` the configured dev user so the limiter has a stable key.
 /// The group whose grants only platform administrators may change: the configured
 /// `NOVA_OIDC_ADMIN_GROUP` (default `stardelt-admins`); in dev mode (no sign-in
 /// configuration) the default name is reserved too. `None` when administrators are
@@ -958,6 +965,9 @@ pub(crate) fn admin_group(state: &AppState) -> Option<String> {
     }
 }
 
+/// The administrator the audit line names and the rate limit counts. In `oidc` mode the
+/// principal is always there (`require_admin` ran); in `dev` mode the one operator is the
+/// actor, with `sub` the configured dev user so the limiter has a stable key.
 fn actor(principal: Option<axum::Extension<Principal>>, state: &AppState) -> Identity {
     crate::auth::caller_identity(&state.dev_user, principal.as_ref().map(|e| &e.0))
 }
@@ -3436,6 +3446,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owner_refuses_an_external_catalog_without_patching() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![external_catalog_object("partner")],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
+        let (status, body, _) = call_owner_grants(
+            state,
+            "partner",
+            Some(owner),
+            owner_update(owner_base_grants()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(
+            body["error"],
+            "external catalogs are read-only: their grants cannot be changed here"
+        );
+        assert!(fake.lock().unwrap().patches.is_empty());
+    }
+
+    #[tokio::test]
     async fn owner_rejects_empty_or_non_numeric_resource_version_before_the_rate_slot() {
         let (client, fake) = fake_kube::start_with_patch(
             vec![owner_catalog_object("finance")],
@@ -3697,5 +3732,97 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    struct NonOwnerBearer;
+
+    impl crate::auth::BearerValidator for NonOwnerBearer {
+        fn validate<'a>(
+            &'a self,
+            _token: &'a str,
+        ) -> crate::auth::BoxFuture<'a, Result<crate::auth::Identity, crate::auth::AuthError>>
+        {
+            Box::pin(async {
+                Ok(crate::auth::Identity {
+                    sub: "bob".into(),
+                    display_name: "Bob".into(),
+                    email: None,
+                    name: None,
+                    groups: vec!["analytics".into()],
+                    roles: vec![],
+                    groups_overage: false,
+                    is_admin: false,
+                })
+            })
+        }
+    }
+
+    fn oidc_auth() -> Arc<crate::auth::AuthState> {
+        let config = crate::auth::OidcConfig {
+            issuer: "https://idp.example/realms/stardelt".into(),
+            client_id: "nova".into(),
+            client_secret: crate::auth::Secret::new("secret"),
+            scopes: "openid profile email".into(),
+            audiences: vec!["nova".into()],
+            deploy_audiences: vec!["stardelt-deploy".into()],
+            public_url: "https://nova.example.com".into(),
+            claims: crate::auth::ClaimConfig::default(),
+            session_secret: crate::auth::Secret::new("x".repeat(32)),
+            device_client_id: None,
+        };
+        let provider = Arc::new(crate::auth::Provider::new(
+            reqwest::Client::new(),
+            config.issuer.clone(),
+        ));
+        crate::auth::AuthState::with_validator(config, provider, Arc::new(NonOwnerBearer), None)
+    }
+
+    #[tokio::test]
+    async fn owner_route_requires_a_principal_and_refuses_a_non_owner_under_oidc() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![owner_catalog_object("finance")],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let mut state = crate::router_tests::test_state_with_kube(client);
+        let auth = oidc_auth();
+        Arc::get_mut(&mut state).expect("a fresh state").auth = Some(auth.clone());
+        let context = crate::auth::AuthContext {
+            auth,
+            app: state.clone(),
+        };
+        let app = crate::api_router()
+            .route_layer(axum::middleware::from_fn_with_state(
+                context,
+                crate::auth::require_auth,
+            ))
+            .with_state(state);
+        let body = json!({ "resourceVersion": "4211", "grants": owner_base_grants() }).to_string();
+        let request = |bearer: bool| {
+            let mut builder = Request::builder()
+                .method("PUT")
+                .uri("/catalogs/finance/grants")
+                .header("content-type", "application/json");
+            if bearer {
+                builder = builder.header("authorization", "Bearer good");
+            }
+            builder.body(Body::from(body.clone())).unwrap()
+        };
+
+        // No principal: the auth layer answers 401 before the handler.
+        let response = app.clone().oneshot(request(false)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        // A signed-in caller who is not in the owner group gets the handler's 403.
+        let response = app.oneshot(request(true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["error"],
+            "only members of stardelt-finops can change access to finance"
+        );
+        assert!(fake.lock().unwrap().patches.is_empty());
     }
 }
