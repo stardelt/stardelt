@@ -251,8 +251,8 @@ for (const [status, sentence] of [
     await dialog.getByRole('button', { name: 'Save' }).click()
     await expect(dialog.getByRole('alert')).toContainText(sentence)
     if (status === 409) {
-      // A GitOps-owned catalog is also a conflict: only Reload is offered.
-      await expect(dialog.getByRole('button', { name: 'Reload' })).toBeVisible()
+      // A GitOps-owned catalog cannot be fixed by reloading: show the sentence and no Reload.
+      await expect(dialog.getByRole('button', { name: 'Reload' })).toHaveCount(0)
       await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
     } else {
       await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
@@ -288,6 +288,7 @@ test('the dialog validates groups, refuses duplicates and locks Save while savin
   await page.getByRole('button', { name: 'Edit access' }).click()
   const dialog = page.getByRole('dialog')
   const add = dialog.getByLabel('Add group')
+  await expect(dialog.locator('datalist option[value="analytics"]')).toHaveCount(1)
 
   await add.fill('bad group')
   await dialog.getByRole('button', { name: 'Add group' }).click()
@@ -328,12 +329,123 @@ test('more than 50 grants and an invalid resourceVersion lock Save', async ({ pa
   await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
 
   await page.unroute('**/api/**')
-  await stubCatalogPage(page, catalog({ resourceVersion: '' }))
+  const row = catalog({ resourceVersion: '' })
+  await stubCatalogPage(page, row, me(), (route, method, path) => {
+    if (path === '/api/catalog/catalogs') {
+      return json(route, { catalogs: [row], default: row.name, layers: [] }).then(() => true)
+    }
+    return false
+  })
   await page.goto('/catalog?catalog=finance')
   await page.getByRole('button', { name: 'Edit access' }).click()
   const stale = page.getByRole('dialog')
   await expect(stale.getByText('This catalog is out of date; reload the page before changing access.')).toBeVisible()
+  await expect(stale.getByRole('button', { name: 'Reload' })).toBeVisible()
   await expect(stale.getByRole('button', { name: 'Save' })).toBeDisabled()
+  row.resourceVersion = '4212'
+  await stale.getByRole('button', { name: 'Reload' }).click()
+  await expect(stale.getByText('This catalog is out of date; reload the page before changing access.')).toHaveCount(0)
+  await expect(stale.getByRole('button', { name: 'Save' })).toBeEnabled()
+})
+
+test('a Reload that lands on a GitOps-owned catalog keeps Save locked and explains why', async ({
+  page,
+}) => {
+  const row = catalog()
+  let puts = 0
+  await stubCatalogPage(page, row, me(), (route, method, path) => {
+    if (path === '/api/catalog/catalogs') {
+      return json(route, { catalogs: [row], default: row.name, layers: [] }).then(() => true)
+    }
+    if (path === '/api/catalogs/finance/grants' && method === 'PUT') {
+      puts += 1
+      Object.assign(row, { managedBy: 'Argo CD', canEditGrants: false, resourceVersion: '4212' })
+      return json(route, { error: 'this catalog changed since you opened it; reload' }, 409).then(
+        () => true,
+      )
+    }
+    return false
+  })
+  await page.goto('/catalog?catalog=finance')
+  await page.getByRole('button', { name: 'Edit access' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('checkbox', { name: 'browse for data-eng' }).check()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Reload' }).click()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await expect(
+    dialog.getByText('Access to this catalog is managed by Argo CD; change its grants in Git.'),
+  ).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+  expect(puts).toBe(1)
+})
+
+test('removing every editable grant or stardelt-users asks for confirmation', async ({ page }) => {
+  const row = catalog({
+    grants: [
+      { group: 'stardelt-finops', verb: 'browse' },
+      { group: 'stardelt-admins', verb: 'browse' },
+      { group: 'analytics', verb: 'select' },
+      { group: 'stardelt-users', verb: 'browse' },
+    ],
+  })
+  const puts: unknown[] = []
+  await stubCatalogPage(page, row, me(), (route, method, path) => {
+    if (path === '/api/catalogs/finance/grants' && method === 'PUT') {
+      const body = route.request().postDataJSON() as { resourceVersion: string; grants: Row['grants'] }
+      puts.push(body)
+      return json(route, {
+        name: row.name,
+        owner: row.owner,
+        managedAccess: false,
+        grants: body.grants,
+        generation: 8,
+        observedGeneration: 7,
+        resourceVersion: '4212',
+        managedBy: null,
+      }).then(() => true)
+    }
+    return false
+  })
+  await page.goto('/catalog?catalog=finance')
+  await page.getByRole('button', { name: 'Edit access' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Remove stardelt-users' }).click()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(
+    dialog.getByText('This removes access for everybody who is not in another granted group.'),
+  ).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Confirm' })).toBeVisible()
+  expect(puts).toEqual([])
+  await dialog.getByRole('checkbox', { name: 'browse for analytics' }).check()
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeVisible()
+  await expect(
+    dialog.getByText('This removes access for everybody who is not in another granted group.'),
+  ).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Remove analytics' }).click()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(
+    dialog.getByText(
+      'This removes every editable browse or select grant; only administrator-managed grants remain.',
+    ),
+  ).toBeVisible()
+  await expect(
+    dialog.getByText('This removes access for everybody who is not in another granted group.'),
+  ).toBeVisible()
+  await dialog.getByRole('button', { name: 'Confirm' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(puts).toHaveLength(1)
+})
+
+test('Escape closes the dialog and returns focus to Edit access', async ({ page }) => {
+  await stubCatalogPage(page, catalog())
+  await page.goto('/catalog?catalog=finance')
+  const trigger = page.getByRole('button', { name: 'Edit access' })
+  await trigger.click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(trigger).toBeFocused()
 })
 
 test('the dialog fits a 360x740 screen and reopening sends the refreshed resourceVersion', async ({
@@ -375,6 +487,12 @@ test('the dialog fits a 360x740 screen and reopening sends the refreshed resourc
 
   await dialog.getByRole('button', { name: 'Remove analytics' }).click()
   await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(
+    dialog.getByText(
+      'This removes every editable browse or select grant; only administrator-managed grants remain.',
+    ),
+  ).toBeVisible()
+  await dialog.getByRole('button', { name: 'Confirm' }).click()
   await expect(dialog).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Edit access' }).click()

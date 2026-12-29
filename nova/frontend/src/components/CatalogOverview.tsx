@@ -63,6 +63,14 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
   const canEditAccess = catalog.canEditGrants === true && catalog.resourceVersion != null
   const queryClient = useQueryClient()
   const catalogs = useCatalogs()
+  const knownGroups = [
+    ...new Set(
+      (catalogs.data?.catalogs ?? []).flatMap((row) => [
+        ...(row.owner ? [row.owner] : []),
+        ...(row.grants ?? []).map((grant) => grant.group),
+      ]),
+    ),
+  ].sort((a, b) => a.localeCompare(b))
   const { pending, outcomes, markPending, clearOutcome } = useCatalogApply(
     catalogs.data?.catalogs ?? [],
     catalogs.refetch,
@@ -282,6 +290,7 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
       {editingAccess && (
         <EditCatalogGrantsDialog
           catalog={catalog}
+          knownGroups={knownGroups}
           onClose={() => setEditingAccess(false)}
           onSaved={(answer) => {
             setEditingAccess(false)

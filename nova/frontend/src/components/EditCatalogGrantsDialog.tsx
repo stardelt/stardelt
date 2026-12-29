@@ -29,6 +29,8 @@ const OWNER_VERBS: readonly Verb[] = ['browse', 'select']
 /** `resourceVersion` is an opaque string from the Kubernetes API; an empty or blank one
  * cannot be sent as a precondition. */
 const STALE_VERSION_SENTENCE = 'This catalog is out of date; reload the page before changing access.'
+/** The only 409 a reload can resolve: the catalog changed between the read and the save. */
+const RELOADABLE_CONFLICT_SENTENCE = 'this catalog changed since you opened it; reload'
 
 /**
  * The owner's access dialog (stardelt/stardelt#126 slice 1): only `browse` and `select`
@@ -39,15 +41,18 @@ const STALE_VERSION_SENTENCE = 'This catalog is out of date; reload the page bef
  */
 export default function EditCatalogGrantsDialog({
   catalog,
+  knownGroups,
   onClose,
   onSaved,
 }: {
   catalog: Catalog
+  knownGroups: string[]
   onClose: () => void
   onSaved: (answer: CatalogGrantsResponse) => void
 }) {
   const titleId = useId()
   const addId = useId()
+  const listId = useId()
   const groupErrorId = useId()
   const queryClient = useQueryClient()
   const nextKey = useRef(catalog.grants.length)
@@ -56,6 +61,7 @@ export default function EditCatalogGrantsDialog({
   const [rows, setRows] = useState<GrantRow[]>(() => grantRows(catalog.grants))
   const [newGroup, setNewGroup] = useState('')
   const [groupError, setGroupError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
   const [reloading, setReloading] = useState(false)
   const [error, setError] = useState<unknown>(null)
@@ -65,10 +71,36 @@ export default function EditCatalogGrantsDialog({
   const version = current.resourceVersion ?? ''
   const versionValid = version.trim() !== ''
   const grants = grantsOf(rows)
+  const isLockedGroup = (group: string) =>
+    (adminGroup !== null && group === adminGroup) || (owner !== null && group === owner)
+  const editableGrant = (grant: { group: string; verb: string }) =>
+    !isLockedGroup(grant.group) && (OWNER_VERBS as readonly string[]).includes(grant.verb)
   const problems: string[] = []
   if (rows.some((row) => !validGroup(row.group))) problems.push(GROUP_SENTENCE)
   if (grants.length > MAX_GRANTS) problems.push(TOO_MANY_GRANTS)
   if (!versionValid) problems.push(STALE_VERSION_SENTENCE)
+  if (current.managedAccess) {
+    problems.push('Access to this catalog is managed by the platform administrators.')
+  } else if (current.managedBy) {
+    problems.push(
+      `Access to this catalog is managed by ${current.managedBy}; change its grants in Git.`,
+    )
+  } else if (current.canEditGrants !== true) {
+    problems.push('You can no longer change access to this catalog.')
+  }
+  const removesAllEditable =
+    (current.grants ?? []).some(editableGrant) && !grants.some(editableGrant)
+  const removesUsers =
+    (current.grants ?? []).some((grant) => grant.group === 'stardelt-users') &&
+    !grants.some((grant) => grant.group === 'stardelt-users')
+  const confirmSentences = [
+    ...(removesAllEditable
+      ? ['This removes every editable browse or select grant; only administrator-managed grants remain.']
+      : []),
+    ...(removesUsers
+      ? ['This removes access for everybody who is not in another granted group.']
+      : []),
+  ]
 
   function lockedReason(group: string): string | null {
     if (adminGroup && group === adminGroup) return 'Administrators only.'
@@ -79,6 +111,7 @@ export default function EditCatalogGrantsDialog({
   }
 
   function toggle(key: number, verb: Verb, checked: boolean) {
+    setConfirming(false)
     setRows((current) =>
       current.map((row) => {
         if (row.key !== key) return row
@@ -91,6 +124,7 @@ export default function EditCatalogGrantsDialog({
   }
 
   function removeGroup(key: number) {
+    setConfirming(false)
     setRows((current) => current.filter((row) => row.key !== key))
   }
 
@@ -115,6 +149,7 @@ export default function EditCatalogGrantsDialog({
     }
     setNewGroup('')
     setGroupError(null)
+    setConfirming(false)
     setRows((current) => {
       const row = { key: nextKey.current, group, verbs: [] as Verb[] }
       nextKey.current += 1
@@ -124,6 +159,7 @@ export default function EditCatalogGrantsDialog({
 
   async function reload() {
     setReloading(true)
+    setConfirming(false)
     setError(null)
     try {
       await queryClient.refetchQueries({ queryKey: ['catalog', 'catalogs'] })
@@ -147,6 +183,10 @@ export default function EditCatalogGrantsDialog({
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (saving || reloading || problems.length > 0 || conflict) return
+    if (confirmSentences.length > 0 && !confirming) {
+      setConfirming(true)
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -157,11 +197,16 @@ export default function EditCatalogGrantsDialog({
       onSaved(answer)
     } catch (e) {
       setSaving(false)
+      setConfirming(false)
       setError(e)
     }
   }
 
   const conflict = error instanceof ApiError && error.status === 409
+  const reloadableConflict =
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.message === RELOADABLE_CONFLICT_SENTENCE
   const lockedRows = rows.filter((row) => lockedReason(row.group) !== null)
   const editableRows = rows.filter((row) => lockedReason(row.group) === null)
 
@@ -262,6 +307,7 @@ export default function EditCatalogGrantsDialog({
                 id={addId}
                 className="min-w-40 flex-1"
                 value={newGroup}
+                list={listId}
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="Group name"
@@ -282,6 +328,9 @@ export default function EditCatalogGrantsDialog({
                 Add group
               </Button>
             </div>
+            <datalist id={listId}>
+              {knownGroups.map((group) => <option key={group} value={group} />)}
+            </datalist>
             {groupError && (
               <p id={groupErrorId} className="mt-1 text-xs text-warn">
                 {groupError}
@@ -294,6 +343,25 @@ export default function EditCatalogGrantsDialog({
               {problems.map((problem) => (
                 <p key={problem} className="text-xs text-warn">{problem}</p>
               ))}
+              {problems.includes(STALE_VERSION_SENTENCE) && (
+                <Button
+                  type="button"
+                  variant="raised"
+                  size="sm"
+                  disabled={reloading}
+                  onClick={() => void reload()}
+                >
+                  {reloading ? 'Reloading…' : 'Reload'}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {confirmSentences.length > 0 && confirming && (
+            <div className="space-y-1 rounded-[10px] border border-warn/40 bg-warn/10 p-3">
+              {confirmSentences.map((sentence) => (
+                <p key={sentence} className="text-sm text-warn">{sentence}</p>
+              ))}
             </div>
           )}
 
@@ -302,7 +370,7 @@ export default function EditCatalogGrantsDialog({
               <div className="min-w-0 flex-1">
                 <ErrorBox error={error} />
               </div>
-              {conflict && (
+              {reloadableConflict && (
                 <Button type="button" variant="raised" size="sm" disabled={reloading} onClick={() => void reload()}>
                   {reloading ? 'Reloading…' : 'Reload'}
                 </Button>
@@ -315,7 +383,7 @@ export default function EditCatalogGrantsDialog({
               Cancel
             </Button>
             <Button type="submit" disabled={saving || reloading || problems.length > 0 || conflict}>
-              {saving ? 'Saving…' : 'Save'}
+              {saving ? 'Saving…' : confirming ? 'Confirm' : 'Save'}
             </Button>
           </DialogFooter>
         </form>
