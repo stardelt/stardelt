@@ -1646,6 +1646,47 @@ pub async fn ensure_openbao_network_policy(
     Some(status(NAME, true, "applied: openbao-ingress"))
 }
 
+/// The control plane's ingress policies (stardelt/stardelt#4207, slice 6 of #3098): CNPG,
+/// barman-cloud, the stardelt operator's metrics and, when the matching component is
+/// installed, External Secrets and the streaming pillar's Strimzi and Spark Operator.
+/// Applied on every reconcile: they select pods by label, so they are inert until the
+/// release exists.
+pub async fn ensure_control_plane_network_policies(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "control-plane-network-policy";
+    let mut policies = vec![network_policy::cnpg_operator_ingress(namespace)];
+    if spec.secrets.mode != SecretsMode::None {
+        policies.push(network_policy::external_secrets_ingress(namespace));
+    }
+    if spec.pillars.streaming {
+        policies.push(network_policy::spark_operator_ingress(namespace));
+        policies.push(network_policy::strimzi_operator_ingress(namespace));
+    }
+    policies.push(network_policy::operator_metrics_ingress(namespace));
+    policies.push(network_policy::barman_cloud_ingress(namespace));
+    let names = policies
+        .iter()
+        .filter_map(|policy| policy.metadata.name.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    for policy in &policies {
+        if let Err(e) = apply::<NetworkPolicy>(&ctx.client, namespace, policy, spec.dry_run).await {
+            return Some(status(NAME, false, e.to_string()));
+        }
+    }
+    if spec.dry_run {
+        return Some(status(
+            NAME,
+            false,
+            format!("planned (dry-run): NetworkPolicies {names}"),
+        ));
+    }
+    Some(status(NAME, true, format!("applied: {names}")))
+}
+
 /// The `tokenEndpointCidrs` of the identity contract, split on commas and validated against the
 /// same private-CIDR rule as the CRD (`identity::is_private_cidr`); empty without the key. The
 /// ConfigMap is a trust boundary: another writer may own it, so an invalid entry is an error
@@ -8451,6 +8492,77 @@ mod tests {
         assert_eq!(
             status.message.as_deref(),
             Some("planned (dry-run): NetworkPolicy openbao-ingress")
+        );
+    }
+
+    #[tokio::test]
+    async fn control_plane_network_policies_apply_the_default_installation() {
+        let (client, requests) = mock_client(false);
+        let status = ensure_control_plane_network_policies(
+            &context(client),
+            &platform("none", false),
+            "data",
+        )
+        .await
+        .expect("a status");
+        assert!(status.ready);
+        assert_eq!(status.name, "control-plane-network-policy");
+        assert_eq!(
+            status.message.as_deref(),
+            Some("applied: cnpg-operator-ingress, stardelt-operator-ingress, barman-cloud-ingress")
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/cnpg-operator-ingress",
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/stardelt-operator-ingress",
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/barman-cloud-ingress",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn control_plane_network_policies_follow_external_secrets_and_streaming() {
+        let (client, requests) = mock_client(false);
+        let mut spec = platform("none", false);
+        spec.secrets.mode = SecretsMode::External;
+        spec.pillars.streaming = true;
+        let status = ensure_control_plane_network_policies(&context(client), &spec, "data")
+            .await
+            .expect("a status");
+        assert!(status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some(
+                "applied: cnpg-operator-ingress, external-secrets-ingress, spark-operator-ingress, strimzi-operator-ingress, stardelt-operator-ingress, barman-cloud-ingress"
+            )
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/cnpg-operator-ingress",
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/external-secrets-ingress",
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/spark-operator-ingress",
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/strimzi-operator-ingress",
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/stardelt-operator-ingress",
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/barman-cloud-ingress",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn control_plane_network_policies_dry_run_plans_only() {
+        let (client, _requests) = mock_client(false);
+        let spec = platform("none", true);
+        let status = ensure_control_plane_network_policies(&context(client), &spec, "data")
+            .await
+            .expect("a status");
+        assert!(!status.ready);
+        assert_eq!(
+            status.message.as_deref(),
+            Some(
+                "planned (dry-run): NetworkPolicies cnpg-operator-ingress, stardelt-operator-ingress, barman-cloud-ingress"
+            )
         );
     }
 

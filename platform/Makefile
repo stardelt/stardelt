@@ -86,7 +86,7 @@ BASE_DOMAIN ?= $(or $(INGRESS_HOST),alpha.dev.stardelt.io)
 .PHONY: chart-deps chart-template chart-install
 .PHONY: verify-backups verify-backups-identity verify-backups-nova verify-backups-openfga verify-backups-all verify-restore verify-images verify-streaming verify-stream-path verify-compute verify-compute-egress verify-maintenance verify-cronjobs verify-cron-schedule verify-restarts verify-fresh-node verify-fresh-node-product e2e-fresh-node e2e-cleanup verify-backup-config verify-realm-admin verify-seaweedfs-ports verify-metrics verify-pod-security verify-pod-security-baseline verify-warehouse-scale verify-warehouse-autostop sync-realm-admin sync-realm-user-management
 .PHONY: backups verify-pgdump offsite-backup export-recovery-secrets import-recovery-secrets
-.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-airflow-openbao-ports verify-cnpg-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
+.PHONY: sync-oidc-clients verify-oidc-clients verify-mcp verify-trino-tls verify-trino-ports verify-superset-ports verify-airflow-openbao-ports verify-cnpg-ports verify-control-plane-ports verify-trino-auth verify-trino-system-catalog verify-trino-graceful-shutdown sync-trino-group-sync-client sync-pipeline-runner-client sync-dev-client sync-mcp-client sync-mcp-exchange sync-catalog-audience openbao test-openbao-policies seaweedfs-admin
 .PHONY: external-secrets verify-external-secrets eso-stores
 .PHONY: perf-baseline
 
@@ -674,16 +674,22 @@ step-namespace: _context ## The namespace's Pod Security labels: restricted enfo
 
 step-reloader: ## Reloader: restarts a workload when a credential it reads changes
 	@echo "› Reloader (restarts workloads when a credential they read changes)"
+	@echo "› Control-plane ingress policies: manifests/control-plane-network-policy.yaml"
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@helm upgrade --install reloader stakater/reloader --version $(RELOADER_VERSION) $(HELM_FLAGS) -f helm-values/reloader.yaml
 
 step-cnpg: ## The CloudNative-PG operator (the Postgres clusters need it)
 	@echo "› CloudNative-PG operator"
+	@echo "› Control-plane ingress policies: manifests/control-plane-network-policy.yaml"
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@helm upgrade --install cnpg cnpg/cloudnative-pg \
 	  --version $(CNPG_VERSION) \
 	  $(HELM_FLAGS) -f helm-values/cnpg.yaml
 
 step-barman-cloud-plugin: ## The barman-cloud CNPG plugin and the six ObjectStores (platform#192)
 	@echo "› CloudNativePG barman-cloud plugin"
+	@echo "› Control-plane ingress policies: manifests/control-plane-network-policy.yaml"
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@helm upgrade --install barman-cloud cnpg/plugin-barman-cloud \
 	  --version $(PLUGIN_BARMAN_CLOUD_VERSION) \
 	  $(HELM_FLAGS) -f helm-values/barman-cloud.yaml
@@ -874,6 +880,8 @@ exit-status: _context ## The 0.0.4 exit list as one command: every line, its pro
 	@bash scripts/exit-status.sh
 
 install-core: deps _context _helm-repos ## Install the core only (storage+catalog+query+Nova)
+	@echo "› Control-plane ingress policies: manifests/control-plane-network-policy.yaml"
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@echo "› Reloader (restarts workloads when a credential they read changes)"
 	@helm upgrade --install reloader stakater/reloader --version $(RELOADER_VERSION) $(HELM_FLAGS) -f helm-values/reloader.yaml
 
@@ -1028,6 +1036,7 @@ install-spark-demo: _context ## The public demo's Spark sandbox: local mode, no 
 # a stream. Opt-in like `install-kafka` and `install-spark`.
 # ---------------------------------------------------------------------------
 install-spark-operator: deps _context _helm-repos ## Install the Kubeflow Spark Operator (StreamApp runtime)
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@helm upgrade --install spark-operator spark-operator/spark-operator \
 	  --namespace $(NAMESPACE) --version $(SPARK_OPERATOR_VERSION) \
 	  --values helm-values/spark-operator.yaml $(HELM_FLAGS)
@@ -1044,6 +1053,7 @@ install-spark-operator: deps _context _helm-repos ## Install the Kubeflow Spark 
 # timeout (platform#665).
 # ---------------------------------------------------------------------------
 install-kafka: deps _context _helm-repos ## Install the streaming bus (Strimzi + one KRaft Kafka broker)
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@helm upgrade --install strimzi strimzi/strimzi-kafka-operator \
 	  --namespace $(NAMESPACE) --version $(STRIMZI_VERSION) $(HELM_FLAGS) -f helm-values/strimzi.yaml
 	@kubectl wait --for=condition=Established crd/kafkas.kafka.strimzi.io crd/kafkanodepools.kafka.strimzi.io --timeout=120s
@@ -1666,6 +1676,7 @@ sync-catalog-audience: _context ## Converge the live realm so hub and dev-client
 
 # External Secrets Operator (decision D23): syncs a secret store into Kubernetes Secrets. Opt-in.
 external-secrets: deps _context _helm-repos ## Install External Secrets Operator (opt-in)
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@helm upgrade --install external-secrets external-secrets/external-secrets --version $(EXTERNAL_SECRETS_VERSION) $(HELM_FLAGS) -f helm-values/external-secrets.yaml
 
 verify-external-secrets: _context ## Prove external secret mode: ESO, a Fake store, the synced Secret
@@ -1739,6 +1750,9 @@ verify-airflow-openbao-ports: _context ## Only admitted callers reach Airflow an
 
 verify-cnpg-ports: _context ## Only admitted callers reach the CNPG Postgres ports (stardelt/stardelt#4147)
 	@NS=$(NAMESPACE) bash scripts/verify-cnpg-ports.sh
+
+verify-control-plane-ports: _context ## Only admitted callers reach the control-plane ports (stardelt/stardelt#4207)
+	@NS=$(NAMESPACE) bash scripts/verify-control-plane-ports.sh
 
 # The path clients take, end to end: anonymous refusal, the service-account Secret,
 # the user's own token (TRINO_VERIFY_USER_PASSWORD=… adds that check), and
@@ -1852,6 +1866,7 @@ OPERATOR_DIR ?= ../operator
 install-operator: _context ## Install the stardelt Operator (needs ../operator)
 	@test -f $(OPERATOR_DIR)/chart/Chart.yaml || { \
 	  echo "operator chart not found at $(OPERATOR_DIR)/chart — set OPERATOR_DIR"; exit 1; }
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@# The namespace carries the Pod Security floor: `helm --create-namespace` creates it without
 	@# labels, and the operator then finds no `pod-security.kubernetes.io/*` label to keep
 	@# (stardelt/stardelt#1706). Same order as the release's install.yaml (namespace first), and
@@ -1889,6 +1904,7 @@ uninstall: _context ## Uninstall all stardelt components (reverse order)
 	@kubectl delete -f manifests/superset-network-policy.yaml --ignore-not-found
 	@kubectl delete -f manifests/airflow-network-policy.yaml  --ignore-not-found
 	@kubectl delete -f manifests/cnpg-network-policy.yaml     --ignore-not-found
+	@kubectl delete -f manifests/control-plane-network-policy.yaml --ignore-not-found
 	@kubectl delete -f manifests/openbao-network-policy.yaml  --ignore-not-found
 	@kubectl delete -f manifests/trino-tls.yaml               --ignore-not-found
 	@kubectl delete -f manifests/nova-deployment.yaml        --ignore-not-found

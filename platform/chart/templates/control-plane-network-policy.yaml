@@ -1,0 +1,65 @@
+{{- /* The control plane's ingress gate (stardelt/stardelt#4207, #3098 slice 6).
+       Only the components the umbrella chart itself installs are rendered here:
+       CNPG (`cnpg-operator-ingress`) and the barman-cloud plugin
+       (`barman-cloud-ingress`). External Secrets, Spark Operator, Strimzi,
+       Reloader and the stardelt operator are not sub-charts of this chart, so
+       their policies live in `platform/manifests/control-plane-network-policy.yaml`
+       and the operator twin only. */ -}}
+{{- if .Values.cloudnative-pg.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cnpg-operator-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cloudnative-pg
+  policyTypes: [Ingress]
+  ingress:
+    # Conversion/validating webhook: the kube-apiserver calls 9443. Port-scoped
+    # only — a peer selector cannot name the apiserver across CNIs.
+    - ports:
+        - protocol: TCP
+          port: 9443
+    # Metrics: Prometheus scrapes 8080 from any namespace.
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+{{- end }}
+{{- if .Values.postgres.backup.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: barman-cloud-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: plugin-barman-cloud
+  policyTypes: [Ingress]
+  ingress:
+    # The CNPG plugin gRPC server (9090): the instance pods (whose plugin
+    # sidecars call it for backups and restores) and the CNPG operator only.
+    # Port 8081 is the kubelet probe only, served from the node, and needs no
+    # rule.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: cloudnative-pg
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+      ports:
+        - protocol: TCP
+          port: 9090
+{{- end }}
