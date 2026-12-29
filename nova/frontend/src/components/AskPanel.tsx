@@ -20,7 +20,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPendingAction, type AskPrevious, type ModelEndpoint } from '../api'
+import { ApiError, api, errorMessage, type AskAnswer, type AskConversationSummary, type AskPendingAction, type AskPrevious, type ContextRef, type ModelEndpoint } from '../api'
 import { carryThread, modeOfTurns, restoredTurns, turnsToThread } from '../agentThread'
 import { waitForAgentPodRunning } from '../agentPods'
 import { ASK_RUNS_KEY, broadcastRunStarted, useAskRuns } from '../agentRuns'
@@ -124,6 +124,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
 }) {
   const navigate = useNavigate()
   const [question, setQuestion] = useState('')
+  // Assets pinned to the next question (`@` in the composer, #4217).
+  const [context, setContext] = useState<ContextRef[]>([])
   // The mode this question runs in (#2875): Ask reads only, Agent may propose a change.
   const [mode, setMode] = useState<AgentMode>('ask')
   const [turns, setTurns] = useState<ThreadTurn[]>([])
@@ -205,10 +207,12 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     const index = turns.length
     const controller = new AbortController()
     abort.current = controller
+    const pinned = context
     setTurns(current => [...current, { question: q, steps: [] }])
     // Asking means the person is at the conversation's end (#2494, D2).
     scrolledUp.current = false
     setQuestion('')
+    setContext([])
     setBusy(true)
     try {
       const endpoint = selected === 'auto' ? undefined : selected
@@ -223,6 +227,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
         {
           question: q,
           mode,
+          ...(pinned.length ? { context: pinned } : {}),
           ...(followUp ? { previous: followUp } : {}),
           ...(endpoint ? { endpoint } : {}),
           ...(thread.length ? { thread } : {}),
@@ -352,6 +357,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
     setThreadStart(turns.length)
     setConversation(null)
     setMode('ask')
+    setContext([])
   }
 
   /** Open this conversation on the full page: the turns go on there (D6). */
@@ -413,6 +419,7 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
       setThreadStart(0)
       setFollowUp(null)
       setMode(modeOfTurns(restored))
+      setContext([])
       scrolledUp.current = false
       setShowHistory(false)
     } catch {
@@ -647,6 +654,8 @@ export default function AskPanel({ endpoints, onClose, initialQuestion, onInitia
           onMode={setMode}
           agentBlocked={agentBlocked}
           valuesNote={note}
+          context={context}
+          onContext={setContext}
           inputRef={inputRef}
           recall={turns[turns.length - 1]?.question}
         >

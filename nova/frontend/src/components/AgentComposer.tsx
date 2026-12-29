@@ -12,10 +12,11 @@
  * field does not move focus, so the control is reachable without leaving the question.
  * **↑** in the empty field recalls the last question.
  */
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
-import type { Me, ModelEndpoint } from '../api'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import type { ContextRef, Me, ModelEndpoint } from '../api'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { ContextChips, ContextPicker } from './ContextPicker'
 
 /** One line of the field, and the most it shows before it scrolls. */
 const LINE = 24
@@ -75,11 +76,15 @@ export const MODES = [
 /** The mode the switch is on, and how to choose another (D1 of #2872). */
 export type AgentMode = (typeof MODES)[number]['mode']
 
-export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, agentBlocked, valuesNote: note, children, inputRef, recall }: {
+export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onMode, agentBlocked, valuesNote: note, context, onContext, children, inputRef, recall }: {
   value: string
   onChange: (value: string) => void
   /** Send the question now. */
   onSend: () => void
+  /** The assets pinned to this question (`@` in the composer), shown as chips. */
+  context: ContextRef[]
+  /** Add or remove a pinned asset, or clear them after a question is sent. */
+  onContext: (context: ContextRef[]) => void
   /** A question is running: the send button is **Stop**. */
   busy: boolean
   onStop: () => void
@@ -103,6 +108,7 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
 }) {
   const own = useRef<HTMLTextAreaElement>(null)
   const field = inputRef ?? own
+  const [pickerOpen, setPickerOpen] = useState(false)
 
   // A restriction that appears while Agent is chosen — the person picked an endpoint that
   // may not act — puts the next question back in Ask.
@@ -126,6 +132,7 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
         onSend()
       }}
     >
+      <ContextChips value={context} onRemove={index => onContext(context.filter((_, i) => i !== index))} />
       <div className="flex items-end gap-2">
         <textarea
           ref={field}
@@ -135,7 +142,22 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
           placeholder={mode === 'ask' ? 'Ask about your data…' : 'Tell the agent what to do…'}
           aria-label="Ask the agent a question"
           value={value}
-          onChange={e => onChange(e.target.value)}
+          onChange={e => {
+            const next = e.target.value
+            const caret = e.target.selectionStart ?? next.length
+            // `@` at the start of a word opens the picker and leaves the question intact.
+            if (
+              next.length === value.length + 1 &&
+              caret > 0 &&
+              next[caret - 1] === '@' &&
+              (caret === 1 || /\s/.test(next[caret - 2] ?? ''))
+            ) {
+              onChange(next.slice(0, caret - 1) + next.slice(caret))
+              setPickerOpen(true)
+              return
+            }
+            onChange(next)
+          }}
           onKeyDown={e => {
             // Enter sends; Shift+Enter is the newline a longer question needs.
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -204,6 +226,7 @@ export function AgentComposer({ value, onChange, onSend, busy, onStop, mode, onM
             )
           })}
         </div>
+        <ContextPicker value={context} onChange={onContext} open={pickerOpen} onOpenChange={setPickerOpen} />
         {note && (
           <span className="text-xs text-text-mute" data-testid="agent-values-note">{note}</span>
         )}

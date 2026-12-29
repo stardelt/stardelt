@@ -540,12 +540,20 @@ export type AskTurn = {
   answer: string
 }
 
+/** The kinds of asset a person may pin to a question (`Pinned context`, #4217). */
+export type ContextKind = Schema<'ContextKind'>
+
+/** One pinned asset on a question: the shape `POST /api/ask` and its siblings accept (#4217). */
+export type ContextRef = Schema<'ContextRef'>
+
 /**
  * The body of `POST /api/ask/stream` (stardelt/stardelt#2418): `/api/ask`'s body, sent as the
  * stream's own request.
  */
 export type AskStreamBody = {
   question: string
+  /** Assets pinned for this question (`@` in the composer), at most 10 (#4217). */
+  context?: ContextRef[]
   /** The answered turn this question refines (`previous`, nova#2341). */
   previous?: AskPrevious
   /** The conversation so far (`thread`, stardelt/stardelt#2434). */
@@ -1905,7 +1913,7 @@ async function askStream(body: AskStreamBody, handlers: AskStreamHandlers = {}):
  * mode the stream may also carry one `pending` event with the checked plan. */
 async function agentPodAskStream(
   name: string,
-  body: { question: string; thread: AskTurn[]; mode: 'ask' | 'agent' },
+  body: { question: string; thread: AskTurn[]; mode: 'ask' | 'agent'; context?: ContextRef[] },
   handlers: AskStreamHandlers = {},
 ): Promise<void> {
   await streamAnswer(`/api/agent-pods/${seg(name)}/ask`, body, handlers)
@@ -2231,10 +2239,11 @@ export const api = {
    * `mode` is left out by default: Nova answers in `ask` mode when the endpoint can use
    * tools and in `sql` mode otherwise, and the answer says which (stardelt/stardelt#2365).
    */
-  ask:          (question: string, catalog?: string, previous?: AskPrevious, endpoint?: string, mode?: 'ask' | 'agent' | 'sql', thread?: AskTurn[], conversation?: number) => {
+  ask:          (question: string, catalog?: string, previous?: AskPrevious, endpoint?: string, mode?: 'ask' | 'agent' | 'sql', thread?: AskTurn[], conversation?: number, context?: ContextRef[]) => {
     const qs = catalog ? `?catalog=${encodeURIComponent(catalog)}` : ''
     return jpost<AskAnswer>(`/api/ask${qs}`, {
       question,
+      ...(context && context.length ? { context } : {}),
       ...(previous ? { previous } : {}),
       ...(endpoint ? { endpoint } : {}),
       ...(mode ? { mode } : {}),

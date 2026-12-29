@@ -110,11 +110,58 @@ impl AskMode {
     }
 }
 
+/// The kinds of asset a person may pin to a question (`Pinned context`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContextKind {
+    Catalog,
+    Table,
+    Pipeline,
+    Notebook,
+    Volume,
+}
+
+impl ContextKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ContextKind::Catalog => "catalog",
+            ContextKind::Table => "table",
+            ContextKind::Pipeline => "pipeline",
+            ContextKind::Notebook => "notebook",
+            ContextKind::Volume => "volume",
+        }
+    }
+}
+
+/// One pinned asset on a question: an asset the person picked in the composer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ContextRef {
+    /// The asset kind.
+    pub kind: ContextKind,
+    /// The asset id: a catalog name, `catalog.namespace.table`, `namespace/name` for a
+    /// pipeline, `group/name` for a notebook, or a volume name.
+    pub id: String,
+    /// A short label the person saw, for the `Pinned context` section.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// The most pinned references one request may carry.
+const MAX_CONTEXT_REFS: usize = 10;
+/// The longest pinned reference id.
+const MAX_CONTEXT_ID_CHARS: usize = 256;
+
 /// `POST /api/ask` body.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct AskRequest {
     /// The question, in words, 1 to 2000 characters.
     pub question: String,
+    /// Assets the person pinned for this question (`@` in the composer), at most 10. Each is
+    /// checked for the caller's read access before it reaches a prompt; unreadable ones are
+    /// silently dropped.
+    #[serde(default)]
+    pub context: Vec<ContextRef>,
     /// The turn this question refines (the panel's last answered turn), or absent.
     #[serde(default)]
     pub previous: Option<AskPrevious>,
@@ -1232,6 +1279,8 @@ struct AgentAsk<'a> {
     previous: Option<&'a AskPrevious>,
     /// The conversation so far; when it is not empty, `previous` is not used (D2).
     thread: &'a [AskTurn],
+    /// The validated `Pinned context` section for the turn prompt, or empty.
+    pinned_context: &'a str,
     /// The endpoints the question may ask, in order: the named one, or the auto ranking.
     endpoints: &'a [(String, ModelEndpoint)],
     /// The MCP tool list (`mcp::tools()`): its `read` entries are offered (#2876, #3263).
@@ -1525,6 +1574,7 @@ fn agent_messages_for(
     thread: &[AskTurn],
     previous: Option<&AskPrevious>,
     question: &str,
+    pinned: &str,
 ) -> Value {
     let mut messages: Vec<Value> = vec![json!({
         "role": "system",
@@ -1542,14 +1592,19 @@ fn agent_messages_for(
             messages.push(json!({"role": "assistant", "content": turn.answer}));
         }
     }
-    messages.push(json!({"role": "user", "content": question}));
+    let content = if pinned.is_empty() {
+        question.to_string()
+    } else {
+        format!("{question}\n\n{pinned}")
+    };
+    messages.push(json!({"role": "user", "content": content}));
     Value::Array(messages)
 }
 
 /// The messages one agent question sends under the built-in defaults.
 #[cfg(test)]
 fn agent_messages(thread: &[AskTurn], previous: Option<&AskPrevious>, question: &str) -> Value {
-    agent_messages_for(&crate::mcp::tools(), thread, previous, question)
+    agent_messages_for(&crate::mcp::tools(), thread, previous, question, "")
 }
 
 /// The agent path: the model works with the read-only tools and answers in words (D1–D6).
@@ -1561,7 +1616,13 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     };
     // #3263: both modes are read-only at the tool level — metadata writes are plan steps gated by approval.
     let (offered, writes) = capabilities(plan.mode, plan.state.stage_kind, plan.mcp_tools);
-    let messages = agent_messages_for(plan.mcp_tools, plan.thread, plan.previous, plan.question);
+    let messages = agent_messages_for(
+        plan.mcp_tools,
+        plan.thread,
+        plan.previous,
+        plan.question,
+        plan.pinned_context,
+    );
     // A fallback endpoint that cannot use tools cannot do what this question asks for.
     let endpoints: Vec<(String, ModelEndpoint)> = plan
         .endpoints
@@ -2016,6 +2077,248 @@ pub(crate) fn thread_refusal(thread: &[AskTurn]) -> Option<String> {
     None
 }
 
+/// Why pinned context references may not be sent, or `None` when they may.
+pub(crate) fn context_refusal(context: &[ContextRef]) -> Option<String> {
+    if context.len() > MAX_CONTEXT_REFS {
+        return Some(format!(
+            "at most {MAX_CONTEXT_REFS} context references are allowed"
+        ));
+    }
+    for reference in context {
+        if reference.id.trim().is_empty() || reference.id.chars().count() > MAX_CONTEXT_ID_CHARS {
+            return Some(format!(
+                "each context id must be 1 to {MAX_CONTEXT_ID_CHARS} characters"
+            ));
+        }
+    }
+    None
+}
+
+/// The validated pinned context a turn carries: the refs to put in the prompt, and the
+/// pinned tables to add to the `sql` mode candidate list.
+#[derive(Default)]
+pub(crate) struct ResolvedContext {
+    pub refs: Vec<crate::agent_prompt::PinnedContextRef>,
+    pub tables: Vec<AskTable>,
+}
+
+/// The `catalog.namespace.table` parts of a pinned table id.
+fn pinned_table(id: &str) -> Option<AskTable> {
+    let parts: Vec<&str> = id.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    Some(AskTable {
+        catalog: parts[0].to_string(),
+        namespace: parts[1].to_string(),
+        table: parts[2].to_string(),
+    })
+}
+
+/// The ids of the pipelines the caller may read, both as `namespace/name` and as `name`.
+async fn visible_pipeline_ids(
+    state: &Arc<AppState>,
+    identity: &crate::auth::Identity,
+) -> Vec<String> {
+    let Some(resources) = crate::pipelines::resources(state) else {
+        return Vec::new();
+    };
+    let Ok(list) = resources.list().await else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for resource in list {
+        let spec = resource.get("spec").unwrap_or(&Value::Null);
+        if !crate::pipelines::visible(identity, spec) {
+            continue;
+        }
+        let Some(name) = resource.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let namespace = resource
+            .pointer("/metadata/namespace")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        ids.push(format!("{namespace}/{name}"));
+        ids.push(name.to_string());
+    }
+    ids
+}
+
+/// The `group/name` ids of the notebooks the caller may read.
+async fn visible_notebook_ids(
+    state: &Arc<AppState>,
+    principal: &crate::auth::Principal,
+) -> Vec<String> {
+    let response = crate::notebooks::list(
+        State(Arc::clone(state)),
+        Some(axum::Extension(principal.clone())),
+    )
+    .await;
+    let (status, body) = body_of(response).await;
+    if status != StatusCode::OK {
+        return Vec::new();
+    }
+    body.as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let group = row.get("group")?.as_str()?;
+                    let name = row.get("name")?.as_str()?;
+                    Some(format!("{group}/{name}"))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The names of the volumes the caller may read.
+async fn visible_volume_ids(
+    state: &Arc<AppState>,
+    principal: &crate::auth::Principal,
+) -> Vec<String> {
+    let response = crate::volumes::list(
+        State(Arc::clone(state)),
+        Some(axum::Extension(principal.clone())),
+    )
+    .await;
+    let (status, body) = body_of(response).await;
+    if status != StatusCode::OK {
+        return Vec::new();
+    }
+    body.as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| {
+                    row.get("verbs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|verbs| {
+                            verbs
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .any(|verb| verb == "read" || verb == "manage")
+                        })
+                })
+                .filter_map(|row| row.get("name")?.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Validate the caller's read access to every pinned reference and enrich readable tables
+/// with their documentation's guide. Unreadable refs are silently dropped: no metadata of an
+/// asset the caller cannot read reaches the prompt.
+pub(crate) async fn resolve_context(
+    state: &Arc<AppState>,
+    caller: &Option<axum::Extension<crate::auth::Principal>>,
+    refs: &[ContextRef],
+) -> ResolvedContext {
+    if refs.is_empty() {
+        return ResolvedContext::default();
+    }
+    let principal = caller.as_ref().map(|extension| &extension.0);
+    let who = tool_principal(principal, state);
+    let needs = |kind: ContextKind| refs.iter().any(|reference| reference.kind == kind);
+    let catalogs = if needs(ContextKind::Catalog) {
+        crate::catalog::allowed_catalogs(state, principal)
+            .await
+            .unwrap_or_default()
+    } else {
+        std::collections::BTreeSet::new()
+    };
+    let pipeline_ids = if needs(ContextKind::Pipeline) {
+        visible_pipeline_ids(state, &who.identity).await
+    } else {
+        Vec::new()
+    };
+    let notebook_ids = if needs(ContextKind::Notebook) {
+        visible_notebook_ids(state, &who).await
+    } else {
+        Vec::new()
+    };
+    let volume_ids = if needs(ContextKind::Volume) {
+        visible_volume_ids(state, &who).await
+    } else {
+        Vec::new()
+    };
+    let mut resolved = ResolvedContext::default();
+    for reference in refs {
+        let id = reference.id.trim();
+        let label = reference
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string);
+        match reference.kind {
+            ContextKind::Catalog => {
+                if catalogs.contains(id) {
+                    resolved.refs.push(crate::agent_prompt::PinnedContextRef {
+                        kind: reference.kind.as_str(),
+                        id: id.to_string(),
+                        label,
+                        guide: None,
+                    });
+                }
+            }
+            ContextKind::Table => {
+                let Some(table) = pinned_table(id) else {
+                    continue;
+                };
+                let Ok((_catalog, documentation)) = crate::catalog_docs::documentation_for(
+                    state,
+                    principal,
+                    Some(&table.catalog),
+                    &table.namespace,
+                    &table.table,
+                )
+                .await
+                else {
+                    continue;
+                };
+                resolved.tables.push(table);
+                resolved.refs.push(crate::agent_prompt::PinnedContextRef {
+                    kind: reference.kind.as_str(),
+                    id: id.to_string(),
+                    label,
+                    guide: documentation.guide,
+                });
+            }
+            ContextKind::Pipeline => {
+                if pipeline_ids.iter().any(|known| known == id) {
+                    resolved.refs.push(crate::agent_prompt::PinnedContextRef {
+                        kind: reference.kind.as_str(),
+                        id: id.to_string(),
+                        label,
+                        guide: None,
+                    });
+                }
+            }
+            ContextKind::Notebook => {
+                if notebook_ids.iter().any(|known| known == id) {
+                    resolved.refs.push(crate::agent_prompt::PinnedContextRef {
+                        kind: reference.kind.as_str(),
+                        id: id.to_string(),
+                        label,
+                        guide: None,
+                    });
+                }
+            }
+            ContextKind::Volume => {
+                if volume_ids.iter().any(|known| known == id) {
+                    resolved.refs.push(crate::agent_prompt::PinnedContextRef {
+                        kind: reference.kind.as_str(),
+                        id: id.to_string(),
+                        label,
+                        guide: None,
+                    });
+                }
+            }
+        }
+    }
+    resolved
+}
+
 /// Two table names are the same table when all three parts are equal.
 fn same_table(a: &AskTable, b: &AskTable) -> bool {
     a.catalog == b.catalog && a.namespace == b.namespace && a.table == b.table
@@ -2180,7 +2483,12 @@ fn drop_unreadable(candidates: Vec<AskTable>, docs: Vec<Value>) -> (Vec<AskTable
 /// The user message: the previous turn in words when this question refines it, the question,
 /// and the candidate tables' documentation. `previous.question` follows the question's own
 /// limit, its statement the 8000-character one.
-fn user_text_of(question: &str, previous: Option<&AskPrevious>, context: &Value) -> String {
+fn user_text_of(
+    question: &str,
+    previous: Option<&AskPrevious>,
+    context: &Value,
+    pinned: &str,
+) -> String {
     let before = previous
         .map(|previous| {
             format!(
@@ -2189,8 +2497,13 @@ fn user_text_of(question: &str, previous: Option<&AskPrevious>, context: &Value)
             )
         })
         .unwrap_or_default();
+    let pinned = if pinned.is_empty() {
+        String::new()
+    } else {
+        format!("{pinned}\n\n")
+    };
     format!(
-        "{before}The question: {question}\n\nThe tables you may use, with their documentation:\n{context}"
+        "{before}{pinned}The question: {question}\n\nThe tables you may use, with their documentation:\n{context}"
     )
 }
 
@@ -2355,6 +2668,9 @@ async fn answer_question_with_limit(
     if let Some(refusal) = thread_refusal(&request.thread) {
         return refused(StatusCode::BAD_REQUEST, refusal);
     }
+    if let Some(refusal) = context_refusal(&request.context) {
+        return refused(StatusCode::BAD_REQUEST, refusal);
+    }
     let Some(pool) = state.db.as_ref() else {
         return refused(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2470,6 +2786,8 @@ async fn answer_question_with_limit(
     } else {
         endpoints
     };
+    let resolved = resolve_context(&state, &caller, &request.context).await;
+    let pinned = crate::agent_prompt::pinned_context_section(&resolved.refs);
     if matches!(mode, AskMode::Ask | AskMode::Agent) {
         let tools = mcp_tools.expect("checked by can_use_tools");
         return agent_ask(AgentAsk {
@@ -2480,6 +2798,7 @@ async fn answer_question_with_limit(
             origin,
             previous: request.previous.as_ref(),
             thread: &request.thread,
+            pinned_context: &pinned,
             endpoints: &endpoints,
             mcp_tools: &tools,
             mode,
@@ -2528,8 +2847,10 @@ async fn answer_question_with_limit(
     };
     // A follow-up keeps the previous turn's tables first, so a question that names no table
     // still has the statement it refines.
-    let mut candidates =
-        follow_up_candidates(request.previous.as_ref(), merge_candidates(named, searched));
+    let mut candidates = merge_candidates(
+        resolved.tables.clone(),
+        follow_up_candidates(request.previous.as_ref(), merge_candidates(named, searched)),
+    );
     if candidates.is_empty() {
         let mut body = no_table_answer(
             first_name.clone(),
@@ -2608,7 +2929,7 @@ async fn answer_question_with_limit(
     }
 
     let context = context_of(&candidates, &docs, &verified, &metrics);
-    let user_text = user_text_of(&question, request.previous.as_ref(), &context);
+    let user_text = user_text_of(&question, request.previous.as_ref(), &context, &pinned);
     let messages = json!([
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_text},
@@ -3074,6 +3395,10 @@ const MAX_JOB_GOAL_CHARS: usize = MAX_QUESTION_CHARS;
 pub(crate) struct AskJobRequest {
     /// The goal the Agent works toward, 1 to 2000 characters after trimming.
     pub goal: String,
+    /// Assets the person pinned to the job (`@` in the composer), at most 10. Each is checked
+    /// for the caller's read access before it reaches a prompt.
+    #[serde(default)]
+    pub context: Vec<ContextRef>,
     /// The `ModelEndpoint` that answers; absent or `auto` uses auto mode.
     #[serde(default)]
     pub endpoint: Option<String>,
@@ -3112,6 +3437,9 @@ pub(crate) async fn ask_jobs_create(
             StatusCode::BAD_REQUEST,
             format!("a goal is required: 1 to {MAX_JOB_GOAL_CHARS} characters"),
         );
+    }
+    if let Some(refusal) = context_refusal(&request.context) {
+        return fail(StatusCode::BAD_REQUEST, refusal);
     }
     let origin = match request.origin.as_deref().unwrap_or("autonomous") {
         "autonomous" => "autonomous",
@@ -3162,6 +3490,7 @@ pub(crate) async fn ask_jobs_create(
     let task_state = Arc::clone(&state);
     let task_id = job.id.clone();
     let endpoint = request.endpoint;
+    let context = request.context;
     crate::agent_jobs::spawn_tracked(&job.id, None, async move {
         let _guard = crate::agent_jobs::LiveGuard::new(pool.clone(), task_id.clone());
         let writer = EventWriter::start(pool.clone(), task_id.clone(), None);
@@ -3177,6 +3506,7 @@ pub(crate) async fn ask_jobs_create(
         };
         let ask_request = AskRequest {
             question: goal,
+            context,
             previous: None,
             thread: Vec::new(),
             endpoint,
@@ -5306,6 +5636,147 @@ mod tests {
         );
     }
 
+    fn context_ref(kind: ContextKind, id: &str) -> ContextRef {
+        ContextRef {
+            kind,
+            id: id.into(),
+            label: None,
+        }
+    }
+
+    #[test]
+    fn context_ref_refuses_more_than_ten_empty_and_overlong_ids() {
+        let rows = |n: usize| -> Vec<ContextRef> {
+            (0..n)
+                .map(|i| context_ref(ContextKind::Catalog, &format!("c{i}")))
+                .collect()
+        };
+        assert_eq!(context_refusal(&[]), None);
+        assert_eq!(context_refusal(&rows(MAX_CONTEXT_REFS)), None);
+        let refusal = context_refusal(&rows(MAX_CONTEXT_REFS + 1)).expect("11 refs refused");
+        assert!(refusal.contains("10"), "{refusal}");
+        let empty = context_ref(ContextKind::Table, "   ");
+        assert!(context_refusal(&[empty]).is_some());
+        let long = context_ref(ContextKind::Table, &"x".repeat(MAX_CONTEXT_ID_CHARS + 1));
+        assert!(context_refusal(&[long]).is_some());
+        let at_limit = context_ref(ContextKind::Table, &"x".repeat(MAX_CONTEXT_ID_CHARS));
+        assert_eq!(context_refusal(&[at_limit]), None);
+    }
+
+    #[tokio::test]
+    async fn context_validation_is_a_400_before_the_state_store() {
+        let app = app(crate::router_tests::test_state());
+        let many = json!({
+            "question": "how many rows?",
+            "context": (0..11)
+                .map(|i| json!({"kind": "catalog", "id": format!("c{i}")}))
+                .collect::<Vec<_>>(),
+        });
+        let (status, body, cache) = ask_body_call(&app, many).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap_or_default().contains("10"));
+        assert_eq!(cache.as_deref(), Some("no-store"));
+
+        let empty = json!({
+            "question": "how many rows?",
+            "context": [{"kind": "table", "id": ""}],
+        });
+        let (status, body, _) = ask_body_call(&app, empty).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("context id")
+        );
+
+        let long = json!({
+            "question": "how many rows?",
+            "context": [{"kind": "table", "id": "x".repeat(257)}],
+        });
+        let (status, _, _) = ask_body_call(&app, long).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let ten = json!({
+            "question": "how many rows?",
+            "context": (0..10)
+                .map(|i| json!({"kind": "catalog", "id": format!("c{i}")}))
+                .collect::<Vec<_>>(),
+        });
+        let (status, _, _) = ask_body_call(&app, ten).await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ten refs pass validation and reach the state store"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_context_drops_refs_the_caller_cannot_read() {
+        let state = crate::router_tests::test_state();
+        let allowed = state.warehouse_name.clone();
+        let refs = vec![
+            context_ref(ContextKind::Catalog, &allowed),
+            context_ref(ContextKind::Catalog, "secret"),
+            context_ref(ContextKind::Table, &format!("{allowed}.shop.sales")),
+            context_ref(ContextKind::Pipeline, "default/daily"),
+            context_ref(ContextKind::Notebook, "analytics/report.ipynb"),
+            context_ref(ContextKind::Volume, "data"),
+        ];
+        let resolved = resolve_context(&state, &None, &refs).await;
+        assert_eq!(resolved.refs.len(), 1);
+        assert_eq!(resolved.refs[0].kind, "catalog");
+        assert_eq!(resolved.refs[0].id, allowed);
+        assert!(resolved.tables.is_empty());
+        let prompt = crate::agent_prompt::pinned_context_section(&resolved.refs);
+        assert!(!prompt.contains("secret"), "{prompt}");
+        assert!(!prompt.contains("shop.sales"), "{prompt}");
+    }
+
+    #[test]
+    fn pinned_table_guide_reaches_sql_and_agent_turn_prompts() {
+        let pinned =
+            crate::agent_prompt::pinned_context_section(&[crate::agent_prompt::PinnedContextRef {
+                kind: "table",
+                id: "gold.shop.sales".into(),
+                label: Some("Sales".into()),
+                guide: Some("Only count rows where status = 'paid'.".into()),
+            }]);
+        assert!(pinned.contains("Pinned context"), "{pinned}");
+        let sql_prompt = user_text_of("how much did we sell?", None, &json!([]), &pinned);
+        assert!(sql_prompt.contains("gold.shop.sales"), "{sql_prompt}");
+        assert!(
+            sql_prompt.contains("Only count rows where status = 'paid'."),
+            "{sql_prompt}"
+        );
+        let messages = agent_messages_for(
+            &crate::mcp::tools(),
+            &[],
+            None,
+            "how much did we sell?",
+            &pinned,
+        );
+        let last = messages
+            .as_array()
+            .and_then(|items| items.last())
+            .and_then(|item| item.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(last.contains("Pinned context"), "{last}");
+        assert!(
+            last.contains("Only count rows where status = 'paid'."),
+            "{last}"
+        );
+    }
+
+    #[test]
+    fn pinned_tables_are_candidates_before_search_matches() {
+        let pinned = full("gold", "shop", "sales");
+        let searched = full("silver", "shop", "customers");
+        let merged = merge_candidates(vec![pinned.clone()], vec![searched.clone(), pinned.clone()]);
+        assert_eq!(merged, vec![pinned, searched]);
+    }
+
     #[test]
     fn a_follow_up_keeps_the_previous_tables_when_the_new_words_match_none() {
         let previous = previous_turn();
@@ -5320,6 +5791,7 @@ mod tests {
             "rewrite the query to find only org domains",
             Some(&previous),
             &context,
+            "",
         );
         assert!(
             prompt.contains("bronze.public_db.rnacentral_databases"),
@@ -5428,7 +5900,7 @@ mod tests {
     #[test]
     fn a_follow_up_puts_the_previous_statement_in_the_prompt() {
         let previous = previous_turn();
-        let prompt = user_text_of("only org domains", Some(&previous), &json!([]));
+        let prompt = user_text_of("only org domains", Some(&previous), &json!([]), "");
         assert!(prompt.contains("Its statement:"), "{prompt}");
         assert!(prompt.contains(&previous.sql), "{prompt}");
         assert!(
@@ -5447,7 +5919,7 @@ mod tests {
             "{prompt}"
         );
         // A plain question carries none of the previous turn.
-        let plain = user_text_of("how many rows?", None, &json!([]));
+        let plain = user_text_of("how many rows?", None, &json!([]), "");
         assert!(!plain.contains("Its statement:"));
         assert!(plain.starts_with("The question: how many rows?"));
     }
