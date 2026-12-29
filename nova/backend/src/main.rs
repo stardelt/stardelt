@@ -190,6 +190,7 @@ mod user_settings;
 mod verified_queries;
 mod version;
 mod volume_files;
+mod volume_move;
 mod volumes;
 mod warehouses;
 mod web_fetch;

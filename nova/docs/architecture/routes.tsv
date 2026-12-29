@@ -208,6 +208,7 @@ POST	/api/transfer	data	main	signed-in
 POST	/api/update-check	update	main	admin
 POST	/api/v1/lineage	query_log_collector	query_log_collector	internal listener
 POST	/api/verified-queries/{id}/check	verified_queries	main	signed-in
+POST	/api/volumes/{name}/move	volume_move	volume_files	signed-in
 POST	/api/volumes/{name}/presign	volume_files	volume_files	signed-in
 POST	/api/warehouses/{name}/start	warehouses	main	signed-in
 POST	/api/workspace/start	workspace	main	signed-in

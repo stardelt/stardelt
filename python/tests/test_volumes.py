@@ -122,6 +122,39 @@ def test_bad_names_and_paths_are_refused_before_a_request():
     assert "volume" in stardelt.__all__
 
 
+def test_move_posts_paths_and_the_overwrite_flag():
+    answer = {"from": "raw/", "to": "archive/", "moved": [{"from": "raw/a.csv", "to": "archive/a.csv"}]}
+    c, session = client(FakeResponse(payload=answer))
+    v = volumes.Volume("landing", client=c)
+    assert v.move("raw/", "archive/") == answer
+    method, url, kwargs = session.calls[0]
+    assert (method, url) == ("POST", "https://nova.example/api/volumes/landing/move")
+    assert kwargs["json"] == {"from": "raw/", "to": "archive/"}
+    assert kwargs["headers"]["Authorization"] == f"Bearer {CANARY}"
+
+    c2, session2 = client(FakeResponse(payload=answer))
+    v2 = volumes.Volume("landing", client=c2)
+    v2.move("a.csv", "b.csv", overwrite=True)
+    assert session2.calls[0][2]["json"] == {"from": "a.csv", "to": "b.csv", "overwrite": True}
+
+
+def test_move_refusals_map_to_python_errors():
+    c, _ = client(FakeResponse(status=403, payload={"error": "your grant does not include write"}))
+    v = volumes.Volume("landing", client=c)
+    with pytest.raises(PermissionError, match=r"you may not write volume 'landing'"):
+        v.move("a.csv", "b.csv")
+
+    c2, _ = client(FakeResponse(status=409, payload={"error": "already has b.csv", "code": "file_exists"}))
+    v2 = volumes.Volume("landing", client=c2)
+    with pytest.raises(FileExistsError):
+        v2.move("a.csv", "b.csv")
+
+    c3, _ = client(FakeResponse(status=404, payload={"error": "no file a.csv", "code": "file_not_found"}))
+    v3 = volumes.Volume("landing", client=c3)
+    with pytest.raises(FileNotFoundError):
+        v3.move("a.csv", "b.csv")
+
+
 def test_overwrite_sends_the_flag_and_an_existing_file_is_file_exists_error():
     c, _ = client(FakeResponse(status=409, payload={
         "error": "volume landing already has a.csv; send overwrite=true to replace it",

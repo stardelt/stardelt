@@ -853,6 +853,10 @@
       "class": "read",
       "exposed": true
     },
+    "volume_files_move": {
+      "class": "data",
+      "exposed": true
+    },
     "volume_files_presign": {
       "class": "data",
       "exposed": false

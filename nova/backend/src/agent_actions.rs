@@ -80,7 +80,7 @@ pub(crate) const PLAN_OPERATIONS: &[(&str, &str)] = &[
 ];
 
 /// The plan operations that take a JSON request body (#3100 slice 5b, slice 5c, slice 5d): the
-/// six metadata writes of the person's own annotations, refused in production, and the ten data
+/// six metadata writes of the person's own annotations, refused in production, and the eleven data
 /// and execute writes, planned in production as `pipeline_start` is. A step for one carries
 /// `body`, checked against the operation's request schema before it is proposed.
 pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
@@ -100,6 +100,7 @@ pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
     ("eval_run_create", "execute"),
     ("ingest_upload", "data"),
     ("tables_transfer", "data"),
+    ("volume_files_move", "data"),
 ];
 
 /// One plannable operation and its class, from either list.

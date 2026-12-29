@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, errorMessage, volumeFileUrl, type VolumeEntry } from '../api'
+import { ApiError, api, errorMessage, volumeFileUrl, type VolumeEntry } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
@@ -12,6 +12,7 @@ import { formatBytes, formatTime } from '../format'
 import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog'
 import { Input } from '../components/ui/input'
+import { Label } from '../components/ui/label'
 
 /**
  * One volume, one folder at a time (stardelt/stardelt#93 slice 2): a breadcrumb, the entries
@@ -70,6 +71,7 @@ export default function VolumeFiles() {
     },
   })
   const [deleting, setDeleting] = useState<string | null>(null)
+  const [moving, setMoving] = useState<VolumeEntry | null>(null)
   const [previewing, setPreviewing] = useState<VolumeEntry | null>(null)
   const [newFolder, setNewFolder] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -221,6 +223,11 @@ export default function VolumeFiles() {
                           Copy path
                         </Button>
                       )}
+                      {canWrite && (
+                        <Button variant="ghost" size="xs" onClick={() => setMoving(entry)} aria-label={`Move ${leaf(entry.path)}`}>
+                          Move
+                        </Button>
+                      )}
                       {!folder && canWrite && (
                         <Button variant="ghost" size="xs" onClick={() => setDeleting(entry.path)} aria-label={`Delete ${leaf(entry.path)}`}>
                           Delete
@@ -255,6 +262,15 @@ export default function VolumeFiles() {
       )}
 
       {previewing && <PreviewDialog volume={name} entry={previewing} onClose={() => setPreviewing(null)} />}
+
+      {moving && (
+        <MoveDialog
+          volume={name}
+          entry={moving}
+          onClose={() => setMoving(null)}
+          onMoved={() => setMoving(null)}
+        />
+      )}
 
       {deleting && (
         <DeleteFileDialog
@@ -314,6 +330,117 @@ function NewFolderForm({ value, onChange, onCancel, onCreate }: {
       <Button type="submit" disabled={folderNameError(value) !== null}>Open folder</Button>
       <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
     </form>
+  )
+}
+
+/** Short user-facing words for a move refusal, from the backend code. */
+function moveErrorMessage(error: unknown, volume: string): string {
+  if (!(error instanceof ApiError)) return 'Something went wrong. Try again.'
+  switch (error.code) {
+    case 'file_exists':
+      return `That path already exists in ${volume}. Tick “Replace existing files” to replace it.`
+    case 'bad_path':
+      return 'That destination path is not valid. Check it and try again.'
+    case 'too_many_objects':
+      return 'A folder move can hold at most 200 files. Split it into smaller moves.'
+    case 'move_partial':
+      return 'The move stopped partway. Check the folder and try again.'
+    case 'store_unavailable':
+    case 'cluster_unavailable':
+      return 'The volume storage did not answer. Try again.'
+    default:
+      return error.message
+  }
+}
+
+/** Move or rename one file or folder to another path in the same volume (#4144). */
+function MoveDialog({ volume, entry, onClose, onMoved }: {
+  volume: string
+  entry: VolumeEntry
+  onClose: () => void
+  onMoved: () => void
+}) {
+  const titleId = useId()
+  const inputId = useId()
+  const folder = entry.path.endsWith('/')
+  const [to, setTo] = useState(entry.path)
+  const [overwrite, setOverwrite] = useState(false)
+  // A folder destination always ends with `/`; a file destination ending in `/` keeps its
+  // file name inside that folder. The API refuses a file/folder mismatch.
+  const destination = folder
+    ? (to !== '' && !to.endsWith('/') ? `${to}/` : to)
+    : (to.endsWith('/') ? `${to}${leaf(entry.path)}` : to)
+  const blocked = destination === '' || destination === entry.path
+  const queryClient = useQueryClient()
+  const move = useMutation({
+    mutationFn: () => api.volumeMove(volume, { from: entry.path, to: destination, overwrite }),
+    onSuccess: onMoved,
+    // A partial folder move (502) moved some files before it failed; refresh even on error.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['volume-files', volume] })
+    },
+  })
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
+      <DialogContent
+        aria-labelledby={titleId}
+        showCloseButton={false}
+        className="sm:max-w-[min(30rem,calc(100vw-2rem))] gap-0 p-0"
+      >
+        <DialogHeader className="px-5 pt-5">
+          <DialogTitle id={titleId} className="text-lg font-semibold break-all">Move “{leaf(entry.path)}”</DialogTitle>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!blocked && !move.isPending) move.mutate()
+          }}
+        >
+          <div className="space-y-3 px-5 py-4 text-sm">
+            <p className="text-text-dim break-all">{volume}/{entry.path}</p>
+            <div className="space-y-1.5">
+              <Label htmlFor={inputId}>Destination</Label>
+              <Input
+                id={inputId}
+                autoFocus
+                value={to}
+                onChange={(event) => {
+                  setTo(event.target.value)
+                  setOverwrite(false)
+                  move.reset()
+                }}
+                placeholder={folder ? 'archive/raw/' : 'renamed.csv'}
+                aria-invalid={blocked && to !== entry.path ? true : undefined}
+              />
+              <p className="text-xs text-text-mute">
+                {folder
+                  ? 'A folder path ends with "/". Every file inside moves with it, the originals are deleted, and one move holds at most 200 files.'
+                  : 'The full path from the volume root. A destination ending in "/" keeps the file name.'}
+              </p>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="accent-accent"
+                checked={overwrite}
+                onChange={(event) => {
+                  setOverwrite(event.target.checked)
+                  move.reset()
+                }}
+              />
+              Replace existing files
+            </label>
+            {move.isError && <ErrorBox error={move.error} message={moveErrorMessage(move.error, volume)} />}
+          </div>
+          <DialogFooter className="flex-wrap items-center border-t border-border px-5 py-3">
+            <Button type="button" variant="raised" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={blocked || move.isPending}>
+              {move.isPending ? 'Moving…' : 'Move'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 

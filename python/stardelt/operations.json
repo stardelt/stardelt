@@ -2377,6 +2377,19 @@
         "exposed": true
       }
     },
+    "volume_files_move": {
+      "method": "POST",
+      "path": "/api/volumes/{name}/move",
+      "path_params": [
+        "name"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "data",
+        "exposed": true
+      }
+    },
     "volume_files_presign": {
       "method": "POST",
       "path": "/api/volumes/{name}/presign",

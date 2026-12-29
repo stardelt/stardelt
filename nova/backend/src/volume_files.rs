@@ -34,7 +34,7 @@ use crate::volumes::caller_verbs;
 use rusty_s3::{S3Action, UrlStyle};
 
 const S3_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-const PRESIGN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+pub(crate) const PRESIGN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const S3_REGION: &str = "us-east-1";
 /// Where the operator projects external volume connection credentials:
 /// `<mount>/<connection>/{accessKeyId,secretAccessKey}`.
@@ -108,7 +108,9 @@ impl VolumeStore {
     }
 }
 
-async fn send_s3(request: reqwest::RequestBuilder) -> Result<reqwest::Response, VolumeStoreError> {
+pub(crate) async fn send_s3(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, VolumeStoreError> {
     let response = request.timeout(S3_TIMEOUT).send().await.map_err(|e| {
         tracing::warn!(error = %e, "volume store request failed");
         VolumeStoreError::Unreachable
@@ -477,7 +479,7 @@ pub(crate) async fn lookup(state: &AppState, name: &str) -> Result<Target, Respo
 /// The client, bucket and key pair to reach `target`. A managed target needs the platform
 /// store; an external target carries its own bucket and projected credentials.
 #[allow(clippy::result_large_err)]
-fn resolve_s3<'a>(
+pub(crate) fn resolve_s3<'a>(
     state: &'a AppState,
     target: &'a Target,
 ) -> Result<
@@ -649,6 +651,7 @@ pub(crate) struct UploadedFile {
     pub path: String,
     pub size: u64,
 }
+
 /// `GET /api/volumes/{name}/list`
 #[utoipa::path(
     get,
@@ -1448,10 +1451,22 @@ pub(crate) async fn remove(
     StatusCode::NO_CONTENT.into_response()
 }
 
+pub(crate) fn store_unavailable() -> Response {
+    refuse(
+        StatusCode::BAD_GATEWAY,
+        "store_unavailable",
+        "the volume store did not answer",
+    )
+}
+
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/volumes/{name}/list", get(list))
         .route("/volumes/{name}/presign", post(presign))
+        .route(
+            "/volumes/{name}/move",
+            post(crate::volume_move::move_objects),
+        )
         .route(
             "/volumes/{name}/files/{*path}",
             get(download).put(upload).delete(remove),
@@ -1687,6 +1702,34 @@ mod tests {
         objects: Vec<(String, u64, String)>,
         bodies: std::collections::HashMap<String, Vec<u8>>,
         content_types: std::collections::HashMap<String, String>,
+        /// When set to a source key, a copy from that key answers 200 OK with an `<Error>`
+        /// XML body (with a namespace attribute), like S3 sometimes does
+        /// (stardelt/stardelt#4144).
+        fail_copy: Option<String>,
+        /// When set to a source key, a copy writes the destination then answers 200 OK with
+        /// an empty body (stardelt/stardelt#4144).
+        empty_copy: Option<String>,
+        /// When set to a source key, a copy answers 500 without writing the destination
+        /// (stardelt/stardelt#4144).
+        deny_copy: Option<String>,
+        /// When set to a key, deleting that key answers 500 (stardelt/stardelt#4144).
+        fail_delete: Option<String>,
+        /// Requests handled, so a test can assert a folder move stays linear.
+        requests: usize,
+        /// When true, every list answer sets a continuation token (stardelt/stardelt#4144).
+        truncate_list: bool,
+    }
+
+    fn upsert_object(objects: &mut Vec<(String, u64, String)>, key: &str, size: u64) {
+        if let Some(entry) = objects.iter_mut().find(|(k, _, _)| k == key) {
+            entry.1 = size;
+        } else {
+            objects.push((
+                key.to_string(),
+                size,
+                "2026-12-29T00:00:00.000Z".to_string(),
+            ));
+        }
     }
 
     async fn start_fake_s3() -> (String, Arc<std::sync::Mutex<S3State>>) {
@@ -1700,6 +1743,8 @@ mod tests {
             max_keys: Option<usize>,
             #[serde(rename = "continuation-token")]
             continuation_token: Option<String>,
+            #[serde(rename = "X-Amz-SignedHeaders")]
+            signed_headers: Option<String>,
         }
 
         async fn handler(
@@ -1710,6 +1755,7 @@ mod tests {
             uri: axum::http::Uri,
             body: axum::body::Bytes,
         ) -> axum::response::Response {
+            state.lock().unwrap().requests += 1;
             let trimmed = uri.path().trim_start_matches('/');
             let (_bucket, rest) = trimmed.split_once('/').unwrap_or((trimmed, ""));
             if !rest.is_empty() {
@@ -1747,20 +1793,96 @@ mod tests {
                         return (StatusCode::NOT_FOUND, axum::body::Body::empty()).into_response();
                     }
                     m if m == axum::http::Method::PUT => {
+                        let mut st = state.lock().unwrap();
+                        if let Some(source) = headers
+                            .get("x-amz-copy-source")
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            // The copy source header must be part of the SigV4 presigned
+                            // request, or real S3 rejects the copy (stardelt/stardelt#4144).
+                            let signed = q.signed_headers.as_deref().unwrap_or("");
+                            assert!(
+                                signed
+                                    .split(';')
+                                    .any(|h| h.eq_ignore_ascii_case("x-amz-copy-source")),
+                                "X-Amz-SignedHeaders must include x-amz-copy-source: {signed:?}"
+                            );
+                            assert_eq!(
+                                headers.get("content-length").and_then(|v| v.to_str().ok()),
+                                Some("0"),
+                                "a copy request must send content-length 0"
+                            );
+                            let source = source.strip_prefix('/').unwrap_or(source);
+                            let (_src_bucket, src_rest) =
+                                source.split_once('/').unwrap_or((source, ""));
+                            let src_key = percent_encoding::percent_decode_str(src_rest)
+                                .decode_utf8_lossy()
+                                .to_string();
+                            if st.deny_copy.as_deref() == Some(src_key.as_str()) {
+                                return (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    [("content-type", "application/xml")],
+                                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>InternalError</Code><Message>injected refused copy</Message></Error>"
+                                        .to_string(),
+                                )
+                                    .into_response();
+                            }
+                            if st.fail_copy.as_deref() == Some(src_key.as_str()) {
+                                return (
+                                    StatusCode::OK,
+                                    [("content-type", "application/xml")],
+                                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Code>InternalError</Code><Message>injected copy failure</Message></Error>"
+                                        .to_string(),
+                                )
+                                    .into_response();
+                            }
+                            let empty_answer = st.empty_copy.as_deref() == Some(src_key.as_str());
+                            let Some(bytes) = st.bodies.get(&src_key).cloned() else {
+                                return (
+                                    StatusCode::NOT_FOUND,
+                                    [("content-type", "application/xml")],
+                                    "<Error><Code>NoSuchKey</Code></Error>".to_string(),
+                                )
+                                    .into_response();
+                            };
+                            let ct = st
+                                .content_types
+                                .get(&src_key)
+                                .cloned()
+                                .unwrap_or_else(|| "application/octet-stream".to_string());
+                            st.bodies.insert(key.clone(), bytes.clone());
+                            st.content_types.insert(key.clone(), ct);
+                            upsert_object(&mut st.objects, &key, bytes.len() as u64);
+                            if empty_answer {
+                                return (StatusCode::OK, axum::body::Body::empty()).into_response();
+                            }
+                            return (
+                                StatusCode::OK,
+                                [("content-type", "application/xml")],
+                                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyObjectResult><ETag>\"fake\"</ETag><LastModified>2026-12-29T00:00:00.000Z</LastModified></CopyObjectResult>"
+                                    .to_string(),
+                            )
+                                .into_response();
+                        }
                         let ct = headers
                             .get("content-type")
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("application/octet-stream")
                             .to_string();
-                        let mut st = state.lock().unwrap();
                         st.bodies.insert(key.clone(), body.to_vec());
-                        st.content_types.insert(key, ct);
+                        st.content_types.insert(key.clone(), ct);
+                        upsert_object(&mut st.objects, &key, body.len() as u64);
                         return (StatusCode::OK, axum::body::Body::empty()).into_response();
                     }
                     m if m == axum::http::Method::DELETE => {
                         let mut st = state.lock().unwrap();
+                        if st.fail_delete.as_deref() == Some(key.as_str()) {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, axum::body::Body::empty())
+                                .into_response();
+                        }
                         st.bodies.remove(&key);
                         st.content_types.remove(&key);
+                        st.objects.retain(|(k, _, _)| k != &key);
                         return (StatusCode::NO_CONTENT, axum::body::Body::empty()).into_response();
                     }
                     _ => {
@@ -1818,7 +1940,7 @@ mod tests {
             let total = entries.len();
             let end = (offset + max_keys).min(total);
             let page = &entries[offset..end];
-            let truncated = end < total;
+            let truncated = end < total || state.lock().unwrap().truncate_list;
 
             let mut xml = String::from(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
@@ -1918,6 +2040,12 @@ mod tests {
             ],
             bodies,
             content_types: std::collections::HashMap::new(),
+            fail_copy: None,
+            empty_copy: None,
+            deny_copy: None,
+            fail_delete: None,
+            requests: 0,
+            truncate_list: false,
         }));
         let app = Router::new()
             .fallback(axum::routing::any(handler))
@@ -2753,6 +2881,886 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("\"code\":\"bad_path\""), "{body}");
+    }
+
+    // --- move (stardelt/stardelt#4144) ---------------------------------
+
+    fn seed_fake(state: &Arc<std::sync::Mutex<S3State>>, key: &str, bytes: &[u8]) {
+        let mut st = state.lock().unwrap();
+        st.bodies.insert(key.to_string(), bytes.to_vec());
+        st.content_types
+            .insert(key.to_string(), "application/octet-stream".to_string());
+        upsert_object(&mut st.objects, key, bytes.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn move_a_file_copies_then_deletes_and_audits() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let mut id = person(&["visitors"]);
+        id.sub = "move-file".to_string();
+        id.display_name = "move-file".to_string();
+
+        let (status, v, _) = send_json(
+            state.clone(),
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "sample-orders.csv", "to": "renamed/orders.csv"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["from"], "sample-orders.csv");
+        assert_eq!(v["to"], "renamed/orders.csv");
+        assert_eq!(
+            v["moved"],
+            serde_json::json!([{"from": "sample-orders.csv", "to": "renamed/orders.csv"}])
+        );
+
+        {
+            let st = s3_state.lock().unwrap();
+            assert!(
+                !st.bodies
+                    .contains_key("playground/landing/sample-orders.csv")
+            );
+            assert_eq!(
+                st.bodies
+                    .get("playground/landing/renamed/orders.csv")
+                    .map(Vec::as_slice),
+                Some(&b"order_id,amount_eur\n1001,129.90\n"[..])
+            );
+            assert!(
+                !st.objects
+                    .iter()
+                    .any(|(k, _, _)| k == "playground/landing/sample-orders.csv")
+            );
+            assert!(
+                st.objects
+                    .iter()
+                    .any(|(k, _, _)| k == "playground/landing/renamed/orders.csv")
+            );
+        }
+
+        let (status, body, _) = send_request(
+            state.clone(),
+            person(&["visitors"]),
+            "/volumes/landing/files/renamed/orders.csv",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, "order_id,amount_eur\n1001,129.90\n");
+        let (status, body, _) = send_request(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/files/sample-orders.csv",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        let recs = crate::audit::volume_move_test_sink::take_for("move-file");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].volume, "landing");
+        assert_eq!(recs[0].from, "sample-orders.csv");
+        assert_eq!(recs[0].to, "renamed/orders.csv");
+        assert_eq!(recs[0].count, 1);
+        assert_eq!(recs[0].actor, "move-file");
+    }
+
+    #[tokio::test]
+    async fn move_a_file_with_spaces_encodes_the_copy_source() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/qa/a b.txt", b"hello");
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "qa/a b.txt", "to": "qa/c d.txt"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/qa/c d.txt")
+                .map(Vec::as_slice),
+            Some(&b"hello"[..])
+        );
+        assert!(!st.bodies.contains_key("playground/landing/qa/a b.txt"));
+    }
+
+    #[tokio::test]
+    async fn move_a_file_refuses_an_existing_destination_unless_overwrite() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["visitors"]);
+        let (status, v, _) = send_json(
+            state.clone(),
+            id.clone(),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "sample-orders.csv", "to": "x.html"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], "file_exists");
+        {
+            let st = s3_state.lock().unwrap();
+            assert!(
+                st.bodies
+                    .contains_key("playground/landing/sample-orders.csv")
+            );
+            assert_eq!(
+                st.bodies
+                    .get("playground/landing/x.html")
+                    .map(Vec::as_slice),
+                Some(&b"<script>alert(1)</script>"[..])
+            );
+        }
+
+        let (status, v, _) = send_json(
+            state.clone(),
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "sample-orders.csv", "to": "x.html", "overwrite": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let st = s3_state.lock().unwrap();
+        assert!(
+            !st.bodies
+                .contains_key("playground/landing/sample-orders.csv")
+        );
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/x.html")
+                .map(Vec::as_slice),
+            Some(&b"order_id,amount_eur\n1001,129.90\n"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn move_validation_and_missing_sources() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let id = person(&["visitors"]);
+
+        let (status, v, _) = send_json(
+            state.clone(),
+            id.clone(),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "missing.csv", "to": "other.csv"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+        assert_eq!(v["code"], "file_not_found");
+
+        for body in [
+            serde_json::json!({"from": "a.csv", "to": "folder/"}),
+            serde_json::json!({"from": "folder/", "to": "a.csv"}),
+            serde_json::json!({"from": "a.csv", "to": "a.csv"}),
+            serde_json::json!({"from": "raw/", "to": "raw/"}),
+            serde_json::json!({"from": "raw/", "to": "raw/inner/"}),
+            serde_json::json!({"from": "", "to": ""}),
+            serde_json::json!({"from": "", "to": "x/"}),
+            serde_json::json!({"from": "../x", "to": "y"}),
+            serde_json::json!({"from": "a/../b", "to": "c"}),
+            serde_json::json!({"from": "a.csv", "to": "b/"}),
+        ] {
+            let (status, v, _) = send_json(
+                state.clone(),
+                id.clone(),
+                "/volumes/landing/move",
+                body.clone(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {v}");
+            assert_eq!(v["code"], "bad_path", "{body} -> {v}");
+        }
+        assert!(
+            s3_state
+                .lock()
+                .unwrap()
+                .bodies
+                .contains_key("playground/landing/sample-orders.csv"),
+            "a refused move must leave the source alone"
+        );
+    }
+
+    #[tokio::test]
+    async fn move_a_folder_recursively_copies_every_object_and_audits() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/raw/2026/a.csv", b"a");
+        seed_fake(&s3_state, "playground/landing/raw/top.txt", b"top");
+        seed_fake(&s3_state, "playground/landing/raw/2026/b.csv", b"b");
+        let mut id = person(&["visitors"]);
+        id.sub = "move-folder".to_string();
+        id.display_name = "move-folder".to_string();
+
+        let (status, v, _) = send_json(
+            state.clone(),
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "raw/", "to": "archive/raw/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["from"], "raw/");
+        assert_eq!(v["to"], "archive/raw/");
+        let moved = v["moved"].as_array().unwrap();
+        assert_eq!(moved.len(), 3, "{v}");
+        for pair in moved {
+            let from = pair["from"].as_str().unwrap();
+            let to = pair["to"].as_str().unwrap();
+            assert!(from.starts_with("raw/"), "{from}");
+            assert!(to.starts_with("archive/raw/"), "{to}");
+        }
+
+        let st = s3_state.lock().unwrap();
+        for (old, new, expected) in [
+            (
+                "playground/landing/raw/2026/a.csv",
+                "playground/landing/archive/raw/2026/a.csv",
+                &b"a"[..],
+            ),
+            (
+                "playground/landing/raw/top.txt",
+                "playground/landing/archive/raw/top.txt",
+                &b"top"[..],
+            ),
+            (
+                "playground/landing/raw/2026/b.csv",
+                "playground/landing/archive/raw/2026/b.csv",
+                &b"b"[..],
+            ),
+        ] {
+            assert!(!st.bodies.contains_key(old), "{old} still exists");
+            assert_eq!(st.bodies.get(new).map(Vec::as_slice), Some(expected));
+            assert!(!st.objects.iter().any(|(k, _, _)| k == old));
+            assert!(st.objects.iter().any(|(k, _, _)| k == new));
+        }
+        drop(st);
+
+        let recs = crate::audit::volume_move_test_sink::take_for("move-folder");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].volume, "landing");
+        assert_eq!(recs[0].from, "raw/");
+        assert_eq!(recs[0].to, "archive/raw/");
+        assert_eq!(recs[0].count, 3);
+    }
+
+    #[tokio::test]
+    async fn move_a_missing_folder_is_404() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "nope/", "to": "other/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+        assert_eq!(v["code"], "file_not_found");
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_at_the_200_object_cap_works_and_201_is_refused() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        {
+            let mut st = s3_state.lock().unwrap();
+            for i in 0..201 {
+                let key = format!("playground/landing/many/f{i:03}.txt");
+                st.bodies.insert(key.clone(), b"x".to_vec());
+                upsert_object(&mut st.objects, &key, 1);
+            }
+        }
+        let (status, v, _) = send_json(
+            state.clone(),
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "many/", "to": "moved/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], "too_many_objects");
+        {
+            let st = s3_state.lock().unwrap();
+            assert!(st.bodies.contains_key("playground/landing/many/f000.txt"));
+            assert!(!st.bodies.contains_key("playground/landing/moved/f000.txt"));
+        }
+
+        // Remove one object so the folder holds exactly 200 and the move succeeds.
+        {
+            let mut st = s3_state.lock().unwrap();
+            st.bodies.remove("playground/landing/many/f200.txt");
+            st.objects
+                .retain(|(k, _, _)| k != "playground/landing/many/f200.txt");
+        }
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "many/", "to": "moved/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["moved"].as_array().unwrap().len(), 200);
+        let st = s3_state.lock().unwrap();
+        assert!(st.bodies.contains_key("playground/landing/moved/f000.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/many/f000.txt"));
+        // One list for the refused 201 move, then list + 200 HEADs + 200 copies + 200 deletes.
+        assert_eq!(
+            st.requests, 602,
+            "a 200-object move must stay linear in S3 calls"
+        );
+    }
+
+    #[tokio::test]
+    async fn folder_move_prechecks_collisions_before_copying() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"new-a");
+        seed_fake(&s3_state, "playground/landing/src/b.txt", b"new-b");
+        seed_fake(&s3_state, "playground/landing/dst/b.txt", b"old-b");
+        let id = person(&["visitors"]);
+        let (status, v, _) = send_json(
+            state.clone(),
+            id.clone(),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], "file_exists");
+        {
+            let st = s3_state.lock().unwrap();
+            assert!(st.bodies.contains_key("playground/landing/src/a.txt"));
+            assert!(st.bodies.contains_key("playground/landing/src/b.txt"));
+            assert!(!st.bodies.contains_key("playground/landing/dst/a.txt"));
+            assert_eq!(
+                st.bodies
+                    .get("playground/landing/dst/b.txt")
+                    .map(Vec::as_slice),
+                Some(&b"old-b"[..]),
+                "nothing may be copied before the collision check finishes"
+            );
+        }
+
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/", "overwrite": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/dst/b.txt")
+                .map(Vec::as_slice),
+            Some(&b"new-b"[..])
+        );
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/dst/a.txt")
+                .map(Vec::as_slice),
+            Some(&b"new-a"[..])
+        );
+        assert!(!st.bodies.contains_key("playground/landing/src/a.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/src/b.txt"));
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_validates_every_destination_path_before_copying() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let rel = format!("{}.txt", "r".repeat(820));
+        seed_fake(&s3_state, &format!("playground/landing/f/{rel}"), b"x");
+        let long_to = format!("{}/", "t".repeat(100));
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "f/", "to": long_to}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], "bad_path");
+        let st = s3_state.lock().unwrap();
+        assert!(
+            st.bodies
+                .contains_key(&format!("playground/landing/f/{rel}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_only_group_may_not_move() {
+        let kube = start_fake_api().await;
+        let (s3_base, _) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, v, _) = send_json(
+            state,
+            person(&["analysts"]),
+            "/volumes/reports/move",
+            serde_json::json!({"from": "a.csv", "to": "b.csv"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+        assert_eq!(v["code"], "verb_missing");
+    }
+
+    #[tokio::test]
+    async fn a_mid_folder_failure_reports_move_partial_and_audits_the_moved_count() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"a");
+        seed_fake(&s3_state, "playground/landing/src/b.txt", b"b");
+        seed_fake(&s3_state, "playground/landing/src/c.txt", b"c");
+        s3_state.lock().unwrap().fail_copy = Some("playground/landing/src/b.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "move-partial".to_string();
+        id.display_name = "move-partial".to_string();
+        let (status, v, _) = send_json(
+            state.clone(),
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial");
+        assert_eq!(v["moved"], 1);
+        assert_eq!(v["failed"], "src/b.txt");
+        assert!(v["error"].as_str().is_some(), "{v}");
+
+        let st = s3_state.lock().unwrap();
+        assert!(st.bodies.contains_key("playground/landing/dst/a.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/src/a.txt"));
+        assert!(st.bodies.contains_key("playground/landing/src/b.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/dst/b.txt"));
+        assert!(st.bodies.contains_key("playground/landing/src/c.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/dst/c.txt"));
+        drop(st);
+
+        let recs = crate::audit::volume_move_test_sink::take_for("move-partial");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].volume, "landing");
+        assert_eq!(recs[0].from, "src/");
+        assert_eq!(recs[0].to, "dst/");
+        assert_eq!(recs[0].count, 1);
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_answers_200_with_an_error_is_a_failure() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        s3_state.lock().unwrap().fail_copy =
+            Some("playground/landing/sample-orders.csv".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "copy-error-200".to_string();
+        id.display_name = "copy-error-200".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "sample-orders.csv", "to": "renamed.csv"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "sample-orders.csv");
+        let st = s3_state.lock().unwrap();
+        assert!(
+            st.bodies
+                .contains_key("playground/landing/sample-orders.csv")
+        );
+        assert!(!st.bodies.contains_key("playground/landing/renamed.csv"));
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("copy-error-200");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_into_its_parent_is_refused_before_copying() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/a/b/x.txt", b"x");
+        seed_fake(&s3_state, "playground/landing/a/b/b/x.txt", b"nested");
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "a/b/", "to": "a/", "overwrite": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], "bad_path");
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/a/b/x.txt")
+                .map(Vec::as_slice),
+            Some(&b"x"[..])
+        );
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/a/b/b/x.txt")
+                .map(Vec::as_slice),
+            Some(&b"nested"[..]),
+            "moving a folder into its parent must not overwrite its own sources"
+        );
+        assert!(!st.bodies.contains_key("playground/landing/a/x.txt"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_200_copy_body_is_refused_and_removes_the_orphan_destination() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src.txt", b"source");
+        s3_state.lock().unwrap().empty_copy = Some("playground/landing/src.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "empty-copy".to_string();
+        id.display_name = "empty-copy".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src.txt", "to": "dst.txt"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "src.txt");
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/src.txt")
+                .map(Vec::as_slice),
+            Some(&b"source"[..])
+        );
+        assert!(
+            !st.bodies.contains_key("playground/landing/dst.txt"),
+            "an empty 200 copy answer must not leave an orphan destination"
+        );
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("empty-copy");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_refused_copy_is_move_partial_and_leaves_no_orphan_destination() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src.txt", b"source");
+        s3_state.lock().unwrap().deny_copy = Some("playground/landing/src.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "denied-copy".to_string();
+        id.display_name = "denied-copy".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src.txt", "to": "dst.txt"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "src.txt");
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/src.txt")
+                .map(Vec::as_slice),
+            Some(&b"source"[..])
+        );
+        assert!(!st.bodies.contains_key("playground/landing/dst.txt"));
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("denied-copy");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_overwrite_move_whose_delete_fails_keeps_the_replaced_destination() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/sample-orders.csv", b"new");
+        seed_fake(&s3_state, "playground/landing/renamed.csv", b"old");
+        s3_state.lock().unwrap().fail_delete =
+            Some("playground/landing/sample-orders.csv".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "overwrite-delete-fails".to_string();
+        id.display_name = "overwrite-delete-fails".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({
+                "from": "sample-orders.csv",
+                "to": "renamed.csv",
+                "overwrite": true
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "sample-orders.csv");
+        assert!(
+            v["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("existing renamed.csv was replaced")),
+            "{v}"
+        );
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/sample-orders.csv")
+                .map(Vec::as_slice),
+            Some(&b"new"[..])
+        );
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/renamed.csv")
+                .map(Vec::as_slice),
+            Some(&b"new"[..]),
+            "a destination that existed before overwrite must not be deleted on rollback"
+        );
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("overwrite-delete-fails");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_folder_overwrite_move_whose_delete_fails_keeps_the_replaced_destination() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"new");
+        seed_fake(&s3_state, "playground/landing/dst/a.txt", b"old");
+        s3_state.lock().unwrap().fail_delete = Some("playground/landing/src/a.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "folder-overwrite-delete-fails".to_string();
+        id.display_name = "folder-overwrite-delete-fails".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/", "overwrite": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial", "{v}");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "src/a.txt");
+        assert!(
+            v["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("existing dst/a.txt was replaced")),
+            "{v}"
+        );
+        let st = s3_state.lock().unwrap();
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/src/a.txt")
+                .map(Vec::as_slice),
+            Some(&b"new"[..])
+        );
+        assert_eq!(
+            st.bodies
+                .get("playground/landing/dst/a.txt")
+                .map(Vec::as_slice),
+            Some(&b"new"[..]),
+            "a folder overwrite must not delete a pre-existing destination on rollback"
+        );
+        drop(st);
+        let recs = crate::audit::volume_move_test_sink::take_for("folder-overwrite-delete-fails");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_refuses_a_key_with_an_unmovable_path_before_copying() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"a");
+        seed_fake(&s3_state, "playground/landing/src/../escape.txt", b"bad");
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], "bad_path");
+        let st = s3_state.lock().unwrap();
+        assert!(st.bodies.contains_key("playground/landing/src/a.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/dst/a.txt"));
+        assert!(
+            st.bodies
+                .contains_key("playground/landing/src/../escape.txt")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_move_whose_delete_fails_reports_move_partial_and_audits_zero() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        s3_state.lock().unwrap().fail_delete =
+            Some("playground/landing/sample-orders.csv".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "move-delete-fails".to_string();
+        id.display_name = "move-delete-fails".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "sample-orders.csv", "to": "renamed.csv"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial");
+        assert_eq!(v["moved"], 0);
+        assert_eq!(v["failed"], "sample-orders.csv");
+        let st = s3_state.lock().unwrap();
+        assert!(
+            st.bodies
+                .contains_key("playground/landing/sample-orders.csv")
+        );
+        assert!(
+            !st.bodies.contains_key("playground/landing/renamed.csv"),
+            "a delete failure must roll back the destination copy"
+        );
+        drop(st);
+
+        let recs = crate::audit::volume_move_test_sink::take_for("move-delete-fails");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].volume, "landing");
+        assert_eq!(recs[0].from, "sample-orders.csv");
+        assert_eq!(recs[0].to, "renamed.csv");
+        assert_eq!(recs[0].count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_whose_delete_fails_rolls_back_and_reports_move_partial() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"a");
+        seed_fake(&s3_state, "playground/landing/src/b.txt", b"b");
+        seed_fake(&s3_state, "playground/landing/src/c.txt", b"c");
+        s3_state.lock().unwrap().fail_delete = Some("playground/landing/src/b.txt".to_string());
+        let mut id = person(&["visitors"]);
+        id.sub = "folder-delete-fails".to_string();
+        id.display_name = "folder-delete-fails".to_string();
+        let (status, v, _) = send_json(
+            state,
+            id,
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(v["code"], "move_partial");
+        assert_eq!(v["moved"], 1);
+        assert_eq!(v["failed"], "src/b.txt");
+        let st = s3_state.lock().unwrap();
+        assert!(st.bodies.contains_key("playground/landing/dst/a.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/src/a.txt"));
+        assert!(st.bodies.contains_key("playground/landing/src/b.txt"));
+        assert!(
+            !st.bodies.contains_key("playground/landing/dst/b.txt"),
+            "a folder delete failure must roll back the destination copy"
+        );
+        assert!(st.bodies.contains_key("playground/landing/src/c.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/dst/c.txt"));
+        drop(st);
+
+        let recs = crate::audit::volume_move_test_sink::take_for("folder-delete-fails");
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].count, 1);
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_with_a_truncated_listing_is_refused() {
+        let kube = start_fake_api().await;
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let state = make_state(kube, &s3_base).await;
+        seed_fake(&s3_state, "playground/landing/src/a.txt", b"a");
+        seed_fake(&s3_state, "playground/landing/src/b.txt", b"b");
+        s3_state.lock().unwrap().truncate_list = true;
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/landing/move",
+            serde_json::json!({"from": "src/", "to": "dst/"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], "too_many_objects");
+        let st = s3_state.lock().unwrap();
+        assert!(st.bodies.contains_key("playground/landing/src/a.txt"));
+        assert!(!st.bodies.contains_key("playground/landing/dst/a.txt"));
+    }
+
+    #[tokio::test]
+    async fn an_external_volume_moves_a_file() {
+        let _lock = KEYS_ENV_LOCK.lock().await;
+        let _keys = keys_dir("move", &external_test_creds());
+        let (s3_base, s3_state) = start_fake_s3().await;
+        let kube = start_fake_api_with(external_connections(&s3_base)).await;
+        let state = make_state(kube, &s3_base).await;
+        let (status, v, _) = send_json(
+            state,
+            person(&["visitors"]),
+            "/volumes/ext-volume/move",
+            serde_json::json!({"from": "report.csv", "to": "moved/report.csv"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let text = v.to_string();
+        for leak in [
+            "customer-bucket",
+            "base/team/files",
+            "AK-CUSTOMER",
+            "SK-CUSTOMER",
+        ] {
+            assert!(!text.contains(leak), "leaked {leak}: {text}");
+        }
+        let st = s3_state.lock().unwrap();
+        assert!(!st.bodies.contains_key("base/team/files/report.csv"));
+        assert_eq!(
+            st.bodies
+                .get("base/team/files/moved/report.csv")
+                .map(Vec::as_slice),
+            Some(&b"id,value\n1,42\n"[..])
+        );
     }
 
     // --- presigned links (slice d) -------------------------------------
