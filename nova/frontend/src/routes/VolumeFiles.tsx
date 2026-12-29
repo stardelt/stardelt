@@ -268,10 +268,7 @@ export default function VolumeFiles() {
           volume={name}
           entry={moving}
           onClose={() => setMoving(null)}
-          onMoved={() => {
-            setMoving(null)
-            void queryClient.invalidateQueries({ queryKey: ['volume-files', name] })
-          }}
+          onMoved={() => setMoving(null)}
         />
       )}
 
@@ -351,17 +348,21 @@ function MoveDialog({ volume, entry, onClose, onMoved }: {
   // A folder destination always ends with `/`; the API refuses a file/folder mismatch.
   const destination = folder && to !== '' && !to.endsWith('/') ? `${to}/` : to
   const blocked = destination === '' || destination === entry.path
+  const queryClient = useQueryClient()
   const move = useMutation({
     mutationFn: () => api.volumeMove(volume, { from: entry.path, to: destination, overwrite }),
     onSuccess: onMoved,
+    // A partial folder move (502) moved some files before it failed; refresh even on error.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['volume-files', volume] })
+    },
   })
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }} disablePointerDismissal>
       <DialogContent
         aria-labelledby={titleId}
         showCloseButton={false}
-        overlayClassName="bg-black/60 backdrop-blur-none!"
-        className="sm:max-w-[min(30rem,calc(100vw-2rem))] gap-0 p-0"
+        className="volume-form-dialog gap-0 p-0"
       >
         <DialogHeader className="px-5 pt-5">
           <DialogTitle id={titleId} className="text-lg font-semibold break-all">Move “{leaf(entry.path)}”</DialogTitle>
@@ -432,8 +433,7 @@ function DeleteFileDialog({ volume, path, onClose, onDeleted }: {
         aria-labelledby={titleId}
         showCloseButton={false}
         initialFocus={cancel}
-        overlayClassName="bg-black/60 backdrop-blur-none!"
-        className="sm:max-w-[min(30rem,calc(100vw-2rem))] gap-0 p-0"
+        className="volume-form-dialog gap-0 p-0"
       >
         <DialogHeader className="px-5 pt-5">
           <DialogTitle id={titleId} className="text-lg font-semibold break-all">Delete “{leaf(path)}”?</DialogTitle>

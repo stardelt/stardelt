@@ -6031,6 +6031,16 @@ export interface components {
             /** @description `YYYY-MM`, the calendar month the totals cover (UTC). */
             month: string;
         };
+        /**
+         * @description A folder move that failed partway (502), naming how many objects moved and the source
+         *     that failed.
+         */
+        MovePartialResponse: {
+            code: string;
+            error: string;
+            failed: string;
+            moved: number;
+        };
         MoveRequest: {
             from: string;
             overwrite?: boolean;
@@ -22258,7 +22268,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
+                    "application/json": components["schemas"]["MovePartialResponse"];
                 };
             };
             /** @description Volume storage or cluster not configured, or external credentials not available */

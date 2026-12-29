@@ -231,7 +231,7 @@ pub struct ErrorResponse {
         crate::volume_files::download,
         crate::volume_files::upload,
         crate::volume_files::remove,
-        crate::volume_files::move_objects,
+        crate::volume_move::move_objects,
         crate::volume_files::presign,
         crate::volume_files::presigned_get,
         crate::volume_files::presigned_put,
@@ -531,9 +531,10 @@ pub struct ErrorResponse {
         crate::model_usage::MyModelUsage,
         crate::model_usage::UsageRow,
         crate::model_usage::UsageCall,
-        crate::volume_files::MoveRequest,
-        crate::volume_files::MoveResponse,
-        crate::volume_files::MovedObject,
+        crate::volume_move::MovePartialResponse,
+        crate::volume_move::MoveRequest,
+        crate::volume_move::MoveResponse,
+        crate::volume_move::MovedObject,
         ErrorResponse,
     )),
     tags(
@@ -1282,12 +1283,15 @@ mod tests {
     /// handle. Every one names a body: `ErrorResponse`, except
     /// `post /api/migrations/apply` `409`, which answers an `ApplyAnswer` with
     /// the `errors` list of a changed or reordered migration file (the CLI
-    /// reads it, `stardelt migrations apply`), and the four Delta Sharing
+    /// reads it, `stardelt migrations apply`), `post /api/volumes/{name}/move`
+    /// `502`, which answers a `MovePartialResponse` when a folder move stopped
+    /// partway (stardelt/stardelt#4144), and the four Delta Sharing
     /// protocol routes, which answer the protocol's `DeltaSharingError`.
     #[test]
     fn every_error_response_names_a_body() {
         const METHODS: &[&str] = &["get", "put", "post", "delete", "patch", "head", "options"];
         const APPLY_409: (&str, &str) = ("/api/migrations/apply", "post");
+        const VOLUME_MOVE_502: (&str, &str) = ("/api/volumes/{name}/move", "post");
         const DELTA_SHARING: &[(&str, &str)] = &[
             ("/api/delta-sharing/shares", "get"),
             ("/api/delta-sharing/shares/{share}/schemas", "get"),
@@ -1322,6 +1326,8 @@ mod tests {
                     let schema = &response["content"]["application/json"]["schema"]["$ref"];
                     let expected = if (path.as_str(), *method) == APPLY_409 && code == "409" {
                         "#/components/schemas/ApplyAnswer"
+                    } else if (path.as_str(), *method) == VOLUME_MOVE_502 && code == "502" {
+                        "#/components/schemas/MovePartialResponse"
                     } else if DELTA_SHARING.contains(&(path.as_str(), *method)) {
                         "#/components/schemas/DeltaSharingError"
                     } else {

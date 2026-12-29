@@ -17805,7 +17805,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/MovePartialResponse"
                 }
               }
             }
@@ -24405,6 +24405,31 @@
           "month": {
             "type": "string",
             "description": "`YYYY-MM`, the calendar month the totals cover (UTC)."
+          }
+        }
+      },
+      "MovePartialResponse": {
+        "type": "object",
+        "description": "A folder move that failed partway (502), naming how many objects moved and the source\nthat failed.",
+        "required": [
+          "error",
+          "code",
+          "moved",
+          "failed"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "failed": {
+            "type": "string"
+          },
+          "moved": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },

@@ -269,6 +269,11 @@
   }
 }
 
+/* The narrow form dialogs on Volume files (delete and move): one width, viewport-bound on phones. */
+.volume-form-dialog {
+  max-width: min(30rem, calc(100vw - 2rem));
+}
+
 /* React Flow's own chrome (the zoom and fit buttons) is light-only; the lineage graph paints
    it with the theme tokens like the rest of the drawing, and gives the focusable nodes the
    focus ring a keyboard user expects (rule U6). */

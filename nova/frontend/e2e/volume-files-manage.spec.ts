@@ -23,6 +23,7 @@
      verbs: string[],
      writes: string[],
      onMove?: (body: { from: string; to: string; overwrite?: boolean }) => MoveAnswer,
+     lists?: string[],
    ) {
      await page.route('**/api/**', (route) => {
        const request = route.request()
@@ -30,8 +31,10 @@
        if (url.pathname === '/api/me') return json(route, ME)
        if (url.pathname === '/api/volumes')
          return json(route, [{ name: 'landing', catalog: 'playground', purpose: 'data', verbs }])
-       if (url.pathname === '/api/volumes/landing/list')
+       if (url.pathname === '/api/volumes/landing/list') {
+         lists?.push(url.search)
          return json(route, url.searchParams.get('prefix') ? { ...ROOT, prefix: url.searchParams.get('prefix'), folders: [], files: [] } : ROOT)
+       }
        if (url.pathname === '/api/volumes/landing/move' && request.method() === 'POST') {
          const body = request.postDataJSON() as { from: string; to: string; overwrite?: boolean }
          writes.push(`POST /api/volumes/landing/move ${JSON.stringify(body)}`)
@@ -122,7 +125,7 @@
      const writes: string[] = []
      await stub(page, ['read', 'write'], writes, () => ({
        status: 409,
-       body: { error: 'volume landing already has archive/orders.csv; send overwrite=true to replace it', code: 'file_exists' },
+       body: { error: 'volume landing already has archive/orders.csv. Tick "Replace existing files at the destination" to replace it.', code: 'file_exists' },
      }))
      await page.goto('/volumes/landing')
      await page.getByRole('button', { name: 'Move sample-orders.csv' }).click()
@@ -130,9 +133,35 @@
      await dialog.getByRole('textbox', { name: 'Destination' }).fill('archive/orders.csv')
      await dialog.getByRole('button', { name: 'Move' }).click()
      await expect(dialog).toBeVisible()
-     await expect(dialog.getByText('volume landing already has archive/orders.csv; send overwrite=true to replace it')).toBeVisible()
+     await expect(dialog.getByText('volume landing already has archive/orders.csv. Tick "Replace existing files at the destination" to replace it.')).toBeVisible()
      expect(writes).toEqual([
        'POST /api/volumes/landing/move {"from":"sample-orders.csv","to":"archive/orders.csv","overwrite":false}',
+     ])
+   })
+
+   test('a_partial_folder_move_keeps_the_dialog_open_and_refreshes_the_list', async ({ page }) => {
+     const writes: string[] = []
+     const lists: string[] = []
+     await stub(page, ['read', 'write'], writes, () => ({
+       status: 502,
+       body: {
+         error: 'the move stopped after 1 of 2 objects; raw/b.txt did not move',
+         code: 'move_partial',
+         moved: 1,
+         failed: 'raw/b.txt',
+       },
+     }), lists)
+     await page.goto('/volumes/landing')
+     await expect.poll(() => lists.length).toBe(1)
+     await page.getByRole('button', { name: 'Move raw' }).click()
+     const dialog = page.getByRole('dialog', { name: 'Move “raw”' })
+     await dialog.getByRole('textbox', { name: 'Destination' }).fill('archive/raw')
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog).toBeVisible()
+     await expect(dialog.getByText('the move stopped after 1 of 2 objects; raw/b.txt did not move')).toBeVisible()
+     await expect.poll(() => lists.length).toBeGreaterThan(1)
+     expect(writes).toEqual([
+       'POST /api/volumes/landing/move {"from":"raw/","to":"archive/raw/","overwrite":false}',
      ])
    })
 
