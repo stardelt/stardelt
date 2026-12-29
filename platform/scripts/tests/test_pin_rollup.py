@@ -155,16 +155,37 @@ class RollupMergesAsASquashTest(unittest.TestCase):
         self.assertLess(minute_hour(rollup), minute_hour(freshness))
         self.assertLess(minute_hour(freshness), minute_hour(golden))
 
-    def test_the_scheduled_freshness_check_skips_the_operator_pin(self):
+    def test_the_scheduled_freshness_check_skips_the_operator_pin_only_on_schedule(self):
         """The rollup's own squash merge rebuilds the operator, so its pin trails by a cycle."""
         workflows = REPO.parent / ".github" / "workflows"
         freshness = (workflows / "platform-pin-freshness.yml").read_text()
-        self.assertIn(
-            "python3 scripts/check_pin_freshness.py --skip-app stardelt-operator",
-            freshness,
-        )
+        self.assertIn('if [ "$EVENT" = "schedule" ]; then', freshness)
+        self.assertIn("freshness_args+=(--skip-app stardelt-operator)", freshness)
+        # A manual dispatch is the pre-release check: it must still judge the operator pin.
+        self.assertIn('if [ "$EVENT" = "workflow_dispatch" ]; then', freshness)
         # The pull-request run still judges the operator pin when a PR moves it.
         self.assertIn("--changed --base", freshness)
+
+    def test_pinned_golden_checks_run_on_dispatch_not_on_the_scheduled_freshness_run(self):
+        """The pinned operator image trails the weekly rollup by one cycle (#4257)."""
+        workflows = REPO.parent / ".github" / "workflows"
+        freshness = (workflows / "platform-pin-freshness.yml").read_text()
+        dispatch = freshness.index('if [ "$EVENT" = "workflow_dispatch" ]; then')
+        self.assertGreater(
+            freshness.index("python3 scripts/check_golden_image.py"), dispatch
+        )
+        self.assertGreater(
+            freshness.index("python3 scripts/check_golden_values.py"), dispatch
+        )
+        # platform-ci keeps the source half on push; the pinned-image half is a release gate.
+        ci = (workflows / "platform-ci.yml").read_text()
+        self.assertIn("python3 scripts/check_golden_image.py --source", ci)
+        for line in ci.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("#"):
+                self.assertNotEqual(stripped, "run: python3 scripts/check_golden_image.py")
+        cut = (REPO.parent / "scripts" / "release" / "cut.sh").read_text()
+        self.assertIn("python3 scripts/check_golden_image.py", cut)
 
 
 if __name__ == "__main__":

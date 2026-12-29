@@ -265,6 +265,16 @@ def main(argv: list[str] | None = None) -> int:
     notes: list[str] = []
     offline_failed = False
     skipped = set(args.skip_app)
+    known = {row[0] for row in APPS}
+    unknown = sorted(skipped - known)
+    if unknown:
+        parser.error(
+            "unknown --skip-app: "
+            + ", ".join(unknown)
+            + " (valid: "
+            + ", ".join(sorted(known))
+            + ")"
+        )
     apps = [row for row in APPS if row[0] not in skipped]
     if args.changed:
         proc = subprocess.run(

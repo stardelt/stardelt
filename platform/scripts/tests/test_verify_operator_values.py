@@ -350,5 +350,25 @@ class TestVerifyOperatorValues(unittest.TestCase):
         self.assertNotIn("FAIL", done.stdout + done.stderr)
 
 
+
+class CheckContainsTest(unittest.TestCase):
+    """The containment probe must not race a pipe under `set -o pipefail`."""
+
+    def test_a_match_early_in_a_long_document_passes_under_pipefail(self):
+        text = SCRIPT.read_text()
+        start = text.index("check_contains() {")
+        end = text.index("\n}", start) + 2
+        script = (
+            "set -euo pipefail\n"
+            "PASS_LINES=(); FAIL_LINES=(); pass=0; fail=0\n"
+            + text[start:end]
+            + "\nbig=$(python3 -c \"print('x' * 1048576 + 'NEEDLE')\")\n"
+            "check_contains probe \"$big\" NEEDLE\n"
+            "printf '%s\\n' \"${PASS_LINES[@]}\"\n"
+        )
+        proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("✓ probe", proc.stdout)
+
 if __name__ == "__main__":
     unittest.main()

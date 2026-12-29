@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -335,6 +335,33 @@ class SkipAppTest(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), "")
+
+    def test_an_unknown_app_is_refused(self):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as raised, redirect_stderr(err):
+            self.run_main(["--skip-app", "stardelt-operatr", "--rev", "HEAD"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("unknown --skip-app: stardelt-operatr", err.getvalue())
+        self.assertIn("valid:", err.getvalue())
+
+    def test_skip_app_also_filters_the_changed_run(self):
+        (self.dir / "nova.yaml").write_text("tag: dev@sha256:" + "c" * 64 + "\n")
+        subprocess.run(
+            ["git", "-C", str(self.dir), "add", "nova.yaml"], capture_output=True, check=True
+        )
+        subprocess.run(
+            ["git", "-C", str(self.dir), "-c", "user.name=t", "-c", "user.email=t@example.com",
+             "commit", "-q", "-m", "move nova pin"],
+            capture_output=True, check=True,
+        )
+        code, out = self.run_main(
+            ["--changed", "--base", "HEAD~1", "--rev", "HEAD", "--skip-app", "nova"]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("no pin file changed", out)
+        code, out = self.run_main(["--changed", "--base", "HEAD~1", "--rev", "HEAD"])
+        self.assertEqual(code, 1)
+        self.assertIn("✗ nova", out)
 
 
 if __name__ == "__main__":
