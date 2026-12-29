@@ -430,6 +430,20 @@ class VerifyPortsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("UNVERIFIED (kubectl not found)", result.stdout)
 
+    def test_a_strimzi_only_cluster_exits_3_unverified(self):
+        result = self.run_verify_ports(
+            'case "$*" in\n'
+            '  *" get service "*) exit 1;;\n'
+            '  *" get networkpolicy "*) exit 0;;\n'
+            '  *" get pods -l name=strimzi-cluster-operator"*)\n'
+            '    echo pod/strimzi-cluster-operator-0;;\n'
+            '  *" get pods "*) exit 0;;\n'
+            'esac\n'
+            'exit 0\n'
+        )
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("UNVERIFIED (no control-plane port check ran)", result.stdout)
+
     def test_a_missing_service_is_skipped(self):
         result = self.run_verify_ports(
             'case "$*" in\n'

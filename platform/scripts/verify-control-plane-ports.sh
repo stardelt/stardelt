@@ -140,6 +140,11 @@ fi
 if [ -n "${present[spark-operator-webhook-svc]:-}" ]; then
   must_pass "$plain" spark-operator-webhook-svc 9443 "unlabelled pod -> spark-operator-webhook-svc:9443"
 fi
+# A cluster with only Strimzi (no Service, no CNPG pod) reaches here with no probe.
+if [ "$checks" -eq 0 ]; then
+  echo "UNVERIFIED (no control-plane port check ran)"
+  exit 3
+fi
 # The FAIL branch exits first on purpose: a trailing unconditional `exit` makes
 # ShellCheck (0.9 SC2317, 0.11 SC2329) call the trap-only `cleanup` unreachable.
 [ "$problems" -eq 0 ] || { echo "FAIL ($problems problem(s))"; exit 1; }
