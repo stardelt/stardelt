@@ -12,7 +12,10 @@ Standard library only, no network and no cluster; discovered by
 `python3 -m unittest discover -s scripts/tests`.
 """
 
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -33,6 +36,31 @@ def changes_block(text: str) -> str:
     start = text.index("changes=()")
     end = text.index('if [ "${#changes[@]}" -eq 0 ]', start)
     return text[start:end]
+
+
+def step_run_script(workflow_text: str, step_name: str) -> str:
+    """The dedented `run: |` body of the named workflow step."""
+    lines = workflow_text.splitlines()
+    step = next(
+        (i for i, line in enumerate(lines) if line.strip() == f"- name: {step_name}"),
+        None,
+    )
+    assert step is not None, f"step {step_name!r} not found"
+    run = next(
+        i for i in range(step + 1, len(lines)) if lines[i].strip() == "run: |"
+    )
+    run_indent = len(lines[run]) - len(lines[run].lstrip())
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() == "":
+            body.append("")
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent <= run_indent:
+            break
+        body.append(line)
+    content_indent = min(len(line) - len(line.lstrip()) for line in body if line.strip())
+    return "\n".join(line[content_indent:] if line.strip() else "" for line in body) + "\n"
 
 
 class PinRollupCoversCheckerTest(unittest.TestCase):
@@ -159,23 +187,29 @@ class RollupMergesAsASquashTest(unittest.TestCase):
         """The rollup's own squash merge rebuilds the operator, so its pin trails by a cycle."""
         workflows = REPO.parent / ".github" / "workflows"
         freshness = (workflows / "platform-pin-freshness.yml").read_text()
-        self.assertIn('if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_run" ]; then', freshness)
+        self.assertIn('if [ "$EVENT" != "workflow_dispatch" ]; then', freshness)
         self.assertIn("freshness_args+=(--skip-app stardelt-operator)", freshness)
         # A manual dispatch is the pre-release check: it must still judge the operator pin.
         self.assertIn('if [ "$EVENT" = "workflow_dispatch" ]; then', freshness)
         # The pull-request run still judges the operator pin when a PR moves it.
         self.assertIn("--changed --base", freshness)
 
-    def test_pin_checks_trigger_on_the_completed_rollup_not_only_a_clock(self):
-        """#4257: a delayed rollup must not let the freshness check judge last week's pins."""
+    def test_pin_checks_trigger_on_the_merged_pin_push_not_the_rollup_workflow_run(self):
+        """#4257: the rollup workflow finishes before its PR merges; judge the merged push."""
         workflows = REPO.parent / ".github" / "workflows"
         for name in ("platform-pin-freshness.yml", "operator-golden-pins.yml"):
             with self.subTest(workflow=name):
                 text = (workflows / name).read_text()
-                self.assertIn("workflow_run:", text)
-                self.assertIn('workflows: ["platform / Pin rollup"]', text)
-                self.assertIn("types: [completed]", text)
-                self.assertIn("github.event.workflow_run.conclusion == 'success'", text)
+                self.assertNotIn("workflow_run:", text)
+                self.assertIn("push:", text)
+                self.assertIn("branches: [main]", text)
+        freshness = (workflows / "platform-pin-freshness.yml").read_text()
+        golden = (workflows / "operator-golden-pins.yml").read_text()
+        for path in ("platform/manifests/**", "platform/helm-values/**",
+                     "operator/crates/stardelt-operator/src/provision.rs"):
+            self.assertIn(f"- {path}", freshness)
+        self.assertIn("- platform/manifests/nova-deployment.yaml", golden)
+        self.assertIn("- operator/crates/stardelt-operator/src/provision.rs", golden)
 
     def test_a_scheduled_freshness_run_never_closes_an_issue_it_did_not_judge(self):
         workflows = REPO.parent / ".github" / "workflows"
@@ -183,6 +217,63 @@ class RollupMergesAsASquashTest(unittest.TestCase):
         close = freshness.index("Close the issue when all checks pass")
         step = freshness[close:close + 500]
         self.assertIn("github.event_name == 'workflow_dispatch'", step)
+
+    def test_the_freshness_compare_step_branches_on_the_event(self):
+        """Run the workflow's Compare step body with a stubbed python3 and check log."""
+        workflows = REPO.parent / ".github" / "workflows"
+        text = (workflows / "platform-pin-freshness.yml").read_text()
+        script = step_run_script(text, "Compare")
+
+        for event in ("schedule", "push", "workflow_dispatch"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                calls = root / "calls"
+                fake_python = root / "bin" / "python3"
+                fake_python.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "printf 'python3 %s\\n' \"$*\" >> \"$CALLS\"\n"
+                    "exit 0\n"
+                )
+                fake_python.chmod(0o755)
+                scripts = root / "scripts"
+                scripts.mkdir()
+                operator = scripts / "check-operator-pins.sh"
+                operator.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "printf 'bash %s\\n' \"$0\" >> \"$CALLS\"\n"
+                    "exit 0\n"
+                )
+                operator.chmod(0o755)
+                env = dict(os.environ)
+                env.update({
+                    "PATH": f"{root / 'bin'}:{env['PATH']}",
+                    "CALLS": str(calls),
+                    "EVENT": event,
+                    "RUNNER_TEMP": str(root),
+                    "GITHUB_OUTPUT": str(root / "output"),
+                    "OPERATOR_DIR": str(root / "operator"),
+                })
+                proc = subprocess.run(
+                    ["bash", "-c", script], cwd=root, env=env,
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                logged = calls.read_text()
+                if event == "workflow_dispatch":
+                    self.assertIn("python3 scripts/check_pin_freshness.py\n", logged)
+                    self.assertNotIn("--skip-app", logged)
+                    self.assertIn("python3 scripts/check_golden_image.py", logged)
+                    self.assertIn("python3 scripts/check_golden_values.py", logged)
+                else:
+                    self.assertIn(
+                        "python3 scripts/check_pin_freshness.py --skip-app stardelt-operator",
+                        logged,
+                    )
+                    self.assertNotIn("check_golden_image.py", logged)
+                    self.assertNotIn("check_golden_values.py", logged)
+                self.assertIn("bash scripts/check-operator-pins.sh", logged)
+                self.assertIn("code=0", (root / "output").read_text())
 
     def test_pinned_golden_checks_run_on_dispatch_not_on_the_scheduled_freshness_run(self):
         """The pinned operator image trails the weekly rollup by one cycle (#4257)."""

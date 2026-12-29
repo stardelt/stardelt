@@ -530,6 +530,10 @@ class PinImageTest(unittest.TestCase):
         self.assertNotIn("deploy spark-connect", all_apps.stdout,
                          "spark runs from the runtime catalogue ConfigMap, not spark-connect (#1829)")
         self.assertIn("for app in nova stardelt-operator", all_apps.stdout)
+        self.assertIn("get deploy superset", all_apps.stdout)
+        self.assertIn("APP=superset", all_apps.stdout)
+        self.assertIn("no live object", all_apps.stdout,
+                      "the claim must name which images need the weekly rollup / helm upgrade")
 
         spark = subprocess.run(
             ["make", "-n", "dev-refresh", "APP=spark"], cwd=REPO, env=env,

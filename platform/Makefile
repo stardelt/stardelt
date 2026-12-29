@@ -2034,8 +2034,9 @@ pin-images: _context ## The stable channel: pin every image AND write the digest
 	    echo "  › could not pin airflow — leaving the tag in place"; \
 	fi
 
-dev-refresh: _context ## The fast channel: newest `dev`/`demo` build of every stardelt image, cluster only (APP=nova for one, NOWAIT=1 to not wait)
-	@echo "› dev channel: the newest \`dev\`/\`demo\` build of every stardelt image (nothing is written to the repository)"
+dev-refresh: _context ## The fast channel: newest `dev`/`demo` build of the cluster-deployed stardelt images (APP=nova for one, NOWAIT=1 to not wait)
+	@echo "› dev channel: the newest \`dev\`/\`demo\` build of the cluster-deployed stardelt images (nothing is written to the repository)"
+	@echo "  (jupyter-singleuser and the demo tool images have no live object; they follow the weekly pin rollup and the next cluster upgrade)"
 	@# The loader is the demos image (`demo`, airflow-api-server); `pin-image.sh` moves all
 	@# four Airflow Deployments and their task-pod worker tag without writing a file.
 	@if [ -n "$(APP)" ]; then \
@@ -2055,6 +2056,10 @@ dev-refresh: _context ## The fast channel: newest `dev`/`demo` build of every st
 	  if kubectl -n $(NAMESPACE) get deploy airflow-api-server >/dev/null 2>&1; then \
 	    WRITE_MANIFEST=0 APP=airflow NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh || \
 	      echo "  › could not refresh airflow — leaving the current digest in place"; \
+	  fi; \
+	  if kubectl -n $(NAMESPACE) get deploy superset >/dev/null 2>&1; then \
+	    WRITE_MANIFEST=0 APP=superset NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh || \
+	      echo "  › could not refresh superset — leaving the current digest in place"; \
 	  fi; \
 	fi
 

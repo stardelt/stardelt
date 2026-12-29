@@ -1,12 +1,18 @@
 name: "platform / Pin freshness"
-# After the platform / Pin rollup has merged, with the Sunday schedule as a backstop, so
-# it compares the pins the rollup just moved with the registry instead of filing daily
-# stale-pin issues against `:dev` builds waiting for the next weekly checkpoint (#4257).
-# Pull requests that move a pin still run the `--changed` check below.
+# A push to `main` that moves a pin, after the rollup's squash merge (or a release cut),
+# with the Sunday schedule as a backstop, so it compares the pins the rollup just landed
+# with the registry instead of filing daily stale-pin issues against `:dev` builds waiting
+# for the next weekly checkpoint (#4257). Pull requests that move a pin still run the
+# `--changed` check below.
 on:
-  workflow_run:
-    workflows: ["platform / Pin rollup"]
-    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - platform/manifests/**
+      - platform/helm-values/**
+      - platform/chart/values.yaml
+      - platform/chart/files/spark-runtimes.json
+      - operator/crates/stardelt-operator/src/provision.rs
   schedule: [{cron: "17 5 * * 0"}]  # Sunday 05:17 UTC, backstop if the rollup did not run
   workflow_dispatch:
   pull_request:
@@ -30,7 +36,7 @@ defaults:
 jobs:
   pins:
     name: The checked-in pins and the operator's golden-value checks
-    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       # The operator is ../operator in this checkout; full history so check_golden_image.py can
@@ -48,13 +54,13 @@ jobs:
           # issue was never filed (found 2026-11-09; `false | tee` answers 0). Redirect,
           # read the code, print. All checks feed one issue: an operator whose golden
           # values disagree is the same class of drift as an image pin that is behind.
-          # On `schedule`, `stardelt-operator` is left out: the weekly rollup changes the
-          # operator's golden values, so its squash merge to main rebuilds `operator / Image`
-          # and the operator pin trails the live `:dev` tag by one cycle (#4257). The rollup
-          # PR itself still checks the operator pin with `--changed`, and a manual
-          # `workflow_dispatch` checks it too.
+          # On a scheduled or push run, `stardelt-operator` is left out: the weekly rollup
+          # changes the operator's golden values, so its squash merge to main rebuilds
+          # `operator / Image` and the operator pin trails the live `:dev` tag by one cycle
+          # (#4257). The rollup PR itself still checks the operator pin with `--changed`, and
+          # a manual `workflow_dispatch` checks it too.
           freshness_args=()
-          if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_run" ]; then
+          if [ "$EVENT" != "workflow_dispatch" ]; then
             freshness_args+=(--skip-app stardelt-operator)
           fi
           python3 scripts/check_pin_freshness.py "${freshness_args[@]}" > "$RUNNER_TEMP/pins.txt" 2>&1
@@ -66,8 +72,8 @@ jobs:
           # origin/main instead, so both were green while an install rendered Nova one build
           # behind (stardelt-operator#545).
           # The pinned-image checks trail the weekly rollup by one cycle (#4257), so the
-          # scheduled run does not fail on them; a manual dispatch (after the second rollup)
-          # still judges the pinned operator build and its golden values.
+          # scheduled and push runs do not fail on them; a manual dispatch (after the second
+          # rollup) still judges the pinned operator build and its golden values.
           golden=0
           golden_values=0
           if [ "$EVENT" = "workflow_dispatch" ]; then
@@ -104,8 +110,8 @@ jobs:
               --label bug --label P2 --label ops --label area/platform --milestone "$milestone" --body-file "$RUNNER_TEMP/pins.txt"
           fi
       - name: Close the issue when all checks pass
-        # Only a dispatch judges every check that can file the issue; a scheduled run that
-        # skipped the pinned-image golden checks must not close an issue they raised.
+        # Only a dispatch judges every check that can file the issue; a schedule/push run
+        # that skipped the pinned-image golden checks must not close an issue they raised.
         if: steps.check.outputs.code == '0' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}

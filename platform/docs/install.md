@@ -141,13 +141,15 @@ reproducible install should not be rewritten on every merge. The two are separat
 targets:
 
 ```sh
-make dev-refresh    # the fast channel: every stardelt image to the newest `dev` build
+make dev-refresh    # the fast channel: the cluster-deployed stardelt images to the newest `dev`/`demo` build
 make pin-images     # the stable channel: the same, and write the digests into manifests/
 ```
 
-`make dev-refresh` resolves the `dev` tag and patches the running Deployments only —
-nothing is written to the checkout, so there is no branch and no PR in the loop. Use
-it after a merge on `main` when you want the cluster to have the change now.
+`make dev-refresh` resolves the `dev`/`demo` tag and patches the running Deployments and
+the Spark runtime ConfigMap only — nothing is written to the checkout, so there is no
+branch and no PR in the loop. Use it after a merge on `main` when you want the cluster to
+have the change now. Images with no live object (`jupyter-singleuser` and the demo tool
+images) follow the weekly pin rollup and a `helm upgrade`, not `dev-refresh`.
 
 ```sh
 APP=nova   make dev-refresh    # one image only (seconds, not a minute)
