@@ -120,8 +120,8 @@ test('an owner edits browse/select, sees admin and privileged grants locked, and
   // stardelt-admins and the owner group's own grants are read-only and named.
   const locked = dialog.getByRole('region', { name: 'Administrator-managed grants' })
   await expect(locked.getByText('stardelt-admins')).toBeVisible()
-  await expect(locked.getByText('Platform administrators only.')).toBeVisible()
-  await expect(locked.getByText("The owner group's grants are managed by platform administrators.")).toBeVisible()
+  await expect(locked.getByText('Administrators only.')).toBeVisible()
+  await expect(locked.getByText("The owner group's grants are managed by administrators.")).toBeVisible()
   await expect(dialog.getByRole('checkbox', { name: /for stardelt-admins/ })).toHaveCount(0)
   await expect(dialog.getByRole('checkbox', { name: /for stardelt-finops/ })).toHaveCount(0)
 
@@ -302,12 +302,12 @@ test('the dialog validates groups, refuses duplicates and locks Save while savin
   await add.fill('stardelt-admins')
   await expect(dialog.getByText('That group is already listed.')).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Add group' }).click()
-  await expect(dialog.getByText('Only platform administrators can change grants for stardelt-admins.')).toBeVisible()
+  await expect(dialog.getByText('Only administrators can change grants for stardelt-admins.')).toBeVisible()
 
   await add.fill('stardelt-finops')
-  await expect(dialog.getByText('Only platform administrators can change grants for stardelt-admins.')).toHaveCount(0)
+  await expect(dialog.getByText('Only administrators can change grants for stardelt-admins.')).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Add group' }).click()
-  await expect(dialog.getByText("Only platform administrators can change the owner group's grants.")).toBeVisible()
+  await expect(dialog.getByText("Only administrators can change the owner group's grants.")).toBeVisible()
 
   await dialog.getByRole('checkbox', { name: 'browse for data-eng' }).check()
   await dialog.getByRole('button', { name: 'Save' }).click()

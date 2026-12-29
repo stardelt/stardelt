@@ -1185,11 +1185,12 @@ pub async fn list_catalogs(
             && owner.as_deref().is_some_and(|owner| {
                 s.auth_dev
                     || caller.is_some_and(|caller| {
-                        caller
-                            .identity
-                            .groups
-                            .iter()
-                            .any(|group| crate::catalog::group_matches(group, owner))
+                        !caller.identity.groups_overage
+                            && caller
+                                .identity
+                                .groups
+                                .iter()
+                                .any(|group| crate::catalog::group_matches(group, owner))
                     })
             });
         // Internal resource metadata and the polling fields are only for the caller who
@@ -2638,6 +2639,180 @@ mod tests {
         );
         // A catalog whose resource carries no `status.maintenance` has no key at all.
         assert!(!body.to_string().contains("maintenance"));
+    }
+
+    /// A `Catalog` object with the resource metadata and status the owner edit dialog polls.
+    fn owner_edit_catalog_object(name: &str, owner: &str) -> Value {
+        json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": {
+                "name": name,
+                "resourceVersion": "4211",
+                "generation": 8
+            },
+            "spec": {
+                "owner": owner,
+                "managedAccess": false,
+                "grants": [
+                    {"group": owner, "verb": "browse"},
+                    {"group": "analysts", "verb": "select"}
+                ]
+            },
+            "status": {
+                "phase": "Ready",
+                "observedGeneration": 7,
+                "conditions": [{
+                    "type": "GrantsReady",
+                    "status": "True",
+                    "reason": "Synced",
+                    "message": "grants applied"
+                }]
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_group_sees_the_edit_fields_and_their_gated_metadata() {
+        let (trino, _) = fake_trino(&[
+            ("ada", &["finance", "product", "sandbox", "partner"]),
+            ("bob", &["finance", "product", "sandbox", "partner"]),
+        ])
+        .await;
+        let lakekeeper = fake_lakekeeper().await;
+        let mut managed = owner_edit_catalog_object("product", "finance-team");
+        managed["spec"]["managedAccess"] = json!(true);
+        let mut flux = owner_edit_catalog_object("sandbox", "finance-team");
+        flux["metadata"]["labels"] = json!({"kustomize.toolkit.fluxcd.io/name": "platform"});
+        let mut partner = external_catalog_object("partner");
+        partner["spec"]["owner"] = json!("finance-team");
+        let (kube, _) = fake_catalog_api::start(vec![
+            owner_edit_catalog_object("finance", "finance-team"),
+            managed,
+            flux,
+            partner,
+        ])
+        .await;
+        let state = state_with_catalogs(&trino, &lakekeeper, kube);
+
+        let mut owner = person("ada");
+        owner.identity.groups = vec!["/org/finance-team".into()];
+        let response = list_catalogs(State(Arc::clone(&state)), Some(Extension(owner))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let catalogs = body["catalogs"].as_array().expect("catalogs");
+        let finance = catalogs
+            .iter()
+            .find(|row| row["name"] == "finance")
+            .expect("finance");
+        assert_eq!(
+            finance,
+            &json!({
+                "name": "finance",
+                "id": "wid-finance",
+                "source": "internal",
+                "canWrite": false,
+                "managedAccess": false,
+                "canEditGrants": true,
+                "adminGroup": "stardelt-admins",
+                "resourceVersion": "4211",
+                "generation": 8,
+                "observedGeneration": 7,
+                "conditions": [{
+                    "type": "GrantsReady",
+                    "status": "True",
+                    "reason": "Synced",
+                    "message": "grants applied"
+                }],
+                "owner": "finance-team",
+                "description": null,
+                "grants": [
+                    {"group": "finance-team", "verb": "browse"},
+                    {"group": "analysts", "verb": "select"}
+                ],
+                "tags": []
+            })
+        );
+        for name in ["product", "sandbox"] {
+            let row = catalogs.iter().find(|row| row["name"] == name).expect(name);
+            assert_eq!(row["canEditGrants"], false, "{name}: {row}");
+            for key in [
+                "adminGroup",
+                "resourceVersion",
+                "generation",
+                "observedGeneration",
+                "conditions",
+            ] {
+                assert!(row.get(key).is_none(), "{name} carries {key}: {row}");
+            }
+        }
+        let partner = catalogs
+            .iter()
+            .find(|row| row["name"] == "partner")
+            .expect("partner");
+        assert_eq!(partner["source"], "external");
+        assert!(partner.get("managedBy").is_none(), "partner: {partner}");
+        let flux = catalogs
+            .iter()
+            .find(|row| row["name"] == "sandbox")
+            .unwrap();
+        assert_eq!(flux["managedBy"], "Flux");
+        for key in [
+            "adminGroup",
+            "resourceVersion",
+            "generation",
+            "observedGeneration",
+            "conditions",
+        ] {
+            assert!(
+                partner.get(key).is_none(),
+                "partner carries {key}: {partner}"
+            );
+        }
+
+        let bob = person("bob");
+        let response = list_catalogs(State(state), Some(Extension(bob))).await;
+        let body = json_body(response).await;
+        for row in body["catalogs"].as_array().expect("catalogs") {
+            assert_eq!(row["canEditGrants"], false, "{row}");
+            for key in [
+                "adminGroup",
+                "resourceVersion",
+                "generation",
+                "observedGeneration",
+                "conditions",
+            ] {
+                assert!(row.get(key).is_none(), "{row} carries {key}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_overage_token_is_not_offered_the_owner_edit() {
+        let (trino, _) = fake_trino(&[("ada", &["finance"])]).await;
+        let lakekeeper = fake_lakekeeper().await;
+        let (kube, _) =
+            fake_catalog_api::start(vec![owner_edit_catalog_object("finance", "finance-team")])
+                .await;
+        let state = state_with_catalogs(&trino, &lakekeeper, kube);
+        let mut overage = person("ada");
+        overage.identity.groups = vec!["/org/finance-team".into()];
+        overage.identity.groups_overage = true;
+
+        let response = list_catalogs(State(state), Some(Extension(overage))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let finance = &body["catalogs"][0];
+        assert_eq!(finance["canEditGrants"], false, "{finance}");
+        for key in [
+            "adminGroup",
+            "resourceVersion",
+            "generation",
+            "observedGeneration",
+            "conditions",
+        ] {
+            assert!(finance.get(key).is_none(), "{finance} carries {key}");
+        }
     }
 
     /// An external `Catalog` object (#71) carrying fields Nova must never expose (a URI and a

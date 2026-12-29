@@ -26,9 +26,8 @@ import {
 
 /** The verbs a catalog owner may change; every other verb stays with administrators. */
 const OWNER_VERBS: readonly Verb[] = ['browse', 'select']
-/** `resourceVersion` is a positive integer from the Kubernetes API; an empty or odd one
+/** `resourceVersion` is an opaque string from the Kubernetes API; an empty or blank one
  * cannot be sent as a precondition. */
-const VERSION_RE = /^\d+$/
 const STALE_VERSION_SENTENCE = 'This catalog is out of date; reload the page before changing access.'
 
 /**
@@ -64,7 +63,7 @@ export default function EditCatalogGrantsDialog({
   const owner = current.owner ?? null
   const adminGroup = current.adminGroup ?? null
   const version = current.resourceVersion ?? ''
-  const versionValid = VERSION_RE.test(version)
+  const versionValid = version.trim() !== ''
   const grants = grantsOf(rows)
   const problems: string[] = []
   if (rows.some((row) => !validGroup(row.group))) problems.push(GROUP_SENTENCE)
@@ -72,9 +71,9 @@ export default function EditCatalogGrantsDialog({
   if (!versionValid) problems.push(STALE_VERSION_SENTENCE)
 
   function lockedReason(group: string): string | null {
-    if (adminGroup && group === adminGroup) return 'Platform administrators only.'
+    if (adminGroup && group === adminGroup) return 'Administrators only.'
     if (owner && group === owner) {
-      return "The owner group's grants are managed by platform administrators."
+      return "The owner group's grants are managed by administrators."
     }
     return null
   }
@@ -103,11 +102,11 @@ export default function EditCatalogGrantsDialog({
       return
     }
     if (adminGroup && group === adminGroup) {
-      setGroupError(`Only platform administrators can change grants for ${group}.`)
+      setGroupError(`Only administrators can change grants for ${group}.`)
       return
     }
     if (owner && group === owner) {
-      setGroupError("Only platform administrators can change the owner group's grants.")
+      setGroupError("Only administrators can change the owner group's grants.")
       return
     }
     if (rows.some((row) => row.group === group)) {

@@ -291,7 +291,7 @@ pub(crate) async fn list(State(state): State<Arc<AppState>>) -> Response {
     operation_id = "admin_catalogs_access_update",
     path = "/api/admin/catalogs/{name}/access",
     tag = "internal",
-    description = "Change one catalog's `spec.owner`, `spec.managedAccess`, `spec.grants` and `spec.tags` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb, tag or a duplicate grant or tag, or an empty or non-numeric `resourceVersion`, is a 400 in the words the form shows (`reload the page before saving` for the version); every check runs against the object at that version, and a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`.",
+    description = "Change one catalog's `spec.owner`, `spec.managedAccess`, `spec.grants` and `spec.tags` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. A malformed owner, group name, verb, tag or a duplicate grant or tag, or an empty `resourceVersion`, is a 400 in the words the form shows (`reload the page before saving` for the version); every check runs against the object at that version, and a catalog that changed meanwhile is a 409 `this catalog changed since you opened it; reload`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched; a name that is not a catalog or no longer exists is a 404; more than 30 changes per administrator in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Answers the updated row, the same shape as the list, with the new `metadata.generation`; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). Never carries a storage credential. `Cache-Control: no-store`.",
     params(("name" = String, Path, description = "The catalog's name")),
     request_body = CatalogAccessUpdate,
     responses(
@@ -440,7 +440,7 @@ pub(crate) async fn update_access(
     operation_id = "catalog_grants_update",
     path = "/api/catalogs/{name}/grants",
     tag = "public",
-    description = "Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to the configured administrator group (`NOVA_OIDC_ADMIN_GROUP`, default `stardelt-admins`, when a group is configured), to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant, or an empty or non-numeric `resourceVersion` (`reload the page before saving`), is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. An external catalog answers 403 `external catalogs are read-only: their grants cannot be changed here`; a catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; every check runs against the object at the submitted `resourceVersion`, and a catalog that changed meanwhile (including between the read and the patch) is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`.",
+    description = "Change one catalog's `spec.grants` as a JSON merge patch on the `Catalog` resource, carrying the `resourceVersion` the page read. A signed-in member of the catalog's `spec.owner` group (or the dev-mode operator) may grant or revoke only `browse` and `select` on other groups; changes to the configured administrator group (`NOVA_OIDC_ADMIN_GROUP`, default `stardelt-admins`, when a group is configured), to the owner group's own grants, or to `write`, `create` or `manage` are refused with 403. An administrator keeps `PUT /api/admin/catalogs/{name}/access`. The body rules are the administrator route's: more than 50 grants, a malformed group name, an unknown verb or a duplicate grant, or an empty `resourceVersion` (`reload the page before saving`), is a 400 in the words the form shows. A token whose sign-in omitted its groups answers 403. An external catalog answers 403 `external catalogs are read-only: their grants cannot be changed here`; a catalog with `spec.managedAccess: true` answers 403 `access to <name> is managed by the platform administrators`; a caller who is not a member of the owner group answers 403 `only members of <owner> can change access to <name>`. A catalog a GitOps tool owns (Argo CD or Flux, from its annotations or labels) is a 409 `<name> is managed by <tool>: change its grants in Git` with nothing patched and an audit refusal; every check runs against the object at the submitted `resourceVersion`, and a catalog that changed meanwhile (including between the read and the patch) is a 409 `this catalog changed since you opened it; reload`; a name that is not a catalog or no longer exists is a 404; more than 30 changes per caller in an hour is a 429. Without a cluster connection the answer is 503 `the cluster is not reachable from Nova`. Every applied change writes an audit line naming the caller and the before/after grants. Answers the catalog's identity, owner, grants, generation numbers and resource version, without administrator-only fields; `status.observedGeneration` catches up when the access-sync job runs (about two minutes). `Cache-Control: no-store`.",
     params(("name" = String, Path, description = "The catalog's name")),
     request_body = CatalogGrantsUpdate,
     responses(
@@ -478,7 +478,7 @@ pub(crate) async fn update_owner_grants(
     if who.groups_overage {
         return Fail::new(
             StatusCode::FORBIDDEN,
-            "your sign-in does not carry your groups, so Nova cannot tell whether you own this catalog; sign in again or ask an administrator",
+            "sign in again: your groups were not included",
         )
         .into_response();
     }
@@ -579,21 +579,21 @@ pub(crate) async fn update_owner_grants(
         if admin_group.as_deref() == Some(*group) {
             return Fail::new(
                 StatusCode::FORBIDDEN,
-                format!("only platform administrators can change grants for {group}"),
+                format!("only administrators can change grants for {group}"),
             )
             .into_response();
         }
         if owner == Some(*group) {
             return Fail::new(
                 StatusCode::FORBIDDEN,
-                "only platform administrators can change the owner group's grants",
+                "only administrators can change the owner group's grants",
             )
             .into_response();
         }
         if !matches!(*verb, "browse" | "select") {
             return Fail::new(
                 StatusCode::FORBIDDEN,
-                "only platform administrators can change write, create or manage grants",
+                "only administrators can change write, create or manage access",
             )
             .into_response();
         }
@@ -974,11 +974,12 @@ fn actor(principal: Option<axum::Extension<Principal>>, state: &AppState) -> Ide
 
 /// The body rules the `Catalog` CRD (and its CEL rule) enforces, repeated as 400 sentences
 /// so the dialog can show the same words before the request leaves the browser.
-/// `resourceVersion` must be a real version: an empty string is an unconditional merge
-/// patch to the Kubernetes API server (version 0), which would silently drop the
-/// optimistic-concurrency check the write relies on.
+/// `resourceVersion` must be present: an empty string is an unconditional merge patch to
+/// the Kubernetes API server (version 0), which would silently drop the optimistic-
+/// concurrency check the write relies on. The value itself is opaque to clients, so any
+/// non-blank string is accepted; a stale one is a 409 from the version check.
 fn validate_resource_version(resource_version: &str) -> Result<(), Fail> {
-    if resource_version.is_empty() || !resource_version.bytes().all(|b| b.is_ascii_digit()) {
+    if resource_version.trim().is_empty() {
         return Err(bad_request("reload the page before saving"));
     }
     Ok(())
@@ -3166,7 +3167,7 @@ mod tests {
             body["error"]
                 .as_str()
                 .unwrap()
-                .contains("does not carry your groups")
+                .contains("groups were not included")
         );
         assert!(fake.lock().unwrap().patches.is_empty());
 
@@ -3296,7 +3297,7 @@ mod tests {
                     grant("analytics", "select"),
                     grant("data-eng", "write"),
                 ],
-                "only platform administrators can change grants for stardelt-admins",
+                "only administrators can change grants for stardelt-admins",
             ),
             (
                 vec![
@@ -3304,7 +3305,7 @@ mod tests {
                     grant("stardelt-admins", "browse"),
                     grant("data-eng", "write"),
                 ],
-                "only platform administrators can change the owner group's grants",
+                "only administrators can change the owner group's grants",
             ),
             (
                 vec![
@@ -3313,7 +3314,7 @@ mod tests {
                     grant("data-eng", "write"),
                     grant("new-team", "write"),
                 ],
-                "only platform administrators can change write, create or manage grants",
+                "only administrators can change write, create or manage access",
             ),
             (
                 vec![
@@ -3322,7 +3323,7 @@ mod tests {
                     grant("data-eng", "write"),
                     grant("new-team", "create"),
                 ],
-                "only platform administrators can change write, create or manage grants",
+                "only administrators can change write, create or manage access",
             ),
             (
                 vec![
@@ -3331,14 +3332,14 @@ mod tests {
                     grant("data-eng", "write"),
                     grant("new-team", "manage"),
                 ],
-                "only platform administrators can change write, create or manage grants",
+                "only administrators can change write, create or manage access",
             ),
             (
                 vec![
                     grant("stardelt-finops", "browse"),
                     grant("stardelt-admins", "browse"),
                 ],
-                "only platform administrators can change write, create or manage grants",
+                "only administrators can change write, create or manage access",
             ),
         ];
         for (grants, expected) in cases {
@@ -3485,7 +3486,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owner_rejects_empty_or_non_numeric_resource_version_before_the_rate_slot() {
+    async fn owner_rejects_empty_resource_version_before_the_rate_slot() {
         let (client, fake) = fake_kube::start_with_patch(
             vec![owner_catalog_object("finance")],
             StatusCode::OK,
@@ -3502,7 +3503,7 @@ mod tests {
             ));
         }
         let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
-        for bad in ["", "abc", "12a"] {
+        for bad in ["", "   "] {
             let update = CatalogGrantsUpdate {
                 resource_version: bad.into(),
                 grants: owner_base_grants(),
@@ -3514,18 +3515,41 @@ mod tests {
         }
         assert!(fake.lock().unwrap().patches.is_empty());
 
-        // The same guard applies to the administrator route.
+        // The same guard applies to the administrator route; an opaque non-blank version
+        // is accepted because `metadata.resourceVersion` is opaque to clients.
         let mut update = wanted_update();
         update.resource_version.clear();
         assert_eq!(
             validate_access(&update).unwrap_err().message(),
             "reload the page before saving"
         );
-        update.resource_version = "12a".into();
+        update.resource_version = "   ".into();
         assert_eq!(
             validate_access(&update).unwrap_err().message(),
             "reload the page before saving"
         );
+        update.resource_version = "rv-12a".into();
+        assert!(validate_access(&update).is_ok());
+    }
+
+    #[tokio::test]
+    async fn owner_accepts_an_opaque_resource_version() {
+        let mut catalog = owner_catalog_object("finance");
+        catalog["metadata"]["resourceVersion"] = json!("rv-12a");
+        let (client, fake) =
+            fake_kube::start_with_patch(vec![catalog], StatusCode::OK, StatusCode::OK).await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
+        let update = CatalogGrantsUpdate {
+            resource_version: "rv-12a".into(),
+            grants: owner_base_grants(),
+        };
+        let (status, body, _) =
+            call_owner_grants(Arc::clone(&state), "finance", Some(owner), update).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let fake = fake.lock().unwrap();
+        assert_eq!(fake.patches.len(), 1);
+        assert_eq!(fake.patches[0]["metadata"]["resourceVersion"], "rv-12a");
     }
 
     #[tokio::test]
