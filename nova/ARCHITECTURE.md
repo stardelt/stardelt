@@ -43,7 +43,7 @@ flowchart LR
     fe_dashboards["Dashboards<br/><small>Dashboards</small>"]
     fe_agent["Agent<br/><small>Agent, AgentJobs</small>"]
     fe_workspace["Workspace<br/><small>Compute, Connections, Destinations</small>"]
-    fe_admin["Admin<br/><small>Platform, AdminCatalogs, Models, Evals, AgentCalls, Deployments, Settings</small>"]
+    fe_admin["Admin<br/><small>Platform, AdminCatalogs, Models, Evals, AgentCalls, AdminAgentTools, Deployments, Settings</small>"]
     fe_detail_pages["Detail pages<br/><small>AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail, VolumeFiles</small>"]
   end
   subgraph BE["backend/src (axum): areas and modules, production lines"]
@@ -74,7 +74,7 @@ flowchart LR
   end
   browser --> FE
   agents -->|"/mcp, /api"| be_ai_ask_mcp_models
-  fe_admin -->|3| be_ai_ask_mcp_models
+  fe_admin -->|5| be_ai_ask_mcp_models
   fe_admin -->|10| be_catalog
   fe_admin -->|8| be_core_identity
   fe_admin -->|3| be_notebooks_compute

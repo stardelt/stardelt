@@ -42,7 +42,7 @@ flowchart LR
     fe_dashboards[&quot;Dashboards&lt;br/&gt;&lt;small&gt;Dashboards&lt;/small&gt;&quot;]
     fe_agent[&quot;Agent&lt;br/&gt;&lt;small&gt;Agent, AgentJobs&lt;/small&gt;&quot;]
     fe_workspace[&quot;Workspace&lt;br/&gt;&lt;small&gt;Compute, Connections, Destinations&lt;/small&gt;&quot;]
-    fe_admin[&quot;Admin&lt;br/&gt;&lt;small&gt;Platform, AdminCatalogs, Models, Evals, AgentCalls, Deployments, Settings&lt;/small&gt;&quot;]
+    fe_admin[&quot;Admin&lt;br/&gt;&lt;small&gt;Platform, AdminCatalogs, Models, Evals, AgentCalls, AdminAgentTools, Deployments, Settings&lt;/small&gt;&quot;]
     fe_detail_pages[&quot;Detail pages&lt;br/&gt;&lt;small&gt;AppDetail, DeploymentDetail, NotFound, NotebookDetail, PipelineDetail, Preferences, Profile, Report, RunDetail, RunNotebook, StreamDetail, VolumeFiles&lt;/small&gt;&quot;]
   end
   subgraph BE[&quot;backend/src (axum): areas and modules, production lines&quot;]
@@ -73,7 +73,7 @@ flowchart LR
   end
   browser --&gt; FE
   agents --&gt;|&quot;/mcp, /api&quot;| be_ai_ask_mcp_models
-  fe_admin --&gt;|3| be_ai_ask_mcp_models
+  fe_admin --&gt;|5| be_ai_ask_mcp_models
   fe_admin --&gt;|10| be_catalog
   fe_admin --&gt;|8| be_core_identity
   fe_admin --&gt;|3| be_notebooks_compute
@@ -227,7 +227,7 @@ sequenceDiagram
   catalog.rs 1719
 F-size frontend files over 800 lines: 6
   api-schema.d.ts 22846
-  api.ts 2351
+  api.ts 2371
   components/ScheduleDialog.tsx 1495
   components/ConnectionDialogs.tsx 1203
   routes/Catalog.tsx 1142
