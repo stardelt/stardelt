@@ -1,0 +1,17 @@
+{{- /* The namespace-wide default-deny ingress policy (stardelt/stardelt#4208,
+       #3098 slice 7). Every pod in the release namespace accepts only the
+       traffic another NetworkPolicy admits. Set platform.defaultDenyIngress=false
+       to turn it off, e.g. while debugging or on a CNI without NetworkPolicy. */ -}}
+{{- if .Values.platform.defaultDenyIngress }}
+# To debug from inside the cluster, delete the policy for the session:
+#   kubectl delete networkpolicy default-deny-ingress -n {{ .Release.Namespace }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/part-of: stardelt }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+{{- end }}

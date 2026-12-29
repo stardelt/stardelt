@@ -1646,6 +1646,30 @@ pub async fn ensure_openbao_network_policy(
     Some(status(NAME, true, "applied: openbao-ingress"))
 }
 
+/// The namespace-wide default-deny ingress policy (stardelt/stardelt#4208, slice 7 of
+/// #3098): selects every pod in the namespace and admits no ingress. Applied after every
+/// allow policy on each reconcile, so a fresh namespace never runs with the deny before
+/// the allows. Mirrors `platform/manifests/default-deny-ingress-network-policy.yaml`.
+pub async fn ensure_default_deny_ingress(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    namespace: &str,
+) -> Option<ComponentStatus> {
+    const NAME: &str = "default-deny-ingress";
+    let policy = network_policy::default_deny_ingress(namespace);
+    if let Err(e) = apply::<NetworkPolicy>(&ctx.client, namespace, &policy, spec.dry_run).await {
+        return Some(status(NAME, false, e.to_string()));
+    }
+    if spec.dry_run {
+        return Some(status(
+            NAME,
+            false,
+            "planned (dry-run): NetworkPolicy default-deny-ingress",
+        ));
+    }
+    Some(status(NAME, true, "applied: default-deny-ingress"))
+}
+
 /// The control plane's ingress policies (stardelt/stardelt#4207, slice 6 of #3098): CNPG,
 /// barman-cloud, the stardelt operator's metrics and, when the matching component is
 /// installed, External Secrets and the streaming pillar's Strimzi and Spark Operator.
@@ -8492,6 +8516,49 @@ mod tests {
         assert_eq!(
             status.message.as_deref(),
             Some("planned (dry-run): NetworkPolicy openbao-ingress")
+        );
+    }
+
+    #[tokio::test]
+    async fn default_deny_ingress_is_applied() {
+        let (client, requests) = mock_client(false);
+        let status =
+            ensure_default_deny_ingress(&context(client), &platform("none", false), "data")
+                .await
+                .expect("a status");
+        assert!(status.ready);
+        assert_eq!(status.name, "default-deny-ingress");
+        assert_eq!(
+            status.message.as_deref(),
+            Some("applied: default-deny-ingress")
+        );
+        assert_eq!(
+            applied_paths(&requests),
+            [
+                "/apis/networking.k8s.io/v1/namespaces/data/networkpolicies/default-deny-ingress"
+                    .to_string()
+            ]
+        );
+        let requests = requests.lock().expect("requests poisoned");
+        let body: serde_json::Value = serde_json::from_str(&requests[0].2).expect("JSON body");
+        assert_eq!(body["kind"], json!("NetworkPolicy"));
+        assert_eq!(body["spec"]["podSelector"], json!({}));
+        assert_eq!(body["spec"]["policyTypes"], json!(["Ingress"]));
+        assert!(body["spec"].get("ingress").is_none());
+    }
+
+    #[tokio::test]
+    async fn default_deny_ingress_dry_run_plans_only() {
+        let (client, _requests) = mock_client(false);
+        let spec = platform("none", true);
+        let status = ensure_default_deny_ingress(&context(client), &spec, "data")
+            .await
+            .expect("a status");
+        assert!(!status.ready);
+        assert_eq!(status.name, "default-deny-ingress");
+        assert_eq!(
+            status.message.as_deref(),
+            Some("planned (dry-run): NetworkPolicy default-deny-ingress")
         );
     }
 

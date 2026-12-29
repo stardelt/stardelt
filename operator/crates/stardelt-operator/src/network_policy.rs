@@ -901,6 +901,33 @@ pub fn openbao_ingress(namespace: &str) -> NetworkPolicy {
     }
 }
 
+/// The namespace-wide default-deny ingress policy (stardelt/stardelt#4208, slice 7 of
+/// #3098): selects every pod in the namespace and admits no ingress. The component
+/// policies stay additive, so every allowed path must be named by one of them.
+pub const DEFAULT_DENY_INGRESS_POLICY: &str = "default-deny-ingress";
+
+/// The namespace-wide default-deny ingress policy. Mirrors
+/// `platform/manifests/default-deny-ingress-network-policy.yaml`.
+pub fn default_deny_ingress(namespace: &str) -> NetworkPolicy {
+    let mut metadata = meta(DEFAULT_DENY_INGRESS_POLICY, namespace);
+    metadata.labels = Some(BTreeMap::from([(
+        "app.kubernetes.io/part-of".to_string(),
+        "stardelt".to_string(),
+    )]));
+    NetworkPolicy {
+        metadata,
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: None,
+                match_expressions: None,
+            }),
+            policy_types: Some(vec!["Ingress".to_string()]),
+            ingress: None,
+            egress: None,
+        }),
+    }
+}
+
 /// The control plane's ingress policies (stardelt/stardelt#4207, slice 6 of #3098): each
 /// selects its pods by label and gates every serving port on the ports the webhooks and
 /// Prometheus need. Mirrors stardelt-platform/manifests/control-plane-network-policy.yaml.
@@ -2853,6 +2880,39 @@ mod tests {
                 .any(|p| p.port == Some(IntOrString::Int(8202)))),
             "8202 must stay closed"
         );
+    }
+
+    #[test]
+    fn default_deny_ingress_selects_every_pod_and_admits_nothing() {
+        let policy = default_deny_ingress("data");
+        assert_eq!(
+            policy.metadata.name.as_deref(),
+            Some(DEFAULT_DENY_INGRESS_POLICY)
+        );
+        assert_eq!(policy.metadata.namespace.as_deref(), Some("data"));
+        assert_eq!(
+            policy
+                .metadata
+                .labels
+                .as_ref()
+                .unwrap()
+                .get("app.kubernetes.io/part-of")
+                .map(String::as_str),
+            Some("stardelt")
+        );
+        let spec = policy.spec.as_ref().expect("spec");
+        let selector = spec.pod_selector.as_ref().expect("selector");
+        assert!(
+            selector.match_labels.is_none(),
+            "an empty podSelector selects every pod"
+        );
+        assert!(selector.match_expressions.is_none());
+        assert_eq!(
+            spec.policy_types.as_ref().unwrap(),
+            &vec!["Ingress".to_string()]
+        );
+        assert!(spec.ingress.is_none(), "no ingress rule is admitted");
+        assert!(spec.egress.is_none());
     }
 
     #[test]

@@ -38,6 +38,11 @@ platform:
   # `example.com` → Nova at example.com, Trino at trino.example.com.
   # Empty = Nova shows no external links (it still reports live status).
   baseDomain: ""
+  # Apply the namespace-wide `default-deny-ingress` NetworkPolicy (#4208): every
+  # pod in the release namespace accepts only the traffic another NetworkPolicy
+  # admits. Set false on a CNI without NetworkPolicy, while debugging, or when
+  # sharing the namespace with unrelated workloads.
+  defaultDenyIngress: true
 
 ingress:
   # Render Ingress objects for the components this release installs.
