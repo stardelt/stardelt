@@ -880,10 +880,11 @@ exit-status: _context ## The 0.0.4 exit list as one command: every line, its pro
 	@bash scripts/exit-status.sh
 
 install-core: deps _context _helm-repos ## Install the core only (storage+catalog+query+Nova)
-	@echo "› Control-plane ingress policies: manifests/control-plane-network-policy.yaml"
-	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@echo "› Reloader (restarts workloads when a credential they read changes)"
 	@helm upgrade --install reloader stakater/reloader --version $(RELOADER_VERSION) $(HELM_FLAGS) -f helm-values/reloader.yaml
+	@# After the Reloader install has created the namespace: the manifest names `stardelt`.
+	@echo "› Control-plane ingress policies: manifests/control-plane-network-policy.yaml"
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 
 	@echo "› [1/7] CloudNative-PG operator"
 	@helm upgrade --install cnpg cnpg/cloudnative-pg \
@@ -1866,7 +1867,6 @@ OPERATOR_DIR ?= ../operator
 install-operator: _context ## Install the stardelt Operator (needs ../operator)
 	@test -f $(OPERATOR_DIR)/chart/Chart.yaml || { \
 	  echo "operator chart not found at $(OPERATOR_DIR)/chart — set OPERATOR_DIR"; exit 1; }
-	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@# The namespace carries the Pod Security floor: `helm --create-namespace` creates it without
 	@# labels, and the operator then finds no `pod-security.kubernetes.io/*` label to keep
 	@# (stardelt/stardelt#1706). Same order as the release's install.yaml (namespace first), and
@@ -1874,6 +1874,8 @@ install-operator: _context ## Install the stardelt Operator (needs ../operator)
 	@# the labels it has: an administrator's own Pod Security level is not overwritten.
 	@kubectl get namespace $(NAMESPACE) >/dev/null 2>&1 || \
 	  sed "s/^  name: stardelt$$/  name: $(NAMESPACE)/" manifests/namespace.yaml | kubectl apply -f -
+	@# After the namespace exists: the manifest names `stardelt`.
+	@kubectl apply -f manifests/control-plane-network-policy.yaml
 	@helm upgrade --install stardelt-operator $(OPERATOR_DIR)/chart \
 	  --namespace $(NAMESPACE) --create-namespace --wait --atomic --timeout 5m \
 	  -f helm-values/operator.yaml \

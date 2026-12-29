@@ -24,7 +24,7 @@ problems=0
 checks=0
 command -v kubectl >/dev/null 2>&1 || { echo "UNVERIFIED (kubectl not found)"; exit 3; }
 
-services=(cnpg-webhook-service external-secrets-webhook spark-operator-webhook-svc stardelt-operator-metrics reloader-reloader barman-cloud)
+services=(cnpg-webhook-service external-secrets-webhook spark-operator-webhook-svc spark-operator-metrics stardelt-operator-metrics reloader-reloader barman-cloud)
 declare -A service_policy=(
   [cnpg-webhook-service]=cnpg-operator-ingress
   [external-secrets-webhook]=external-secrets-ingress
@@ -42,12 +42,14 @@ for svc in "${services[@]}"; do
 done
 cnpg_ip="$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=cloudnative-pg \
   -o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)"
-if [ "${#present[@]}" -eq 0 ] && [ -z "$cnpg_ip" ]; then
+# Strimzi has no Service, so its pods are the only presence signal.
+strimzi_pods="$(kubectl -n "$NS" get pods -l name=strimzi-cluster-operator \
+  -o name 2>/dev/null || true)"
+if [ "${#present[@]}" -eq 0 ] && [ -z "$cnpg_ip" ] && [ -z "$strimzi_pods" ]; then
   echo "UNVERIFIED (no control-plane Service from ${services[*]} is installed)"
   exit 3
 fi
 
-policy_services=("${services[@]}" spark-operator-metrics)
 declare -A checked_policy=()
 missing=()
 require_policy() {  # policy name
@@ -58,12 +60,13 @@ require_policy() {  # policy name
     missing+=("$policy")
   fi
 }
-for svc in "${policy_services[@]}"; do
-  if [ -n "${present[$svc]:-}" ] || kubectl -n "$NS" get service "$svc" >/dev/null 2>&1; then
+for svc in "${services[@]}"; do
+  if [ -n "${present[$svc]:-}" ]; then
     require_policy "${service_policy[$svc]}"
   fi
 done
 if [ -n "$cnpg_ip" ]; then require_policy cnpg-operator-ingress; fi
+if [ -n "$strimzi_pods" ]; then require_policy strimzi-operator-ingress; fi
 if [ "${#missing[@]}" -gt 0 ]; then
   echo "UNVERIFIED (NetworkPolicy missing: ${missing[*]})"
   exit 3
@@ -118,7 +121,7 @@ if [ -n "${present[reloader-reloader]:-}" ]; then
   must_fail "$plain" reloader-reloader 9090 "unlabelled pod -> reloader-reloader:9090"
   must_pass "$prometheus_probe" reloader-reloader 9090 "Prometheus-labelled pod -> reloader-reloader:9090"
 fi
-if kubectl -n "$NS" get service spark-operator-metrics >/dev/null 2>&1; then
+if [ -n "${present[spark-operator-metrics]:-}" ]; then
   must_fail "$plain" spark-operator-metrics 8080 "unlabelled pod -> spark-operator-metrics:8080"
   must_pass "$prometheus_probe" spark-operator-metrics 8080 "Prometheus-labelled pod -> spark-operator-metrics:8080"
 fi

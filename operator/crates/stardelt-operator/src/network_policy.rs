@@ -2957,6 +2957,10 @@ mod tests {
             );
             assert!(spec.egress.is_none(), "{}", case.name);
             let rules = spec.ingress.as_ref().expect("rules");
+            let expected_rules = usize::from(case.webhook_port.is_some())
+                + usize::from(!case.prometheus_ports.is_empty())
+                + usize::from(case.name == BARMAN_CLOUD_POLICY);
+            assert_eq!(rules.len(), expected_rules, "{}", case.name);
             let mut webhooks = rules.iter().filter(|r| r.from.is_none());
             if let Some(port_number) = case.webhook_port {
                 let rule = webhooks
@@ -3006,6 +3010,12 @@ mod tests {
                     .iter()
                     .find(|r| r.from.as_ref().is_some_and(|from| from.contains(peer)))
                     .expect("the Prometheus rule");
+                assert_eq!(
+                    rule.from.as_ref().unwrap().len(),
+                    1,
+                    "{} has extra peers on the Prometheus rule",
+                    case.name
+                );
                 assert_eq!(
                     rule.ports.as_ref().unwrap(),
                     &case

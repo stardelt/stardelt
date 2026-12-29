@@ -243,6 +243,30 @@ class ShapeTest(unittest.TestCase):
             [PROMETHEUS],
         )
 
+    def test_each_policy_has_exactly_the_expected_rules(self):
+        for name, expected in POLICIES.items():
+            if name == "barman-cloud-ingress":
+                count = 1
+            else:
+                count = int(expected["port_only"] is not None) + int(
+                    bool(expected["prometheus"])
+                )
+            rules = manifest_policies()[name]["spec"]["ingress"]
+            self.assertEqual(len(rules), count, name)
+            for rule in rules:
+                if rule.get("from") == [PROMETHEUS]:
+                    continue
+                if (
+                    expected["port_only"] is not None
+                    and "from" not in rule
+                    and rule.get("ports")
+                    == [{"protocol": "TCP", "port": expected["port_only"]}]
+                ):
+                    continue
+                if name == "barman-cloud-ingress":
+                    continue
+                self.fail(f"{name}: unexpected ingress rule {rule!r}")
+
 
 @unittest.skipIf(HELM is None, "helm is not installed")
 @unittest.skipIf(HELM is not None and missing_subcharts(), "sub-charts not fetched")
@@ -307,6 +331,16 @@ class WiringTest(unittest.TestCase):
             self.assertIn(step, body)
         self.assertNotIn(self.APPLY, body)
 
+    def test_makefile_applies_after_the_namespace_exists(self):
+        core = recipe("install-core")
+        self.assertLess(
+            core.index("helm upgrade --install reloader"), core.index(self.APPLY)
+        )
+        operator = recipe("install-operator")
+        self.assertLess(
+            operator.index("manifests/namespace.yaml"), operator.index(self.APPLY)
+        )
+
     def test_makefile_uninstall_deletes_the_manifest(self):
         uninstall = " ".join(recipe("uninstall").split())
         self.assertIn(
@@ -367,6 +401,48 @@ class VerifyPortsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("UNVERIFIED (NetworkPolicy missing: cnpg-operator-ingress", result.stdout)
+
+    def test_a_missing_strimzi_policy_exits_3_unverified_naming_it(self):
+        result = self.run_verify_ports(
+            'case "$*" in *" get networkpolicy "*strimzi-operator-ingress*) exit 1;; '\
+            '*" get pods "*) echo 10.0.0.1;; esac\nexit 0\n'
+        )
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn(
+            "UNVERIFIED (NetworkPolicy missing: strimzi-operator-ingress", result.stdout
+        )
+
+    def test_missing_kubectl_exits_3_unverified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = pathlib.Path(tmp) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "dirname").symlink_to(shutil.which("dirname"))
+            env = os.environ.copy()
+            env["PATH"] = str(bin_dir)
+            env["NS"] = "stardelt"
+            result = subprocess.run(
+                [shutil.which("bash"), str(VERIFY_SCRIPT)],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("UNVERIFIED (kubectl not found)", result.stdout)
+
+    def test_a_missing_service_is_skipped(self):
+        result = self.run_verify_ports(
+            'case "$*" in\n'
+            '  *" get service reloader-reloader") exit 1;;\n'
+            '  *" get pods "*) echo 10.0.0.1;;\n'
+            '  *" exec control-plane-port-probe "*)\n'
+            '    case "$*" in *" 443"*|*" 9443"*) exit 0;; *) exit 1;; esac;;\n'
+            'esac\n'
+            'exit 0\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PASS (11 of 11)", result.stdout)
+        self.assertNotIn("reloader-reloader", result.stdout)
 
     def test_a_clean_cluster_passes(self):
         result = self.run_verify_ports(
