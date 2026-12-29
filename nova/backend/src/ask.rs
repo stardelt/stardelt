@@ -60,13 +60,20 @@ const PLATFORM_SKILL: &str = include_str!(concat!(
     "/python/stardelt/SKILL.md"
 ));
 
-/// The system prompt of an agent question: the generated prompt, then the platform skill.
-fn agent_system_prompt() -> String {
+/// The system prompt of an agent question built from the tools a policy enables: the
+/// generated prompt, then the platform skill.
+fn agent_system_prompt_for(mcp_tools: &Value) -> String {
     format!(
         "{}\n\n{}",
-        crate::agent_prompt::agent_prompt(),
+        crate::agent_prompt::agent_prompt_for(mcp_tools),
         PLATFORM_SKILL
     )
+}
+
+/// The system prompt of an agent question under the built-in defaults.
+#[cfg(test)]
+fn agent_system_prompt() -> String {
+    agent_system_prompt_for(&crate::mcp::tools())
 }
 
 /// How many of a table's verified queries the model receives (newest first).
@@ -1513,10 +1520,15 @@ impl AgentCall<'_> {
 /// The messages one agent question sends (D2): the system prompt, then the conversation so
 /// far when there is one (each turn's question and answer), else the `previous` pair, then
 /// the question.
-fn agent_messages(thread: &[AskTurn], previous: Option<&AskPrevious>, question: &str) -> Value {
+fn agent_messages_for(
+    mcp_tools: &Value,
+    thread: &[AskTurn],
+    previous: Option<&AskPrevious>,
+    question: &str,
+) -> Value {
     let mut messages: Vec<Value> = vec![json!({
         "role": "system",
-        "content": agent_system_prompt(),
+        "content": agent_system_prompt_for(mcp_tools),
     })];
     if thread.is_empty() {
         // D2: older clients and the CLI keep the single `previous` pair.
@@ -1534,6 +1546,12 @@ fn agent_messages(thread: &[AskTurn], previous: Option<&AskPrevious>, question: 
     Value::Array(messages)
 }
 
+/// The messages one agent question sends under the built-in defaults.
+#[cfg(test)]
+fn agent_messages(thread: &[AskTurn], previous: Option<&AskPrevious>, question: &str) -> Value {
+    agent_messages_for(&crate::mcp::tools(), thread, previous, question)
+}
+
 /// The agent path: the model works with the read-only tools and answers in words (D1–D6).
 // The `Err` is the ready-made refusal this returns, as in `catalog_search::filter_value`.
 #[allow(clippy::result_large_err)]
@@ -1543,7 +1561,7 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     };
     // #3263: both modes are read-only at the tool level — metadata writes are plan steps gated by approval.
     let (offered, writes) = capabilities(plan.mode, plan.state.stage_kind, plan.mcp_tools);
-    let messages = agent_messages(plan.thread, plan.previous, plan.question);
+    let messages = agent_messages_for(plan.mcp_tools, plan.thread, plan.previous, plan.question);
     // A fallback endpoint that cannot use tools cannot do what this question asks for.
     let endpoints: Vec<(String, ModelEndpoint)> = plan
         .endpoints
@@ -2427,7 +2445,8 @@ async fn answer_question_with_limit(
     // D1: `ask` (the read-only tools) is the default when the endpoint that answers can use
     // tools; `sql` otherwise (#2874). Without Nova's MCP endpoint there are no tools to run,
     // so the model cannot use them here.
-    let mcp_tools = state.mcp.as_ref().map(|_| crate::mcp::tools());
+    let policy = crate::agent_tools::load_policy(Some(pool)).await;
+    let mcp_tools = state.mcp.as_ref().map(|_| crate::mcp::tools_for(&policy));
     let mcp_off = mcp_tools.is_none();
     let can_use_tools =
         !mcp_off && crate::model_endpoints::row(&first_object).tool_calling == Some(true);
@@ -2860,9 +2879,17 @@ pub(crate) async fn spawn_continuation(
             .await;
             return;
         }
-        let mcp_tools = crate::mcp::tools();
+        let policy = crate::agent_tools::load_policy(Some(&pool)).await;
+        let mcp_tools = crate::mcp::tools_for(&policy);
         let (offered, writes) = capabilities(continuation.mode, state.stage_kind, &mcp_tools);
         let mut messages = continuation.messages.clone();
+        let system_prompt = agent_system_prompt_for(&mcp_tools);
+        match messages.first_mut() {
+            Some(first) if first.get("role").and_then(Value::as_str) == Some("system") => {
+                first["content"] = json!(system_prompt);
+            }
+            _ => messages.insert(0, json!({"role": "system", "content": system_prompt})),
+        }
         messages.push(json!({"role": "user", "content": observation}));
         let messages_value = Value::Array(messages);
         let step_writer = writer.clone();
@@ -3378,15 +3405,9 @@ where
     get, operation_id = "harness_config", path = "/api/ask/harness", tag = "public", description = "Nova's canonical Agent loop specification, the same JSON the MCP tool `harness_config` returns: the system prompt, capability card, worked examples, tool schemas, recovery hints and inline/pod budgets. Any signed-in person may read it; it holds no platform or personal data. The Python harness (`stardelt agent`, `stardelt agent serve`) reads it at start so it hard-codes no copy. Answers `Cache-Control: no-store`.",
     responses((status = 200, description = "The loop specification", body = Object), (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse))
 )]
-pub(crate) async fn harness_config() -> Response {
-    (
-        [(
-            axum::http::header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        )],
-        axum::Json(crate::mcp::harness_config()),
-    )
-        .into_response()
+pub(crate) async fn harness_config(State(state): State<Arc<AppState>>) -> Response {
+    let policy = crate::agent_tools::load_policy(state.db.as_ref()).await;
+    no_store(axum::Json(crate::mcp::harness_config_for(&policy)).into_response())
 }
 
 /// `POST /api/ask/feedback` body.
@@ -5464,7 +5485,9 @@ mod tests {
 
     #[tokio::test]
     async fn harness_config_route_serves_the_mcp_payload() {
-        let app = Router::new().route("/api/ask/harness", axum::routing::get(harness_config));
+        let app = Router::new()
+            .route("/api/ask/harness", axum::routing::get(harness_config))
+            .with_state(crate::router_tests::test_state());
         let response = app
             .oneshot(
                 Request::builder()

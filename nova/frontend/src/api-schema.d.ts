@@ -72,6 +72,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/agent-tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/admin/agent-tools` — the active policy and every managed MCP tool.
+         * @description The platform-wide Agent tool policy: `policy` (`disabledTools` and `webFetch { mode, domains }`), every managed MCP tool with its class, description, whether the active policy enables it, and whether it is locked (`harness_config`), plus `updatedBy` and `updatedAt` (Unix milliseconds). Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Before an administrator saves a policy the built-in defaults apply: no tool disabled, `webFetch.mode` `allowlist` with the default domains. Without a state store the answer is 503. Answers `Cache-Control: no-store`.
+         */
+        get: operations["admin_agent_tools_get"];
+        /**
+         * `PUT /api/admin/agent-tools` — replace the platform-wide Agent tool policy.
+         * @description Replace the platform-wide Agent tool policy: `disabledTools` (known tool names, never a locked tool such as `harness_config`) and `webFetch { mode, domains }` (`off`, `allowlist` or `public_https`; at most 200 domains, each a bare hostname with a dot after trimming and lowercasing, valid RFC 1123 labels, no scheme, path, port, wildcard or whitespace, not an IP literal and not an internal name such as `localhost`, `.local`, `.internal`, `.svc` or `.cluster.local`; duplicates are removed). Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. An unknown tool name, a locked tool, too many domains or an invalid domain is a 400. Without a state store the answer is 503. Answers the saved policy with `Cache-Control: no-store`, and writes one audit line.
+         */
+        put: operations["admin_agent_tools_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/catalogs": {
         parameters: {
             query?: never;
@@ -3464,7 +3488,7 @@ export interface paths {
         };
         /**
          * `GET /api/volumes`: the volumes the signed-in person may use, sorted by name.
-         * @description The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.
+         * @description The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs and its storage kind (`managed` or `external`). An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path, bucket, endpoint, prefix or connection name. Unset cluster connection is 503.
          */
         get: operations["volumes_list"];
         put?: never;
@@ -3938,6 +3962,37 @@ export interface components {
             model?: string;
             /** @description Tools from `catalog`, `sql_read`, `sql_explain`, `pipeline_logs`, `propose`; empty means all. */
             tools?: string[];
+        };
+        /** @description One managed MCP tool as the administrator's page shows it. */
+        AgentToolEntry: {
+            /** @description The tool's class (`read`, `metadata`, `data`, `destructive` or `execute`). */
+            class: string;
+            description: string;
+            /** @description Whether the active policy lets the tool run. */
+            enabled: boolean;
+            /** @description Locked tools (`harness_config`) cannot be disabled. */
+            locked: boolean;
+            name: string;
+        };
+        /** @description The policy in force for every managed Agent tool. */
+        AgentToolPolicy: {
+            /** @description Tool names an administrator disabled; locked tools are refused at save time. */
+            disabledTools: string[];
+            webFetch: components["schemas"]["WebFetchPolicy"];
+        };
+        /** @description The answer of `GET` and `PUT /api/admin/agent-tools`. */
+        AgentToolsResponse: {
+            /** @description The active policy. */
+            policy: components["schemas"]["AgentToolPolicy"];
+            /** @description Every managed MCP tool, in the order `tools/list` publishes them. */
+            tools: components["schemas"]["AgentToolEntry"][];
+            /**
+             * Format: int64
+             * @description When the policy was last saved, as Unix milliseconds, or `null`.
+             */
+            updatedAt?: number | null;
+            /** @description The `sub` of the administrator who last saved the policy, or `null`. */
+            updatedBy?: string | null;
         };
         /** @description `GET /api/apps/:id` — everything Nova can say about one service. */
         AppDetail: {
@@ -7753,6 +7808,11 @@ export interface components {
             mode: string;
             tablesUpdated: string[];
         };
+        /** @description The body of `PUT /api/admin/agent-tools`: a full replacement of the policy. */
+        UpdateAgentToolsRequest: {
+            disabledTools: string[];
+            webFetch: components["schemas"]["WebFetchPolicy"];
+        };
         /** @description What the administrator card shows (`POST /api/update-check`). */
         UpdateCheck: {
             /** @description `true` when this answer came from the 15-minute cache instead of the feed. */
@@ -8019,6 +8079,11 @@ export interface components {
             /** @description `data` or `libraries`. */
             purpose: string;
             /**
+             * @description Where the files live: `managed` in the platform object store, or `external` in the
+             *     connection's bucket. Never carries a bucket, endpoint, prefix or connection name.
+             */
+            storage: string;
+            /**
              * @description The caller's verbs on it, in `read`, `write`, `manage` order; `manage` includes `read`
              *     and `write`.
              */
@@ -8069,6 +8134,17 @@ export interface components {
         WarehouseStart: {
             name: string;
             phase: string;
+        };
+        /**
+         * @description How `web_fetch` may reach the network.
+         * @enum {string}
+         */
+        WebFetchMode: "off" | "allowlist" | "public_https";
+        /** @description The `web_fetch` half of the policy: the mode and the hostname allowlist. */
+        WebFetchPolicy: {
+            /** @description Bare lowercase hostnames, deduplicated, in the order the administrator gave them. */
+            domains: string[];
+            mode: components["schemas"]["WebFetchMode"];
         };
         /** @description One workload in the namespace, flattened to what a human wants to see. */
         Workload: {
@@ -8359,6 +8435,113 @@ export interface operations {
                 };
             };
             /** @description Agent evals are not configured, or Nova lacks a database, cluster connection or MCP endpoint */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_agent_tools_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The active policy and the managed tools */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentToolsResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no state store */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_agent_tools_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAgentToolsRequest"];
+            };
+        };
+        responses: {
+            /** @description The saved policy and the managed tools */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentToolsResponse"];
+                };
+            };
+            /** @description An unknown tool, a locked tool, too many domains or an invalid domain */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Nova has no state store */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21619,7 +21802,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description External volume */
+            /** @description External storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21628,7 +21811,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -21637,7 +21820,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21714,7 +21897,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description File already exists, or external volume */
+            /** @description File already exists, or external storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21732,7 +21915,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -21741,7 +21924,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21809,7 +21992,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description External storage connection unavailable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -21818,7 +22010,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21893,7 +22085,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description External volume */
+            /** @description External storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -21911,7 +22103,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage or cluster not configured */
+            /** @description Volume storage or cluster not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -21983,7 +22175,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description External volume */
+            /** @description External storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22001,7 +22193,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage or cluster not configured */
+            /** @description Volume storage or cluster not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -22065,7 +22257,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description External volume */
+            /** @description External storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22074,7 +22266,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -22083,7 +22275,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -22151,7 +22343,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description File already exists, or external volume */
+            /** @description File already exists, or external storage connection unavailable */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22169,7 +22361,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The volume store did not answer */
+            /** @description The volume store or cluster did not answer */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -22178,7 +22370,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Volume storage not configured */
+            /** @description Volume storage not configured, or external credentials not available */
             503: {
                 headers: {
                     [name: string]: unknown;

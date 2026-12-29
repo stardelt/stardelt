@@ -6,6 +6,7 @@ import { EmptyState } from '../components/EmptyState'
 import Breadcrumb from '../components/Breadcrumb'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '../components/ui/button'
 import { formatBytes, formatTime } from '../format'
 import { toast } from 'sonner'
@@ -41,7 +42,8 @@ export default function VolumeFiles() {
 
   // The caller's verbs come from the list the Volumes page loads (the same query key).
   const volumes = useQuery({ queryKey: ['volumes'], queryFn: api.volumes })
-  const verbs = volumes.data?.find((volume) => volume.name === name)?.verbs ?? []
+  const volume = volumes.data?.find((entry) => entry.name === name)
+  const verbs = volume?.verbs ?? []
   const listing = useInfiniteQuery({
     queryKey: ['volume-files', name, prefix],
     initialPageParam: undefined as string | undefined,
@@ -98,7 +100,14 @@ export default function VolumeFiles() {
       <header className="min-w-0 space-y-2">
         <Breadcrumb items={[{ label: 'Volumes', to: '/volumes' }, ...crumbs]} />
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-bold tracking-tight break-all">{leaf(prefix) || name}</h1>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight break-all">{leaf(prefix) || name}</h1>
+            {volume?.storage === 'external' && (
+              <Badge variant="outline" className="h-auto font-sans text-text-mute" title="Files in a customer's own bucket">
+                External
+              </Badge>
+            )}
+          </div>
           {canWrite && (
             <>
               <input

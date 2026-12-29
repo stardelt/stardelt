@@ -2822,6 +2822,7 @@ mod tests {
             people_touched: Mutex::new(HashMap::new()),
             notebooks: store,
             volume_store: None,
+            volume_link_key: [0u8; 32],
             workspace: None,
             statements: Default::default(),
         })

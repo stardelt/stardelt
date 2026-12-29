@@ -1,9 +1,9 @@
 //! The Agent-mode system prompt: a capability card built from the plan lists and the
 //! offered read tools, plus four worked examples (stardelt/stardelt#3728 slice 1).
 
-/// The names of the read-class tools `crate::mcp::tools()` publishes, sorted alphabetically.
-fn read_tools() -> Vec<String> {
-    let mut names: Vec<String> = crate::mcp::tools()
+/// The names of the read-class tools a tool list publishes, sorted alphabetically.
+pub(crate) fn read_tools_from(tools_value: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = tools_value
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[])
@@ -32,10 +32,23 @@ fn read_tools() -> Vec<String> {
     names
 }
 
+/// The names of the read-class tools `crate::mcp::tools()` publishes, sorted alphabetically.
+#[cfg(test)]
+fn read_tools() -> Vec<String> {
+    read_tools_from(&crate::mcp::tools())
+}
+
 /// The short capability card: what the model may read, what it may propose, what it cannot
 /// do, and the grounding rules that stay.
+#[cfg(test)]
 pub(crate) fn capability_card() -> String {
-    let reads = read_tools().join(", ");
+    capability_card_for(&crate::mcp::tools())
+}
+
+/// The short capability card built from the tools a policy enables, so a disabled tool
+/// disappears from what the model is told it may read.
+pub(crate) fn capability_card_for(tools_value: &serde_json::Value) -> String {
+    let reads = read_tools_from(tools_value).join(", ");
     let tools = crate::agent_actions::PLAN_TOOLS.join(", ");
     let operations = crate::agent_actions::PLAN_OPERATIONS
         .iter()
@@ -91,9 +104,21 @@ and pipelines_create; if the source requires credentials (such as a Kaggle API t
 to create first before running the pipeline."
 }
 
-/// The Agent-mode system prompt: the capability card, a blank line, then the worked examples.
+/// The Agent-mode system prompt built from the tools a policy enables: the capability card,
+/// a blank line, then the worked examples.
+pub(crate) fn agent_prompt_for(tools_value: &serde_json::Value) -> String {
+    format!(
+        "{}\n\n{}",
+        capability_card_for(tools_value),
+        worked_examples()
+    )
+}
+
+/// The Agent-mode system prompt under the built-in defaults: the capability card, a blank
+/// line, then the worked examples.
+#[cfg(test)]
 pub(crate) fn agent_prompt() -> String {
-    format!("{}\n\n{}", capability_card(), worked_examples())
+    agent_prompt_for(&crate::mcp::tools())
 }
 
 #[cfg(test)]

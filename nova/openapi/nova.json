@@ -327,6 +327,128 @@
         }
       }
     },
+    "/api/admin/agent-tools": {
+      "get": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "`GET /api/admin/agent-tools` — the active policy and every managed MCP tool.",
+        "description": "The platform-wide Agent tool policy: `policy` (`disabledTools` and `webFetch { mode, domains }`), every managed MCP tool with its class, description, whether the active policy enables it, and whether it is locked (`harness_config`), plus `updatedBy` and `updatedAt` (Unix milliseconds). Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. Before an administrator saves a policy the built-in defaults apply: no tool disabled, `webFetch.mode` `allowlist` with the default domains. Without a state store the answer is 503. Answers `Cache-Control: no-store`.",
+        "operationId": "admin_agent_tools_get",
+        "responses": {
+          "200": {
+            "description": "The active policy and the managed tools",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentToolsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a platform administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "`PUT /api/admin/agent-tools` — replace the platform-wide Agent tool policy.",
+        "description": "Replace the platform-wide Agent tool policy: `disabledTools` (known tool names, never a locked tool such as `harness_config`) and `webFetch { mode, domains }` (`off`, `allowlist` or `public_https`; at most 200 domains, each a bare hostname with a dot after trimming and lowercasing, valid RFC 1123 labels, no scheme, path, port, wildcard or whitespace, not an IP literal and not an internal name such as `localhost`, `.local`, `.internal`, `.svc` or `.cluster.local`; duplicates are removed). Administrator-only; a non-administrator answers 403 `this view is for platform administrators`. An unknown tool name, a locked tool, too many domains or an invalid domain is a 400. Without a state store the answer is 503. Answers the saved policy with `Cache-Control: no-store`, and writes one audit line.",
+        "operationId": "admin_agent_tools_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAgentToolsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The saved policy and the managed tools",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentToolsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown tool, a locked tool, too many domains or an invalid domain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a platform administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nova has no state store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/catalogs": {
       "get": {
         "tags": [
@@ -17043,7 +17165,7 @@
           "public"
         ],
         "summary": "`GET /api/volumes`: the volumes the signed-in person may use, sorted by name.",
-        "description": "The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs. An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path. Unset cluster connection is 503.",
+        "description": "The `Volume` resources of the platform namespace that the caller may use, sorted by name, each with the caller's own verbs and its storage kind (`managed` or `external`). An administrator and the catalog's owner group hold `manage`, which includes `read` and `write`; group names match with or without Keycloak's leading `/`; a token without its groups is `403`. Everyone else sees a volume only when one of its `spec.grants` names one of their groups. The list never reads the object store and never carries a storage path, bucket, endpoint, prefix or connection name. Unset cluster connection is 503.",
         "operationId": "volumes_list",
         "responses": {
           "200": {
@@ -17177,7 +17299,7 @@
             }
           },
           "409": {
-            "description": "External volume",
+            "description": "External storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17187,7 +17309,7 @@
             }
           },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17197,7 +17319,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17311,7 +17433,7 @@
             }
           },
           "409": {
-            "description": "File already exists, or external volume",
+            "description": "File already exists, or external storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17331,7 +17453,7 @@
             }
           },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17341,7 +17463,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17423,8 +17545,18 @@
               }
             }
           },
+          "409": {
+            "description": "External storage connection unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17434,7 +17566,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17546,7 +17678,7 @@
             }
           },
           "409": {
-            "description": "External volume",
+            "description": "External storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17566,7 +17698,7 @@
             }
           },
           "503": {
-            "description": "Volume storage or cluster not configured",
+            "description": "Volume storage or cluster not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17659,7 +17791,7 @@
             }
           },
           "409": {
-            "description": "External volume",
+            "description": "External storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17679,7 +17811,7 @@
             }
           },
           "503": {
-            "description": "Volume storage or cluster not configured",
+            "description": "Volume storage or cluster not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17766,7 +17898,7 @@
             }
           },
           "409": {
-            "description": "External volume",
+            "description": "External storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17776,7 +17908,7 @@
             }
           },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17786,7 +17918,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -17891,7 +18023,7 @@
             }
           },
           "409": {
-            "description": "File already exists, or external volume",
+            "description": "File already exists, or external storage connection unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17911,7 +18043,7 @@
             }
           },
           "502": {
-            "description": "The volume store did not answer",
+            "description": "The volume store or cluster did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -17921,7 +18053,7 @@
             }
           },
           "503": {
-            "description": "Volume storage not configured",
+            "description": "Volume storage not configured, or external credentials not available",
             "content": {
               "application/json": {
                 "schema": {
@@ -18893,6 +19025,93 @@
           }
         },
         "additionalProperties": false
+      },
+      "AgentToolEntry": {
+        "type": "object",
+        "description": "One managed MCP tool as the administrator's page shows it.",
+        "required": [
+          "name",
+          "class",
+          "description",
+          "enabled",
+          "locked"
+        ],
+        "properties": {
+          "class": {
+            "type": "string",
+            "description": "The tool's class (`read`, `metadata`, `data`, `destructive` or `execute`)."
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the active policy lets the tool run."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "Locked tools (`harness_config`) cannot be disabled."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentToolPolicy": {
+        "type": "object",
+        "description": "The policy in force for every managed Agent tool.",
+        "required": [
+          "disabledTools",
+          "webFetch"
+        ],
+        "properties": {
+          "disabledTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tool names an administrator disabled; locked tools are refused at save time."
+          },
+          "webFetch": {
+            "$ref": "#/components/schemas/WebFetchPolicy"
+          }
+        }
+      },
+      "AgentToolsResponse": {
+        "type": "object",
+        "description": "The answer of `GET` and `PUT /api/admin/agent-tools`.",
+        "required": [
+          "policy",
+          "tools"
+        ],
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/AgentToolPolicy",
+            "description": "The active policy."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentToolEntry"
+            },
+            "description": "Every managed MCP tool, in the order `tools/list` publishes them."
+          },
+          "updatedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the policy was last saved, as Unix milliseconds, or `null`."
+          },
+          "updatedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `sub` of the administrator who last saved the policy, or `null`."
+          }
+        }
       },
       "AppDetail": {
         "type": "object",
@@ -29103,6 +29322,25 @@
           }
         }
       },
+      "UpdateAgentToolsRequest": {
+        "type": "object",
+        "description": "The body of `PUT /api/admin/agent-tools`: a full replacement of the policy.",
+        "required": [
+          "disabledTools",
+          "webFetch"
+        ],
+        "properties": {
+          "disabledTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "webFetch": {
+            "$ref": "#/components/schemas/WebFetchPolicy"
+          }
+        }
+      },
       "UpdateCheck": {
         "type": "object",
         "description": "What the administrator card shows (`POST /api/update-check`).",
@@ -29795,7 +30033,8 @@
           "name",
           "catalog",
           "purpose",
-          "verbs"
+          "verbs",
+          "storage"
         ],
         "properties": {
           "catalog": {
@@ -29809,6 +30048,10 @@
           "purpose": {
             "type": "string",
             "description": "`data` or `libraries`."
+          },
+          "storage": {
+            "type": "string",
+            "description": "Where the files live: `managed` in the platform object store, or `external` in the\nconnection's bucket. Never carries a bucket, endpoint, prefix or connection name."
           },
           "verbs": {
             "type": "array",
@@ -29884,6 +30127,35 @@
           },
           "phase": {
             "type": "string"
+          }
+        }
+      },
+      "WebFetchMode": {
+        "type": "string",
+        "description": "How `web_fetch` may reach the network.",
+        "enum": [
+          "off",
+          "allowlist",
+          "public_https"
+        ]
+      },
+      "WebFetchPolicy": {
+        "type": "object",
+        "description": "The `web_fetch` half of the policy: the mode and the hostname allowlist.",
+        "required": [
+          "mode",
+          "domains"
+        ],
+        "properties": {
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bare lowercase hostnames, deduplicated, in the order the administrator gave them."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/WebFetchMode"
           }
         }
       },
