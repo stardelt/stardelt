@@ -161,6 +161,7 @@
     ],
     "volumes_list": [
       "volumes_list"
-    ]
+    ],
+    "web_fetch": []
   }
 }
