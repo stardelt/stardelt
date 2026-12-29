@@ -8,14 +8,16 @@ import { recall, remember } from './catalogCache'
  * the answer instead of asking twice.
  *
  * The last answer is in the browser (stardelt-nova#644): the list shows at once and the
- * query refreshes it in the background.
+ * query refreshes it in the background. `enabled` lets a picker that is closed avoid the
+ * request until it opens.
  */
-export function useCatalogs() {
+export function useCatalogs({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: ['catalog', 'catalogs'],
     queryFn: async () => remember('catalogs', await api.catalogs()),
     placeholderData: () => recall<CatalogList>('catalogs'),
     staleTime: 300_000,
+    enabled,
   })
 }
 

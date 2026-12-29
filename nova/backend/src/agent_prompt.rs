@@ -85,6 +85,82 @@ A documentation, eval, notebook or dashboard write is not a data change, so do n
     )
 }
 
+/// One validated pinned context reference ready for the turn prompt. `guide` is the
+/// table's `stardelt.guide` metadata when the reference is a readable table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PinnedContextRef {
+    pub kind: &'static str,
+    pub id: String,
+    pub label: Option<String>,
+    pub guide: Option<String>,
+}
+
+/// The longest `Pinned context` section injected into one turn prompt.
+const PINNED_CONTEXT_MAX_CHARS: usize = 4_000;
+/// The most label text one pinned entry shows.
+const PINNED_LABEL_MAX_CHARS: usize = 120;
+/// The most guide text one pinned table entry shows.
+const PINNED_GUIDE_MAX_CHARS: usize = 1_200;
+
+/// One line of caller-provided text, collapsed and bounded. Newlines never break the
+/// section's shape.
+fn pinned_text(value: &str, max: usize) -> String {
+    let flat: String = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        flat
+    } else {
+        let mut clipped: String = flat.chars().take(max.saturating_sub(1)).collect();
+        clipped.push('…');
+        clipped
+    }
+}
+
+/// Format validated pinned references into the bounded `Pinned context` section injected
+/// into the turn prompt, or an empty string when there is nothing pinned. The section is
+/// bounded at [`PINNED_CONTEXT_MAX_CHARS`] characters; later entries that do not fit are
+/// left out.
+pub(crate) fn pinned_context_section(refs: &[PinnedContextRef]) -> String {
+    if refs.is_empty() {
+        return String::new();
+    }
+    let mut out =
+        String::from("Pinned context (prioritise these exact assets when they fit the question):");
+    for reference in refs {
+        let mut line = format!(
+            "\n- {}: {}",
+            reference.kind,
+            pinned_text(&reference.id, 256)
+        );
+        if let Some(label) = reference
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        {
+            line.push_str(&format!(
+                " ({})",
+                pinned_text(label, PINNED_LABEL_MAX_CHARS)
+            ));
+        }
+        if let Some(guide) = reference
+            .guide
+            .as_deref()
+            .map(str::trim)
+            .filter(|guide| !guide.is_empty())
+        {
+            line.push_str(&format!(
+                " — guide: {}",
+                pinned_text(guide, PINNED_GUIDE_MAX_CHARS)
+            ));
+        }
+        if out.chars().count() + line.chars().count() > PINNED_CONTEXT_MAX_CHARS {
+            break;
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
 /// Four compact worked examples for the Agent prompt.
 pub(crate) fn worked_examples() -> &'static str {
     "Worked examples:\n\
@@ -168,6 +244,52 @@ mod tests {
         ] {
             assert!(card.contains(needle), "card lost {needle}: {card}");
         }
+    }
+
+    #[test]
+    fn pinned_context_is_bounded_and_carries_the_table_guide() {
+        let refs = vec![
+            PinnedContextRef {
+                kind: "table",
+                id: "gold.shop.sales".into(),
+                label: Some("Sales".into()),
+                guide: Some("Exclude test rows where is_test = true.".into()),
+            },
+            PinnedContextRef {
+                kind: "pipeline",
+                id: "default/daily-sales".into(),
+                label: None,
+                guide: None,
+            },
+        ];
+        let section = pinned_context_section(&refs);
+        assert!(section.starts_with("Pinned context"), "{section}");
+        assert!(
+            section.contains("- table: gold.shop.sales (Sales)"),
+            "{section}"
+        );
+        assert!(
+            section.contains("guide: Exclude test rows where is_test = true."),
+            "{section}"
+        );
+        assert!(
+            section.contains("- pipeline: default/daily-sales"),
+            "{section}"
+        );
+        assert!(pinned_context_section(&[]).is_empty());
+        let long = vec![PinnedContextRef {
+            kind: "table",
+            id: "gold.shop.sales".into(),
+            label: Some("x".repeat(200)),
+            guide: Some("y".repeat(5000)),
+        }];
+        let bounded = pinned_context_section(&long);
+        assert!(
+            bounded.chars().count() <= PINNED_CONTEXT_MAX_CHARS,
+            "{}",
+            bounded.len()
+        );
+        assert!(bounded.contains('…'), "{bounded}");
     }
 
     #[test]

@@ -3918,6 +3918,12 @@ export interface components {
          *     the mode, as `/api/ask` takes them.
          */
         AgentPodAskRequest: {
+            /**
+             * @description Assets the person pinned for this question (`@` in the composer), at most 10. Each is
+             *     checked for the caller's read access before it reaches a prompt; unreadable ones are
+             *     silently dropped.
+             */
+            context?: components["schemas"]["ContextRef"][];
             /** @description `ask` by default, or `agent`; anything else is a `400`. */
             mode?: string | null;
             /** @description The question, 1 to 2000 characters. */
@@ -4222,6 +4228,11 @@ export interface components {
         };
         /** @description `POST /api/ask/jobs` body: one autonomous Agent job in propose-only `agent` mode. */
         AskJobRequest: {
+            /**
+             * @description Assets the person pinned to the job (`@` in the composer), at most 10. Each is checked
+             *     for the caller's read access before it reaches a prompt.
+             */
+            context?: components["schemas"]["ContextRef"][];
             /** @description The `ModelEndpoint` that answers; absent or `auto` uses auto mode. */
             endpoint?: string | null;
             /** @description The goal the Agent works toward, 1 to 2000 characters after trimming. */
@@ -4243,6 +4254,12 @@ export interface components {
         };
         /** @description `POST /api/ask` body. */
         AskRequest: {
+            /**
+             * @description Assets the person pinned for this question (`@` in the composer), at most 10. Each is
+             *     checked for the caller's read access before it reaches a prompt; unreadable ones are
+             *     silently dropped.
+             */
+            context?: components["schemas"]["ContextRef"][];
             /**
              * Format: int64
              * @description The conversation this question continues (`GET /api/ask/conversations`): absent
@@ -5071,6 +5088,23 @@ export interface components {
              *     enterprise's store and the operator syncs it.
              */
             store: boolean;
+        };
+        /**
+         * @description The kinds of asset a person may pin to a question (`Pinned context`).
+         * @enum {string}
+         */
+        ContextKind: "catalog" | "table" | "pipeline" | "notebook" | "volume";
+        /** @description One pinned asset on a question: an asset the person picked in the composer. */
+        ContextRef: {
+            /**
+             * @description The asset id: a catalog name, `catalog.namespace.table`, `namespace/name` for a
+             *     pipeline, `group/name` for a notebook, or a volume name.
+             */
+            id: string;
+            /** @description The asset kind. */
+            kind: components["schemas"]["ContextKind"];
+            /** @description A short label the person saw, for the `Pinned context` section. */
+            label?: string | null;
         };
         /** @description `POST /api/access-requests` body. The requester is never part of it. */
         CreateAccessRequest: {
@@ -9638,7 +9672,7 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
-            /** @description The question is empty, too long, or the thread is too long */
+            /** @description The question is empty, too long, the thread is too long, or a context reference is empty, too long, or there are more than 10 */
             400: {
                 headers: {
                     [name: string]: unknown;

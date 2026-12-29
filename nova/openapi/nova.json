@@ -1726,7 +1726,7 @@
             }
           },
           "400": {
-            "description": "The question is empty, too long, or the thread is too long",
+            "description": "The question is empty, too long, the thread is too long, or a context reference is empty, too long, or there are more than 10",
             "content": {
               "application/json": {
                 "schema": {
@@ -18983,6 +18983,13 @@
           "question"
         ],
         "properties": {
+          "context": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextRef"
+            },
+            "description": "Assets the person pinned for this question (`@` in the composer), at most 10. Each is\nchecked for the caller's read access before it reaches a prompt; unreadable ones are\nsilently dropped."
+          },
           "mode": {
             "type": [
               "string",
@@ -19769,6 +19776,13 @@
           "goal"
         ],
         "properties": {
+          "context": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextRef"
+            },
+            "description": "Assets the person pinned to the job (`@` in the composer), at most 10. Each is checked\nfor the caller's read access before it reaches a prompt."
+          },
           "endpoint": {
             "type": [
               "string",
@@ -19822,6 +19836,13 @@
           "question"
         ],
         "properties": {
+          "context": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextRef"
+            },
+            "description": "Assets the person pinned for this question (`@` in the composer), at most 10. Each is\nchecked for the caller's read access before it reaches a prompt; unreadable ones are\nsilently dropped."
+          },
           "conversation": {
             "type": [
               "integer",
@@ -21881,6 +21902,42 @@
           "store": {
             "type": "boolean",
             "description": "Whether this install has the platform's own secret store. `false` in\n`spec.secrets.mode: external`, where a connection names a path in the\nenterprise's store and the operator syncs it."
+          }
+        }
+      },
+      "ContextKind": {
+        "type": "string",
+        "description": "The kinds of asset a person may pin to a question (`Pinned context`).",
+        "enum": [
+          "catalog",
+          "table",
+          "pipeline",
+          "notebook",
+          "volume"
+        ]
+      },
+      "ContextRef": {
+        "type": "object",
+        "description": "One pinned asset on a question: an asset the person picked in the composer.",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The asset id: a catalog name, `catalog.namespace.table`, `namespace/name` for a\npipeline, `group/name` for a notebook, or a volume name."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ContextKind",
+            "description": "The asset kind."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A short label the person saw, for the `Pinned context` section."
           }
         }
       },

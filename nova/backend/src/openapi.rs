@@ -300,6 +300,8 @@ pub struct ErrorResponse {
         crate::model_endpoints::ModelEndpointRow,
         crate::ask::AskRequest,
         crate::ask::AskJobRequest,
+        crate::ask::ContextKind,
+        crate::ask::ContextRef,
         crate::ask::AskPrevious,
         crate::ask::AskTurn,
         crate::ask::AskAnswer,

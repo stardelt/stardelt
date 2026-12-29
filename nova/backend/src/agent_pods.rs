@@ -730,6 +730,11 @@ where
 pub struct AgentPodAskRequest {
     /// The question, 1 to 2000 characters.
     pub question: String,
+    /// Assets the person pinned for this question (`@` in the composer), at most 10. Each is
+    /// checked for the caller's read access before it reaches a prompt; unreadable ones are
+    /// silently dropped.
+    #[serde(default)]
+    pub context: Vec<crate::ask::ContextRef>,
     /// The conversation so far, oldest first, at most 10 turns.
     #[serde(default)]
     pub thread: Vec<crate::ask::AskTurn>,
@@ -870,7 +875,7 @@ async fn pod_door(
     request_body = AgentPodAskRequest,
     responses(
         (status = 200, description = "`step` events as the tools return, then one `answer` event or one `error` event", body = String, content_type = "text/event-stream"),
-        (status = 400, description = "The question is empty, too long, or the thread is too long", body = crate::openapi::ErrorResponse),
+        (status = 400, description = "The question is empty, too long, the thread is too long, or a context reference is empty, too long, or there are more than 10", body = crate::openapi::ErrorResponse),
         (status = 401, description = "No token to sign in with", body = crate::openapi::ErrorResponse),
         (status = 404, description = "No such pod, or it is not the caller's", body = crate::openapi::ErrorResponse),
         (status = 409, description = "The pod is not running", body = crate::openapi::ErrorResponse),
@@ -906,6 +911,9 @@ async fn ask_pod(
     if let Some(sentence) = crate::ask::thread_refusal(&body.thread) {
         return Err(Fail::new(StatusCode::BAD_REQUEST, sentence));
     }
+    if let Some(sentence) = crate::ask::context_refusal(&body.context) {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, sentence));
+    }
     let mode = body.mode.as_deref().unwrap_or("ask");
     if mode != "ask" && mode != "agent" {
         return Err(Fail::new(StatusCode::BAD_REQUEST, "mode is ask or agent"));
@@ -913,12 +921,19 @@ async fn ask_pod(
     let mode = mode.to_string();
     let PodDoor { who, token, .. } = pod_door(&state, &principal, name).await?;
     heartbeat_pod(&state, principal.clone(), name).await?;
+    let resolved = crate::ask::resolve_context(&state, &principal, &body.context).await;
+    let pinned = crate::agent_prompt::pinned_context_section(&resolved.refs);
     let mut messages = Vec::new();
     for turn in &body.thread {
         messages.push(json!({"role": "user", "content": turn.question}));
         messages.push(json!({"role": "assistant", "content": turn.answer}));
     }
-    messages.push(json!({"role": "user", "content": body.question}));
+    let content = if pinned.is_empty() {
+        body.question.clone()
+    } else {
+        format!("{}\n\n{pinned}", body.question)
+    };
+    messages.push(json!({"role": "user", "content": content}));
     let url = format!("{}/v1/ask", door_url(&state, name));
     let upstream = state
         .http

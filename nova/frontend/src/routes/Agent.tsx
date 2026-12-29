@@ -20,6 +20,7 @@ import {
   type AskAnswer,
   type AskConversationSummary,
   type AskPendingAction,
+  type ContextRef,
 } from '../api'
 import { carriedThread, conversationParam, modeOfTurns, restoredTurns, turnsToThread, type CarriedThread } from '../agentThread'
 import { waitForAgentPodRunning } from '../agentPods'
@@ -91,6 +92,7 @@ export default function Agent() {
   // The mode the next question runs in (#2875): the panel's, for a carried thread; else Ask.
   const [mode, setMode] = useState<AgentMode>(start.mode)
   const [question, setQuestion] = useState('')
+  const [context, setContext] = useState<ContextRef[]>([])
   const [busy, setBusy] = useState(false)
   const [continuing, setContinuing] = useState(false)
   const [continueError, setContinueError] = useState<unknown>(null)
@@ -137,8 +139,10 @@ export default function Agent() {
     const index = turns.length
     const controller = new AbortController()
     abort.current = controller
+    const pinned = context
     setTurns(current => [...current, { question: q, steps: [] }])
     setQuestion('')
+    setContext([])
     setBusy(true)
     // Two values the handlers write and the code after the stream reads; `askStream` resolves
     // only after one of them arrived, or throws when the stream ended without either.
@@ -155,7 +159,7 @@ export default function Agent() {
         fromPod = true
         await api.agentPodAskStream(
           pod.name,
-          { question: q, thread, mode },
+          { question: q, thread, mode, ...(pinned.length ? { context: pinned } : {}) },
           {
             signal: controller.signal,
             onStep: step => patchTurn(index, turn => ({ steps: [...turn.steps, step] })),
@@ -186,6 +190,7 @@ export default function Agent() {
           {
             question: q,
             mode,
+            ...(pinned.length ? { context: pinned } : {}),
             ...(selected === 'auto' ? {} : { endpoint: selected }),
             ...(thread.length ? { thread } : {}),
             ...(conversation !== null ? { conversation } : {}),
@@ -313,6 +318,7 @@ export default function Agent() {
     setConversation(null)
     setMode('ask')
     setQuestion('')
+    setContext([])
     setBusy(false)
     setDrawer(false)
     setOpenError(null)
@@ -332,6 +338,7 @@ export default function Agent() {
       // The conversation continues in the mode its last turn ran in (#2875).
       setMode(modeOfTurns(restored))
       setQuestion('')
+      setContext([])
       setDrawer(false)
       setOpenError(null)
     } catch (e) {
@@ -518,6 +525,8 @@ export default function Agent() {
               onMode={setMode}
               agentBlocked={agentBlocked}
               valuesNote={note}
+              context={context}
+              onContext={setContext}
               recall={turns[turns.length - 1]?.question}
             >
               <div className="min-w-0">
