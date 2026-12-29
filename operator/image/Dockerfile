@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1.7
+
 # stardelt-operator image: the Rust controller plus the tools it drives.
 #
 # The operator applies upstream Helm charts, so `helm` must be on PATH inside
@@ -6,7 +8,12 @@ FROM rust:bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates
-RUN cargo build --release -p stardelt-operator
+# Cache mounts keep the compiled dependencies across builds; the binary is
+# copied out of the mounted target directory into the image layer.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release -p stardelt-operator \
+ && cp /src/target/release/stardelt-operator /usr/local/bin/stardelt-operator
 
 FROM debian:bookworm-slim
 ARG HELM_VERSION=v3.18.4
@@ -20,7 +27,7 @@ RUN apt-get update \
  && rm -rf /tmp/linux-${TARGETARCH} \
  && helm version --short
 
-COPY --from=build /src/target/release/stardelt-operator /usr/local/bin/stardelt-operator
+COPY --from=build /usr/local/bin/stardelt-operator /usr/local/bin/stardelt-operator
 
 # Helm needs writable cache/config/data directories; the container runs as a
 # non-root user with no home. Without these, `helm --repo` fails with
