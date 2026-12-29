@@ -1216,9 +1216,7 @@ pub async fn list_catalogs(
             managed_by,
             generation: entry.and_then(|row| row.generation),
             observed_generation: entry.and_then(|row| row.observed_generation),
-            conditions: entry
-                .map(|row| row.conditions.clone())
-                .unwrap_or_default(),
+            conditions: entry.map(|row| row.conditions.clone()).unwrap_or_default(),
             owner,
             description,
             grants,

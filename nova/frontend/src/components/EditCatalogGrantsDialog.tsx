@@ -98,16 +98,16 @@ export default function EditCatalogGrantsDialog({
       setGroupError(GROUP_SENTENCE)
       return
     }
-    if (rows.some((row) => row.group === group)) {
-      setGroupError('That group is already listed.')
-      return
-    }
     if (adminGroup && group === adminGroup) {
       setGroupError(`Only platform administrators can change grants for ${group}.`)
       return
     }
     if (owner && group === owner) {
       setGroupError("Only platform administrators can change the owner group's grants.")
+      return
+    }
+    if (rows.some((row) => row.group === group)) {
+      setGroupError('That group is already listed.')
       return
     }
     setNewGroup('')

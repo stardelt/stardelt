@@ -969,9 +969,7 @@ fn actor(principal: Option<axum::Extension<Principal>>, state: &AppState) -> Ide
 /// optimistic-concurrency check the write relies on.
 fn validate_resource_version(resource_version: &str) -> Result<(), Fail> {
     if resource_version.is_empty() || !resource_version.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(bad_request(
-            "resourceVersion is required; reload the page",
-        ));
+        return Err(bad_request("resourceVersion is required; reload the page"));
     }
     Ok(())
 }
@@ -3460,20 +3458,17 @@ mod tests {
                 resource_version: bad.into(),
                 grants: owner_base_grants(),
             };
-            let (status, body, _) = call_owner_grants(
-                Arc::clone(&state),
-                "finance",
-                Some(owner.clone()),
-                update,
-            )
-            .await;
+            let (status, body, _) =
+                call_owner_grants(Arc::clone(&state), "finance", Some(owner.clone()), update).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}: {body}");
-            assert_eq!(body["error"], "resourceVersion is required; reload the page");
+            assert_eq!(
+                body["error"],
+                "resourceVersion is required; reload the page"
+            );
         }
         assert!(fake.lock().unwrap().patches.is_empty());
 
         // The same guard applies to the administrator route.
-        let state = crate::router_tests::test_state();
         let mut update = wanted_update();
         update.resource_version.clear();
         assert_eq!(
@@ -3501,13 +3496,8 @@ mod tests {
             resource_version: "4212".into(),
             grants: owner_base_grants(),
         };
-        let (status, body, _) = call_owner_grants(
-            Arc::clone(&state),
-            "finance",
-            Some(owner.clone()),
-            update,
-        )
-        .await;
+        let (status, body, _) =
+            call_owner_grants(Arc::clone(&state), "finance", Some(owner.clone()), update).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(
             body["error"],
@@ -3517,9 +3507,13 @@ mod tests {
 
         // The refusal happened before the rate slot: the same caller can still change the
         // catalog with the current version.
-        let (status, body, _) =
-            call_owner_grants(state, "finance", Some(owner), owner_update(owner_base_grants()))
-                .await;
+        let (status, body, _) = call_owner_grants(
+            state,
+            "finance",
+            Some(owner),
+            owner_update(owner_base_grants()),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
@@ -3534,9 +3528,13 @@ mod tests {
         fake.lock().unwrap().bump_before_patch = true;
         let state = crate::router_tests::test_state_with_kube(client);
         let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
-        let (status, body, _) =
-            call_owner_grants(state, "finance", Some(owner), owner_update(owner_base_grants()))
-                .await;
+        let (status, body, _) = call_owner_grants(
+            state,
+            "finance",
+            Some(owner),
+            owner_update(owner_base_grants()),
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(
             body["error"],
@@ -3565,8 +3563,10 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert!(String::from_utf8_lossy(&body)
-            .contains("this catalog changed since you opened it; reload"));
+        assert!(
+            String::from_utf8_lossy(&body)
+                .contains("this catalog changed since you opened it; reload")
+        );
         assert!(fake.lock().unwrap().patches.is_empty());
     }
 
@@ -3580,9 +3580,13 @@ mod tests {
         .await;
         let state = crate::router_tests::test_state_with_kube(client);
         let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
-        let (status, body, _) =
-            call_owner_grants(state, "finance", Some(owner), owner_update(owner_base_grants()))
-                .await;
+        let (status, body, _) = call_owner_grants(
+            state,
+            "finance",
+            Some(owner),
+            owner_update(owner_base_grants()),
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(body["error"], "no such catalog");
         assert_eq!(fake.lock().unwrap().patches.len(), 1);
@@ -3597,9 +3601,13 @@ mod tests {
             fake_kube::start_with_patch(vec![catalog], StatusCode::OK, StatusCode::OK).await;
         let state = crate::router_tests::test_state_with_kube(client);
         let owner = owner_principal("owner-sub", &["stardelt-finops"], false);
-        let (status, body, _) =
-            call_owner_grants(state, "finance", Some(owner), owner_update(owner_base_grants()))
-                .await;
+        let (status, body, _) = call_owner_grants(
+            state,
+            "finance",
+            Some(owner),
+            owner_update(owner_base_grants()),
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(
             body["error"],

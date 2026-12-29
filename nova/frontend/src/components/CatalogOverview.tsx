@@ -216,7 +216,7 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
         </p>
       )}
       {accessOutcome?.kind === 'alert' && (
-        <p role="alert" className="text-xs text-warn break-words">{accessOutcome.message}</p>
+        <ErrorBox error={new ApiError(accessOutcome.message, 502)} />
       )}
       {!accessOutcome && (accessPending || savedWithoutGeneration) && (
         <p role="status" className="text-xs text-text-mute">

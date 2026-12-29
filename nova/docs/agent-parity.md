@@ -8,7 +8,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 |---|---|
 | cli | 24 |
 | excluded | 9 |
-| not exposed | 73 |
+| not exposed | 75 |
 | tool | 116 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
@@ -18,6 +18,8 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `access_requests_read` | `GET /api/access-requests/{id}` | read | yes | — | — | yes | cli | — |
 | `access_requests_withdraw` | `DELETE /api/access-requests/{id}` | metadata | yes | — | — | yes | cli | — |
 | `admin_agent_evals_run` | `POST /api/admin/agent-evals/run` | admin | no | — | — | no | not exposed | — |
+| `admin_agent_tools_get` | `GET /api/admin/agent-tools` | admin | no | — | — | no | not exposed | — |
+| `admin_agent_tools_put` | `PUT /api/admin/agent-tools` | admin | no | — | — | no | not exposed | — |
 | `admin_catalogs_access_update` | `PUT /api/admin/catalogs/{name}/access` | admin | no | putCatalogAccess | — | no | not exposed | — |
 | `admin_catalogs_list` | `GET /api/admin/catalogs` | admin | no | adminCatalogs | — | no | not exposed | — |
 | `admin_compute_delete` | `DELETE /api/admin/compute/{name}` | admin | no | deleteCompute | — | no | not exposed | — |
