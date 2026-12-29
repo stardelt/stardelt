@@ -49,7 +49,7 @@ images:
     # would silently redeploy a different DAG image.
     repository: ghcr.io/stardelt/airflow
     tag: demo
-    digest: sha256:fef1fe4a215f33e0c1546195f79b2c8464997ea4465bd8dd51ddcc8c91512450
+    digest: sha256:56ea52d1e2d5747a10757ee67425df6b9cb700b748a0df59eaca97762574bbc6
     pullPolicy: IfNotPresent
   # The chart's statsd exporter pod, which the scheduler and the workers push metrics to
   # (the twin of stardelt-platform#1594). Left at the chart default it is the bare tag `v0.30.0`.
@@ -297,7 +297,7 @@ env:
   - name: AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY
     value: ghcr.io/stardelt/airflow
   - name: AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG
-    value: "demo@sha256:fef1fe4a215f33e0c1546195f79b2c8464997ea4465bd8dd51ddcc8c91512450"
+    value: "demo@sha256:56ea52d1e2d5747a10757ee67425df6b9cb700b748a0df59eaca97762574bbc6"
 
 # Secret-backed envs use extraEnv (templated string accepting valueFrom).
 extraEnv: |
@@ -415,25 +415,25 @@ extraEnv: |
   - name: PIPELINE_NOTEBOOK_TRINO_CA_SECRET
     value: trino-ca
   - name: PIPELINE_NOTEBOOK_IMAGE
-    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:2bb158eb80e10158fc484639c1328169e72175b1c828e9bdda317e880befd2a9
+    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:5d124e9b8933b49c9bde4b92719a502163742227f145f73170106ce867f63a30
   # dbt tasks (#11): the same two variables as the platform's helm-values/airflow.yaml. The image
   # runs the demo dbt project in a pod of its own; the digest is the release's pin.
   - name: PIPELINE_DBT_IMAGE
-    value: ghcr.io/stardelt/dbt:demo@sha256:dd6252237cb64d04b4f242c24ca08cc8f28d3164a6a5ed3f3af24be4637ae09a
+    value: ghcr.io/stardelt/dbt:demo@sha256:741f45e028ac232e53df20b277f1d2a627ae81c32d22e4915994c58f946f398f
   - name: PIPELINE_DBT_TRINO_CA_SECRET
     value: trino-ca
   # delta-snapshot tasks (#81 slice 2c): the same variable as the platform's helm-values/airflow.yaml;
   # the digest is the release's pin, and the image is digest-pinned on both install paths.
   - name: PIPELINE_DELTA_SNAPSHOT_IMAGE
-    value: ghcr.io/stardelt/delta-snapshot:demo@sha256:10c80876ea420aa2f0901dd6fa5d51fcf62557b441b07da32e351a4c732811aa
+    value: ghcr.io/stardelt/delta-snapshot:demo@sha256:6068e42d50d36a73f8e3404f09b620292ce66dd7bd693e7a5e3c4f283e836c8d
   # delta-copy tasks (#81 slice 3c): the same variable as the platform's helm-values/airflow.yaml;
   # the digest is the release's pin, and the image is digest-pinned on both install paths.
   - name: PIPELINE_DELTA_COPY_IMAGE
-    value: ghcr.io/stardelt/delta-copy:demo@sha256:18322170d3f8477cd3b209b78aad39442507386b89b4e6819ca351620ceca40c
+    value: ghcr.io/stardelt/delta-copy:demo@sha256:0059142a6682418d9df1f80212d9e2876ccaa7ed3da19879e46ebc512b829ed8
   # agent tasks (#3794 slice 3b-ii): the same variable as the platform's helm-values/airflow.yaml;
   # the digest is the release's pin, and the image is digest-pinned on both install paths.
   - name: PIPELINE_AGENT_IMAGE
-    value: ghcr.io/stardelt/agent:dev@sha256:256d774824b78f6a2c9613cab666bcee0be0c52b8bb8a45edcabbc5c3951102a
+    value: ghcr.io/stardelt/agent:dev@sha256:b96c4e028d44aa65852057927ee667aa00f0050007c7ee807b007234137f89f1
   # spark-pipeline tasks (#80 S2c-2): the same three variables as the platform's
   # helm-values/airflow.yaml — PIPELINE_SPARK_REMOTE is not set, so the loader uses the
   # owner group's SparkCluster. Short names, like every address in this file: the operator
