@@ -375,6 +375,21 @@ export type McpCall = Schema<'McpCall'>
 /** The answer of `GET /api/admin/mcp-audit`: the calls, newest first. */
 export type McpCalls = Schema<'McpCalls'>
 
+/** One managed MCP tool as the Agent tools page shows it (`GET /api/admin/agent-tools`). */
+export type AgentToolEntry = Schema<'AgentToolEntry'>
+
+/** How `web_fetch` may reach the network: off, the allowlist, or any public HTTPS host. */
+export type WebFetchMode = Schema<'WebFetchMode'>
+
+/** The `web_fetch` half of the Agent tool policy. */
+export type WebFetchPolicy = Schema<'WebFetchPolicy'>
+
+/** The active Agent tool policy and every managed MCP tool (`GET`/`PUT /api/admin/agent-tools`). */
+export type AgentToolsResponse = Schema<'AgentToolsResponse'>
+
+/** The body of `PUT /api/admin/agent-tools`: a full replacement of the policy. */
+export type UpdateAgentToolsRequest = Schema<'UpdateAgentToolsRequest'>
+
 /** A model endpoint an administrator connected (operator#609). No URL, no keyRef — by design. */
 export type ModelEndpoint = {
   name: string
@@ -2185,6 +2200,11 @@ export const api = {
     if (p.tool) qs.set('tool', p.tool)
     return jget<McpCalls>(`/api/admin/mcp-audit${qs.size ? `?${qs}` : ''}`)
   },
+  /** The platform-wide Agent tool policy and every managed MCP tool (administrators only, #4139). */
+  adminAgentTools: () => jget<AgentToolsResponse>('/api/admin/agent-tools'),
+  /** Replace the platform-wide Agent tool policy (administrators only, #4139). */
+  saveAdminAgentTools: (body: UpdateAgentToolsRequest) =>
+    jput<AgentToolsResponse>('/api/admin/agent-tools', body),
   /** The model endpoints an administrator connected, without their URL or key. */
   modelEndpoints: () => jget<ModelEndpoint[]>('/api/model-endpoints'),
   /** `GET /api/agent-evals`: the newest Agent eval day's scores and regressions (#3727). */
