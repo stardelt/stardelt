@@ -609,6 +609,83 @@ pub(crate) mod volume_test_sink {
     }
 }
 
+/// One volume file/folder move (stardelt/stardelt#4144): person, volume, source and
+/// destination paths and how many objects moved — never object content.
+pub fn volume_file_move_event(
+    who: &crate::auth::Identity,
+    volume: &str,
+    from: &str,
+    to: &str,
+    count: usize,
+) {
+    tracing::info!(
+        target: "audit",
+        action = "move",
+        volume = %volume,
+        from = %from,
+        to = %to,
+        count,
+        actor = %who.display_name,
+        sub = %who.sub,
+        "volume file move"
+    );
+    #[cfg(test)]
+    volume_move_test_sink::push(volume_move_test_sink::Record {
+        volume: volume.to_string(),
+        from: from.to_string(),
+        to: to.to_string(),
+        count,
+        actor: who.display_name.clone(),
+        sub: who.sub.clone(),
+    });
+}
+
+/// Test-only capture of [`volume_file_move_event`]'s records, with the same reasoning as
+/// [`volume_test_sink`].
+#[cfg(test)]
+pub(crate) mod volume_move_test_sink {
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Record {
+        pub volume: String,
+        pub from: String,
+        pub to: String,
+        pub count: usize,
+        pub actor: String,
+        pub sub: String,
+    }
+
+    static RECORDS: OnceLock<Mutex<Vec<Record>>> = OnceLock::new();
+
+    fn records() -> &'static Mutex<Vec<Record>> {
+        RECORDS.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    pub fn push(record: Record) {
+        records()
+            .lock()
+            .expect("volume move audit sink poisoned")
+            .push(record);
+    }
+
+    /// Drain one actor's records, leaving everybody else's for their own test.
+    pub fn take_for(sub: &str) -> Vec<Record> {
+        let mut records = records().lock().expect("volume move audit sink poisoned");
+        let mut mine = Vec::new();
+        let mut theirs = Vec::new();
+        for record in records.drain(..) {
+            if record.sub == sub {
+                mine.push(record);
+            } else {
+                theirs.push(record);
+            }
+        }
+        *records = theirs;
+        mine
+    }
+}
+
 /// Test-only capture of [`pipeline_file_publish_event`]'s records, with the same reasoning as
 /// [`notebook_test_sink`]. A record has no field that could hold archive content.
 #[cfg(test)]

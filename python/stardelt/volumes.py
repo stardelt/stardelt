@@ -93,6 +93,15 @@ class Volume:
             kwargs["params"] = {"overwrite": "true"}
         self._send("PUT", self._file_url(path), "write", **kwargs)
 
+    def move(self, from_path, to_path, overwrite=False):
+        """Rename or move a file, or a folder when both paths end with ``/``. An existing destination is
+        replaced only with ``overwrite=True``; otherwise ``FileExistsError``. Returns the answered
+        ``{"from", "to", "moved": [...]}``."""
+        body = {"from": from_path, "to": to_path}
+        if overwrite:
+            body["overwrite"] = True
+        return self._send("POST", f"{self._base()}/move", "write", json=body).json()
+
     def open(self, path, mode="rb", overwrite=False):
         """A file object: ``rb``/``r`` read the file now; ``wb``/``w`` upload it when closed (``overwrite`` as in ``write``)."""
         if mode == "rb":

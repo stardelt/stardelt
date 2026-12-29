@@ -801,6 +801,10 @@ export type ProposalCount = Schema<'ProposalCount'>
 export type VolumeListing = Schema<'VolumeListing'>
 /** One file or folder; a folder's `path` ends with `/`. */
 export type VolumeEntry = Schema<'VolumeFile'>
+/** The body of a move (#4144): both paths are relative to the volume's root. */
+export type VolumeMoveRequest = Schema<'MoveRequest'>
+/** What a move did (#4144): the paths asked for and every object copied then deleted. */
+export type VolumeMoveResponse = Schema<'MoveResponse'>
 
 /** Where a published version came from, as the publisher reported it (#819). A claim: Nova
  * stores it and does not check it against a Git server. */
@@ -2065,6 +2069,9 @@ export const api = {
   volumeUpload: (name: string, path: string, file: Blob) => putBytes(volumeFileUrl(name, path), file),
   /** Delete one file of the volume (#92 slice c); `404` when it is not there. */
   volumeDelete: (name: string, path: string) => jdel(volumeFileUrl(name, path)),
+  /** Move or rename one file or folder (#4144); without `overwrite` an existing destination is a `409`. */
+  volumeMove: (name: string, body: VolumeMoveRequest) =>
+    jpost<VolumeMoveResponse>(`/api/volumes/${seg(name)}/move`, body),
   /** One volume file as text, for the preview (#93 slice 4); the caller checks the size first. */
   volumeText: (name: string, path: string) => getText(volumeFileUrl(name, path)),
   /** One notebook's published versions, newest first, at most 50. */

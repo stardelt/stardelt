@@ -15,8 +15,15 @@
      nextCursor: null,
    }
 
+   type MoveAnswer = { status?: number; body: Record<string, unknown> }
+
    /** The shell, one volume `landing` with `verbs`, its root listing, and every write recorded. */
-   async function stub(page: Page, verbs: string[], writes: string[]) {
+   async function stub(
+     page: Page,
+     verbs: string[],
+     writes: string[],
+     onMove?: (body: { from: string; to: string; overwrite?: boolean }) => MoveAnswer,
+   ) {
      await page.route('**/api/**', (route) => {
        const request = route.request()
        const url = new URL(request.url())
@@ -25,6 +32,14 @@
          return json(route, [{ name: 'landing', catalog: 'playground', purpose: 'data', verbs }])
        if (url.pathname === '/api/volumes/landing/list')
          return json(route, url.searchParams.get('prefix') ? { ...ROOT, prefix: url.searchParams.get('prefix'), folders: [], files: [] } : ROOT)
+       if (url.pathname === '/api/volumes/landing/move' && request.method() === 'POST') {
+         const body = request.postDataJSON() as { from: string; to: string; overwrite?: boolean }
+         writes.push(`POST /api/volumes/landing/move ${JSON.stringify(body)}`)
+         const answer = onMove?.(body) ?? {
+           body: { from: body.from, to: body.to, moved: [{ from: body.from, to: body.to }] },
+         }
+         return json(route, answer.body, answer.status ?? 200)
+       }
        if (url.pathname.startsWith('/api/volumes/landing/files/') && request.method() !== 'GET') {
          writes.push(`${request.method()} ${url.pathname}`)
          if (request.method() === 'DELETE') return route.fulfill({ status: 204 })
@@ -49,7 +64,7 @@
      expect(writes).toEqual(['DELETE /api/volumes/landing/files/sample-orders.csv'])
    })
 
-   test('a_reader_sees_no_delete_no_new_folder_and_can_copy_a_path', async ({ page }) => {
+   test('a_reader_sees_no_delete_no_move_no_new_folder_and_can_copy_a_path', async ({ page }) => {
      await page.addInitScript(() => {
        const w = window as unknown as { copied?: string }
        Object.defineProperty(navigator, 'clipboard', {
@@ -60,9 +75,65 @@
      await page.goto('/volumes/landing')
      await expect(page.getByRole('link', { name: 'Download sample-orders.csv' })).toBeVisible()
      await expect(page.getByRole('button', { name: 'Delete sample-orders.csv' })).toHaveCount(0)
+     await expect(page.getByRole('button', { name: 'Move sample-orders.csv' })).toHaveCount(0)
+     await expect(page.getByRole('button', { name: 'Move raw' })).toHaveCount(0)
      await expect(page.getByRole('button', { name: 'New folder' })).toHaveCount(0)
      await page.getByRole('button', { name: 'Copy the path of sample-orders.csv' }).click()
      await expect.poll(() => page.evaluate(() => (window as unknown as { copied?: string }).copied)).toBe('sample-orders.csv')
+   })
+
+   test('a_writer_moves_a_file_and_can_ask_to_overwrite', async ({ page }) => {
+     const writes: string[] = []
+     await stub(page, ['read', 'write'], writes)
+     await page.goto('/volumes/landing')
+     await page.getByRole('button', { name: 'Move sample-orders.csv' }).click()
+     const dialog = page.getByRole('dialog', { name: 'Move “sample-orders.csv”' })
+     await expect(dialog).toBeVisible()
+     const field = dialog.getByRole('textbox', { name: 'Destination' })
+     await expect(field).toHaveValue('sample-orders.csv')
+     await expect(dialog.getByRole('button', { name: 'Move' })).toBeDisabled()
+     await field.fill('archive/orders.csv')
+     await dialog.getByRole('checkbox', { name: 'Replace existing files at the destination' }).check()
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog).toHaveCount(0)
+     expect(writes).toEqual([
+       'POST /api/volumes/landing/move {"from":"sample-orders.csv","to":"archive/orders.csv","overwrite":true}',
+     ])
+   })
+
+   test('a_writer_moves_a_folder_and_the_destination_gets_its_slash', async ({ page }) => {
+     const writes: string[] = []
+     await stub(page, ['read', 'write'], writes)
+     await page.goto('/volumes/landing')
+     await page.getByRole('button', { name: 'Move raw' }).click()
+     const dialog = page.getByRole('dialog', { name: 'Move “raw”' })
+     await expect(dialog).toBeVisible()
+     const field = dialog.getByRole('textbox', { name: 'Destination' })
+     await expect(field).toHaveValue('raw/')
+     await field.fill('archive/raw')
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog).toHaveCount(0)
+     expect(writes).toEqual([
+       'POST /api/volumes/landing/move {"from":"raw/","to":"archive/raw/","overwrite":false}',
+     ])
+   })
+
+   test('a_refused_move_keeps_the_dialog_open_with_the_error', async ({ page }) => {
+     const writes: string[] = []
+     await stub(page, ['read', 'write'], writes, () => ({
+       status: 409,
+       body: { error: 'volume landing already has archive/orders.csv; send overwrite=true to replace it', code: 'file_exists' },
+     }))
+     await page.goto('/volumes/landing')
+     await page.getByRole('button', { name: 'Move sample-orders.csv' }).click()
+     const dialog = page.getByRole('dialog', { name: 'Move “sample-orders.csv”' })
+     await dialog.getByRole('textbox', { name: 'Destination' }).fill('archive/orders.csv')
+     await dialog.getByRole('button', { name: 'Move' }).click()
+     await expect(dialog).toBeVisible()
+     await expect(dialog.getByText('volume landing already has archive/orders.csv; send overwrite=true to replace it')).toBeVisible()
+     expect(writes).toEqual([
+       'POST /api/volumes/landing/move {"from":"sample-orders.csv","to":"archive/orders.csv","overwrite":false}',
+     ])
    })
 
    test('a_new_folder_opens_by_name_and_refuses_a_slash', async ({ page }) => {

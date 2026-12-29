@@ -9,7 +9,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | cli | 24 |
 | excluded | 9 |
 | not exposed | 75 |
-| tool | 116 |
+| tool | 117 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -225,6 +225,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `volume_files_delete` | `DELETE /api/volumes/{name}/files/{path}` | destructive | yes | — | — | yes | cli | — |
 | `volume_files_download` | `GET /api/volumes/{name}/files/{path}` | read | yes | — | — | yes | cli | — |
 | `volume_files_list` | `GET /api/volumes/{name}/list` | read | yes | volumeList | platform_read | yes | tool | — |
+| `volume_files_move` | `POST /api/volumes/{name}/move` | data | yes | volumeMove | propose_actions | yes | tool | — |
 | `volume_files_presign` | `POST /api/volumes/{name}/presign` | data | no | — | — | yes | not exposed | — |
 | `volume_files_presigned_download` | `GET /api/volumes/{name}/presigned/{token}` | read | no | — | — | yes | not exposed | — |
 | `volume_files_presigned_upload` | `PUT /api/volumes/{name}/presigned/{token}` | data | no | — | — | yes | not exposed | — |

@@ -100,6 +100,7 @@ pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
     ("eval_run_create", "execute"),
     ("ingest_upload", "data"),
     ("tables_transfer", "data"),
+    ("volume_files_move", "data"),
 ];
 
 /// One plannable operation and its class, from either list.

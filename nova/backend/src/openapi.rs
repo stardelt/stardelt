@@ -231,6 +231,7 @@ pub struct ErrorResponse {
         crate::volume_files::download,
         crate::volume_files::upload,
         crate::volume_files::remove,
+        crate::volume_files::move_objects,
         crate::volume_files::presign,
         crate::volume_files::presigned_get,
         crate::volume_files::presigned_put,
@@ -530,6 +531,9 @@ pub struct ErrorResponse {
         crate::model_usage::MyModelUsage,
         crate::model_usage::UsageRow,
         crate::model_usage::UsageCall,
+        crate::volume_files::MoveRequest,
+        crate::volume_files::MoveResponse,
+        crate::volume_files::MovedObject,
         ErrorResponse,
     )),
     tags(

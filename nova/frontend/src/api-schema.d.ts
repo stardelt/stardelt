@@ -3547,6 +3547,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/volumes/{name}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/volumes/{name}/move`
+         * @description Rename or move one file, or one folder recursively, inside a volume (stardelt/stardelt#4144). `from` and `to` must both be files or both end with `/` for folders. Paths are relative to the volume and follow the same hygiene rules as every other file route. A folder move is capped at 200 objects (400 `too_many_objects`); without overwrite an existing destination answers 409 `file_exists` before anything is copied. A folder move that fails halfway answers 502 with `{error, code: "move_partial", moved: <objects already moved>, failed: <source path that failed>}` and audits how many objects moved. Audited as a move with person, volume, from, to and count.
+         */
+        post: operations["volume_files_move"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/volumes/{name}/presign": {
         parameters: {
             query?: never;
@@ -6010,6 +6030,20 @@ export interface components {
             groups: components["schemas"]["UsageRow"][];
             /** @description `YYYY-MM`, the calendar month the totals cover (UTC). */
             month: string;
+        };
+        MoveRequest: {
+            from: string;
+            overwrite?: boolean;
+            to: string;
+        };
+        MoveResponse: {
+            from: string;
+            moved: components["schemas"]["MovedObject"][];
+            to: string;
+        };
+        MovedObject: {
+            from: string;
+            to: string;
         };
         /** @description The caller's own usage this month, and their last calls. */
         MyModelUsage: {
@@ -22129,6 +22163,96 @@ export interface operations {
                 };
             };
             /** @description The volume store or cluster did not answer */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Volume storage or cluster not configured, or external credentials not available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    volume_files_move: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Volume name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveRequest"];
+            };
+        };
+        responses: {
+            /** @description The moved objects */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveResponse"];
+                };
+            };
+            /** @description Bad path, kind mismatch, target inside the source, or too many objects (too_many_objects) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No grant or missing verb */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such volume or file */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Destination exists, or external storage connection unavailable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The volume store or cluster did not answer, or a folder move stopped partway (move_partial) */
             502: {
                 headers: {
                     [name: string]: unknown;
