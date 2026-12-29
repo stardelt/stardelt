@@ -455,7 +455,7 @@ extraEnv: |
   - name: PIPELINE_NOTEBOOK_TRINO_CA_SECRET
     value: trino-ca
   - name: PIPELINE_NOTEBOOK_IMAGE
-    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:5d124e9b8933b49c9bde4b92719a502163742227f145f73170106ce867f63a30
+    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:392624c63999cedeb3b70169cc9d573f1e7c1af4795cf218b45ff1fd67cc32d8
   # dbt tasks (#11): the DAG that runs them (demos/dags/stardelt_pipelines/dbt.py) gives a `dbt`
   # task a pod of its own, because the tool image has no Airflow. The image contains the sample
   # project (demos/examples/shop) and is rebuilt by `demos / CI` on main; the digest below is the
@@ -471,7 +471,7 @@ extraEnv: |
   # SparkCluster unless an operator sets PIPELINE_SPARK_REMOTE (#493 point 6). Checkpoints live
   # under the lakehouse bucket, `pipelines/<group>/<pipeline>/<task>/checkpoints`.
   - name: PIPELINE_SPARK_IMAGE
-    value: ghcr.io/stardelt/spark:dev@sha256:f82a7953fdc4cae3c45c34d8acd8923b218c72dc8cdd4d862c9131bd8481add1
+    value: ghcr.io/stardelt/spark:dev@sha256:ec23e8749540238656dc2455c50ad4917baa96f3831d5a010e5aba118e7c437e
   - name: PIPELINE_SPARK_REMOTE
     # no value: the loader defaults to `sc://spc-<group>-server:15002`; set a URL to override it.
   - name: PIPELINE_SPARK_BUCKET
@@ -492,7 +492,7 @@ extraEnv: |
   # (demos/dags/stardelt_pipelines/agent.py) gives an `agent` task a pod of its own, because the
   # agent image has no Airflow. The image is digest-pinned on both install paths.
   - name: PIPELINE_AGENT_IMAGE
-    value: ghcr.io/stardelt/agent:dev@sha256:2a812330b89a6fc2ff788743571c48a633e6ad207b6d4f1b60107531e412b54a
+    value: ghcr.io/stardelt/agent:dev@sha256:e49340de3657ca3fd9d4bb18a10d84c7929fad06c4ca42cee643337fe3108fcc
 
 # The internal CA that signs the query engine's certificate (Secret trino-ca, manifests/trino-tls.yaml),
 # mounted into every Airflow container, task pods included, so the pipeline loader can verify
