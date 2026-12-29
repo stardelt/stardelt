@@ -7,18 +7,50 @@ on:
   pull_request:
     branches: [main]
     paths: ["demos/**", "python/**", ".github/workflows/demos-ci.yml"]
+  release:
+    types: [published]
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
     working-directory: demos
 
 jobs:
+  changes:
+    name: Which demo inputs changed
+    runs-on: ubuntu-latest
+    outputs:
+      demos: ${{ steps.diff.outputs.demos }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
+             || ! changed="$(git diff --name-only "$BEFORE" "$AFTER")"; then
+            echo "demos=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$changed" | grep -qE '^demos/'; then
+            echo "demos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "demos=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     name: Lint (hadolint)
     runs-on: ubuntu-latest
+    if: github.event_name != 'release'
     steps:
       - uses: actions/checkout@v7
 
@@ -49,6 +81,7 @@ jobs:
   python-tests:
     name: Pipeline loader tests (pytest)
     runs-on: ubuntu-latest
+    if: github.event_name != 'release'
     steps:
       - uses: actions/checkout@v7
 
@@ -82,6 +115,9 @@ jobs:
   bundle-validate:
     name: The shop bundle passes the released validator
     runs-on: ubuntu-latest
+    # Release-only: it checks out a fixed release tag and validates it with the
+    # wheel from that same release, so nothing in a pull request can change it.
+    if: github.event_name == 'release'
     steps:
       # The released CLI can only be asked about the bundle it shipped with, so this job
       # checks out the release tag the wheel pin below belongs to. The tag moves with the
@@ -103,6 +139,7 @@ jobs:
   bundle-validate-main:
     name: The shop bundle passes the repository's CLI
     runs-on: ubuntu-latest
+    if: github.event_name != 'release'
     steps:
       - uses: actions/checkout@v7
 
@@ -120,8 +157,8 @@ jobs:
     name: Build + push airflow demo image
     runs-on: ubuntu-latest
     # Only on push to main (not on PRs)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, python-tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.demos == 'true'
+    needs: [changes, lint, python-tests]
     permissions:
       contents: read
       packages: write
@@ -152,16 +189,16 @@ jobs:
           tags: |
             ghcr.io/stardelt/airflow:demo
             ghcr.io/stardelt/airflow:sha-${{ steps.short.outputs.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=airflow
+          cache-to: type=gha,mode=max,scope=airflow
 
   # The push job above runs only on main, so without this a pull request would merge an
   # image that has never been built.
   image-airflow-check:
     name: Build airflow demo image (no push)
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    needs: lint
+    if: github.event_name == 'pull_request' && needs.changes.outputs.demos == 'true'
+    needs: [changes, lint]
     steps:
       - uses: actions/checkout@v7
 
@@ -174,14 +211,15 @@ jobs:
           context: demos
           file: demos/images/airflow/Dockerfile
           push: false
-          cache-from: type=gha
+          cache-from: type=gha,scope=airflow
+          cache-to: type=gha,mode=max,scope=airflow
 
   image-dbt:
     name: Build + push dbt demo image
     runs-on: ubuntu-latest
     # Only on push to main (not on PRs)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, python-tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.demos == 'true'
+    needs: [changes, lint, python-tests]
     permissions:
       contents: read
       packages: write
@@ -208,8 +246,8 @@ jobs:
           push: true
           sbom: true
           tags: ghcr.io/stardelt/dbt:demo
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=dbt
+          cache-to: type=gha,mode=max,scope=dbt
 
       - name: Pull the pushed image
         run: docker pull ghcr.io/stardelt/dbt:demo
@@ -229,8 +267,8 @@ jobs:
   image-dbt-check:
     name: Build dbt demo image (no push)
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    needs: lint
+    if: github.event_name == 'pull_request' && needs.changes.outputs.demos == 'true'
+    needs: [changes, lint]
     steps:
       - uses: actions/checkout@v7
 
@@ -247,7 +285,8 @@ jobs:
           push: false
           load: true
           tags: stardelt-dbt:test
-          cache-from: type=gha
+          cache-from: type=gha,scope=dbt
+          cache-to: type=gha,mode=max,scope=dbt
 
       - name: Smoke test the dbt image
         env: { IMAGE: stardelt-dbt:test }
@@ -263,8 +302,8 @@ jobs:
     name: Build + push delta-snapshot demo image
     runs-on: ubuntu-latest
     # Only on push to main (not on PRs)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, python-tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.demos == 'true'
+    needs: [changes, lint, python-tests]
     permissions:
       contents: read
       packages: write
@@ -289,8 +328,8 @@ jobs:
           push: true
           sbom: true
           tags: ghcr.io/stardelt/delta-snapshot:demo
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=delta-snapshot
+          cache-to: type=gha,mode=max,scope=delta-snapshot
 
       - name: Pull the pushed image
         run: docker pull ghcr.io/stardelt/delta-snapshot:demo
@@ -309,8 +348,8 @@ jobs:
   image-delta-snapshot-check:
     name: Build delta-snapshot demo image (no push)
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    needs: lint
+    if: github.event_name == 'pull_request' && needs.changes.outputs.demos == 'true'
+    needs: [changes, lint]
     steps:
       - uses: actions/checkout@v7
 
@@ -325,7 +364,8 @@ jobs:
           push: false
           load: true
           tags: stardelt-delta-snapshot:test
-          cache-from: type=gha
+          cache-from: type=gha,scope=delta-snapshot
+          cache-to: type=gha,mode=max,scope=delta-snapshot
 
       - name: Smoke test the delta-snapshot image
         env: { IMAGE: stardelt-delta-snapshot:test }
@@ -340,8 +380,8 @@ jobs:
     name: Build + push delta-copy demo image
     runs-on: ubuntu-latest
     # Only on push to main (not on PRs)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, python-tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.demos == 'true'
+    needs: [changes, lint, python-tests]
     permissions:
       contents: read
       packages: write
@@ -366,8 +406,8 @@ jobs:
           push: true
           sbom: true
           tags: ghcr.io/stardelt/delta-copy:demo
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=delta-copy
+          cache-to: type=gha,mode=max,scope=delta-copy
 
       - name: Pull the pushed image
         run: docker pull ghcr.io/stardelt/delta-copy:demo
@@ -386,8 +426,8 @@ jobs:
   image-delta-copy-check:
     name: Build delta-copy demo image (no push)
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    needs: lint
+    if: github.event_name == 'pull_request' && needs.changes.outputs.demos == 'true'
+    needs: [changes, lint]
     steps:
       - uses: actions/checkout@v7
 
@@ -402,7 +442,8 @@ jobs:
           push: false
           load: true
           tags: stardelt-delta-copy:test
-          cache-from: type=gha
+          cache-from: type=gha,scope=delta-copy
+          cache-to: type=gha,mode=max,scope=delta-copy
 
       - name: Smoke test the delta-copy image
         env: { IMAGE: stardelt-delta-copy:test }

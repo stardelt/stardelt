@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: nova-image-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -75,8 +75,8 @@ jobs:
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=nova
+          cache-to: type=gha,mode=max,scope=nova
 
       - name: Job summary
         if: github.event_name != 'pull_request'

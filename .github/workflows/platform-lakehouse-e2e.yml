@@ -1,18 +1,19 @@
 name: "platform / Lakehouse e2e"
 # A lakehouse-only PlatformInstance installs on a GitHub-hosted runner and passes the fresh-node
 # readiness checks and the J3/X1 journey (#2883). Slice 1 installed the instance and reported
-# readiness; slice 2 (this file) makes readiness the gate, runs the journey, and runs on push to
-# main and nightly at 04:30 UTC (after the 03:30 holdout window, before the EU morning). No
-# pull_request trigger: the `ci gate` waits for every check, and a 65-minute install does not
-# belong in review.
+# readiness; slice 2 (this file) makes readiness the gate, runs the journey, and runs nightly at
+# 04:30 UTC (after the 03:30 holdout window, before the EU morning). No push or pull_request
+# trigger: a 65-minute install does not belong on every push, and the `ci gate` waits for every
+# check so it does not belong in review.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
   schedule:
     - cron: "30 4 * * *"
 permissions:
   contents: read
+concurrency:
+  group: platform-lakehouse-e2e
+  cancel-in-progress: true
 defaults:
   run:
     working-directory: platform

@@ -18,7 +18,9 @@ COPY backend/Cargo.toml backend/
 # ../operator/crates/stardelt-crds. This stage's WORKDIR is /src, so /src/../operator is
 # /operator: the same relative path resolves in the checkout and in the image.
 COPY --from=crds . /operator/crates/stardelt-crds
-RUN mkdir -p backend/src && \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    mkdir -p backend/src && \
     echo "fn main() {}" > backend/src/main.rs && \
     cargo build --release -p stardelt-nova-backend && \
     # The build state of the placeholder compile must go too: COPY gives the real sources the
@@ -41,13 +43,16 @@ COPY openapi/agent-classes.json openapi/agent-classes.json
 # `sqlx::migrate!` embeds backend/migrations/*.sql at compile time: without this line the
 # build fails with "error canonicalizing migration directory".
 COPY backend/migrations backend/migrations
-RUN cargo build --release -p stardelt-nova-backend
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release -p stardelt-nova-backend \
+ && cp /src/target/release/stardelt-nova-backend /usr/local/bin/nova
 
 # ------- Stage 3: minimal runtime -------
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=backend-build /src/target/release/stardelt-nova-backend /usr/local/bin/nova
+COPY --from=backend-build /usr/local/bin/nova /usr/local/bin/nova
 COPY --from=ui-build      /src/dist                                /app/static
 # The commit this image was built from, answered by /api/version. Declared inside the
 # stage because a global ARG is not visible to ENV; the default keeps a plain

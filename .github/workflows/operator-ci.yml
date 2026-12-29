@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # The sibling component's files, read from this checkout instead of raw.githubusercontent.com.
   PLATFORM_MAKEFILE: ../platform/Makefile
@@ -34,6 +38,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: operator -> target
+          shared-key: operator
 
       - name: cargo fmt --check
         run: cargo fmt --check

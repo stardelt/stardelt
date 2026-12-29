@@ -30,7 +30,7 @@ permissions:
 
 concurrency:
   group: platform-image-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -51,7 +51,7 @@ jobs:
 
       - id: diff
         env:
-          BEFORE: ${{ github.event.before }}
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -102,8 +102,8 @@ jobs:
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=superset
+          cache-to: type=gha,mode=max,scope=superset
 
       - name: Job summary
         if: github.event_name != 'pull_request'
@@ -228,8 +228,8 @@ jobs:
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=spark
+          cache-to: type=gha,mode=max,scope=spark
 
       - name: Job summary
         if: github.event_name != 'pull_request'
