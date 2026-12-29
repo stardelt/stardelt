@@ -1,6 +1,6 @@
 {
   "spark-4.1-py3.13": {
-    "image": "ghcr.io/stardelt/spark:dev@sha256:f82a7953fdc4cae3c45c34d8acd8923b218c72dc8cdd4d862c9131bd8481add1",
+    "image": "ghcr.io/stardelt/spark:dev@sha256:ec23e8749540238656dc2455c50ad4917baa96f3831d5a010e5aba118e7c437e",
     "sparkVersion": "4.1.4",
     "serviceAccount": "spark-executor",
     "sparkConf": {

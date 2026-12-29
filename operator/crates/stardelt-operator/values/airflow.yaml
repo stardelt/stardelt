@@ -415,7 +415,7 @@ extraEnv: |
   - name: PIPELINE_NOTEBOOK_TRINO_CA_SECRET
     value: trino-ca
   - name: PIPELINE_NOTEBOOK_IMAGE
-    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:5d124e9b8933b49c9bde4b92719a502163742227f145f73170106ce867f63a30
+    value: ghcr.io/stardelt/jupyter-singleuser:dev@sha256:392624c63999cedeb3b70169cc9d573f1e7c1af4795cf218b45ff1fd67cc32d8
   # dbt tasks (#11): the same two variables as the platform's helm-values/airflow.yaml. The image
   # runs the demo dbt project in a pod of its own; the digest is the release's pin.
   - name: PIPELINE_DBT_IMAGE
@@ -433,13 +433,13 @@ extraEnv: |
   # agent tasks (#3794 slice 3b-ii): the same variable as the platform's helm-values/airflow.yaml;
   # the digest is the release's pin, and the image is digest-pinned on both install paths.
   - name: PIPELINE_AGENT_IMAGE
-    value: ghcr.io/stardelt/agent:dev@sha256:2a812330b89a6fc2ff788743571c48a633e6ad207b6d4f1b60107531e412b54a
+    value: ghcr.io/stardelt/agent:dev@sha256:e49340de3657ca3fd9d4bb18a10d84c7929fad06c4ca42cee643337fe3108fcc
   # spark-pipeline tasks (#80 S2c-2): the same three variables as the platform's
   # helm-values/airflow.yaml — PIPELINE_SPARK_REMOTE is not set, so the loader uses the
   # owner group's SparkCluster. Short names, like every address in this file: the operator
   # installs into another namespace.
   - name: PIPELINE_SPARK_IMAGE
-    value: ghcr.io/stardelt/spark:dev@sha256:f82a7953fdc4cae3c45c34d8acd8923b218c72dc8cdd4d862c9131bd8481add1
+    value: ghcr.io/stardelt/spark:dev@sha256:ec23e8749540238656dc2455c50ad4917baa96f3831d5a010e5aba118e7c437e
   - name: PIPELINE_SPARK_BUCKET
     value: lakehouse
   - name: PIPELINE_SPARK_PULL_SECRET

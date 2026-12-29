@@ -1613,7 +1613,7 @@ mod tests {
         assert_eq!(
             values["image"]["tag"],
             serde_json::json!(
-                "dev@sha256:d5f9be63233612fb78b9dcfdb774244fa40be4397c4f09eae3cda509f15ef18a"
+                "dev@sha256:e7664a39811b92c412efe32460f1a33da53afbf4e28543678cd2e977815d9870"
             )
         );
         let config_overrides = values["configOverrides"].as_object().unwrap();
