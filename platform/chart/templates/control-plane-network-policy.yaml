@@ -5,7 +5,7 @@
        Reloader and the stardelt operator are not sub-charts of this chart, so
        their policies live in `platform/manifests/control-plane-network-policy.yaml`
        and the operator twin only. */ -}}
-{{- if .Values.cloudnative-pg.enabled }}
+{{- if (index .Values "cloudnative-pg").enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
