@@ -5,17 +5,19 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 PROPERTY = "iceberg.rest-catalog.vended-credentials-enabled="
 COPIES = [
-    "helm-values/trino.yaml",
-    "helm-values/trino-identity.yaml",
-    "helm-values/catalog.properties.tmpl",
-    "chart/values.yaml",
+    REPO / "helm-values/trino.yaml",
+    REPO / "helm-values/trino-identity.yaml",
+    REPO / "helm-values/catalog.properties.tmpl",
+    REPO / "chart/values.yaml",
+    REPO.parent / "operator/crates/stardelt-operator/values/trino.yaml",
+    REPO.parent / "operator/crates/stardelt-operator/values/trino-identity.yaml",
 ]
 
 
 class VendedCredentials(unittest.TestCase):
     def test_every_catalog_copy_enables_vended_credentials(self):
         for relative in COPIES:
-            text = (REPO / relative).read_text(encoding="utf-8")
+            text = relative.read_text(encoding="utf-8")
             self.assertIn(
                 PROPERTY + "true",
                 text,
