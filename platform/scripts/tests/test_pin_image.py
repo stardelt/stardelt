@@ -282,6 +282,27 @@ class PinImageTest(unittest.TestCase):
         self.assertEqual(self.calls().count("get configmap"), 0, self.calls())
         self.assertIn(DIGEST, catalogue.read_text())
 
+    def test_dev_refresh_spark_applies_the_resolved_digest_and_leaves_files_alone(self):
+        """`make dev-refresh APP=spark` moves the live ConfigMap, not the tracked pins.
+
+        The cluster ConfigMap must get the resolved digest even though WRITE_MANIFEST=0
+        leaves `chart/files/spark-runtimes.json` untouched; rendering the on-disk file would
+        apply the previous digest and undo the refresh.
+        """
+        catalogue, fixture, loader = self.spark_fixtures()
+        before = (catalogue.read_text(), fixture.read_text(), loader.read_text())
+        proc = self.run_pin("spark", env={"WRITE_MANIFEST": "0"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payloads = self.apply_payloads()
+        self.assertEqual(len(payloads), 1, self.calls())
+        document = json.loads(payloads[0])
+        image = json.loads(document["data"]["spark-4.1-py3.13"])["image"]
+        self.assertTrue(image.endswith("@" + DIGEST), image)
+        self.assertNotIn("00" * 32, image)
+        self.assertEqual(
+            (catalogue.read_text(), fixture.read_text(), loader.read_text()), before
+        )
+
     def airflow_fixtures(self):
         """The two files an airflow pin writes: helm-values/airflow.yaml and the group-roles CronJob."""
         zero = "00" * 32

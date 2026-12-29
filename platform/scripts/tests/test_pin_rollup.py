@@ -155,6 +155,17 @@ class RollupMergesAsASquashTest(unittest.TestCase):
         self.assertLess(minute_hour(rollup), minute_hour(freshness))
         self.assertLess(minute_hour(freshness), minute_hour(golden))
 
+    def test_the_scheduled_freshness_check_skips_the_operator_pin(self):
+        """The rollup's own squash merge rebuilds the operator, so its pin trails by a cycle."""
+        workflows = REPO.parent / ".github" / "workflows"
+        freshness = (workflows / "platform-pin-freshness.yml").read_text()
+        self.assertIn(
+            "python3 scripts/check_pin_freshness.py --skip-app stardelt-operator",
+            freshness,
+        )
+        # The pull-request run still judges the operator pin when a PR moves it.
+        self.assertIn("--changed --base", freshness)
+
 
 if __name__ == "__main__":
     unittest.main()

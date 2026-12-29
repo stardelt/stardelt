@@ -250,12 +250,22 @@ def main(argv: list[str] | None = None) -> int:
         default="origin/main",
         help="the commit --changed diffs against (default: origin/main)",
     )
+    parser.add_argument(
+        "--skip-app",
+        action="append",
+        default=[],
+        metavar="APP",
+        help="leave this app out of the comparison (repeatable). The weekly check skips "
+        "stardelt-operator: the rollup moves the operator's golden values, so its squash "
+        "merge rebuilds the operator image and the pin trails the live tag by one cycle",
+    )
     args = parser.parse_args(argv)
 
     lines: list[str] = []
     notes: list[str] = []
     offline_failed = False
-    apps = APPS
+    skipped = set(args.skip_app)
+    apps = [row for row in APPS if row[0] not in skipped]
     if args.changed:
         proc = subprocess.run(
             ["git", "-C", str(REPO), "diff", "--name-only", "--relative",
@@ -268,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"{(proc.stderr.strip() or 'unknown error').splitlines()[0]}")
             return 1
         changed = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
-        apps = changed_apps(changed)
+        apps = [row for row in changed_apps(changed) if row[0] not in skipped]
         if not apps:
             print("– no pin file changed; nothing to check")
             return 0
@@ -280,7 +290,8 @@ def main(argv: list[str] | None = None) -> int:
         apps = [
             row
             for row in apps
-            if parse_pins(pin_text(REPO, row[1], args.base)[0], row[2])
+            if row[0] not in skipped
+            and parse_pins(pin_text(REPO, row[1], args.base)[0], row[2])
             != parse_pins(pin_text(REPO, row[1], rev)[0], row[2])
         ]
         if not apps:

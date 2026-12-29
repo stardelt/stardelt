@@ -43,7 +43,12 @@ jobs:
           # issue was never filed (found 2026-11-09; `false | tee` answers 0). Redirect,
           # read the code, print. All three checks feed one issue: an operator whose golden
           # values disagree is the same class of drift as an image pin that is behind.
-          python3 scripts/check_pin_freshness.py > "$RUNNER_TEMP/pins.txt" 2>&1
+          # `stardelt-operator` is left out of the scheduled row: the weekly rollup changes the
+          # operator's golden values, so its squash merge to main rebuilds `operator / Image`
+          # and the operator pin trails the live `:dev` tag by one cycle (#4257). The rollup
+          # PR itself still checks the operator pin with `--changed`, and the golden checks
+          # below judge the pinned operator build against the platform pins.
+          python3 scripts/check_pin_freshness.py --skip-app stardelt-operator > "$RUNNER_TEMP/pins.txt" 2>&1
           freshness=$?
           OPERATOR_DIR=../operator bash scripts/check-operator-pins.sh >> "$RUNNER_TEMP/pins.txt" 2>&1
           operator=$?

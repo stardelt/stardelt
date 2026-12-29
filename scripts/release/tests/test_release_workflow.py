@@ -68,12 +68,14 @@ class ReleaseFreshPinsTest(unittest.TestCase):
         )
         self.assertNotIn("--allow-offline", self.cut)
 
-    def test_publish_verifies_the_release_commit_pins_before_tagging(self) -> None:
+    def test_publish_retags_the_recorded_digests_without_rechecking_moving_tags(self) -> None:
+        # The freshness gate runs at cut time. Re-checking the live `dev`/`demo` tags at
+        # publish time fails whenever any image was rebuilt between the cut and the release
+        # PR merge — including by the release PR's own merge — and the release commit's pins
+        # cannot change, so a release would become permanently unpublishable.
         publish = PUBLISH.read_text(encoding="utf-8")
-        self.assertIn("check_pin_freshness.py --rev \"$COMMIT\"", publish)
-        verify = publish.index("Verify the checked-in pins are fresh before tagging")
-        self.assertLess(verify, publish.index("Tag every image v0.0.N on its digest"))
-        self.assertLess(verify, publish.index("git tag -a \"$V\" \"$COMMIT\""))
+        self.assertNotIn("check_pin_freshness.py", publish)
+        self.assertIn("Tag every image v0.0.N on its digest (no rebuild)", publish)
 
 
 class ReleaseArchitectureMapTest(unittest.TestCase):

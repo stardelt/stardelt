@@ -403,9 +403,16 @@ fi
 # Render it exactly as `make install-spark` does (Makefile:619-621).
 if [ "$APP" = "spark" ] && [ "${WRITE_MANIFEST_ONLY:-0}" != "1" ] \
    && kubectl -n "$NS" get configmap stardelt-spark-runtimes >/dev/null 2>&1; then
-  python3 - chart/files/spark-runtimes.json <<'PYEOF' | kubectl -n "$NS" apply -f - >/dev/null
-import json, sys
+  # The resolved digest is written into the applied ConfigMap even when WRITE_MANIFEST=0
+  # leaves the tracked catalogue untouched (`make dev-refresh`): applying the on-disk file
+  # would put the previous digest back on the cluster.
+  python3 - chart/files/spark-runtimes.json "$digest" <<'PYEOF' | kubectl -n "$NS" apply -f - >/dev/null
+import json, re, sys
 data = json.load(open(sys.argv[1]))
+digest = sys.argv[2]
+for entry in data.values():
+    if isinstance(entry, dict) and isinstance(entry.get("image"), str):
+        entry["image"] = re.sub(r"@sha256:[0-9a-f]{64}", "@" + digest, entry["image"])
 print(json.dumps({
     "apiVersion": "v1",
     "kind": "ConfigMap",

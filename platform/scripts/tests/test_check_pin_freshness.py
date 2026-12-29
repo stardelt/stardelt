@@ -293,5 +293,49 @@ class ChangedPinMovedTest(unittest.TestCase):
         self.assertIn("✗ nova pinned 00000000…", out)
 
 
+class SkipAppTest(unittest.TestCase):
+    """The scheduled run leaves the operator out: its pin trails the rollup's own rebuild."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        (self.dir / "operator.yaml").write_text("tag: dev@sha256:" + "a" * 64 + "\n")
+        (self.dir / "nova.yaml").write_text("tag: dev@sha256:" + "a" * 64 + "\n")
+        for args in (
+            ["init", "-q"],
+            ["add", "nova.yaml", "operator.yaml"],
+            ["-c", "user.name=t", "-c", "user.email=t@example.com",
+             "commit", "-q", "-m", "pins"],
+        ):
+            subprocess.run(["git", "-C", str(self.dir), *args], capture_output=True, check=True)
+
+    def run_main(self, argv):
+        out = io.StringIO()
+        with patch.object(check_pin_freshness, "REPO", self.dir), patch.object(
+            check_pin_freshness,
+            "APPS",
+            [
+                ("nova", "nova.yaml", "tag", "dev"),
+                ("stardelt-operator", "operator.yaml", "tag", "dev"),
+            ],
+        ), patch.object(
+            check_pin_freshness, "resolve_digest", lambda app, tag: ("sha256:" + "b" * 64, "")
+        ), redirect_stdout(out):
+            return main(argv), out.getvalue()
+
+    def test_the_skipped_app_is_neither_resolved_nor_reported(self):
+        code, out = self.run_main(["--skip-app", "stardelt-operator", "--rev", "HEAD"])
+        self.assertEqual(code, 1)
+        self.assertIn("✗ nova", out)
+        self.assertNotIn("stardelt-operator", out)
+
+    def test_skipping_every_app_is_green(self):
+        code, out = self.run_main(
+            ["--skip-app", "stardelt-operator", "--skip-app", "nova", "--rev", "HEAD"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "")
+
+
 if __name__ == "__main__":
     unittest.main()
