@@ -362,7 +362,7 @@ class CheckContainsTest(unittest.TestCase):
             "set -euo pipefail\n"
             "PASS_LINES=(); FAIL_LINES=(); pass=0; fail=0\n"
             + text[start:end]
-            + "\nbig=$(python3 -c \"print('x' * 1048576 + 'NEEDLE')\")\n"
+            + "\nbig=$(python3 -c \"print('NEEDLE\\n' + 'x' * 1048576)\")\n"
             "check_contains probe \"$big\" NEEDLE\n"
             "printf '%s\\n' \"${PASS_LINES[@]}\"\n"
         )

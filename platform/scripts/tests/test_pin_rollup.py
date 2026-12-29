@@ -159,12 +159,30 @@ class RollupMergesAsASquashTest(unittest.TestCase):
         """The rollup's own squash merge rebuilds the operator, so its pin trails by a cycle."""
         workflows = REPO.parent / ".github" / "workflows"
         freshness = (workflows / "platform-pin-freshness.yml").read_text()
-        self.assertIn('if [ "$EVENT" = "schedule" ]; then', freshness)
+        self.assertIn('if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_run" ]; then', freshness)
         self.assertIn("freshness_args+=(--skip-app stardelt-operator)", freshness)
         # A manual dispatch is the pre-release check: it must still judge the operator pin.
         self.assertIn('if [ "$EVENT" = "workflow_dispatch" ]; then', freshness)
         # The pull-request run still judges the operator pin when a PR moves it.
         self.assertIn("--changed --base", freshness)
+
+    def test_pin_checks_trigger_on_the_completed_rollup_not_only_a_clock(self):
+        """#4257: a delayed rollup must not let the freshness check judge last week's pins."""
+        workflows = REPO.parent / ".github" / "workflows"
+        for name in ("platform-pin-freshness.yml", "operator-golden-pins.yml"):
+            with self.subTest(workflow=name):
+                text = (workflows / name).read_text()
+                self.assertIn("workflow_run:", text)
+                self.assertIn('workflows: ["platform / Pin rollup"]', text)
+                self.assertIn("types: [completed]", text)
+                self.assertIn("github.event.workflow_run.conclusion == 'success'", text)
+
+    def test_a_scheduled_freshness_run_never_closes_an_issue_it_did_not_judge(self):
+        workflows = REPO.parent / ".github" / "workflows"
+        freshness = (workflows / "platform-pin-freshness.yml").read_text()
+        close = freshness.index("Close the issue when all checks pass")
+        step = freshness[close:close + 500]
+        self.assertIn("github.event_name == 'workflow_dispatch'", step)
 
     def test_pinned_golden_checks_run_on_dispatch_not_on_the_scheduled_freshness_run(self):
         """The pinned operator image trails the weekly rollup by one cycle (#4257)."""

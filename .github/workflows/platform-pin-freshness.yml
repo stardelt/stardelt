@@ -1,10 +1,13 @@
 name: "platform / Pin freshness"
-# Weekly, after the Sunday platform / Pin rollup (03:00 UTC), so it compares the pins the
-# rollup just moved with the registry instead of filing daily stale-pin issues against
-# `:dev` builds waiting for the next weekly checkpoint (#4257). Pull requests that move a
-# pin still run the `--changed` check below.
+# After the platform / Pin rollup has merged, with the Sunday schedule as a backstop, so
+# it compares the pins the rollup just moved with the registry instead of filing daily
+# stale-pin issues against `:dev` builds waiting for the next weekly checkpoint (#4257).
+# Pull requests that move a pin still run the `--changed` check below.
 on:
-  schedule: [{cron: "17 5 * * 0"}]  # Sunday 05:17 UTC, after the pin rollup
+  workflow_run:
+    workflows: ["platform / Pin rollup"]
+    types: [completed]
+  schedule: [{cron: "17 5 * * 0"}]  # Sunday 05:17 UTC, backstop if the rollup did not run
   workflow_dispatch:
   pull_request:
     paths:
@@ -27,7 +30,7 @@ defaults:
 jobs:
   pins:
     name: The checked-in pins and the operator's golden-value checks
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     steps:
       # The operator is ../operator in this checkout; full history so check_golden_image.py can
@@ -51,7 +54,7 @@ jobs:
           # PR itself still checks the operator pin with `--changed`, and a manual
           # `workflow_dispatch` checks it too.
           freshness_args=()
-          if [ "$EVENT" = "schedule" ]; then
+          if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_run" ]; then
             freshness_args+=(--skip-app stardelt-operator)
           fi
           python3 scripts/check_pin_freshness.py "${freshness_args[@]}" > "$RUNNER_TEMP/pins.txt" 2>&1
@@ -101,10 +104,11 @@ jobs:
               --label bug --label P2 --label ops --label area/platform --milestone "$milestone" --body-file "$RUNNER_TEMP/pins.txt"
           fi
       - name: Close the issue when all checks pass
-        if: steps.check.outputs.code == '0'
+        # Only a dispatch judges every check that can file the issue; a scheduled run that
+        # skipped the pinned-image golden checks must not close an issue they raised.
+        if: steps.check.outputs.code == '0' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
         run: |
           number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
             --search 'in:title "Pins are stale"' --json number --jq '.[0].number // empty')"
@@ -112,12 +116,7 @@ jobs:
             echo "no open pin issue"
             exit 0
           fi
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            checks="\`check_pin_freshness.py\`, \`check-operator-pins.sh\`, \`check_golden_image.py\` and \`check_golden_values.py\`"
-          else
-            checks="\`check_pin_freshness.py\` and \`check-operator-pins.sh\`"
-          fi
-          gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "All scheduled checks pass again at ${GITHUB_SHA}: ${checks} are green, so this issue is closed. The maintenance CLI image decision is platform#1571."
+          gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "All four checks pass again at ${GITHUB_SHA}: \`check_pin_freshness.py\`, \`check-operator-pins.sh\`, \`check_golden_image.py\` and \`check_golden_values.py\` are green, so this issue is closed. The maintenance CLI image decision is platform#1571."
           gh issue close "$number" --repo "$GITHUB_REPOSITORY"
 
   pr-pins:
