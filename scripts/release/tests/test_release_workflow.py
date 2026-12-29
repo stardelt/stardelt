@@ -44,6 +44,23 @@ class ReleaseWorkflowGateTest(unittest.TestCase):
         self.assertIn("installs that install.yaml before the real cut", self.text)
 
 
+class ReleaseFreshPinsTest(unittest.TestCase):
+    """A release is a pin checkpoint, so the cut refuses stale pins (#4257)."""
+
+    def setUp(self) -> None:
+        self.cut = CUT.read_text(encoding="utf-8")
+
+    def test_the_cut_checks_every_pin_against_the_registry(self) -> None:
+        self.assertIn("python3 scripts/check_pin_freshness.py --rev", self.cut)
+
+    def test_the_freshness_check_runs_before_the_release_is_generated(self) -> None:
+        self.assertLess(
+            self.cut.index("check_pin_freshness.py"),
+            self.cut.index("scripts/release/generate.py"),
+            "fresh pins are verified before releases/v0.0.N is written",
+        )
+
+
 class ReleaseArchitectureMapTest(unittest.TestCase):
     """Every release carries Nova's architecture map of its own commit (#1619)."""
 

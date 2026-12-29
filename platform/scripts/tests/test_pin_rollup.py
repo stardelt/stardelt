@@ -117,15 +117,15 @@ class RollupMergesAsASquashTest(unittest.TestCase):
         self.assertLess(guard, text.index('git push --force-with-lease origin "$branch"'),
                         "the guard runs before the branch is pushed")
 
-    def test_the_workflow_grants_actions_write_and_ignores_non_main_builds(self):
+    def test_the_workflow_is_a_weekly_checkpoint_not_a_per_merge_mirror(self):
         wf = REPO.parent / ".github" / "workflows" / "platform-pin-rollup.yml"
         text = wf.read_text()
-        self.assertIn("actions: write", text)
-        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)
-        # The guard must sit on the job's `if:` line, not in a comment.
-        if_lines = [line for line in text.splitlines() if re.match(r"^\s+if: ", line)]
-        self.assertEqual(len(if_lines), 1, f"expected one job-level if:, found {if_lines}")
-        self.assertIn("github.event.workflow_run.head_branch == 'main'", if_lines[0])
+        # #4257: per-PR workflow_run rollups made pin commits half of main's history. The
+        # rollup is now a weekly checkpoint plus manual dispatch for release cuts.
+        self.assertIn('schedule: [{ cron: "0 3 * * 0" }]', text)
+        self.assertIn("workflow_dispatch:", text)
+        self.assertNotIn("workflow_run:", text)
+        self.assertNotIn("*/30", text)
 
     def test_a_waiting_run_is_never_cancelled_by_the_next_one(self):
         wf = REPO.parent / ".github" / "workflows" / "platform-pin-rollup.yml"

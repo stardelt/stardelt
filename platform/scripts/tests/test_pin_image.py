@@ -102,6 +102,13 @@ else:
     print('{"token": "fake-token"}')
 '''
 
+# The operator pin asks helm for the release status when `helm` exists; a fake that reports
+# no release keeps the test off a real kubeconfig and lets the chart-sync step skip.
+FAKE_HELM = '''#!/usr/bin/env python3
+import sys
+sys.exit(1)
+'''
+
 
 class PinImageTest(unittest.TestCase):
     def setUp(self):
@@ -109,7 +116,7 @@ class PinImageTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        for name, body in (("kubectl", FAKE_KUBECTL), ("curl", FAKE_CURL)):
+        for name, body in (("kubectl", FAKE_KUBECTL), ("curl", FAKE_CURL), ("helm", FAKE_HELM)):
             path = self.bin / name
             path.write_text(body)
             path.chmod(0o755)
@@ -122,6 +129,10 @@ class PinImageTest(unittest.TestCase):
         self.scripts = self.work / "scripts"
         self.scripts.mkdir()
         shutil.copy(SCRIPT, self.scripts / SCRIPT.name)
+        shutil.copy(
+            REPO / "scripts" / "sync-operator-chart.sh",
+            self.scripts / "sync-operator-chart.sh",
+        )
         self.script = self.scripts / SCRIPT.name
         self.manifest = self.work / "manifests" / "nova-deployment.yaml"
         self.manifest.write_text(
@@ -411,6 +422,79 @@ class PinImageTest(unittest.TestCase):
                 )
             self.assertIn("digest: sha256:" + loader_digest, text)
             self.assertEqual(self.calls(), "")
+
+    def test_dev_refresh_moves_the_cluster_without_touching_tracked_files(self):
+        """`make dev-refresh` (WRITE_MANIFEST=0) must leave every committed pin alone."""
+        zero = "00" * 32
+        self.fixture(
+            "manifests/nova-deployment.yaml",
+            "    containers:\n"
+            "      - name: app\n"
+            "        image: ghcr.io/stardelt/nova:dev@sha256:" + zero + "\n",
+        )
+        values, roles = self.airflow_fixtures()
+        operator = self.fixture(
+            "helm-values/operator.yaml",
+            "image:\n"
+            "  repository: ghcr.io/stardelt/stardelt-operator\n"
+            "  tag: dev@sha256:" + zero + "\n",
+        )
+        before = {
+            "nova": (self.work / "manifests" / "nova-deployment.yaml").read_text(),
+            "airflow": values.read_text(),
+            "roles": roles.read_text(),
+            "operator": operator.read_text(),
+        }
+
+        for app, current in (
+            ("nova", "ghcr.io/stardelt/nova:dev@sha256:" + zero),
+            ("airflow", "ghcr.io/stardelt/airflow:demo@sha256:" + zero),
+            ("stardelt-operator", "ghcr.io/stardelt/stardelt-operator:dev@sha256:" + zero),
+        ):
+            with self.subTest(app=app):
+                proc = self.run_pin(
+                    app, current=current, env={"WRITE_MANIFEST": "0"}, container="app"
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        self.assertEqual(
+            (self.work / "manifests" / "nova-deployment.yaml").read_text(), before["nova"]
+        )
+        self.assertEqual(values.read_text(), before["airflow"])
+        self.assertEqual(roles.read_text(), before["roles"])
+        self.assertEqual(operator.read_text(), before["operator"])
+        calls = self.calls()
+        self.assertIn("set image deploy/nova", calls)
+        self.assertIn("set image deploy/airflow-api-server", calls)
+        self.assertIn("set image deploy/stardelt-operator", calls)
+
+    def test_make_dev_refresh_includes_the_demo_loader_with_its_own_tag(self):
+        env = dict(os.environ)
+        env.pop("APP", None)
+        env.pop("TAG", None)
+        all_apps = subprocess.run(
+            ["make", "-n", "dev-refresh"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(all_apps.returncode, 0, all_apps.stderr)
+        self.assertIn("get deploy airflow-api-server", all_apps.stdout)
+        self.assertIn("APP=airflow", all_apps.stdout)
+
+        loader = subprocess.run(
+            ["make", "-n", "dev-refresh", "APP=airflow"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(loader.returncode, 0, loader.stderr)
+        self.assertIn("APP=airflow", loader.stdout)
+        self.assertIn("TAG= ", loader.stdout, "airflow must resolve :demo, not the global dev tag")
+        self.assertNotIn("DEPLOY=airflow", loader.stdout, "airflow's Deployment is airflow-api-server")
+
+        pinned = subprocess.run(
+            ["make", "-n", "dev-refresh", "APP=airflow", "TAG=sha-1234567"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertIn("TAG=sha-1234567", pinned.stdout)
 
     def test_superset_moves_the_worker_and_the_group_roles_job(self):
         zero = "00" * 32

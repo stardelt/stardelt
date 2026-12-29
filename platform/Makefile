@@ -57,6 +57,9 @@ JUPYTER_IMAGE  := ghcr.io/stardelt/jupyter-singleuser:dev
 # want a specific commit on the cluster rather than the newest one:
 #   make dev-refresh APP=nova TAG=sha-1a2b3c4
 TAG ?= dev
+# `dev-refresh` leaves TAG empty unless the caller set it, so each app uses its own default
+# tag in scripts/pin-image.sh (`dev` for Nova and the operator, `demo` for the Airflow loader).
+REFRESH_TAG := $(if $(filter command line environment,$(origin TAG)),$(TAG),)
 
 # SLIM=1 applies the small-node overrides in helm-values/slim/ (for cx33 / 8 GB).
 TRINO_EXTRA := $(if $(filter 1,$(SLIM)),-f helm-values/slim/trino.yaml,)
@@ -2031,21 +2034,27 @@ pin-images: _context ## The stable channel: pin every image AND write the digest
 	    echo "  › could not pin airflow — leaving the tag in place"; \
 	fi
 
-dev-refresh: _context ## The fast channel: newest `dev` build of every stardelt image, cluster only (APP=nova for one, NOWAIT=1 to not wait)
-	@echo "› dev channel: the newest \`dev\` build of every stardelt image (nothing is written to the repository)"
+dev-refresh: _context ## The fast channel: newest `dev`/`demo` build of every stardelt image, cluster only (APP=nova for one, NOWAIT=1 to not wait)
+	@echo "› dev channel: the newest \`dev\`/\`demo\` build of every stardelt image (nothing is written to the repository)"
+	@# The loader is the demos image (`demo`, airflow-api-server); `pin-image.sh` moves all
+	@# four Airflow Deployments and their task-pod worker tag without writing a file.
 	@if [ -n "$(APP)" ]; then \
-	  WRITE_MANIFEST=0 APP=$(APP) DEPLOY=$(if $(filter spark,$(APP)),spark-connect,$(APP)) \
-	    NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(TAG) bash scripts/pin-image.sh; \
+	  WRITE_MANIFEST=0 APP=$(APP) DEPLOY=$(if $(filter spark,$(APP)),spark-connect) \
+	    NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh; \
 	else \
 	  for app in nova stardelt-operator; do \
 	    if kubectl -n $(NAMESPACE) get deploy $$app >/dev/null 2>&1; then \
-	      WRITE_MANIFEST=0 APP=$$app NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(TAG) bash scripts/pin-image.sh || \
+	      WRITE_MANIFEST=0 APP=$$app NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh || \
 	        echo "  › could not refresh $$app — leaving the current digest in place"; \
 	    fi; \
 	  done; \
 	  if kubectl -n $(NAMESPACE) get deploy spark-connect >/dev/null 2>&1; then \
-	    WRITE_MANIFEST=0 APP=spark DEPLOY=spark-connect NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(TAG) bash scripts/pin-image.sh || \
+	    WRITE_MANIFEST=0 APP=spark DEPLOY=spark-connect NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh || \
 	      echo "  › could not refresh spark — leaving the current digest in place"; \
+	  fi; \
+	  if kubectl -n $(NAMESPACE) get deploy airflow-api-server >/dev/null 2>&1; then \
+	    WRITE_MANIFEST=0 APP=airflow NS=$(NAMESPACE) NOWAIT=$(NOWAIT) TAG=$(REFRESH_TAG) bash scripts/pin-image.sh || \
+	      echo "  › could not refresh airflow — leaving the current digest in place"; \
 	  fi; \
 	fi
 

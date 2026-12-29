@@ -1,6 +1,10 @@
 name: "platform / Pin freshness"
+# Weekly, after the Sunday platform / Pin rollup (03:00 UTC), so it compares the pins the
+# rollup just moved with the registry instead of filing daily stale-pin issues against
+# `:dev` builds waiting for the next weekly checkpoint (#4257). Pull requests that move a
+# pin still run the `--changed` check below.
 on:
-  schedule: [{cron: "17 4 * * *"}]
+  schedule: [{cron: "17 5 * * 0"}]  # Sunday 05:17 UTC, after the pin rollup
   workflow_dispatch:
   pull_request:
     paths:
