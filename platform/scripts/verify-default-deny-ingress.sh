@@ -11,8 +11,10 @@
 # still reach the deliberately port-only ports), a pod labelled as Prometheus
 # (must reach nova:8081, keycloak:9000, hub:8081 and openfga:2112), a pod
 # labelled as Nova (must reach hub:8081, trino:8080, superset:8088 and
-# lakekeeper:8181), and a pod labelled as a single-user notebook (must reach
-# nova:8080 and trino:8443). Absent Services are skipped. When the
+# lakekeeper:8181), and a pod labelled as a JupyterHub single-user notebook
+# (app=jupyterhub, release=jupyterhub, component=singleuser-server, as the
+# `singleuser` policy selects all three; must reach nova:8080 and trino:8443).
+# Absent Services are skipped. When the
 # ingress-nginx namespace has a running pod, the four allow policies that name
 # its namespace must still do. Needs a CNI that enforces NetworkPolicy.
 set -euo pipefail
@@ -53,11 +55,14 @@ if [ "${#present[@]}" -eq 0 ]; then
 fi
 
 created=()
-create_probe() {  # name label
-  local name="$1" label="$2"
+create_probe() {  # name label...
+  local name="$1" label
+  shift
+  local labels=()
+  for label in "$@"; do labels+=(--label "$label"); done
   kube -n "$NS" run "$name" --image="$IMAGE" --restart=Never \
     --overrides="$(python3 scripts/probe-pod-spec.py --name "$name" --image "$IMAGE" \
-      --command 'sleep 300' --label "$label")" >/dev/null
+      --command 'sleep 300' "${labels[@]}")" >/dev/null
   created+=("$name")
 }
 cleanup() { kube -n "$NS" delete pod "${created[@]}" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
@@ -67,7 +72,7 @@ trap cleanup EXIT
 create_probe "$plain" app.kubernetes.io/part-of=stardelt
 create_probe "$prometheus_probe" app.kubernetes.io/name=prometheus
 create_probe "$nova_probe" app.kubernetes.io/name=nova
-create_probe "$singleuser_probe" component=singleuser-server
+create_probe "$singleuser_probe" app=jupyterhub release=jupyterhub component=singleuser-server
 wait_pods=()
 for pod in "${created[@]}"; do wait_pods+=("pod/$pod"); done
 kube -n "$NS" wait --for=condition=Ready "${wait_pods[@]}" --timeout=120s >/dev/null
@@ -155,7 +160,7 @@ for target in hub:8081 trino:8080 superset:8088 lakekeeper:8181; do
 done
 for target in nova:8080 trino:8443; do
   must_pass_if_present "$singleuser_probe" "$target" \
-    "component=singleuser-server pod -> $target"
+    "singleuser-server pod -> $target"
 done
 
 # When the ingress controller runs in its own namespace, the four allow

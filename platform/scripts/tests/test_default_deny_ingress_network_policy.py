@@ -79,7 +79,7 @@ PORT_ONLY_TARGETS = (
 ALLOWED_PATHS = (
     ("prometheus", "app.kubernetes.io/name=prometheus", ("nova:8081", "keycloak:9000", "hub:8081", "openfga:2112")),
     ("nova", "app.kubernetes.io/name=nova", ("hub:8081", "trino:8080", "superset:8088", "lakekeeper:8181")),
-    ("singleuser", "component=singleuser-server", ("nova:8080", "trino:8443")),
+    ("singleuser", "singleuser-server", ("nova:8080", "trino:8443")),
 )
 
 TARGET_SERVICES = sorted(
@@ -487,7 +487,7 @@ class VerifyPortsTest(unittest.TestCase):
             result.stdout,
         )
         self.assertIn(
-            "component=singleuser-server pod -> nova:8080: nova:8080 does not answer",
+            "singleuser-server pod -> nova:8080: nova:8080 does not answer",
             result.stdout,
         )
         self.assertIn("FAIL (10 problem(s))", result.stdout)
