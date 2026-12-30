@@ -276,6 +276,9 @@ pub fn default_policy_exempt_groups() -> Vec<String> {
 }
 
 fn policy_group_list_ok(groups: &[String]) -> Result<(), String> {
+    if groups.len() > 32 {
+        return Err("a policy lists at most 32 groups".to_string());
+    }
     let mut seen = std::collections::BTreeSet::new();
     for group in groups {
         let bytes = group.as_bytes();
@@ -1177,5 +1180,30 @@ mod tests {
         }))
         .unwrap();
         assert!(overlap.validate().unwrap_err().contains("exempt"));
+    }
+
+    #[test]
+    fn policy_group_lists_are_bounded_and_well_formed() {
+        let too_many: Vec<String> = (0..33).map(|i| format!("group-{i}")).collect();
+        let filter: RowFilterPolicy = serde_json::from_value(serde_json::json!({
+            "schema": "shop", "table": "customers",
+            "expression": "country = 'de'", "groups": too_many
+        }))
+        .unwrap();
+        assert!(filter.validate().unwrap_err().contains("at most 32 groups"));
+
+        let too_long: ColumnMaskPolicy = serde_json::from_value(serde_json::json!({
+            "schema": "shop", "table": "customers", "column": "email",
+            "expression": "'redacted'", "groups": ["a".repeat(65)]
+        }))
+        .unwrap();
+        assert!(too_long.validate().is_err());
+
+        let empty: RowFilterPolicy = serde_json::from_value(serde_json::json!({
+            "schema": "shop", "table": "customers",
+            "expression": "country = 'de'", "groups": [""]
+        }))
+        .unwrap();
+        assert!(empty.validate().is_err());
     }
 }
