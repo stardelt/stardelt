@@ -48,14 +48,14 @@ flowchart LR
   end
   subgraph BE["backend/src (axum): areas and modules, production lines"]
     direction TB
-    be_core_identity["<b>Core & identity</b><br/><small>auth 2891 ⚠<br/>main 1767 ⚠<br/>audit 938<br/>openapi 648<br/>token_exchange 415<br/>catalog_token 287<br/>update 202<br/>user_settings 173<br/>embed 153<br/>shared_accounts 145<br/>db 134<br/>people 124<br/>session_store 104<br/>seal 93<br/>metrics 90<br/>api_json 75<br/>version 67<br/>error 47<br/>rfc3339 32</small>"]
+    be_core_identity["<b>Core & identity</b><br/><small>auth 2891 ⚠<br/>main 1779 ⚠<br/>audit 938<br/>openapi 656<br/>token_exchange 415<br/>catalog_token 287<br/>update 202<br/>user_settings 173<br/>embed 153<br/>shared_accounts 145<br/>db 134<br/>people 124<br/>session_store 104<br/>seal 93<br/>metrics 90<br/>api_json 75<br/>version 67<br/>error 47<br/>rfc3339 32</small>"]
     be_catalog["<b>Catalog</b><br/><small>catalog_docs 2864 ⚠<br/>sharing 1839 ⚠<br/>catalog 1801 ⚠<br/>volume_files 1485<br/>admin_catalogs 1400<br/>evals 1072<br/>verified_queries 836<br/>catalog_metrics 834<br/>volume_move 474<br/>access_requests 416<br/>metric_definitions 398<br/>catalog_search 356<br/>catalog_doc_store 261<br/>volumes 242<br/>samples 195<br/>catalog_products 75</small>"]
     be_sql_query_log["<b>SQL & query log</b><br/><small>query_log_api 1726 ⚠<br/>data 856<br/>statements 748<br/>query_log_collector 656<br/>trino 591<br/>query_log_event 549<br/>warehouses 422<br/>saved_queries 384<br/>query_log_store 191<br/>query_hints 176<br/>query_log 111<br/>jobs 109</small>"]
     be_pipelines_delivery["<b>Pipelines & delivery</b><br/><small>pipelines 10547 ⚠<br/>superset 1787 ⚠<br/>deployments 1171<br/>streams 1061<br/>airflow 980<br/>migrations 862<br/>pipeline_validate 795<br/>destinations 642<br/>superset_person 633<br/>superset_spec 538<br/>superset_archive 519<br/>pipeline_notice 462<br/>stages 296<br/>pipeline_cron 230<br/>previews 150<br/>bundle_owner 86</small>"]
     be_notebooks_compute["<b>Notebooks & compute</b><br/><small>notebooks 2744 ⚠<br/>compute 1317<br/>workspace 380</small>"]
     be_connections["<b>Connections</b><br/><small>connection_routes 1954 ⚠<br/>connections 750<br/>secret_store 699</small>"]
     be_lineage["<b>Lineage</b><br/><small>lineage_api 1242<br/>lineage_store 179<br/>lineage_event 170</small>"]
-    be_ai_ask_mcp_models["<b>AI (Ask, MCP, models)</b><br/><small>ask 4391 ⚠<br/>mcp 3143 ⚠<br/>agent_evals 1979 ⚠<br/>agent_actions 1944 ⚠<br/>agent_jobs 1495<br/>agent_pods 1345<br/>ask_agent 883<br/>web_fetch 621<br/>model_probe 599<br/>sql_class 518<br/>agent_tools 480<br/>model_proxy 390<br/>model_usage 315<br/>mcp_audit 282<br/>model_calls 282<br/>model_endpoints 233<br/>agent_prompt 199<br/>model_chat 190<br/>agent_routes 159</small>"]
+    be_ai_ask_mcp_models["<b>AI (Ask, MCP, models)</b><br/><small>ask 4483 ⚠<br/>mcp 3207 ⚠<br/>agent_evals 1979 ⚠<br/>agent_actions 1947 ⚠<br/>agent_jobs 1495<br/>agent_pods 1345<br/>ask_agent 883<br/>agent_skills 697<br/>web_fetch 621<br/>model_probe 599<br/>sql_class 518<br/>agent_tools 480<br/>model_proxy 390<br/>model_usage 315<br/>mcp_audit 282<br/>model_calls 282<br/>model_endpoints 233<br/>agent_prompt 213<br/>model_chat 190<br/>agent_routes 159</small>"]
     be_platform_view["<b>Platform view</b><br/><small>apps 953<br/>cluster 234</small>"]
   end
   subgraph EXT["external systems"]
@@ -128,7 +128,7 @@ flowchart LR
   be_ai_ask_mcp_models -.->|2| x_airflow
   be_ai_ask_mcp_models -.->|7| x_k8s
   be_ai_ask_mcp_models -.->|5| x_llm
-  be_ai_ask_mcp_models -.->|11| x_pg
+  be_ai_ask_mcp_models -.->|12| x_pg
   be_ai_ask_mcp_models -.->|1| x_superset
   be_ai_ask_mcp_models -.->|3| x_trino
   be_catalog -.->|1| x_idp

@@ -102,6 +102,67 @@
         "exposed": false
       }
     },
+    "agent_skills_create": {
+      "method": "POST",
+      "path": "/api/agent/skills",
+      "path_params": [],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
+    },
+    "agent_skills_delete": {
+      "method": "DELETE",
+      "path": "/api/agent/skills/{id}",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
+    },
+    "agent_skills_get": {
+      "method": "GET",
+      "path": "/api/agent/skills/{id}",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
+    "agent_skills_list": {
+      "method": "GET",
+      "path": "/api/agent/skills",
+      "path_params": [],
+      "query_params": [],
+      "body": false,
+      "agent": {
+        "class": "read",
+        "exposed": true
+      }
+    },
+    "agent_skills_update": {
+      "method": "PUT",
+      "path": "/api/agent/skills/{id}",
+      "path_params": [
+        "id"
+      ],
+      "query_params": [],
+      "body": true,
+      "agent": {
+        "class": "metadata",
+        "exposed": true
+      }
+    },
     "ask_action_approve": {
       "method": "POST",
       "path": "/api/ask/actions/{id}/approve",

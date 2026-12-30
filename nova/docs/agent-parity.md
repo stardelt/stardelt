@@ -9,7 +9,7 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | cli | 24 |
 | excluded | 9 |
 | not exposed | 75 |
-| tool | 117 |
+| tool | 122 |
 
 | Operation | Method and path | Class | Exposed | UI (`api.ts`) | MCP tool | CLI | Status | Note |
 |---|---|---|---|---|---|---|---|---|
@@ -37,6 +37,11 @@ Every operation of `nova/openapi/nova.json`: whether the UI calls it, which MCP 
 | `agent_pods_job_start` | `POST /api/agent-pods/{name}/jobs` | execute | no | startPodJob | — | yes | not exposed | — |
 | `agent_pods_list` | `GET /api/agent-pods` | read | yes | agentPods | platform_read | no | tool | — |
 | `agent_pods_stop` | `DELETE /api/agent-pods/{name}` | execute | no | stopAgentPod | — | no | not exposed | — |
+| `agent_skills_create` | `POST /api/agent/skills` | metadata | yes | — | propose_actions | yes | tool | — |
+| `agent_skills_delete` | `DELETE /api/agent/skills/{id}` | metadata | yes | — | propose_actions | yes | tool | — |
+| `agent_skills_get` | `GET /api/agent/skills/{id}` | read | yes | — | agent_skill_read | yes | tool | — |
+| `agent_skills_list` | `GET /api/agent/skills` | read | yes | — | agent_skills_list | yes | tool | — |
+| `agent_skills_update` | `PUT /api/agent/skills/{id}` | metadata | yes | — | propose_actions | yes | tool | — |
 | `apps_detail` | `GET /api/apps/{id}` | read | yes | app | platform_read | no | tool | — |
 | `apps_embeds` | `GET /api/embeds` | read | yes | embeds | platform_read | no | tool | — |
 | `apps_links` | `GET /api/apps/links` | read | yes | links | platform_read | no | tool | — |

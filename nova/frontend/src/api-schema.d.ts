@@ -428,6 +428,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/agent/skills` — every skill visible to the caller.
+         * @description Every Agent Skill visible to the caller: their own personal skills, the skills of groups they belong to and every platform skill, most recently changed first.
+         */
+        get: operations["agent_skills_list"];
+        put?: never;
+        /**
+         * `POST /api/agent/skills` — `201` with the stored skill.
+         * @description Create an Agent Skill. A personal skill belongs to the caller, a group skill needs membership of the owner group or an administrator, and a platform skill needs an administrator. At most 100 personal skills per person.
+         */
+        post: operations["agent_skills_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/skills/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/agent/skills/{id}` — one visible skill; a missing or invisible id is `404`.
+         * @description One Agent Skill visible to the caller. Another person's personal skill or a group skill of a group the caller is not in answers 404.
+         */
+        get: operations["agent_skills_get"];
+        /**
+         * `PUT /api/agent/skills/{id}` — replace the editable fields of one skill.
+         * @description Change an Agent Skill's name, description, body and default mode. Only the owner, a member of the owner group or an administrator may change it.
+         */
+        put: operations["agent_skills_update"];
+        post?: never;
+        /**
+         * `DELETE /api/agent/skills/{id}` — `204`, `403` when the caller may not change it.
+         * @description Delete an Agent Skill. Only the owner, a member of the owner group or an administrator may delete it.
+         */
+        delete: operations["agent_skills_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/apps": {
         parameters: {
             query?: never;
@@ -3994,6 +4046,34 @@ export interface components {
             /** @description Tools from `catalog`, `sql_read`, `sql_explain`, `pipeline_logs`, `propose`; empty means all. */
             tools?: string[];
         };
+        /** @description One skill as the API and MCP return it. */
+        AgentSkill: {
+            /** @description The Markdown instructions, 1 to 16 000 characters. */
+            body: string;
+            /** @description When it was created, RFC 3339. */
+            createdAt: string;
+            /** @description The `sub` of the person who created it. */
+            createdBy: string;
+            /** @description The mode the skill suggests: `sql`, `ask`, `agent` or `null`. */
+            defaultMode?: string | null;
+            /** @description One sentence saying when the skill applies, at most 240 characters. */
+            description: string;
+            id: string;
+            /** @description Display name, 1 to 80 characters. */
+            name: string;
+            /** @description The group that owns a group skill; `null` for personal and platform skills. */
+            ownerGroup?: string | null;
+            /** @description The `sub` that owns a personal skill; `null` for group and platform skills. */
+            ownerSub?: string | null;
+            /** @description `personal`, `group` or `platform`. */
+            scope: string;
+            /** @description Short identifier, unique within its scope: `[a-z0-9-]`, 2 to 64 characters. */
+            slug: string;
+            /** @description When it last changed, RFC 3339. */
+            updatedAt: string;
+            /** @description The `sub` of the person who last changed it. */
+            updatedBy: string;
+        };
         /** @description One managed MCP tool as the administrator's page shows it. */
         AgentToolEntry: {
             /** @description The tool's class (`read`, `metadata`, `data`, `destructive` or `execute`). */
@@ -4244,6 +4324,11 @@ export interface components {
             goal: string;
             /** @description Where the job came from: `autonomous` (the default) or `mcp`. Caller-declared attribution, not verified by Nova. */
             origin?: string | null;
+            /**
+             * @description Agent Skills selected for this job, at most 5, each an id or a slug. Only skills
+             *     visible to the caller are loaded.
+             */
+            skills?: string[];
         };
         /**
          * @description The answered turn a follow-up refines, as the panel sends it: the earlier question, the
@@ -4289,6 +4374,11 @@ export interface components {
             previous?: components["schemas"]["AskPrevious"] | null;
             /** @description The question, in words, 1 to 2000 characters. */
             question: string;
+            /**
+             * @description Agent Skills selected for this turn, at most 5, each an id or a slug. Only skills
+             *     visible to the caller are loaded, and their instructions are added to the turn prompt.
+             */
+            skills?: string[];
             /**
              * @description The conversation so far since **New question**, oldest first, without the question
              *     being asked now, at most 10 turns. In the tool modes (`ask` and `agent`) the model
@@ -6123,6 +6213,23 @@ export interface components {
         NamespacesResponse: {
             namespaces: string[][];
         };
+        /** @description `POST /api/agent/skills` body. */
+        NewAgentSkill: {
+            /** @description The Markdown instructions, 1 to 16 000 characters. */
+            body: string;
+            /** @description Suggested mode: `sql`, `ask`, `agent` or `null`. */
+            defaultMode?: string | null;
+            /** @description One sentence saying when the skill applies, 1 to 240 characters. */
+            description: string;
+            /** @description Display name, 1 to 80 characters. */
+            name: string;
+            /** @description The owner group of a `group` skill; ignored for the other scopes. */
+            ownerGroup?: string | null;
+            /** @description `personal`, `group` or `platform`. */
+            scope: string;
+            /** @description Short identifier, `[a-z0-9-]`, 2 to 64 characters, unique within its scope. */
+            slug: string;
+        };
         /**
          * @description `POST /api/connections` body. `secret` holds the values; they are written to the store and
          *     never returned.
@@ -7932,6 +8039,17 @@ export interface components {
         TriggerView: {
             mode: string;
             tablesUpdated: string[];
+        };
+        /** @description `PUT /api/agent/skills/{id}` body. */
+        UpdateAgentSkill: {
+            /** @description The Markdown instructions, 1 to 16 000 characters. */
+            body: string;
+            /** @description Suggested mode: `sql`, `ask`, `agent` or `null`. */
+            defaultMode?: string | null;
+            /** @description One sentence saying when the skill applies, 1 to 240 characters. */
+            description: string;
+            /** @description Display name, 1 to 80 characters. */
+            name: string;
         };
         /** @description The body of `PUT /api/admin/agent-tools`: a full replacement of the policy. */
         UpdateAgentToolsRequest: {
@@ -9869,6 +9987,292 @@ export interface operations {
                 };
             };
             /** @description Managed agent pods are not configured, there is no database or cluster connection, or the pod has no door credential */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_skills_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's visible skills */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSkill"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The state store is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_skills_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewAgentSkill"];
+            };
+        };
+        responses: {
+            /** @description The stored skill */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSkill"];
+                };
+            };
+            /** @description The skill is invalid, or the personal limit is reached */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller may not create a skill in this scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A skill with this slug already exists in this scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The state store is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_skills_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The skill's UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The skill */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSkill"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No visible skill with this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The state store is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_skills_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The skill's UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAgentSkill"];
+            };
+        };
+        responses: {
+            /** @description The changed skill */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSkill"];
+                };
+            };
+            /** @description The skill is invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller may not change this skill */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No skill with this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The state store is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    agent_skills_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The skill's UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller may not change this skill */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No skill with this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The state store is not configured */
             503: {
                 headers: {
                     [name: string]: unknown;

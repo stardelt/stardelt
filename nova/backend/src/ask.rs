@@ -62,10 +62,16 @@ const PLATFORM_SKILL: &str = include_str!(concat!(
 
 /// The system prompt of an agent question built from the tools a policy enables: the
 /// generated prompt, then the platform skill.
+#[cfg(test)]
 fn agent_system_prompt_for(mcp_tools: &Value) -> String {
+    agent_system_prompt_for_skills(mcp_tools, "")
+}
+
+/// The system prompt with the compact list of visible Agent Skills when there is one.
+fn agent_system_prompt_for_skills(mcp_tools: &Value, available_skills: &str) -> String {
     format!(
         "{}\n\n{}",
-        crate::agent_prompt::agent_prompt_for(mcp_tools),
+        crate::agent_prompt::agent_prompt_for_with_skills(mcp_tools, available_skills),
         PLATFORM_SKILL
     )
 }
@@ -162,6 +168,10 @@ pub(crate) struct AskRequest {
     /// silently dropped.
     #[serde(default)]
     pub context: Vec<ContextRef>,
+    /// Agent Skills selected for this turn, at most 5, each an id or a slug. Only skills
+    /// visible to the caller are loaded, and their instructions are added to the turn prompt.
+    #[serde(default)]
+    pub skills: Vec<String>,
     /// The turn this question refines (the panel's last answered turn), or absent.
     #[serde(default)]
     pub previous: Option<AskPrevious>,
@@ -1281,6 +1291,10 @@ struct AgentAsk<'a> {
     thread: &'a [AskTurn],
     /// The validated `Pinned context` section for the turn prompt, or empty.
     pinned_context: &'a str,
+    /// The selected skills' instructions for the turn prompt, or empty.
+    skill_instructions: &'a str,
+    /// The compact list of visible skills for the Agent system prompt, or empty.
+    available_skills: &'a str,
     /// The endpoints the question may ask, in order: the named one, or the auto ranking.
     endpoints: &'a [(String, ModelEndpoint)],
     /// The MCP tool list (`mcp::tools()`): its `read` entries are offered (#2876, #3263).
@@ -1569,6 +1583,7 @@ impl AgentCall<'_> {
 /// The messages one agent question sends (D2): the system prompt, then the conversation so
 /// far when there is one (each turn's question and answer), else the `previous` pair, then
 /// the question.
+#[cfg(test)]
 fn agent_messages_for(
     mcp_tools: &Value,
     thread: &[AskTurn],
@@ -1576,9 +1591,23 @@ fn agent_messages_for(
     question: &str,
     pinned: &str,
 ) -> Value {
+    agent_messages_for_with_skills(mcp_tools, thread, previous, question, pinned, "", "")
+}
+
+/// [`agent_messages_for`] with the visible-skills catalog in the system prompt and the
+/// selected skills' instructions appended to the turn prompt.
+fn agent_messages_for_with_skills(
+    mcp_tools: &Value,
+    thread: &[AskTurn],
+    previous: Option<&AskPrevious>,
+    question: &str,
+    pinned: &str,
+    available_skills: &str,
+    skill_instructions: &str,
+) -> Value {
     let mut messages: Vec<Value> = vec![json!({
         "role": "system",
-        "content": agent_system_prompt_for(mcp_tools),
+        "content": agent_system_prompt_for_skills(mcp_tools, available_skills),
     })];
     if thread.is_empty() {
         // D2: older clients and the CLI keep the single `previous` pair.
@@ -1592,11 +1621,13 @@ fn agent_messages_for(
             messages.push(json!({"role": "assistant", "content": turn.answer}));
         }
     }
-    let content = if pinned.is_empty() {
-        question.to_string()
-    } else {
-        format!("{question}\n\n{pinned}")
-    };
+    let mut content = question.to_string();
+    for extra in [pinned, skill_instructions] {
+        if !extra.is_empty() {
+            content.push_str("\n\n");
+            content.push_str(extra);
+        }
+    }
     messages.push(json!({"role": "user", "content": content}));
     Value::Array(messages)
 }
@@ -1616,12 +1647,14 @@ async fn agent_ask(plan: AgentAsk<'_>) -> Result<AskAnswer, Response> {
     };
     // #3263: both modes are read-only at the tool level — metadata writes are plan steps gated by approval.
     let (offered, writes) = capabilities(plan.mode, plan.state.stage_kind, plan.mcp_tools);
-    let messages = agent_messages_for(
+    let messages = agent_messages_for_with_skills(
         plan.mcp_tools,
         plan.thread,
         plan.previous,
         plan.question,
         plan.pinned_context,
+        plan.available_skills,
+        plan.skill_instructions,
     );
     // A fallback endpoint that cannot use tools cannot do what this question asks for.
     let endpoints: Vec<(String, ModelEndpoint)> = plan
@@ -2088,6 +2121,24 @@ pub(crate) fn context_refusal(context: &[ContextRef]) -> Option<String> {
         if reference.id.trim().is_empty() || reference.id.chars().count() > MAX_CONTEXT_ID_CHARS {
             return Some(format!(
                 "each context id must be 1 to {MAX_CONTEXT_ID_CHARS} characters"
+            ));
+        }
+    }
+    None
+}
+
+/// Why the selected Agent Skills may not be sent, or `None` when they may.
+pub(crate) fn skills_refusal(skills: &[String]) -> Option<String> {
+    if skills.len() > crate::agent_skills::MAX_SELECTED_SKILLS {
+        return Some(format!(
+            "at most {} skills are allowed",
+            crate::agent_skills::MAX_SELECTED_SKILLS
+        ));
+    }
+    for skill in skills {
+        if skill.trim().is_empty() || skill.chars().count() > MAX_CONTEXT_ID_CHARS {
+            return Some(format!(
+                "each skill must be 1 to {MAX_CONTEXT_ID_CHARS} characters"
             ));
         }
     }
@@ -2671,6 +2722,9 @@ async fn answer_question_with_limit(
     if let Some(refusal) = context_refusal(&request.context) {
         return refused(StatusCode::BAD_REQUEST, refusal);
     }
+    if let Some(refusal) = skills_refusal(&request.skills) {
+        return refused(StatusCode::BAD_REQUEST, refusal);
+    }
     let Some(pool) = state.db.as_ref() else {
         return refused(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2727,13 +2781,9 @@ async fn answer_question_with_limit(
     let (first_name, first_object) = (first_name.clone(), first_object.clone());
     // The same group is checked against the quota and written to the row, so spend and
     // limit agree.
-    let sub = match caller.as_ref() {
-        Some(caller) => caller.0.identity.sub.clone(),
-        None => state.dev_user.clone(),
-    };
-    let group = caller
-        .as_ref()
-        .and_then(|caller| caller.0.identity.groups.first().cloned());
+    let who = crate::auth::caller_identity(&state.dev_user, caller.as_ref().map(|c| &c.0));
+    let sub = who.sub.clone();
+    let group = who.groups.first().cloned();
 
     // D2: a question that names a conversation must name one of the caller's own, checked
     // before any model call. Another person's id and a missing one get the same 404.
@@ -2788,6 +2838,22 @@ async fn answer_question_with_limit(
     };
     let resolved = resolve_context(&state, &caller, &request.context).await;
     let pinned = crate::agent_prompt::pinned_context_section(&resolved.refs);
+    let available = match crate::agent_skills::list_visible(pool, &who).await {
+        Ok(skills) => skills,
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the visible skills were not read");
+            Vec::new()
+        }
+    };
+    let available_skills = crate::agent_skills::available_skills_section(&available);
+    let selected = match crate::agent_skills::select_visible(pool, &who, &request.skills).await {
+        Ok(skills) => skills,
+        Err(e) => {
+            tracing::warn!(error = %e, "ask: the selected skills were not read");
+            Vec::new()
+        }
+    };
+    let skill_instructions = crate::agent_skills::skill_instructions_section(&selected);
     if matches!(mode, AskMode::Ask | AskMode::Agent) {
         let tools = mcp_tools.expect("checked by can_use_tools");
         return agent_ask(AgentAsk {
@@ -2799,6 +2865,8 @@ async fn answer_question_with_limit(
             previous: request.previous.as_ref(),
             thread: &request.thread,
             pinned_context: &pinned,
+            skill_instructions: &skill_instructions,
+            available_skills: &available_skills,
             endpoints: &endpoints,
             mcp_tools: &tools,
             mode,
@@ -2929,7 +2997,17 @@ async fn answer_question_with_limit(
     }
 
     let context = context_of(&candidates, &docs, &verified, &metrics);
-    let user_text = user_text_of(&question, request.previous.as_ref(), &context, &pinned);
+    let turn_context = [pinned.as_str(), skill_instructions.as_str()]
+        .into_iter()
+        .filter(|section| !section.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let user_text = user_text_of(
+        &question,
+        request.previous.as_ref(),
+        &context,
+        &turn_context,
+    );
     let messages = json!([
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_text},
@@ -3204,7 +3282,12 @@ pub(crate) async fn spawn_continuation(
         let mcp_tools = crate::mcp::tools_for(&policy);
         let (offered, writes) = capabilities(continuation.mode, state.stage_kind, &mcp_tools);
         let mut messages = continuation.messages.clone();
-        let system_prompt = agent_system_prompt_for(&mcp_tools);
+        let who = crate::auth::caller_identity(&state.dev_user, principal.as_ref());
+        let available_skills = crate::agent_skills::list_visible(&pool, &who)
+            .await
+            .map(|skills| crate::agent_skills::available_skills_section(&skills))
+            .unwrap_or_default();
+        let system_prompt = agent_system_prompt_for_skills(&mcp_tools, &available_skills);
         match messages.first_mut() {
             Some(first) if first.get("role").and_then(Value::as_str) == Some("system") => {
                 first["content"] = json!(system_prompt);
@@ -3399,6 +3482,10 @@ pub(crate) struct AskJobRequest {
     /// for the caller's read access before it reaches a prompt.
     #[serde(default)]
     pub context: Vec<ContextRef>,
+    /// Agent Skills selected for this job, at most 5, each an id or a slug. Only skills
+    /// visible to the caller are loaded.
+    #[serde(default)]
+    pub skills: Vec<String>,
     /// The `ModelEndpoint` that answers; absent or `auto` uses auto mode.
     #[serde(default)]
     pub endpoint: Option<String>,
@@ -3439,6 +3526,9 @@ pub(crate) async fn ask_jobs_create(
         );
     }
     if let Some(refusal) = context_refusal(&request.context) {
+        return fail(StatusCode::BAD_REQUEST, refusal);
+    }
+    if let Some(refusal) = skills_refusal(&request.skills) {
         return fail(StatusCode::BAD_REQUEST, refusal);
     }
     let origin = match request.origin.as_deref().unwrap_or("autonomous") {
@@ -3491,6 +3581,7 @@ pub(crate) async fn ask_jobs_create(
     let task_id = job.id.clone();
     let endpoint = request.endpoint;
     let context = request.context;
+    let skills = request.skills;
     crate::agent_jobs::spawn_tracked(&job.id, None, async move {
         let _guard = crate::agent_jobs::LiveGuard::new(pool.clone(), task_id.clone());
         let writer = EventWriter::start(pool.clone(), task_id.clone(), None);
@@ -3507,6 +3598,7 @@ pub(crate) async fn ask_jobs_create(
         let ask_request = AskRequest {
             question: goal,
             context,
+            skills,
             previous: None,
             thread: Vec::new(),
             endpoint,
@@ -5663,6 +5755,74 @@ mod tests {
         assert_eq!(context_refusal(&[at_limit]), None);
     }
 
+    #[test]
+    fn skills_refusal_refuses_more_than_five_empty_and_overlong_ids() {
+        assert_eq!(skills_refusal(&[]), None);
+        let five = |n: usize| -> Vec<String> { (0..n).map(|i| format!("skill-{i}")).collect() };
+        assert_eq!(skills_refusal(&five(5)), None);
+        let refusal = skills_refusal(&five(6)).expect("6 skills refused");
+        assert!(refusal.contains("5"), "{refusal}");
+        assert!(skills_refusal(&["   ".to_string()]).is_some());
+        let long = "x".repeat(MAX_CONTEXT_ID_CHARS + 1);
+        assert!(skills_refusal(&[long]).is_some());
+        let at_limit = "x".repeat(MAX_CONTEXT_ID_CHARS);
+        assert_eq!(skills_refusal(&[at_limit]), None);
+    }
+
+    #[test]
+    fn selected_skills_reach_the_agent_and_sql_turn_prompts() {
+        let skill = crate::agent_skills::AgentSkill {
+            id: "6f1e4d2c-0000-4000-8000-000000000000".into(),
+            slug: "daily-check".into(),
+            name: "Daily check".into(),
+            description: "Use when checking daily numbers.".into(),
+            body: "Read the table, then summarise.".into(),
+            scope: "personal".into(),
+            owner_sub: Some("alice".into()),
+            owner_group: None,
+            default_mode: None,
+            created_by: "alice".into(),
+            updated_by: "alice".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            updated_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        let available = crate::agent_skills::available_skills_section(std::slice::from_ref(&skill));
+        let selected =
+            crate::agent_skills::skill_instructions_section(std::slice::from_ref(&skill));
+        let messages = agent_messages_for_with_skills(
+            &crate::mcp::tools(),
+            &[],
+            None,
+            "check today's numbers",
+            "",
+            &available,
+            &selected,
+        );
+        let items = messages.as_array().expect("messages");
+        let system = items[0]["content"].as_str().expect("system prompt");
+        assert!(
+            system.contains("`daily-check` — Use when checking daily numbers."),
+            "{system}"
+        );
+        assert!(system.contains("agent_skill_read"), "{system}");
+        assert!(
+            !system.contains("Read the table, then summarise."),
+            "the skill body stays out of the catalog: {system}"
+        );
+        let user = items
+            .last()
+            .and_then(|item| item["content"].as_str())
+            .expect("user prompt");
+        assert!(user.contains("check today's numbers"), "{user}");
+        assert!(user.contains("Skill instructions"), "{user}");
+        assert!(user.contains("Skill: Daily check"), "{user}");
+        assert!(user.contains("Read the table, then summarise."), "{user}");
+
+        let sql = user_text_of("how many rows?", None, &json!([]), &selected);
+        assert!(sql.contains("Skill: Daily check"), "{sql}");
+        assert!(sql.contains("Read the table, then summarise."), "{sql}");
+    }
+
     #[tokio::test]
     async fn context_validation_is_a_400_before_the_state_store() {
         let app = app(crate::router_tests::test_state());
@@ -5708,6 +5868,37 @@ mod tests {
             status,
             StatusCode::SERVICE_UNAVAILABLE,
             "ten refs pass validation and reach the state store"
+        );
+    }
+
+    #[tokio::test]
+    async fn skills_validation_is_a_400_before_the_state_store() {
+        let app = app(crate::router_tests::test_state());
+        let many = json!({
+            "question": "check today's numbers?",
+            "skills": (0..6).map(|i| format!("skill-{i}")).collect::<Vec<_>>(),
+        });
+        let (status, body, cache) = ask_body_call(&app, many).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap_or_default().contains("5"));
+        assert_eq!(cache.as_deref(), Some("no-store"));
+
+        let empty = json!({
+            "question": "check today's numbers?",
+            "skills": ["   "],
+        });
+        let (status, _, _) = ask_body_call(&app, empty).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let five = json!({
+            "question": "check today's numbers?",
+            "skills": (0..5).map(|i| format!("skill-{i}")).collect::<Vec<_>>(),
+        });
+        let (status, _, _) = ask_body_call(&app, five).await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "five skills pass validation and reach the state store"
         );
     }
 

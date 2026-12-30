@@ -1,20 +1,20 @@
 B1 file-size budget (1500 production lines): 14 backend files over
   pipelines.rs 10547
-  ask.rs 4391
-  mcp.rs 3143
+  ask.rs 4483
+  mcp.rs 3207
   auth.rs 2891
   catalog_docs.rs 2864
   notebooks.rs 2744
   agent_evals.rs 1979
   connection_routes.rs 1954
-  agent_actions.rs 1944
+  agent_actions.rs 1947
   sharing.rs 1839
   catalog.rs 1801
   superset.rs 1787
-  main.rs 1767
+  main.rs 1779
   query_log_api.rs 1726
 F-size frontend files over 800 lines: 6
-  api-schema.d.ts 22911
+  api-schema.d.ts 23315
   api.ts 2380
   components/ScheduleDialog.tsx 1495
   components/ConnectionDialogs.tsx 1203
@@ -30,9 +30,9 @@ OpenAPI: nova.json operations not served by a scanned router: 3
   GET /api/volumes/{name}/files/{path}
   PUT /api/volumes/{name}/files/{path}
 dev-mode administrator Identity built by hand: 2 in 1 files auth(2)
-group-membership test written inline: 8 in 5 files catalog(3), connection_routes(2), auth(1), query_log(1), warehouses(1)
+group-membership test written inline: 11 in 6 files agent_skills(3), catalog(3), connection_routes(2), auth(1), query_log(1), warehouses(1)
 hand-written GroupVersionKind: 0 in 0 files 
-inline error JSON json!({"error": 192 in 29 files mcp(52), superset(31), catalog(18), agent_actions(12), data(12), migrations(11), ask(10), auth(7), samples(5), ask_agent(4), superset_person(4), agent_jobs(3), catalog_metrics(3), catalog_docs(2), main(2), query_log_collector(2), superset_spec(2), agent_evals(1), agent_pods(1), api_json(1), apps(1), catalog_search(1), error(1), model_calls(1), saved_queries(1), stages(1), trino(1), volume_files(1), volumes(1)
+inline error JSON json!({"error": 196 in 29 files mcp(56), superset(31), catalog(18), agent_actions(12), data(12), migrations(11), ask(10), auth(7), samples(5), ask_agent(4), superset_person(4), agent_jobs(3), catalog_metrics(3), catalog_docs(2), main(2), query_log_collector(2), superset_spec(2), agent_evals(1), agent_pods(1), api_json(1), apps(1), catalog_search(1), error(1), model_calls(1), saved_queries(1), stages(1), trino(1), volume_files(1), volumes(1)
 own fail()/error_response() helper: 6 in 6 files agent_actions(1), agent_jobs(1), ask(1), lineage_api(1), model_proxy(1), statements(1)
 module-wide #![allow(dead_code)]: 0 in 0 files 
 hand-written calendar (civil_from_days): 0 in 0 files 

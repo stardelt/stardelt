@@ -2,6 +2,7 @@ method	path	handler_module	router_file	gate
 DELETE	/api/access-requests/{id}	access_requests	main	signed-in
 DELETE	/api/admin/compute/{name}	compute	main	admin
 DELETE	/api/agent-pods/{name}	agent_pods	main	signed-in
+DELETE	/api/agent/skills/{id}	agent_skills	main	signed-in
 DELETE	/api/ask/conversations/{id}	ask	main	signed-in
 DELETE	/api/ask/history/{id}	ask	main	signed-in
 DELETE	/api/connections/group/{group}/{name}	connection_routes	main	signed-in
@@ -36,6 +37,8 @@ GET	/api/agent-calls	mcp_audit	main	signed-in
 GET	/api/agent-evals	agent_evals	main	signed-in
 GET	/api/agent-jobs/{id}/proposal/{actionId}	agent_actions	main	signed-in
 GET	/api/agent-pods	agent_pods	main	signed-in
+GET	/api/agent/skills	agent_skills	main	signed-in
+GET	/api/agent/skills/{id}	agent_skills	main	signed-in
 GET	/api/apps	apps	main	admin
 GET	/api/apps/links	apps	main	signed-in
 GET	/api/apps/{id}	apps	main	admin
@@ -146,6 +149,7 @@ POST	/api/agent-pods	agent_pods	main	signed-in
 POST	/api/agent-pods/{name}/ask	agent_pods	main	signed-in
 POST	/api/agent-pods/{name}/heartbeat	agent_pods	main	signed-in
 POST	/api/agent-pods/{name}/jobs	agent_pods	main	signed-in
+POST	/api/agent/skills	agent_skills	main	signed-in
 POST	/api/ask	ask	main	signed-in
 POST	/api/ask/actions/{id}/approve	agent_actions	main	signed-in
 POST	/api/ask/actions/{id}/reject	agent_actions	main	signed-in
@@ -219,6 +223,7 @@ POST	/mcp	mcp	mcp	mcp (bearer)
 PUT	/api/admin/agent-tools	agent_tools	main	admin
 PUT	/api/admin/catalogs/{name}/access	admin_catalogs	main	admin
 PUT	/api/admin/compute/{name}	compute	main	admin
+PUT	/api/agent/skills/{id}	agent_skills	main	signed-in
 PUT	/api/ask/conversations/{id}/pin	ask	main	signed-in
 PUT	/api/ask/history/{id}/pin	ask	main	signed-in
 PUT	/api/catalog/tables/{ns}/{tbl}/columns/{column}/description	catalog_docs	main	signed-in
