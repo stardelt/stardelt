@@ -3828,6 +3828,11 @@ export interface components {
             resourceVersion?: string | null;
             /** @description `spec.source`: `internal` (the default) or `external` (#71). */
             source: string;
+            /**
+             * @description The effective write-governance tier (#4225): `sandbox`, `curated` or `production`,
+             *     from `spec.supervision`, else the legacy production environment label, else `sandbox`.
+             */
+            supervision?: string | null;
             /** @description `spec.tags`, in the order the resource declares them, empty when it declares none. */
             tags: string[];
             /** @description `status.warehouseId`: the Lakekeeper warehouse, as the access-sync job wrote it. */
@@ -4545,6 +4550,8 @@ export interface components {
             owner: string;
             /** @description `metadata.resourceVersion` from the row the page holds. */
             resourceVersion: string;
+            /** @description `spec.supervision`: `sandbox`, `curated` or `production`. Omitted leaves it unchanged. */
+            supervision?: string | null;
             /** @description `spec.tags`: at most 20 unique tags, each `key` or `key=value`. */
             tags: string[];
         };
@@ -4714,6 +4721,12 @@ export interface components {
             resourceVersion?: string | null;
             /** @description Where the catalog's data comes from: `internal` (the default) or `external` (#71). */
             source: string;
+            /**
+             * @description The catalog's effective supervision tier (#4225): `spec.supervision` when set, else
+             *     `production` for a catalog with the legacy `stardelt.io/environment: production`
+             *     label, else `sandbox`.
+             */
+            supervision?: string | null;
             /**
              * @description `spec.tags` of the catalog's `Catalog` resource, in the order it declares them:
              *     free `key` or `key=value` tags, empty when there is no resource or no tag.
@@ -19603,6 +19616,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description A destructive or schema-breaking statement on a production catalog must be approved as a proposal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description The query engine is not reachable */
             502: {
                 headers: {
@@ -20860,6 +20882,15 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A read-only agent pod submitted a write, or a direct destructive or schema-breaking statement targets a production catalog */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

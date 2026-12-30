@@ -5,6 +5,18 @@ import { Badge } from '@/components/ui/badge'
 import { Label } from '@/components/ui/label'
 import { Alert } from '@/components/ui/alert'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  SUPERVISION_TIERS,
+  supervisionTier,
+  type Supervision,
+} from './SupervisionBadge'
+import {
   Dialog,
   DialogContent,
   DialogFooter,
@@ -52,6 +64,7 @@ export function EditCatalogDialog({
   const titleId = useId()
   const listId = useId()
   const ownerId = useId()
+  const supervisionId = useId()
   const addId = useId()
   const tagsId = useId()
   const ownerInput = useRef<HTMLInputElement>(null)
@@ -59,6 +72,9 @@ export function EditCatalogDialog({
 
   const externalReadOnly = catalog.source === 'external' && catalog.external?.readOnly !== false
   const [owner, setOwner] = useState(catalog.owner ?? '')
+  const [supervision, setSupervision] = useState<Supervision>(
+    () => supervisionTier(catalog.supervision)?.value ?? 'sandbox',
+  )
   const [managedAccess, setManagedAccess] = useState(catalog.managedAccess)
   const [rows, setRows] = useState<GrantRow[]>(() =>
     grantRows(
@@ -165,6 +181,7 @@ export function EditCatalogDialog({
         managedAccess,
         grants,
         tags: finalTags,
+        supervision,
       })
       onSaved(row)
     } catch (e) {
@@ -239,6 +256,35 @@ export function EditCatalogDialog({
                 />
                 <p className="mt-1 text-xs text-text-mute">
                   One group. Ownership means manage, not select.
+                </p>
+              </div>
+
+              <div>
+                <Label htmlFor={supervisionId} className="mb-1.5">Supervision</Label>
+                <Select
+                  value={supervision}
+                  onValueChange={(next) => {
+                    if (next) setSupervision(next as Supervision)
+                  }}
+                  inputRef={(input) => input?.setAttribute('aria-label', 'Supervision')}
+                  items={SUPERVISION_TIERS.map((tier) => ({
+                    value: tier.value,
+                    label: tier.label,
+                  }))}
+                >
+                  <SelectTrigger id={supervisionId} size="sm" className="w-full sm:w-48">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SUPERVISION_TIERS.map((tier) => (
+                      <SelectItem key={tier.value} value={tier.value}>
+                        {tier.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="mt-1 text-xs text-text-mute">
+                  {supervisionTier(supervision)?.description}
                 </p>
               </div>
 

@@ -323,16 +323,24 @@ async fn check_step(
         if class == crate::sql_class::Class::Read {
             return Err("read statements run directly with sql_read, not in a plan".to_string());
         }
-        if class == crate::sql_class::Class::Destructive {
-            let catalog_environment = match target.as_ref().and_then(|t| t.catalog.as_deref()) {
-                Some(catalog) => crate::catalog::catalog_environment(state, catalog).await,
-                None => None,
+        let schema_breaking = crate::sql_class::is_schema_breaking(&sql);
+        if schema_breaking {
+            let catalog = target.as_ref().and_then(|t| t.catalog.as_deref());
+            let (supervision, owner) = match catalog {
+                Some(catalog) => {
+                    crate::catalog::catalog_supervision_and_owner(state, catalog).await
+                }
+                None => (crate::catalog::CatalogSupervision::Sandbox, None),
             };
+            let owner = owner.as_deref();
+            let environment = (supervision == crate::catalog::CatalogSupervision::Production)
+                .then_some("production");
             if let Some(sentence) = crate::sql_class::destructive_refusal(
-                class,
+                schema_breaking,
                 target.as_ref(),
                 principal.identity.is_admin,
-                catalog_environment.as_deref(),
+                crate::catalog::caller_is_owner(&principal.identity, owner),
+                environment,
             ) {
                 return Err(sentence);
             }
@@ -1481,9 +1489,27 @@ async fn approve_refusal(
     }
     if step.kind == "sql" {
         let sql = step.sql.as_deref().unwrap_or_default();
+        let schema_breaking = crate::sql_class::is_schema_breaking(sql);
         let target = crate::sql_class::statement_class(sql)
             .ok()
-            .and_then(|(_, _, target)| target);
+            .and_then(|(_, _, target)| target)
+            .or_else(|| crate::sql_class::schema_breaking_target(sql));
+        if schema_breaking {
+            let dev;
+            let identity = match caller {
+                Some(principal) => &principal.identity,
+                None => {
+                    dev = crate::auth::Identity::dev_admin(&state.dev_user);
+                    &dev
+                }
+            };
+            if let Some(catalog) = target.as_ref().and_then(|t| t.catalog.as_deref())
+                && let Some(sentence) =
+                    crate::catalog::supervision_step_refusal(state, identity, catalog).await
+            {
+                return Some(sentence);
+            }
+        }
         match target.as_ref().and_then(|t| t.catalog.as_deref()) {
             Some(catalog) if crate::catalog::catalog_external_read_only(state, catalog).await => {
                 Some(external_read_only_sentence(catalog))
@@ -1552,24 +1578,14 @@ async fn run_step(
 ) -> (&'static str, Value, &'static str, &'static str) {
     if step.kind == "sql" {
         let sql = step.sql.as_deref().unwrap_or_default().to_string();
-        let request = crate::trino::QueryRequest { sql: sql.clone() };
-        let extension = caller.map(Extension);
-        let response = crate::trino::run_query(
-            State(Arc::clone(state)),
-            extension,
-            crate::api_json::ApiJson(request),
-        )
-        .await;
-        let (status, body) = body_of(response).await;
-        if status == StatusCode::OK {
-            ("ran", body, "sql", "ok")
-        } else {
-            let sentence = body
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("the engine did not run the statement")
-                .to_string();
-            ("failed", json!({"error": sentence}), "sql", "error")
+        match crate::trino::execute_approved_sql(state, sql, caller.as_ref()).await {
+            Ok(result) => (
+                "ran",
+                serde_json::to_value(result).unwrap_or(Value::Null),
+                "sql",
+                "ok",
+            ),
+            Err(sentence) => ("failed", json!({"error": sentence}), "sql", "error"),
         }
     } else if step.kind == "api" {
         run_api(state, caller, step).await
@@ -1967,7 +1983,7 @@ mod tests {
                 "MERGE",
             ),
             (
-                "CREATE TABLE gold.copy AS SELECT * FROM gold.orders",
+                "CREATE TABLE gold.copy AS SELECT * FROM gold.shop.orders",
                 "CREATE TABLE AS",
             ),
             (
@@ -1980,7 +1996,7 @@ mod tests {
             ),
             // Trino writes the query in parentheses too.
             (
-                "CREATE TABLE gold.copy AS(SELECT * FROM gold.orders)",
+                "CREATE TABLE gold.copy AS(SELECT * FROM gold.shop.orders)",
                 "CREATE TABLE AS",
             ),
             ("  INSERT INTO t VALUES (1);  ", "INSERT"),
@@ -2035,7 +2051,7 @@ mod tests {
     fn drop_alter_grant_truncate_are_classified() {
         let classify = |sql: &str| crate::sql_class::statement_class(sql);
         for sql in [
-            "DROP TABLE gold.orders",
+            "DROP TABLE gold.shop.orders",
             "TRUNCATE TABLE gold.orders",
             "ALTER TABLE gold.orders DROP COLUMN x",
         ] {
@@ -2064,7 +2080,7 @@ mod tests {
                 "{sql}"
             );
         }
-        let refusal = classify("SELECT * FROM gold.orders").expect("read");
+        let refusal = classify("SELECT * FROM gold.shop.orders").expect("read");
         assert_eq!(refusal.0, crate::sql_class::Class::Read);
         let refusal =
             classify("CALL system.sync_partition_metadata('gold')").expect_err("other CALL");
@@ -2128,7 +2144,7 @@ mod tests {
     async fn a_read_statement_is_refused_as_a_plan_step() {
         let state = crate::router_tests::test_state_with_db(None);
         let who = principal("alice");
-        let raw = json!({"sql": "SELECT * FROM gold.orders"});
+        let raw = json!({"sql": "SELECT * FROM gold.shop.orders"});
         let err = check_step(&state, &who, &raw, "look")
             .await
             .expect_err("a read statement must be refused");
@@ -2148,7 +2164,7 @@ mod tests {
             .expect_err("non-administrator destructive step without a catalog");
         assert_eq!(
             err,
-            "a destructive statement must name its catalog; the production check cannot be made"
+            "a destructive or schema-breaking statement must name its catalog; the production check cannot be made"
         );
         let mut root = principal("root");
         root.identity.is_admin = true;
@@ -2247,6 +2263,81 @@ mod tests {
         .await
         .expect_err("the engine is unreachable");
         assert!(!err.contains("external and read-only"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_destructive_step_on_a_production_catalog_needs_an_admin_or_owner() {
+        let kube = fake_catalog_kube(vec![json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": "gold" },
+            "spec": {
+                "supervision": "production",
+                "owner": "stardelt-finops",
+                "grants": [{ "group": "stardelt-finops", "verb": "write" }]
+            }
+        })])
+        .await;
+        let state = crate::router_tests::test_state_with_kube(kube);
+        let alice = principal("alice");
+        let sql = "DROP TABLE gold.shop.orders";
+        let expected = "a destructive or schema-breaking statement on the production catalog gold is proposed only by an administrator or the catalog owner";
+
+        let err = check_step(&state, &alice, &json!({ "sql": sql }), "drop")
+            .await
+            .expect_err("a non-owner cannot propose a destructive production step");
+        assert_eq!(err, expected);
+
+        let (class, _, target) = crate::sql_class::statement_class(sql).unwrap();
+        let step = plan_sql_step(sql.to_string(), class, target);
+        assert_eq!(
+            approve_refusal(&state, Some(&alice), &step)
+                .await
+                .as_deref(),
+            Some(expected)
+        );
+
+        let mut owner = principal("owner");
+        owner.identity.groups = vec!["stardelt-finops".into()];
+        assert_eq!(approve_refusal(&state, Some(&owner), &step).await, None);
+
+        let mut root = principal("root");
+        root.identity.is_admin = true;
+        assert_eq!(approve_refusal(&state, Some(&root), &step).await, None);
+
+        // The approved step runs through `execute_approved_sql`: the direct-editor guard is
+        // bypassed, so this internal catalog is not refused before the unreachable engine.
+        let (status, detail, tool, audit) = run_step(&state, Some(alice), &step, "a1").await;
+        assert_eq!((status, tool, audit), ("failed", "sql", "error"));
+        assert_eq!(detail["error"], crate::trino::ENGINE_UNREACHABLE);
+    }
+
+    #[tokio::test]
+    async fn the_legacy_production_label_also_supervises_destructive_steps() {
+        let kube = fake_catalog_kube(vec![json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": {
+                "name": "gold",
+                "labels": { crate::catalog::ENVIRONMENT_LABEL: "production" }
+            },
+            "spec": { "owner": "stardelt-finops" }
+        })])
+        .await;
+        let state = crate::router_tests::test_state_with_kube(kube);
+        let alice = principal("alice");
+        let err = check_step(
+            &state,
+            &alice,
+            &json!({ "sql": "ALTER TABLE gold.shop.orders RENAME TO gold.shop.orders_old" }),
+            "rename",
+        )
+        .await
+        .expect_err("the legacy production label is enforced");
+        assert_eq!(
+            err,
+            "a destructive or schema-breaking statement on the production catalog gold is proposed only by an administrator or the catalog owner"
+        );
     }
 
     #[test]

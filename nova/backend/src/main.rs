@@ -1860,6 +1860,54 @@ mod router_tests {
     }
 
     /// An `AppState` with a cluster client and an agent image (`agent_pods.rs` tests).
+    /// A cluster client whose API server answers `Catalog` GETs from `items` (#4225).
+    pub(crate) async fn fake_catalogs(items: Vec<serde_json::Value>) -> kube::Client {
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            http::StatusCode,
+            routing::get,
+        };
+
+        async fn one(
+            State(items): State<Arc<Vec<serde_json::Value>>>,
+            Path((_namespace, name)): Path<(String, String)>,
+        ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+            items
+                .iter()
+                .find(|item| item["metadata"]["name"] == name.as_str())
+                .cloned()
+                .map(Json)
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(serde_json::json!({
+                            "kind": "Status",
+                            "apiVersion": "v1",
+                            "status": "Failure",
+                            "reason": "NotFound",
+                            "code": 404,
+                            "message": format!("catalogs.stardelt.io \"{name}\" not found")
+                        })),
+                    )
+                })
+        }
+
+        let app = Router::new()
+            .route(
+                "/apis/stardelt.io/v1alpha1/namespaces/{namespace}/catalogs/{name}",
+                get(one),
+            )
+            .with_state(Arc::new(items));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let url = format!("http://{addr}").parse().unwrap();
+        kube::Client::try_from(kube::Config::new(url)).expect("a client for the fake API")
+    }
+
     pub(crate) fn test_state_with_kube_and_image(
         kube: kube::Client,
         image: Option<&str>,

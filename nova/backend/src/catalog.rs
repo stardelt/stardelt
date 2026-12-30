@@ -42,6 +42,7 @@ use crate::{
     catalog_docs, data,
     trino::error_status,
 };
+pub(crate) use stardelt_crds::catalog::CatalogSupervision;
 
 /// Catalogs the engine always has and Nova never offers: `system`, the connectors'
 /// information schemas, and the in-memory and TPC connectors. They answer `SHOW CATALOGS`
@@ -231,6 +232,11 @@ pub struct CatalogInfo {
     /// production`; absent otherwise (the default is development, #103).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// The catalog's effective supervision tier (#4225): `spec.supervision` when set, else
+    /// `production` for a catalog with the legacy `stardelt.io/environment: production`
+    /// label, else `sandbox`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supervision: Option<String>,
     /// Where the catalog's data comes from: `internal` (the default) or `external` (#71).
     pub source: String,
     /// The remote source of an external catalog, or absent for an internal one.
@@ -460,6 +466,102 @@ pub fn layer_of_object(object: &serde_json::Value) -> Option<String> {
         .or_else(|| name.and_then(layer_from_name))
 }
 
+/// The supervision tier a `Catalog` object declares, with backward-compatible precedence
+/// (#4225): `spec.supervision` when it is `sandbox`, `curated` or `production`; else
+/// `production` when the legacy `stardelt.io/environment: production` label is set; else
+/// `sandbox`. An unknown `spec.supervision` value falls through to the legacy label.
+pub fn effective_supervision(object: &serde_json::Value) -> CatalogSupervision {
+    match object
+        .pointer("/spec/supervision")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("sandbox") => return CatalogSupervision::Sandbox,
+        Some("curated") => return CatalogSupervision::Curated,
+        Some("production") => return CatalogSupervision::Production,
+        _ => {}
+    }
+    if environment_of_object(object).is_some() {
+        CatalogSupervision::Production
+    } else {
+        CatalogSupervision::Sandbox
+    }
+}
+
+/// Whether the caller (`who`) is a member of the catalog owner group (`owner`), as
+/// [`caller_is_owner`]. Kept here beside [`group_matches`] so every supervision check uses
+/// the same rule; a token whose sign-in omitted its groups is never an owner.
+pub(crate) fn caller_is_owner(who: &crate::auth::Identity, owner: Option<&str>) -> bool {
+    !who.groups_overage
+        && owner.is_some_and(|owner| who.groups.iter().any(|group| group_matches(group, owner)))
+}
+
+/// The prefix of a direct-SQL supervision refusal, so [`crate::trino::error_status`] maps it
+/// to `403` without changing the execution error type.
+pub(crate) const SUPERVISION_REFUSAL_PREFIX: &str = "catalog supervision: ";
+
+/// Refuse direct destructive or schema-breaking SQL against a `production` catalog (#4225):
+/// such a statement goes through a proposal approved by an administrator or the catalog
+/// owner. `None` when the statement is not schema-breaking or names no production catalog.
+pub(crate) async fn direct_sql_refusal(state: &AppState, sql: &str) -> Option<String> {
+    if !crate::sql_class::is_schema_breaking(sql) {
+        return None;
+    }
+    let target = crate::sql_class::schema_breaking_target(sql);
+    let catalog = target.as_ref().and_then(|t| t.catalog.as_deref())?;
+    let (supervision, _) = catalog_supervision_and_owner(state, catalog).await;
+    (supervision == CatalogSupervision::Production).then(|| {
+        format!(
+            "{SUPERVISION_REFUSAL_PREFIX}a destructive or schema-breaking statement on the production catalog {catalog} must be approved as a proposal"
+        )
+    })
+}
+
+/// Whether `who` may not propose or approve a schema-breaking statement on `catalog`: the
+/// catalog is `production` and `who` is neither an administrator nor its owner.
+pub(crate) async fn supervision_step_refusal(
+    state: &AppState,
+    who: &crate::auth::Identity,
+    catalog: &str,
+) -> Option<String> {
+    if who.is_admin {
+        return None;
+    }
+    let (supervision, owner) = catalog_supervision_and_owner(state, catalog).await;
+    if supervision == CatalogSupervision::Production && !caller_is_owner(who, owner.as_deref()) {
+        Some(format!(
+            "a destructive or schema-breaking statement on the production catalog {catalog} is proposed only by an administrator or the catalog owner"
+        ))
+    } else {
+        None
+    }
+}
+
+/// The effective supervision tier and owner group of one `Catalog` resource, read from the
+/// cluster. Without a cluster client, a failed read or no such catalog the answer is
+/// `(sandbox, None)`.
+pub(crate) async fn catalog_supervision_and_owner(
+    state: &AppState,
+    name: &str,
+) -> (CatalogSupervision, Option<String>) {
+    let Some(client) = state.kube.clone() else {
+        return (CatalogSupervision::Sandbox, None);
+    };
+    let Ok(Some(object)) = crate::admin_catalogs::catalogs_api(client)
+        .get_opt(name)
+        .await
+    else {
+        return (CatalogSupervision::Sandbox, None);
+    };
+    let Ok(value) = serde_json::to_value(&object) else {
+        return (CatalogSupervision::Sandbox, None);
+    };
+    let owner = value
+        .pointer("/spec/owner")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    (effective_supervision(&value), owner)
+}
+
 /// The environment a `Catalog` object declares: `production` when `stardelt.io/environment`
 /// is exactly that, else `None`.
 pub fn environment_of_object(object: &serde_json::Value) -> Option<String> {
@@ -475,31 +577,6 @@ pub fn environment_of_object(object: &serde_json::Value) -> Option<String> {
 /// else the name convention.
 pub fn layer_in(layers: &HashMap<String, String>, name: &str) -> Option<String> {
     layers.get(name).cloned().or_else(|| layer_from_name(name))
-}
-
-/// One catalog's declared environment (`production` or `None`), read from the `Catalog`
-/// resources of Nova's namespace. `None` without a cluster client, when the list fails or
-/// when the catalog does not declare `stardelt.io/environment: production`. Not cached: the
-/// production guard runs only on a destructive proposal.
-pub(crate) async fn catalog_environment(state: &AppState, name: &str) -> Option<String> {
-    let client = state.kube.clone()?;
-    let list = crate::admin_catalogs::catalogs_api(client)
-        .list(&kube::api::ListParams::default())
-        .await
-        .ok()?;
-    for object in list.items {
-        let Ok(value) = serde_json::to_value(&object) else {
-            continue;
-        };
-        if value
-            .pointer("/metadata/name")
-            .and_then(serde_json::Value::as_str)
-            == Some(name)
-        {
-            return environment_of_object(&value);
-        }
-    }
-    None
 }
 
 /// Where a catalog sorts in `layers`: the configured order, then everything without a
@@ -1219,6 +1296,11 @@ pub async fn list_catalogs(
             id,
             layer,
             environment: entry.and_then(|row| row.environment.clone()),
+            supervision: Some(
+                entry
+                    .and_then(|row| row.supervision.clone())
+                    .unwrap_or_else(|| CatalogSupervision::Sandbox.as_str().to_string()),
+            ),
             source,
             external,
             can_write,
@@ -2558,7 +2640,8 @@ mod tests {
                     "owner": null,
                     "description": null,
                     "grants": [],
-                    "tags": []
+                    "tags": [],
+                    "supervision": "sandbox"
                 }],
                 "default": "warehouse",
                 "layers": ["bronze", "silver", "gold"]
@@ -2623,7 +2706,8 @@ mod tests {
                     {"group": "analysts", "verb": "select"},
                     {"group": "engineers", "verb": "write"}
                 ],
-                "tags": ["domain=finance"]
+                "tags": ["domain=finance"],
+                "supervision": "sandbox"
             }, {
                 "name": "warehouse",
                 "id": "wid-warehouse",
@@ -2634,7 +2718,8 @@ mod tests {
                 "owner": "platform-team",
                 "description": "the finance lakehouse",
                 "grants": [],
-                "tags": []
+                "tags": [],
+                "supervision": "sandbox"
             }])
         );
         // A catalog whose resource carries no `status.maintenance` has no key at all.
@@ -2730,7 +2815,8 @@ mod tests {
                     {"group": "finance-team", "verb": "browse"},
                     {"group": "analysts", "verb": "select"}
                 ],
-                "tags": []
+                "tags": [],
+                "supervision": "sandbox"
             })
         );
         for name in ["product", "sandbox"] {
@@ -3316,6 +3402,74 @@ mod tests {
             out.rows[0][1],
             json!("5972469351597084165"),
             "the id must survive JSON.parse in the browser"
+        );
+    }
+
+    #[test]
+    fn effective_supervision_prefers_spec_then_legacy_label_then_sandbox() {
+        assert_eq!(
+            effective_supervision(&json!({})),
+            CatalogSupervision::Sandbox
+        );
+        assert_eq!(
+            effective_supervision(&json!({
+                "metadata": { "labels": { ENVIRONMENT_LABEL: "production" } }
+            })),
+            CatalogSupervision::Production
+        );
+        assert_eq!(
+            effective_supervision(&json!({
+                "metadata": { "labels": { ENVIRONMENT_LABEL: "production" } },
+                "spec": { "supervision": "curated" }
+            })),
+            CatalogSupervision::Curated
+        );
+        assert_eq!(
+            effective_supervision(&json!({
+                "metadata": { "labels": { ENVIRONMENT_LABEL: "production" } },
+                "spec": { "supervision": "sandbox" }
+            })),
+            CatalogSupervision::Sandbox
+        );
+        assert_eq!(
+            effective_supervision(&json!({ "spec": { "supervision": "production" } })),
+            CatalogSupervision::Production
+        );
+        assert_eq!(
+            effective_supervision(&json!({ "spec": { "supervision": "unknown" } })),
+            CatalogSupervision::Sandbox
+        );
+    }
+
+    #[test]
+    fn caller_is_owner_checks_membership_and_overage() {
+        let mut who = crate::auth::Identity {
+            sub: "s".into(),
+            display_name: "ada".into(),
+            email: None,
+            name: None,
+            groups: vec!["stardelt-finops".into()],
+            roles: vec![],
+            groups_overage: false,
+            is_admin: false,
+        };
+        assert!(caller_is_owner(&who, Some("stardelt-finops")));
+        assert!(!caller_is_owner(&who, Some("finops")));
+        assert!(!caller_is_owner(&who, Some("stardelt-analytics")));
+        who.groups = vec!["org/finops".into()];
+        assert!(caller_is_owner(&who, Some("finops")));
+        who.groups = vec!["stardelt-finops".into()];
+        assert!(!caller_is_owner(&who, None));
+        who.groups_overage = true;
+        assert!(!caller_is_owner(&who, Some("stardelt-finops")));
+    }
+
+    #[tokio::test]
+    async fn catalog_supervision_and_owner_without_a_cluster_is_sandbox() {
+        let state = crate::router_tests::test_state();
+        assert_eq!(
+            catalog_supervision_and_owner(&state, "gold").await,
+            (CatalogSupervision::Sandbox, None)
         );
     }
 }

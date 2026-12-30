@@ -253,10 +253,13 @@ pub(crate) fn statement_post(
 /// The text of the error when the engine did not answer at all (not a failed statement).
 pub const ENGINE_UNREACHABLE: &str = "the query engine is not reachable";
 
-/// The HTTP status for an error from [`execute_from`]: 502 when the engine did not answer, 400 for a failed statement.
+/// The HTTP status for an error from [`execute_from`]: 502 when the engine did not answer,
+/// 403 when catalog supervision refused the statement, 400 for a failed statement.
 pub fn error_status(message: &str) -> StatusCode {
     if message == ENGINE_UNREACHABLE {
         StatusCode::BAD_GATEWAY
+    } else if message.starts_with(crate::catalog::SUPERVISION_REFUSAL_PREFIX) {
+        StatusCode::FORBIDDEN
     } else {
         StatusCode::BAD_REQUEST
     }
@@ -290,6 +293,31 @@ pub async fn execute_from_tagged(
     source: &str,
     client_tags: &str,
 ) -> Result<QueryResult, String> {
+    execute_inner(state, sql, caller, source, client_tags, false).await
+}
+
+/// Run SQL a person already approved as a proposal (#4225): identical to [`execute`], except
+/// that the direct-editor supervision guard is bypassed (the approver check ran in
+/// `agent_actions`). Every other check and the caller's identity are unchanged.
+pub async fn execute_approved_sql(
+    state: &AppState,
+    sql: String,
+    caller: Option<&crate::auth::Principal>,
+) -> Result<QueryResult, String> {
+    execute_inner(state, sql, caller, "nova-agent-action", "nova", true).await
+}
+
+async fn execute_inner(
+    state: &AppState,
+    sql: String,
+    caller: Option<&crate::auth::Principal>,
+    source: &str,
+    client_tags: &str,
+    approved: bool,
+) -> Result<QueryResult, String> {
+    if !approved && let Some(sentence) = crate::catalog::direct_sql_refusal(state, &sql).await {
+        return Err(sentence);
+    }
     let guard_user = caller
         .map(|c| c.identity.display_name.as_str())
         .unwrap_or(&state.dev_user)
@@ -504,6 +532,7 @@ fn trim_statement(sql: &str) -> String {
     responses(
         (status = 200, description = "The columns, the rows and the engine's query id", body = QueryResult),
         (status = 400, description = "The statement is empty, was refused or failed in the engine", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "A destructive or schema-breaking statement on a production catalog must be approved as a proposal", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The query engine is not reachable", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
     )
@@ -994,5 +1023,59 @@ mod tests {
         assert!(apply_row_cap(&mut rows, from, &mut bytes));
         assert_eq!(rows.len(), MAX_BYTES / each);
         assert!(bytes <= MAX_BYTES);
+    }
+
+    #[tokio::test]
+    async fn direct_schema_breaking_sql_on_a_production_catalog_is_refused_before_the_engine() {
+        let kube = crate::router_tests::fake_catalogs(vec![serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": "gold" },
+            "spec": { "supervision": "production" }
+        })])
+        .await;
+        let state = crate::router_tests::test_state_with_kube(kube);
+
+        let err = execute(&state, "DROP TABLE gold.shop.orders".into(), None)
+            .await
+            .err()
+            .expect("a direct destructive statement on production is refused");
+        assert!(
+            err.starts_with(crate::catalog::SUPERVISION_REFUSAL_PREFIX),
+            "{err}"
+        );
+        assert_eq!(
+            err,
+            "catalog supervision: a destructive or schema-breaking statement on the production catalog gold must be approved as a proposal"
+        );
+        assert_eq!(error_status(&err), StatusCode::FORBIDDEN);
+        assert_eq!(error_status(ENGINE_UNREACHABLE), StatusCode::BAD_GATEWAY);
+
+        // A read on the same catalog passes the guard and reaches the unreachable engine.
+        let err = execute(&state, "SELECT * FROM gold.shop.orders".into(), None)
+            .await
+            .err()
+            .expect("the engine is unreachable");
+        assert_eq!(err, ENGINE_UNREACHABLE);
+    }
+
+    #[tokio::test]
+    async fn approved_sql_bypasses_the_direct_editor_supervision_guard() {
+        let kube = crate::router_tests::fake_catalogs(vec![serde_json::json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": "gold" },
+            "spec": { "supervision": "production" }
+        })])
+        .await;
+        let state = crate::router_tests::test_state_with_kube(kube);
+        let err = execute_approved_sql(&state, "DROP TABLE gold.shop.orders".into(), None)
+            .await
+            .err()
+            .expect("the engine is unreachable");
+        assert_eq!(
+            err, ENGINE_UNREACHABLE,
+            "the approval check ran earlier; execute_approved_sql keeps only the engine call"
+        );
     }
 }

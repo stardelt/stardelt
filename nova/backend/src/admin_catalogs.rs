@@ -65,6 +65,10 @@ pub struct AdminCatalog {
     /// production`; absent otherwise (the default is development, #103).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// The effective write-governance tier (#4225): `sandbox`, `curated` or `production`,
+    /// from `spec.supervision`, else the legacy production environment label, else `sandbox`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supervision: Option<String>,
     /// `spec.displayName`, or `null`.
     pub display_name: Option<String>,
     /// `spec.description`, or `null`.
@@ -193,6 +197,9 @@ pub struct CatalogAccessUpdate {
     pub grants: Vec<CatalogGrant>,
     /// `spec.tags`: at most 20 unique tags, each `key` or `key=value`.
     pub tags: Vec<String>,
+    /// `spec.supervision`: `sandbox`, `curated` or `production`. Omitted leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervision: Option<String>,
 }
 
 /// One `PUT /api/catalogs/{name}/grants` body: the owner's own change to a catalog's
@@ -383,14 +390,18 @@ pub(crate) async fn update_access(
         return too_many_changes().into_response();
     }
 
+    let mut spec = json!({
+        "owner": update.owner,
+        "managedAccess": update.managed_access,
+        "grants": update.grants,
+        "tags": update.tags,
+    });
+    if let Some(supervision) = &update.supervision {
+        spec["supervision"] = json!(supervision);
+    }
     let patch = json!({
         "metadata": { "resourceVersion": before.resource_version.clone().unwrap_or_default() },
-        "spec": {
-            "owner": update.owner,
-            "managedAccess": update.managed_access,
-            "grants": update.grants,
-            "tags": update.tags,
-        }
+        "spec": spec,
     });
     let object = match api
         .patch(&name, &PatchParams::default(), &Patch::Merge(patch))
@@ -1019,6 +1030,13 @@ fn validate_access(update: &CatalogAccessUpdate) -> Result<(), Fail> {
         return Err(bad_request(GROUP_SENTENCE));
     }
     validate_grants(&update.grants)?;
+    if let Some(supervision) = &update.supervision
+        && !matches!(supervision.as_str(), "sandbox" | "curated" | "production")
+    {
+        return Err(bad_request(
+            "supervision must be sandbox, curated or production",
+        ));
+    }
     if update.tags.len() > 20 {
         return Err(bad_request("at most 20 tags"));
     }
@@ -1241,6 +1259,11 @@ pub(crate) fn row_from_object(object: &Value) -> AdminCatalog {
         name: text(metadata.get("name")).unwrap_or_default(),
         layer: crate::catalog::layer_of_object(object),
         environment: crate::catalog::environment_of_object(object),
+        supervision: Some(
+            crate::catalog::effective_supervision(object)
+                .as_str()
+                .to_string(),
+        ),
         display_name: text(spec.get("displayName")),
         description: text(spec.get("description")),
         owner: text(spec.get("owner")),
@@ -1504,6 +1527,7 @@ mod tests {
                 name: "finance".into(),
                 layer: None,
                 environment: None,
+                supervision: Some("sandbox".into()),
                 display_name: Some("Finance".into()),
                 description: Some("Contracted revenue, orders and billing.".into()),
                 owner: Some("stardelt-finops".into()),
@@ -2108,6 +2132,7 @@ mod tests {
                 },
             ],
             tags: vec!["domain=finance".into(), "pii".into()],
+            supervision: None,
         }
     }
 
@@ -3859,5 +3884,89 @@ mod tests {
             "only members of stardelt-finops can change access to finance"
         );
         assert!(fake.lock().unwrap().patches.is_empty());
+    }
+
+    #[test]
+    fn maps_supervision_from_spec_or_legacy_environment() {
+        let mut object = catalog_object("finance", Some("Ready"));
+        object["spec"]["supervision"] = json!("curated");
+        assert_eq!(
+            row_from_object(&object).supervision.as_deref(),
+            Some("curated")
+        );
+        let mut legacy = catalog_object("finance", Some("Ready"));
+        legacy["metadata"]["labels"] = json!({ crate::catalog::ENVIRONMENT_LABEL: "production" });
+        assert_eq!(
+            row_from_object(&legacy).supervision.as_deref(),
+            Some("production")
+        );
+        let mut explicit = catalog_object("finance", Some("Ready"));
+        explicit["metadata"]["labels"] = json!({ crate::catalog::ENVIRONMENT_LABEL: "production" });
+        explicit["spec"]["supervision"] = json!("sandbox");
+        assert_eq!(
+            row_from_object(&explicit).supervision.as_deref(),
+            Some("sandbox")
+        );
+    }
+
+    #[test]
+    fn supervision_must_be_sandbox_curated_or_production() {
+        let mut update = wanted_update();
+        update.supervision = Some("gold".into());
+        let fail = validate_access(&update).expect_err("an unknown tier is refused");
+        assert_eq!(
+            (fail.status(), fail.message()),
+            (
+                StatusCode::BAD_REQUEST,
+                "supervision must be sandbox, curated or production"
+            )
+        );
+        update.supervision = Some("curated".into());
+        validate_access(&update).expect("a known tier is accepted");
+    }
+
+    #[tokio::test]
+    async fn update_access_merge_patches_supervision_only_when_given() {
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![catalog_object("finance", Some("Ready"))],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let mut update = wanted_update();
+        update.supervision = Some("production".into());
+        let response = update_access(
+            State(state),
+            Path("finance".to_string()),
+            None,
+            ApiJson(update),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let row: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(row["supervision"], "production");
+        let patches = fake.lock().unwrap().patches.clone();
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0]["spec"]["supervision"], "production");
+
+        let (client, fake) = fake_kube::start_with_patch(
+            vec![catalog_object("finance", Some("Ready"))],
+            StatusCode::OK,
+            StatusCode::OK,
+        )
+        .await;
+        let state = crate::router_tests::test_state_with_kube(client);
+        let response = update_access(
+            State(state),
+            Path("finance".to_string()),
+            None,
+            ApiJson(wanted_update()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let patches = fake.lock().unwrap().patches.clone();
+        assert!(patches[0]["spec"].get("supervision").is_none());
     }
 }

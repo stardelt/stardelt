@@ -5234,6 +5234,7 @@ test.describe('admin catalogs', () => {
         { group: 'stardelt-qa', verb: 'browse' },
       ],
       tags: ['domain=finance'],
+      supervision: 'sandbox',
     })
     await expect(dialog).toBeHidden()
     await context.close()

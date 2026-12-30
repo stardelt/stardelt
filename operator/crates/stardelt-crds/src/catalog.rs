@@ -247,6 +247,29 @@ impl Default for RemoveOrphanFilesSpec {
     }
 }
 
+/// How strict write governance is for a catalog (stardelt#4225): `sandbox` allows direct
+/// writes, `curated` defaults pipelines and agents to proposals, and `production` requires
+/// administrator or owner approval for destructive and schema-breaking SQL.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CatalogSupervision {
+    #[default]
+    Sandbox,
+    Curated,
+    Production,
+}
+
+impl CatalogSupervision {
+    /// The lower-case name used in the CRD and the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox",
+            Self::Curated => "curated",
+            Self::Production => "production",
+        }
+    }
+}
+
 /// One data domain inside the catalog software of a `Lakehouse`: its storage, its owner and its
 /// grants. `metadata.name` is the name users type (`finance.orders`) and the name of the
 /// catalog's warehouse; there is no alias.
@@ -339,6 +362,10 @@ pub struct CatalogDomainSpec {
     /// orphan-file removal, daily at 02:00 unless changed. On by default.
     #[serde(default)]
     pub maintenance: MaintenanceSpec,
+    /// Write-governance tier; omitted means `sandbox` (or `production` where the legacy
+    /// `stardelt.io/environment: production` label is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervision: Option<CatalogSupervision>,
 }
 
 /// Trino catalog names that are taken by the engine or by the platform.

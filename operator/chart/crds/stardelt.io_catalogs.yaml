@@ -222,6 +222,17 @@ spec:
                     pattern: ^[A-Za-z0-9][A-Za-z0-9_./-]*$
                     type: string
                 type: object
+              supervision:
+                description: |-
+                  Write-governance tier; omitted means `sandbox` (or `production` where the legacy
+                  `stardelt.io/environment: production` label is set).
+                enum:
+                - sandbox
+                - curated
+                - production
+                - null
+                nullable: true
+                type: string
               tags:
                 description: |-
                   Free tags, each `key` or `key=value` (lower-case letters, digits, dashes and

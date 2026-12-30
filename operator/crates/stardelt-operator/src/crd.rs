@@ -1157,8 +1157,8 @@ pub fn connection_env_prefix(name: &str) -> String {
 pub use stardelt_crds::agent_pod::{AgentPod, AgentPodSpec, AgentPodStatus};
 pub use stardelt_crds::catalog::{
     Catalog, CatalogDomainSpec, CatalogDomainStatus, CatalogGrant, CatalogSource, CatalogStorage,
-    DataVerb, ExpireSnapshotsSpec, ExternalCatalogSpec, MaintenanceSpec, MaintenanceStatus,
-    OptimizeSpec, RemoveOrphanFilesSpec, SecretKeySelector,
+    CatalogSupervision, DataVerb, ExpireSnapshotsSpec, ExternalCatalogSpec, MaintenanceSpec,
+    MaintenanceStatus, OptimizeSpec, RemoveOrphanFilesSpec, SecretKeySelector,
 };
 pub use stardelt_crds::condition::Condition;
 pub use stardelt_crds::connection::{
@@ -4786,6 +4786,46 @@ spec:
             "source defaults to internal"
         );
         assert!(yaml.contains("readOnly:\n                    default: true"));
+    }
+
+    #[test]
+    fn catalog_supervision_defaults_to_sandbox_and_round_trips_every_tier() {
+        let c = catalog(finance(serde_json::json!({})));
+        assert_eq!(
+            c.spec.supervision, None,
+            "an omitted tier stays unset in the spec"
+        );
+        let json = serde_json::to_value(&c.spec).expect("serialises");
+        assert!(json.get("supervision").is_none(), "None is skipped");
+
+        for (tier, name) in [
+            (CatalogSupervision::Sandbox, "sandbox"),
+            (CatalogSupervision::Curated, "curated"),
+            (CatalogSupervision::Production, "production"),
+        ] {
+            assert_eq!(tier.as_str(), name);
+            let parsed: CatalogSupervision =
+                serde_json::from_value(serde_json::json!(name)).expect("deserialises");
+            assert_eq!(parsed, tier);
+            let c = catalog(finance(serde_json::json!({ "supervision": name })));
+            assert_eq!(c.spec.supervision, Some(tier));
+            assert!(c.spec.validate("finance").is_ok());
+        }
+        assert!(serde_json::from_value::<CatalogSupervision>(serde_json::json!("strict")).is_err());
+
+        let yaml = serde_yaml::to_string(&Catalog::crd()).unwrap();
+        let crd: serde_json::Value = serde_yaml::from_str(&yaml).unwrap();
+        let schema = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+            ["properties"]["supervision"];
+        assert_eq!(
+            schema["enum"],
+            serde_json::json!(["sandbox", "curated", "production", null])
+        );
+        assert_eq!(schema["nullable"], serde_json::json!(true));
+        assert!(
+            schema.get("default").is_none(),
+            "an omitted tier stays unset so the legacy environment label can still decide"
+        );
     }
 
     #[test]
