@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api, errorMessage, type LineageGraphView } from '../api'
 import { formatCount } from '../format'
 import LineageGraph from '../components/LineageGraph'
+import PageHeader from '../components/PageHeader'
 import { JobPill, LineageLists } from '../components/LineageLists'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -133,12 +134,10 @@ export default function Lineage() {
 
   return (
     <div className="max-w-6xl space-y-4">
-      <header>
-        <h1 className="text-2xl font-bold tracking-tight">Lineage</h1>
-        <p className="text-text-dim text-sm mt-1">
-          Where a table's data comes from and where it goes, recorded each time a query, notebook or pipeline writes it.
-        </p>
-      </header>
+      <PageHeader
+        title="Lineage"
+        description="Where a table's data comes from and where it goes, recorded each time a query, notebook or pipeline writes it."
+      />
 
       <div className="card p-3">
         <div className="flex flex-wrap items-center gap-3">

@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { api, type DataProduct, type ListedHealth } from '../api'
 import CatalogSelect from '../components/CatalogSelect'
 import ErrorBox from '../components/ErrorBox'
+import PageHeader from '../components/PageHeader'
 import { Button } from '@/components/ui/button'
 
 /** The badge per state: published is the goal, deprecated is a warning. */
@@ -72,16 +73,11 @@ export default function DataProducts() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight">Data products</h1>
-          <p className="mt-1 text-sm text-text-dim">
-            The tables this catalog publishes, by domain. Set a table&apos;s lifecycle on its
-            table page to publish it, mark it a draft or deprecate it with a replacement.
-          </p>
-        </div>
-        <CatalogSelect />
-      </header>
+      <PageHeader
+        title="Data products"
+        description="The tables this catalog publishes, by domain. Set a table's lifecycle on its table page to publish it, mark it a draft or deprecate it with a replacement."
+        actions={<CatalogSelect />}
+      />
 
       {list.isLoading && !list.data && <p className="text-sm text-text-mute">Loading…</p>}
       {list.isError && <ErrorBox error={list.error} onRetry={() => void list.refetch()} />}

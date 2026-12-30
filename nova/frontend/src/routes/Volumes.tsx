@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api, type VolumeView } from '../api'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
+import PageHeader from '../components/PageHeader'
 import { Badge } from '@/components/ui/badge'
 
 /**
@@ -32,13 +33,10 @@ export default function Volumes() {
 
   return (
     <div className="max-w-5xl space-y-5">
-      <header className="min-w-0">
-        <h1 className="text-2xl font-bold tracking-tight">Volumes</h1>
-        <p className="text-text-dim text-sm mt-1">
-          Files you and your pipelines can read and write, outside the tables. Your grants decide
-          what each volume lets you do.
-        </p>
-      </header>
+      <PageHeader
+        title="Volumes"
+        description="Files you and your pipelines can read and write, outside the tables. Your grants decide what each volume lets you do."
+      />
 
       {volumes.isLoading && <p className="text-sm text-text-mute">Loading…</p>}
       {volumes.isError && <ErrorBox error={volumes.error} onRetry={() => void volumes.refetch()} />}

@@ -49,7 +49,7 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
         <span className={`h-2 w-2 rounded-full shrink-0 ${dotColour}`} />
       )}
       <div className={collapsed ? 'min-w-0 md:hidden' : 'min-w-0'}>
-        <div className="text-[10px] uppercase tracking-widest text-text-mute">
+        <div className="text-[11px] uppercase tracking-widest text-text-mute">
           {me?.stage_name ? 'Stage' : 'Platform'}
         </div>
         <div className="text-sm font-medium truncate" title={name}>{name}</div>
@@ -58,7 +58,7 @@ export default function StageCard({ me, collapsed }: { me?: Me | null; collapsed
   )
 
   const cardClass = [
-    'card w-full text-left flex items-center gap-2',
+    'w-full rounded-xl border border-border bg-card/80 text-left flex items-center gap-2 transition-colors',
     switchable ? 'hover:bg-bg-soft' : '',
     collapsed ? 'md:justify-center md:px-2 md:py-2 px-3 py-2' : 'px-3 py-2',
   ].filter(Boolean).join(' ')

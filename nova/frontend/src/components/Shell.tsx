@@ -87,6 +87,15 @@ function titleFor(pathname: string): string {
   // A pipeline's page is named after the pipeline, so the tab says which one.
   const pipeline = pathname.match(/^\/pipelines\/[^/]+\/([^/]+)$/)
   if (pipeline) return `${nameOf(pipeline[1])} · Pipelines`
+  const volume = pathname.match(/^\/volumes\/([^/]+)$/)
+  if (volume) return `${nameOf(volume[1])} · Volumes`
+  const stream = pathname.match(/^\/streams\/[^/]+\/([^/]+)$/)
+  if (stream) return `${nameOf(stream[1])} · Streams`
+  const deployment = pathname.match(/^\/deployments\/([^/]+)$/)
+  if (deployment) return `${nameOf(deployment[1])} · Deployments`
+  const report = pathname.match(/^\/reports\/[^/]+\/([^/]+)$/)
+  if (report) return `${nameOf(report[1])} · Report`
+  if (pathname === '/agent/jobs') return 'Agent jobs'
   // Anything else that is not a known route is the catch-all, and says so.
   return titles[pathname] ?? navTitles[pathname] ?? 'Not found'
 }
@@ -119,7 +128,7 @@ function AppSwitcher() {
 
   return (
     <DropdownMenu onOpenChange={menu.onOpenChange}>
-      <DropdownMenuTrigger type="button" className={cn(buttonVariants({ variant: 'raised', className: 'py-1.5 text-sm' }))}>
+      <DropdownMenuTrigger type="button" className={cn(buttonVariants({ variant: 'raised', size: 'sm' }))}>
         <Icon name="grid" className="w-4 h-4" />
         Apps
       </DropdownMenuTrigger>
@@ -417,7 +426,8 @@ export default function Shell() {
           <Button
             type="button"
             variant="raised"
-            className="px-2.5 py-2 md:hidden"
+            size="icon-sm"
+            className="md:hidden"
             aria-label="Open menu"
             aria-controls="primary-nav"
             aria-expanded={navOpen}
@@ -443,7 +453,7 @@ export default function Shell() {
             <Button
               type="button"
               variant="raised"
-              className="py-1.5 text-sm"
+              size="sm"
               aria-label="Agent: ask about your data"
               aria-expanded={askOpen}
               aria-controls="ask-panel"
@@ -494,7 +504,7 @@ export default function Shell() {
                     target="_blank"
                     rel="noreferrer"
                     title="Manage users in the platform identity provider"
-                    className="px-3 py-1.5 rounded-[8px] text-sm border border-transparent text-text-dim hover:text-text hover:bg-bg-soft"
+                    className="px-3 py-1.5 rounded-md text-sm border border-transparent text-text-dim hover:text-text hover:bg-bg-soft"
                   >
                     Users<span aria-hidden="true"> ↗</span>
                   </a>

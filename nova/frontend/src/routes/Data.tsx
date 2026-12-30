@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, allTables, errorMessage, type UploadResult, type TransferResult, type Catalog } from '../api'
 import ErrorBox from '../components/ErrorBox'
+import PageHeader from '../components/PageHeader'
 import { Icon } from '../components/Icon'
 import { rowsLabel } from '../format'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -33,13 +34,10 @@ export default function Data() {
 
   return (
     <div className="max-w-5xl space-y-6">
-      <header>
-        <h1 className="text-2xl font-bold tracking-tight">Load & transfer</h1>
-        <p className="text-text-dim text-sm mt-1">
-          Load files into tables, or move data between tables. Each load and transfer appears
-          under Recent activity on the Overview.
-        </p>
-      </header>
+      <PageHeader
+        title="Load & transfer"
+        description="Load files into tables, or move data between tables. Each load and transfer appears under Recent activity on the Overview."
+      />
 
       <Tabs
         value={tab}

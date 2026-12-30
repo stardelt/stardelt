@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '../api'
 import ErrorBox from '../components/ErrorBox'
+import PageHeader from '../components/PageHeader'
 import { formatCount, formatDurationMs } from '../format'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -31,25 +32,22 @@ export default function Accelerations() {
 
   return (
     <div className="space-y-5">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight">Accelerations</h1>
-          <p className="mt-1 text-sm text-text-dim">
-            Statements you repeat, slowest total time first. A table refreshed by a scheduled
-            pipeline makes the expensive ones cheap.
-          </p>
-        </div>
-        <label className="flex items-center gap-2 text-sm text-text-dim">
-          Scope
-          <NativeSelect
-            value={scope}
-            onChange={(event) => setScope(event.target.value === 'team' ? 'team' : 'mine')}
-          >
-            <NativeSelectOption value="mine">Mine</NativeSelectOption>
-            <NativeSelectOption value="team">My teams</NativeSelectOption>
-          </NativeSelect>
-        </label>
-      </header>
+      <PageHeader
+        title="Accelerations"
+        description="Statements you repeat, slowest total time first. A table refreshed by a scheduled pipeline makes the expensive ones cheap."
+        actions={(
+          <label className="flex items-center gap-2 text-sm text-text-dim">
+            Scope
+            <NativeSelect
+              value={scope}
+              onChange={(event) => setScope(event.target.value === 'team' ? 'team' : 'mine')}
+            >
+              <NativeSelectOption value="mine">Mine</NativeSelectOption>
+              <NativeSelectOption value="team">My teams</NativeSelectOption>
+            </NativeSelect>
+          </label>
+        )}
+      />
 
       {list.isLoading && !list.data && <p className="text-sm text-text-mute">Loading…</p>}
       {list.isError && <ErrorBox error={list.error} onRetry={() => void list.refetch()} />}

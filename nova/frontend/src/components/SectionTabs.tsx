@@ -25,7 +25,7 @@ export default function SectionTabs({ section, trailing, badges = {} }: { sectio
             end={tab.end}
             className={({ isActive }) =>
               cn(
-                'px-3 py-1.5 rounded-[8px] text-sm border transition-colors',
+                'px-3 py-1.5 rounded-md text-sm border transition-colors',
                 isActive
                   ? 'bg-accent/15 border-accent/30 text-text'
                   : 'border-transparent text-text-dim hover:text-text hover:bg-bg-soft',

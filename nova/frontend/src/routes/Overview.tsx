@@ -14,6 +14,7 @@ import TablesAtRisk from '../components/TablesAtRisk'
 import { QuerySparkline, RunBars } from '../components/PulseCharts'
 import { Skeleton, SkeletonTable } from '../components/Skeleton'
 import { Icon } from '../components/Icon'
+import PageHeader from '../components/PageHeader'
 import LayerBadge from '../components/LayerBadge'
 import { isAdmin } from '../roles'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -204,18 +205,16 @@ export default function Overview() {
 
   return (
     <div className="space-y-6 max-w-6xl">
-      <header className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
-          <p className="text-text-dim text-sm mt-1">
-            Your catalogs, how fresh they are, and the last two weeks of queries and runs.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Link to="/data" className={buttonVariants()}><Icon name="upload" />Load data</Link>
-          <Link to="/query" className={cn(buttonVariants({ variant: 'raised' }))}><Icon name="terminal" />New query</Link>
-        </div>
-      </header>
+      <PageHeader
+        title="Overview"
+        description="Your catalogs, how fresh they are, and the last two weeks of queries and runs."
+        actions={(
+          <>
+            <Link to="/data" className={buttonVariants()}><Icon name="upload" />Load data</Link>
+            <Link to="/query" className={cn(buttonVariants({ variant: 'raised' }))}><Icon name="terminal" />New query</Link>
+          </>
+        )}
+      />
 
       {firstRun && <FirstRunCard group={me.data?.groups?.[0] ?? 'your-group'} onDismiss={dismissFirstRun} />}
 
