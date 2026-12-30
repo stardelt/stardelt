@@ -425,7 +425,7 @@ def test_quality_task_rules_are_reported(tmp_path):
 
 def test_a_quality_task_cannot_also_give_sql(tmp_path):
     task_bundle(tmp_path, ["{name: gate, sql: select 1, quality: {checks: [{name: c, sql: 'select 2'}]}}"])
-    assert "task 'gate': give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot or delta-copy" in said(bundle.validate(tmp_path)[0])
+    assert "task 'gate': give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot, delta-copy or ingest-files" in said(bundle.validate(tmp_path)[0])
 
 
 def test_a_delta_snapshot_task_validates_and_renders(tmp_path):
@@ -543,6 +543,178 @@ def test_delta_copy_task_rules_are_reported(tmp_path):
         task_bundle(directory, tasks)
         problems = bundle.validate(directory)[0]
         assert problems[0][0] == "resources/gold.yaml (dev), task 'copy'", problems
+        assert expected in said(problems), problems
+
+
+def test_an_ingest_files_task_validates_and_renders(tmp_path):
+    """`ingest-files` (#4226): a volume or connection source with format, target and merge options."""
+    task_bundle(
+        tmp_path,
+        [
+            "{name: ingest, ingest-files: {volume: landing, prefix: 'events/', glob: '*.json', format: json, "
+            "target: warehouse.bronze.events, mode: merge, mergeKeys: [id, day], schemaEvolution: rescue, "
+            "quarantineTable: warehouse.meta.bad_events, checkpointTable: warehouse.meta.ingest_checkpoints, "
+            "formatOptions: {delimiter: ',', header: 'true'}}}"
+        ],
+    )
+    assert bundle.validate(tmp_path)[0] == []
+    problems, mode, specs = bundle.render(tmp_path, "prod", "alice")
+    assert (problems, mode) == ([], "production")
+    assert specs[0]["tasks"] == [
+        {
+            "name": "ingest",
+            "ingestFiles": {
+                "volume": "landing",
+                "prefix": "events/",
+                "glob": "*.json",
+                "format": "json",
+                "target": "warehouse.bronze.events",
+                "mode": "merge",
+                "mergeKeys": ["id", "day"],
+                "schemaEvolution": "rescue",
+                "quarantineTable": "warehouse.meta.bad_events",
+                "checkpointTable": "warehouse.meta.ingest_checkpoints",
+                "formatOptions": {"delimiter": ",", "header": "true"},
+            },
+        }
+    ]
+
+
+def test_an_ingest_files_task_accepts_a_connection_source_and_defaults(tmp_path):
+    task_bundle(
+        tmp_path,
+        [
+            "{name: ingest, connection: lake-s3, ingest-files: {format: csv, target: warehouse.bronze.events}}"
+        ],
+    )
+    assert bundle.validate(tmp_path)[0] == []
+    problems, _, specs = bundle.render(tmp_path, "prod", "alice")
+    assert problems == []
+    assert specs[0]["tasks"] == [
+        {
+            "name": "ingest",
+            "connection": "lake-s3",
+            "ingestFiles": {"format": "csv", "target": "warehouse.bronze.events"},
+        }
+    ]
+
+
+def test_ingest_files_task_rules_are_reported(tmp_path):
+    valid = "{format: json, target: warehouse.bronze.events, volume: landing}"
+    many_options = ", ".join(f"k{index}: v" for index in range(17))
+    many_keys = ", ".join(f"k{index}" for index in range(17))
+    rows = [
+        (
+            ["{name: ingest, ingest-files: landing}"],
+            "ingest-files must be a mapping with format, target, mode and schemaEvolution",
+        ),
+        (
+            ["{name: ingest, config: {file: x}, ingest-files: " + valid + "}"],
+            "an ingest-files task cannot set config: its parameters belong in ingestFiles",
+        ),
+        (
+            ["{name: ingest, connection: lake-s3, ingest-files: " + valid + "}"],
+            "an ingest-files task needs exactly one of ingestFiles.volume and connection",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events}}"],
+            "an ingest-files task needs exactly one of ingestFiles.volume and connection",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: Landing}}"],
+            "ingestFiles.volume must be a volume name (1 to 40 lower-case letters, digits and dashes, starting with a letter)",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: xml, target: warehouse.bronze.events, volume: landing}}"],
+            "ingest-files format must be csv, json or parquet",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, mode: upsert}}"],
+            "ingest-files mode must be append or merge",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, schemaEvolution: strict}}"],
+            "ingest-files schemaEvolution must be addColumns, rescue or fail",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, mode: merge}}"],
+            "an ingest-files task in merge mode needs at least one mergeKeys entry",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, mergeKeys: [id]}}"],
+            "an ingest-files task names mergeKeys only in merge mode",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, mode: merge, mergeKeys: [id, id]}}"],
+            "ingest-files mergeKeys must name each column once",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, mode: merge, mergeKeys: [" + many_keys + "]}}"],
+            "ingest-files mergeKeys names at most 16 columns",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, prefix: '../events'}}"],
+            "ingest-files prefix must be a relative path without .., // or a leading /",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, glob: '/events/*.json'}}"],
+            "ingest-files glob must be a relative path without .., // or a leading /",
+        ),
+        (
+            ['{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, prefix: "a\\\\b"}}'],
+            "ingest-files prefix must not contain backslash or control characters",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: bronze.events, volume: landing}}"],
+            "ingestFiles.target must be catalog.schema.table",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, quarantineTable: warehouse.bad}}"],
+            "ingestFiles.quarantineTable must be catalog.schema.table",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, checkpointTable: warehouse.meta.checkpoint.extra}}"],
+            "ingestFiles.checkpointTable must be catalog.schema.table",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, quarantineTable: warehouse.bronze.events}}"],
+            "ingestFiles target, quarantineTable and checkpointTable must name different tables",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, quarantineTable: warehouse.meta.audit, checkpointTable: warehouse.meta.audit}}"],
+            "ingestFiles target, quarantineTable and checkpointTable must name different tables",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, formatOptions: nope}}"],
+            "ingestFiles.formatOptions must be a mapping of option names to strings",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, formatOptions: {quote: 'x'}}}"],
+            "ingestFiles.formatOptions accepts only delimiter, header, encoding, multiline and compression (found `quote`)",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, formatOptions: {" + many_options + "}}}"],
+            "ingestFiles.formatOptions names at most 16 options",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, formatOptions: {header: '" + "x" * 257 + "'}}}"],
+            "ingestFiles.formatOptions values are at most 256 characters",
+        ),
+        (
+            ['{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, formatOptions: {header: "a\\\\b"}}}'],
+            "ingestFiles.formatOptions values must not contain backslash or control characters",
+        ),
+        (
+            ["{name: ingest, ingest-files: {format: json, target: warehouse.bronze.events, volume: landing, unknown: x}}"],
+            "ingest-files accepts only volume, prefix, glob, format, target, mode, mergeKeys, schemaEvolution, quarantineTable, checkpointTable and formatOptions (found `unknown`)",
+        ),
+    ]
+    for index, (tasks, expected) in enumerate(rows):
+        directory = tmp_path / f"row{index}"
+        directory.mkdir()
+        task_bundle(directory, tasks)
+        problems = bundle.validate(directory)[0]
+        assert problems[0][0] == "resources/gold.yaml (dev), task 'ingest'", problems
         assert expected in said(problems), problems
 
 
@@ -980,12 +1152,12 @@ def test_a_task_problem_names_the_file_and_the_task(tmp_path):
     task_bundle(tmp_path, ["{name: customer_ltv, sql: select 1, sqlFile: sql/schema.sql}"])
     problems, _, _ = bundle.validate(tmp_path, "prod")
     assert problems[0][0] == "resources/gold.yaml (prod), task 'customer_ltv'"
-    assert problems[0][1] == "give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot or delta-copy"
+    assert problems[0][1] == "give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot, delta-copy or ingest-files"
 
 
 def test_task_rules_are_reported(tmp_path):
     rows = [
-        (["{name: x, sql: select 1, sqlFile: sql/schema.sql}"], "task 'x': give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot or delta-copy"),
+        (["{name: x, sql: select 1, sqlFile: sql/schema.sql}"], "task 'x': give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot, delta-copy or ingest-files"),
         (["{name: x, sql: select 1}", "{name: x, sql: select 2}"], "the name is used twice"),
         (["{name: x, sql: select 1, dependsOn: [nope]}"], "dependsOn names 'nope'"),
         (["{name: a, sql: select 1, dependsOn: [b]}", "{name: b, sql: select 2, dependsOn: [a]}"], "dependsOn is a cycle"),

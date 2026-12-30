@@ -1172,10 +1172,11 @@ pub use stardelt_crds::model_endpoint::{
     default_max_tool_calls, default_model_purposes, default_send_logs,
 };
 pub use stardelt_crds::pipeline::{
-    AgentTool, Pipeline, PipelineAgent, PipelineAgentBudget, PipelineConcurrency, PipelineEngine,
-    PipelineNotify, PipelinePublish, PipelineRefresh, PipelineRetries, PipelineRun,
-    PipelineSchedule, PipelineSpec, PipelineStatus, PipelineTask, PipelineTrigger,
-    PipelineTriggerMode, QualityCheck, QualitySeverity, TaskKind,
+    AgentTool, IngestFormat, IngestMode, Pipeline, PipelineAgent, PipelineAgentBudget,
+    PipelineConcurrency, PipelineEngine, PipelineIngestFiles, PipelineNotify, PipelinePublish,
+    PipelineRefresh, PipelineRetries, PipelineRun, PipelineSchedule, PipelineSpec, PipelineStatus,
+    PipelineTask, PipelineTrigger, PipelineTriggerMode, QualityCheck, QualitySeverity,
+    SchemaEvolution, TaskKind,
 };
 pub use stardelt_crds::recipient::{Recipient, RecipientSpec, RecipientStatus};
 pub use stardelt_crds::service_principal::{
@@ -2324,6 +2325,7 @@ mod tests {
             refresh: None,
             full_refresh: Vec::new(),
             agent: None,
+            ingest_files: None,
         }
     }
 
@@ -3301,6 +3303,266 @@ spec:
     }
 
     #[test]
+    fn an_ingest_files_task_validates_and_round_trips() {
+        let yaml = r#"
+apiVersion: stardelt.io/v1alpha1
+kind: Pipeline
+metadata:
+  name: events-ingest
+spec:
+  tasks:
+    - name: load
+      kind: ingest-files
+      ingestFiles:
+        volume: landing
+        prefix: events/
+        glob: "*.json"
+        format: json
+        target: warehouse.bronze.events
+        mode: merge
+        mergeKeys: [id, day]
+        schemaEvolution: rescue
+        quarantineTable: warehouse.meta.bad_events
+        checkpointTable: warehouse.meta.ingest_checkpoints
+        formatOptions:
+          delimiter: ","
+          header: "true"
+"#;
+        let pipeline: Pipeline =
+            serde_yaml::from_str(yaml).expect("parse the ingest-files pipeline");
+        assert_eq!(pipeline.spec.validate(), Ok(()));
+        let task = &pipeline.spec.tasks[0];
+        let ingest = task.ingest_files.as_ref().expect("an ingestFiles block");
+        assert_eq!(ingest.volume.as_deref(), Some("landing"));
+        assert_eq!(ingest.format, IngestFormat::Json);
+        assert_eq!(ingest.mode, IngestMode::Merge);
+        assert_eq!(ingest.merge_keys, vec!["id", "day"]);
+        assert_eq!(ingest.schema_evolution, SchemaEvolution::Rescue);
+        assert_eq!(ingest.format_options.get("delimiter").unwrap(), ",");
+        let serialized = serde_json::to_value(&pipeline).expect("serializes");
+        assert_eq!(serialized["spec"]["tasks"][0]["kind"], "ingest-files");
+        let wire = &serialized["spec"]["tasks"][0]["ingestFiles"];
+        assert_eq!(wire["target"], "warehouse.bronze.events");
+        assert_eq!(wire["mergeKeys"], serde_json::json!(["id", "day"]));
+        assert_eq!(wire["schemaEvolution"], "rescue");
+        assert_eq!(wire["quarantineTable"], "warehouse.meta.bad_events");
+        assert_eq!(wire["checkpointTable"], "warehouse.meta.ingest_checkpoints");
+        assert_eq!(wire["formatOptions"]["header"], "true");
+        let back: Pipeline = serde_json::from_value(serialized.clone()).expect("reads back");
+        assert_eq!(serde_json::to_value(&back).unwrap(), serialized);
+        assert_eq!(
+            serde_json::to_value(TaskKind::IngestFiles).unwrap(),
+            "ingest-files"
+        );
+        assert_eq!(serde_json::to_value(IngestFormat::Csv).unwrap(), "csv");
+        assert_eq!(serde_json::to_value(IngestMode::Append).unwrap(), "append");
+        assert_eq!(
+            serde_json::to_value(SchemaEvolution::AddColumns).unwrap(),
+            "addColumns"
+        );
+
+        let defaults = r#"
+apiVersion: stardelt.io/v1alpha1
+kind: Pipeline
+metadata:
+  name: events-ingest-defaults
+spec:
+  tasks:
+    - name: load
+      kind: ingest-files
+      connection: lake-s3
+      ingestFiles:
+        format: csv
+        target: warehouse.bronze.events
+"#;
+        let parsed: Pipeline = serde_yaml::from_str(defaults).expect("parse defaults");
+        assert_eq!(parsed.spec.validate(), Ok(()));
+        let ingest = parsed.spec.tasks[0]
+            .ingest_files
+            .as_ref()
+            .expect("an ingestFiles block");
+        assert_eq!(ingest.volume, None);
+        assert_eq!(ingest.mode, IngestMode::Append);
+        assert_eq!(ingest.schema_evolution, SchemaEvolution::AddColumns);
+
+        let both = yaml.replace(
+            "      ingestFiles:\n",
+            "      connection: lake-s3\n      ingestFiles:\n",
+        );
+        let parsed: Pipeline = serde_yaml::from_str(&both).expect("parse both sources");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "an ingest-files task needs exactly one of ingestFiles.volume and connection"
+        );
+        let no_source = yaml.replace("        volume: landing\n", "");
+        let parsed: Pipeline = serde_yaml::from_str(&no_source).expect("parse no source");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "an ingest-files task needs exactly one of ingestFiles.volume and connection"
+        );
+
+        let with_config = yaml.replace(
+            "      kind: ingest-files\n",
+            "      kind: ingest-files\n      config:\n        key: value\n",
+        );
+        let parsed: Pipeline = serde_yaml::from_str(&with_config).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "an ingest-files task cannot set config: its parameters belong in ingestFiles"
+        );
+
+        let missing_block = yaml.replace("      ingestFiles:\n", "      somethingElse:\n");
+        let parsed: Pipeline = serde_yaml::from_str(&missing_block).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "an ingest-files task needs an ingestFiles block"
+        );
+
+        let on_sql = yaml.replace(
+            "      kind: ingest-files\n",
+            "      kind: sql\n      sql: select 1\n",
+        );
+        let parsed: Pipeline = serde_yaml::from_str(&on_sql).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "only an ingest-files task has an ingestFiles block"
+        );
+
+        let merge_without_keys = yaml.replace("        mergeKeys: [id, day]\n", "");
+        let parsed: Pipeline = serde_yaml::from_str(&merge_without_keys).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "an ingest-files task in merge mode needs at least one mergeKeys entry"
+        );
+
+        let append_with_keys = yaml.replace("        mode: merge\n", "        mode: append\n");
+        let parsed: Pipeline = serde_yaml::from_str(&append_with_keys).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "an ingest-files task names mergeKeys only in merge mode"
+        );
+
+        let duplicate_keys = yaml.replace("mergeKeys: [id, day]", "mergeKeys: [id, id]");
+        let parsed: Pipeline = serde_yaml::from_str(&duplicate_keys).expect("parse");
+        assert_eq!(
+            parsed.spec.validate().unwrap_err(),
+            "ingest-files mergeKeys must name each column once"
+        );
+
+        for (from, to, expected) in [
+            (
+                "        prefix: events/\n",
+                "        prefix: ../events/\n",
+                "ingest-files prefix must be a relative path without .., // or a leading /",
+            ),
+            (
+                "        glob: \"*.json\"\n",
+                "        glob: \"/events/*.json\"\n",
+                "ingest-files glob must be a relative path without .., // or a leading /",
+            ),
+            (
+                "        target: warehouse.bronze.events\n",
+                "        target: bronze.events\n",
+                "ingestFiles.target must be catalog.schema.table",
+            ),
+            (
+                "        quarantineTable: warehouse.meta.bad_events\n",
+                "        quarantineTable: warehouse.bronze.events\n",
+                "ingestFiles target, quarantineTable and checkpointTable must name different tables",
+            ),
+            (
+                "        checkpointTable: warehouse.meta.ingest_checkpoints\n",
+                "        checkpointTable: warehouse.bronze.events\n",
+                "ingestFiles target, quarantineTable and checkpointTable must name different tables",
+            ),
+            (
+                "          header: \"true\"\n",
+                "          quote: \"\"\n",
+                "ingestFiles.formatOptions accepts only delimiter, header, encoding, multiline and compression (found `quote`)",
+            ),
+            (
+                "          header: \"true\"\n",
+                "          header: \"true\\bad\"\n",
+                "ingestFiles.formatOptions values must not contain backslash or control characters",
+            ),
+        ] {
+            let changed = yaml.replace(from, to);
+            let parsed: Pipeline = serde_yaml::from_str(&changed).expect("parse");
+            assert_eq!(parsed.spec.validate().unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn the_generated_pipeline_crd_carries_the_ingest_files_task() {
+        let task = pipeline_task_schema();
+        assert!(task["properties"]["ingestFiles"].is_object());
+        assert!(
+            task["properties"]["kind"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind == "ingest-files")
+        );
+        let ingest = &task["properties"]["ingestFiles"];
+        let format_options = &ingest["properties"]["formatOptions"];
+        assert_eq!(format_options["maxProperties"], 16);
+        assert_eq!(format_options["additionalProperties"]["maxLength"], 256);
+        assert_eq!(ingest["properties"]["mergeKeys"]["maxItems"], 16);
+        assert_eq!(ingest["properties"]["mode"]["default"], "append");
+        assert_eq!(
+            ingest["properties"]["schemaEvolution"]["default"],
+            "addColumns"
+        );
+        for (rule, message) in [
+            (
+                "self.kind != 'ingest-files' || has(self.ingestFiles)",
+                "an ingest-files task needs an ingestFiles block",
+            ),
+            (
+                "self.kind == 'ingest-files' || !has(self.ingestFiles)",
+                "only an ingest-files task has an ingestFiles block",
+            ),
+            (
+                "self.kind != 'ingest-files' || !has(self.config) || size(self.config) == 0",
+                "an ingest-files task cannot set config: its parameters belong in ingestFiles",
+            ),
+            (
+                "self.kind != 'ingest-files' || !has(self.ingestFiles) || has(self.ingestFiles.volume) != has(self.connection)",
+                "an ingest-files task needs exactly one of ingestFiles.volume and connection",
+            ),
+            (
+                "self.kind != 'ingest-files' || !has(self.ingestFiles) || self.ingestFiles.mode != 'merge' || (has(self.ingestFiles.mergeKeys) && size(self.ingestFiles.mergeKeys) > 0)",
+                "an ingest-files task in merge mode needs at least one mergeKeys entry",
+            ),
+            (
+                "self.kind != 'ingest-files' || !has(self.ingestFiles) || self.ingestFiles.mode == 'merge' || !has(self.ingestFiles.mergeKeys) || size(self.ingestFiles.mergeKeys) == 0",
+                "an ingest-files task names mergeKeys only in merge mode",
+            ),
+            (
+                "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.mergeKeys) || self.ingestFiles.mergeKeys.all(k, self.ingestFiles.mergeKeys.exists_one(x, x == k))",
+                "ingest-files mergeKeys must name each column once",
+            ),
+            (
+                "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.prefix) || (!self.ingestFiles.prefix.contains('..') && !self.ingestFiles.prefix.contains('//') && !self.ingestFiles.prefix.startsWith('/'))",
+                "ingest-files prefix must be a relative path without .., // or a leading /",
+            ),
+            (
+                "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.glob) || (!self.ingestFiles.glob.contains('..') && !self.ingestFiles.glob.contains('//') && !self.ingestFiles.glob.startsWith('/'))",
+                "ingest-files glob must be a relative path without .., // or a leading /",
+            ),
+            (
+                "self.kind != 'ingest-files' || !has(self.ingestFiles) || ((!has(self.ingestFiles.quarantineTable) || self.ingestFiles.quarantineTable != self.ingestFiles.target) && (!has(self.ingestFiles.checkpointTable) || self.ingestFiles.checkpointTable != self.ingestFiles.target) && (!has(self.ingestFiles.quarantineTable) || !has(self.ingestFiles.checkpointTable) || self.ingestFiles.quarantineTable != self.ingestFiles.checkpointTable))",
+                "ingestFiles target, quarantineTable and checkpointTable must name different tables",
+            ),
+        ] {
+            assert!(
+                has_cel_rule(&task, rule, message),
+                "the task schema lacks `{message}`"
+            );
+        }
+    }
+
+    #[test]
     fn an_agent_task_defaults_image_model_and_tools() {
         let yaml = r#"
 apiVersion: stardelt.io/v1alpha1
@@ -3665,6 +3927,28 @@ spec:
         assert!(crd.contains("an agent image is `default` or ghcr.io/stardelt/agent"));
         assert!(crd.contains("an agent model is `default` or the name of a ModelEndpoint"));
         assert!(crd.contains("an agent task names each tool once"));
+        assert!(crd.contains("an ingest-files task needs an ingestFiles block"));
+        assert!(crd.contains("only an ingest-files task has an ingestFiles block"));
+        assert!(crd.contains("an ingest-files task cannot set config"));
+        assert!(crd.contains(
+            "an ingest-files task needs exactly one of ingestFiles.volume and connection"
+        ));
+        assert!(
+            crd.contains("an ingest-files task in merge mode needs at least one mergeKeys entry")
+        );
+        assert!(crd.contains("an ingest-files task names mergeKeys only in merge mode"));
+        assert!(crd.contains("ingest-files mergeKeys must name each column once"));
+        assert!(
+            crd.contains(
+                "ingest-files prefix must be a relative path without .., // or a leading /"
+            )
+        );
+        assert!(
+            crd.contains("ingest-files glob must be a relative path without .., // or a leading /")
+        );
+        assert!(crd.contains(
+            "ingestFiles target, quarantineTable and checkpointTable must name different tables"
+        ));
     }
 
     #[test]

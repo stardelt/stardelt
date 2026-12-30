@@ -52,6 +52,119 @@ pub enum TaskKind {
     /// `config.target` and `config.targetLocation`.
     #[serde(rename = "delta-copy")]
     DeltaCopy,
+    /// Declarative file ingestion (`#4127`): reads new files from a `Volume` or an S3
+    /// `Connection` into an Iceberg table according to the task's `ingestFiles` block.
+    #[serde(rename = "ingest-files")]
+    IngestFiles,
+}
+
+/// The file format an `ingest-files` task reads.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum IngestFormat {
+    Csv,
+    Json,
+    Parquet,
+}
+
+/// How an `ingest-files` task writes rows into its target table.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IngestMode {
+    /// Append new rows (the default).
+    #[default]
+    Append,
+    /// Merge rows on `mergeKeys`.
+    Merge,
+}
+
+/// What an `ingest-files` task does when new files carry columns the target table lacks.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaEvolution {
+    /// Add the new columns to the target table (the default).
+    #[default]
+    AddColumns,
+    /// Keep unmatched values in the rescue column rather than refusing the file.
+    Rescue,
+    /// Refuse the file when its schema differs.
+    Fail,
+}
+
+/// Bounded schema for an `ingest-files` task's `formatOptions` map. Kubernetes' CEL cost
+/// estimator refuses unbounded maps and strings, so the map and each value carry bounds.
+fn ingest_format_options_schema(_: &mut schemars::generate::SchemaGenerator) -> schemars::Schema {
+    serde_json::json!({
+        "type": "object",
+        "maxProperties": 16,
+        "additionalProperties": {
+            "type": "string",
+            "maxLength": 256
+        }
+    })
+    .try_into()
+    .expect("the schema literal above is valid JSON Schema")
+}
+
+/// The `ingestFiles` block of a `kind: ingest-files` task (`#4127`): a source (one of a
+/// `Volume` or an S3 `Connection`), an optional relative prefix and glob, the input format
+/// and target table, merge and schema-evolution behaviour, optional quarantine and
+/// checkpoint tables, and format options.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineIngestFiles {
+    /// Name of the `Volume` files are read from. Exactly one of `volume` and the task's
+    /// `connection` is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 40),
+        regex(pattern = r"^[a-z]([-a-z0-9]*[a-z0-9])?$")
+    )]
+    pub volume: Option<String>,
+    /// Relative key prefix inside the source; absent means the source root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 512))]
+    pub prefix: Option<String>,
+    /// Relative glob inside the source, for example `events/*.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 512))]
+    pub glob: Option<String>,
+    /// Input file format: `csv`, `json` or `parquet`.
+    pub format: IngestFormat,
+    /// Destination Iceberg table as `catalog.schema.table`.
+    #[schemars(
+        length(min = 1, max = 400),
+        regex(pattern = r"^[^\s.]+\.[^\s.]+\.[^\s.]+$")
+    )]
+    pub target: String,
+    /// `append` (the default) or `merge`.
+    #[serde(default)]
+    pub mode: IngestMode,
+    /// Columns that identify a row in `merge` mode; required there and refused otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16), inner(length(min = 1, max = 128)))]
+    pub merge_keys: Vec<String>,
+    /// How new columns are handled: `addColumns` (the default), `rescue` or `fail`.
+    #[serde(default)]
+    pub schema_evolution: SchemaEvolution,
+    /// Table that receives malformed rows, as `catalog.schema.table`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 400),
+        regex(pattern = r"^[^\s.]+\.[^\s.]+\.[^\s.]+$")
+    )]
+    pub quarantine_table: Option<String>,
+    /// Table that records the Iceberg checkpoint, as `catalog.schema.table`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 400),
+        regex(pattern = r"^[^\s.]+\.[^\s.]+\.[^\s.]+$")
+    )]
+    pub checkpoint_table: Option<String>,
+    /// Reader options for the input format; only the five allowed keys are accepted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(schema_with = "ingest_format_options_schema")]
+    pub format_options: BTreeMap<String, String>,
 }
 
 /// How a pipeline's writes reach the tables people read (WAP, nova#628).
@@ -303,6 +416,46 @@ fn default_agent_model() -> String {
     {
         "rule": "self.kind != 'agent' || !has(self.connection)",
         "message": "an agent task cannot name a connection: its pod reaches only Nova"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || has(self.ingestFiles)",
+        "message": "an ingest-files task needs an ingestFiles block"
+    },
+    {
+        "rule": "self.kind == 'ingest-files' || !has(self.ingestFiles)",
+        "message": "only an ingest-files task has an ingestFiles block"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || !has(self.config) || size(self.config) == 0",
+        "message": "an ingest-files task cannot set config: its parameters belong in ingestFiles"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || has(self.ingestFiles.volume) != has(self.connection)",
+        "message": "an ingest-files task needs exactly one of ingestFiles.volume and connection"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || self.ingestFiles.mode != 'merge' || (has(self.ingestFiles.mergeKeys) && size(self.ingestFiles.mergeKeys) > 0)",
+        "message": "an ingest-files task in merge mode needs at least one mergeKeys entry"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || self.ingestFiles.mode == 'merge' || !has(self.ingestFiles.mergeKeys) || size(self.ingestFiles.mergeKeys) == 0",
+        "message": "an ingest-files task names mergeKeys only in merge mode"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.mergeKeys) || self.ingestFiles.mergeKeys.all(k, self.ingestFiles.mergeKeys.exists_one(x, x == k))",
+        "message": "ingest-files mergeKeys must name each column once"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.prefix) || (!self.ingestFiles.prefix.contains('..') && !self.ingestFiles.prefix.contains('//') && !self.ingestFiles.prefix.startsWith('/'))",
+        "message": "ingest-files prefix must be a relative path without .., // or a leading /"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.glob) || (!self.ingestFiles.glob.contains('..') && !self.ingestFiles.glob.contains('//') && !self.ingestFiles.glob.startsWith('/'))",
+        "message": "ingest-files glob must be a relative path without .., // or a leading /"
+    },
+    {
+        "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || ((!has(self.ingestFiles.quarantineTable) || self.ingestFiles.quarantineTable != self.ingestFiles.target) && (!has(self.ingestFiles.checkpointTable) || self.ingestFiles.checkpointTable != self.ingestFiles.target) && (!has(self.ingestFiles.quarantineTable) || !has(self.ingestFiles.checkpointTable) || self.ingestFiles.quarantineTable != self.ingestFiles.checkpointTable))",
+        "message": "ingestFiles target, quarantineTable and checkpointTable must name different tables"
     }
 ]))]
 pub struct PipelineTask {
@@ -378,6 +531,14 @@ pub struct PipelineTask {
     /// a `kind: agent` task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<PipelineAgent>,
+    /// An `ingest-files` task's ingestion contract (`#4127`). Present only on a
+    /// `kind: ingest-files` task.
+    #[serde(
+        default,
+        rename = "ingestFiles",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ingest_files: Option<PipelineIngestFiles>,
 }
 
 /// Engine that orchestrates (and for `spark`, executes) the pipeline.
@@ -722,6 +883,184 @@ fn delta_task_config(word: &str, config: Option<&BTreeMap<String, String>>) -> R
     Ok(())
 }
 
+/// The `formatOptions` keys an `ingest-files` task accepts.
+const INGEST_FORMAT_OPTION_KEYS: [&str; 5] = [
+    "delimiter",
+    "header",
+    "encoding",
+    "multiline",
+    "compression",
+];
+
+/// Most characters one `ingest-files` `formatOptions` value may hold.
+const MAX_INGEST_FORMAT_OPTION_CHARS: usize = 256;
+
+fn ingest_volume_ok(volume: &str) -> bool {
+    volume.len() <= 40
+        && volume
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_lowercase)
+        && volume
+            .as_bytes()
+            .last()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && volume
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn inspect_path(value: &str) -> Result<(), &'static str> {
+    if value.is_empty()
+        || value.chars().count() > 512
+        || value.contains("..")
+        || value.contains("//")
+        || value.starts_with('/')
+    {
+        return Err("relative");
+    }
+    if value.contains('\\') || value.chars().any(char::is_control) {
+        return Err("characters");
+    }
+    Ok(())
+}
+
+fn ingest_table_ok(table: &str) -> bool {
+    table.chars().count() <= 400
+        && table.split('.').count() == 3
+        && table.split('.').all(|part| {
+            !part.is_empty()
+                && !part
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+        })
+}
+
+/// The `ingest-files` rules of [`PipelineSpec::validate`], with the same sentences as the CEL
+/// messages plus the shape and character rules the schema cannot express (`#4127`).
+fn validate_ingest_files_task(task: &PipelineTask) -> Result<(), String> {
+    if task.kind == TaskKind::IngestFiles {
+        if task.ingest_files.is_none() {
+            return Err("an ingest-files task needs an ingestFiles block".to_string());
+        }
+    } else if task.ingest_files.is_some() {
+        return Err("only an ingest-files task has an ingestFiles block".to_string());
+    }
+    let Some(ingest) = &task.ingest_files else {
+        return Ok(());
+    };
+    if !task.config.is_empty() {
+        return Err(
+            "an ingest-files task cannot set config: its parameters belong in ingestFiles"
+                .to_string(),
+        );
+    }
+    if ingest.volume.is_some() == task.connection.is_some() {
+        return Err(
+            "an ingest-files task needs exactly one of ingestFiles.volume and connection"
+                .to_string(),
+        );
+    }
+    if let Some(volume) = &ingest.volume
+        && !ingest_volume_ok(volume)
+    {
+        return Err(
+            "ingestFiles.volume must be a volume name (1 to 40 lower-case letters, digits and dashes, starting with a letter)"
+                .to_string(),
+        );
+    }
+    if ingest.mode == IngestMode::Merge && ingest.merge_keys.is_empty() {
+        return Err(
+            "an ingest-files task in merge mode needs at least one mergeKeys entry".to_string(),
+        );
+    }
+    if ingest.mode != IngestMode::Merge && !ingest.merge_keys.is_empty() {
+        return Err("an ingest-files task names mergeKeys only in merge mode".to_string());
+    }
+    if ingest.merge_keys.len() > 16 {
+        return Err("ingest-files mergeKeys names at most 16 columns".to_string());
+    }
+    if ingest.merge_keys.iter().any(|key| {
+        key.is_empty()
+            || key.chars().count() > 128
+            || key.contains('\\')
+            || key.chars().any(char::is_control)
+    }) {
+        return Err("ingest-files mergeKeys must name non-empty columns".to_string());
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    for key in &ingest.merge_keys {
+        if !keys.insert(key.as_str()) {
+            return Err("ingest-files mergeKeys must name each column once".to_string());
+        }
+    }
+    for (word, value) in [("prefix", &ingest.prefix), ("glob", &ingest.glob)] {
+        if let Some(value) = value {
+            match inspect_path(value) {
+                Ok(()) => {}
+                Err("relative") => {
+                    return Err(format!(
+                        "ingest-files {word} must be a relative path without .., // or a leading /"
+                    ));
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "ingest-files {word} must not contain backslash or control characters"
+                    ));
+                }
+            }
+        }
+    }
+    if ingest.format_options.len() > 16 {
+        return Err("ingestFiles.formatOptions names at most 16 options".to_string());
+    }
+    if let Some(key) = ingest
+        .format_options
+        .keys()
+        .find(|key| !INGEST_FORMAT_OPTION_KEYS.contains(&key.as_str()))
+    {
+        return Err(format!(
+            "ingestFiles.formatOptions accepts only delimiter, header, encoding, multiline and compression (found `{key}`)"
+        ));
+    }
+    for value in ingest.format_options.values() {
+        if value.chars().count() > MAX_INGEST_FORMAT_OPTION_CHARS {
+            return Err("ingestFiles.formatOptions values are at most 256 characters".to_string());
+        }
+        if value.contains('\\') || value.chars().any(char::is_control) {
+            return Err(
+                "ingestFiles.formatOptions values must not contain backslash or control characters"
+                    .to_string(),
+            );
+        }
+    }
+    if !ingest_table_ok(&ingest.target) {
+        return Err("ingestFiles.target must be catalog.schema.table".to_string());
+    }
+    for (name, table) in [
+        ("quarantineTable", &ingest.quarantine_table),
+        ("checkpointTable", &ingest.checkpoint_table),
+    ] {
+        if let Some(table) = table
+            && !ingest_table_ok(table)
+        {
+            return Err(format!("ingestFiles.{name} must be catalog.schema.table"));
+        }
+    }
+    let quarantine = ingest.quarantine_table.as_deref();
+    let checkpoint = ingest.checkpoint_table.as_deref();
+    if quarantine == Some(ingest.target.as_str())
+        || checkpoint == Some(ingest.target.as_str())
+        || (quarantine.is_some() && quarantine == checkpoint)
+    {
+        return Err(
+            "ingestFiles target, quarantineTable and checkpointTable must name different tables"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// A notebook file name: 1 to 128 characters from `[A-Za-z0-9._ -]`, starting
 /// with a letter or digit and ending in `.ipynb`. The task's CEL rule spells the
 /// same regular expression for admission.
@@ -946,6 +1285,7 @@ impl PipelineSpec {
                 delta_task_config("delta-copy", Some(&task.config))?;
             }
             validate_agent_task(task)?;
+            validate_ingest_files_task(task)?;
             if let Some(connection) = &task.connection {
                 if !connection_name_ok(connection) {
                     return Err(format!(
@@ -1292,5 +1632,275 @@ mod tests {
             delta_task_config("delta-snapshot", Some(&shared)),
             Err(DELTA_SNAPSHOT_SHARED_LOCATION.to_string())
         );
+    }
+
+    fn ingest_task() -> PipelineTask {
+        PipelineTask {
+            name: "ingest".into(),
+            kind: TaskKind::IngestFiles,
+            depends_on: Vec::new(),
+            sql: None,
+            warehouse: None,
+            connection: None,
+            config: BTreeMap::new(),
+            writes: Vec::new(),
+            checks: Vec::new(),
+            project: None,
+            files: BTreeMap::new(),
+            refresh: None,
+            full_refresh: Vec::new(),
+            agent: None,
+            ingest_files: Some(PipelineIngestFiles {
+                volume: Some("landing".into()),
+                prefix: Some("events/".into()),
+                glob: Some("*.json".into()),
+                format: IngestFormat::Json,
+                target: "warehouse.bronze.events".into(),
+                mode: IngestMode::Append,
+                merge_keys: Vec::new(),
+                schema_evolution: SchemaEvolution::AddColumns,
+                quarantine_table: None,
+                checkpoint_table: Some("warehouse.meta.ingest_checkpoints".into()),
+                format_options: BTreeMap::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn ingest_files_task_accepts_a_volume_source_and_a_connection_source() {
+        let task = ingest_task();
+        assert_eq!(validate_ingest_files_task(&task), Ok(()));
+
+        let mut with_connection = ingest_task();
+        with_connection.ingest_files.as_mut().unwrap().volume = None;
+        with_connection.connection = Some("lake-s3".into());
+        assert_eq!(validate_ingest_files_task(&with_connection), Ok(()));
+    }
+
+    #[test]
+    fn ingest_files_task_requires_exactly_one_source_and_no_config() {
+        let mut missing = ingest_task();
+        missing.ingest_files = None;
+        assert_eq!(
+            validate_ingest_files_task(&missing).unwrap_err(),
+            "an ingest-files task needs an ingestFiles block"
+        );
+
+        let mut on_other_kind = ingest_task();
+        on_other_kind.kind = TaskKind::Sql;
+        assert_eq!(
+            validate_ingest_files_task(&on_other_kind).unwrap_err(),
+            "only an ingest-files task has an ingestFiles block"
+        );
+
+        let mut both = ingest_task();
+        both.connection = Some("lake-s3".into());
+        assert_eq!(
+            validate_ingest_files_task(&both).unwrap_err(),
+            "an ingest-files task needs exactly one of ingestFiles.volume and connection"
+        );
+
+        let mut neither = ingest_task();
+        neither.ingest_files.as_mut().unwrap().volume = None;
+        assert_eq!(
+            validate_ingest_files_task(&neither).unwrap_err(),
+            "an ingest-files task needs exactly one of ingestFiles.volume and connection"
+        );
+
+        let mut with_config = ingest_task();
+        with_config.config.insert("anything".into(), "value".into());
+        assert_eq!(
+            validate_ingest_files_task(&with_config).unwrap_err(),
+            "an ingest-files task cannot set config: its parameters belong in ingestFiles"
+        );
+
+        for volume in ["", "Upper", "-leading", "trailing-", "has_underscore"] {
+            let mut bad = ingest_task();
+            bad.ingest_files.as_mut().unwrap().volume = Some(volume.into());
+            assert_eq!(
+                validate_ingest_files_task(&bad).unwrap_err(),
+                "ingestFiles.volume must be a volume name (1 to 40 lower-case letters, digits and dashes, starting with a letter)"
+            );
+        }
+    }
+
+    #[test]
+    fn ingest_files_task_enforces_merge_keys() {
+        let mut merge = ingest_task();
+        {
+            let ingest = merge.ingest_files.as_mut().unwrap();
+            ingest.mode = IngestMode::Merge;
+            ingest.merge_keys = vec!["id".into(), "day".into()];
+        }
+        assert_eq!(validate_ingest_files_task(&merge), Ok(()));
+
+        let mut no_keys = merge.clone();
+        no_keys.ingest_files.as_mut().unwrap().merge_keys.clear();
+        assert_eq!(
+            validate_ingest_files_task(&no_keys).unwrap_err(),
+            "an ingest-files task in merge mode needs at least one mergeKeys entry"
+        );
+
+        let mut append_keys = ingest_task();
+        append_keys.ingest_files.as_mut().unwrap().merge_keys = vec!["id".into()];
+        assert_eq!(
+            validate_ingest_files_task(&append_keys).unwrap_err(),
+            "an ingest-files task names mergeKeys only in merge mode"
+        );
+
+        let mut duplicate = merge.clone();
+        duplicate.ingest_files.as_mut().unwrap().merge_keys = vec!["id".into(), "id".into()];
+        assert_eq!(
+            validate_ingest_files_task(&duplicate).unwrap_err(),
+            "ingest-files mergeKeys must name each column once"
+        );
+
+        let mut too_many = merge.clone();
+        too_many.ingest_files.as_mut().unwrap().merge_keys =
+            (0..17).map(|index| format!("key{index}")).collect();
+        assert_eq!(
+            validate_ingest_files_task(&too_many).unwrap_err(),
+            "ingest-files mergeKeys names at most 16 columns"
+        );
+
+        for key in ["", "has\\backslash", "line\nbreak"] {
+            let mut bad = merge.clone();
+            bad.ingest_files.as_mut().unwrap().merge_keys = vec![key.into()];
+            assert_eq!(
+                validate_ingest_files_task(&bad).unwrap_err(),
+                "ingest-files mergeKeys must name non-empty columns"
+            );
+        }
+    }
+
+    #[test]
+    fn ingest_files_task_requires_relative_paths_and_three_part_tables() {
+        for value in ["../secret", "a//b", "/absolute"] {
+            for field in ["prefix", "glob"] {
+                let mut bad = ingest_task();
+                let ingest = bad.ingest_files.as_mut().unwrap();
+                if field == "prefix" {
+                    ingest.prefix = Some(value.into());
+                } else {
+                    ingest.glob = Some(value.into());
+                }
+                assert_eq!(
+                    validate_ingest_files_task(&bad).unwrap_err(),
+                    format!(
+                        "ingest-files {field} must be a relative path without .., // or a leading /"
+                    )
+                );
+            }
+        }
+        for value in ["has\\backslash", "line\nbreak"] {
+            let mut bad = ingest_task();
+            bad.ingest_files.as_mut().unwrap().prefix = Some(value.into());
+            assert_eq!(
+                validate_ingest_files_task(&bad).unwrap_err(),
+                "ingest-files prefix must not contain backslash or control characters"
+            );
+        }
+
+        let mut bad_target = ingest_task();
+        bad_target.ingest_files.as_mut().unwrap().target = "warehouse.events".into();
+        assert_eq!(
+            validate_ingest_files_task(&bad_target).unwrap_err(),
+            "ingestFiles.target must be catalog.schema.table"
+        );
+
+        let mut bad_quarantine = ingest_task();
+        bad_quarantine
+            .ingest_files
+            .as_mut()
+            .unwrap()
+            .quarantine_table = Some("warehouse.bronze".into());
+        assert_eq!(
+            validate_ingest_files_task(&bad_quarantine).unwrap_err(),
+            "ingestFiles.quarantineTable must be catalog.schema.table"
+        );
+
+        let mut bad_checkpoint = ingest_task();
+        bad_checkpoint
+            .ingest_files
+            .as_mut()
+            .unwrap()
+            .checkpoint_table = Some("warehouse.meta.checkpoints.extra".into());
+        assert_eq!(
+            validate_ingest_files_task(&bad_checkpoint).unwrap_err(),
+            "ingestFiles.checkpointTable must be catalog.schema.table"
+        );
+
+        for (quarantine, checkpoint) in [
+            (Some("warehouse.bronze.events"), None),
+            (None, Some("warehouse.bronze.events")),
+            (Some("warehouse.meta.audit"), Some("warehouse.meta.audit")),
+        ] {
+            let mut bad = ingest_task();
+            let ingest = bad.ingest_files.as_mut().unwrap();
+            ingest.quarantine_table = quarantine.map(str::to_string);
+            ingest.checkpoint_table = checkpoint.map(str::to_string);
+            assert_eq!(
+                validate_ingest_files_task(&bad).unwrap_err(),
+                "ingestFiles target, quarantineTable and checkpointTable must name different tables"
+            );
+        }
+    }
+
+    #[test]
+    fn ingest_files_task_bounds_and_allowlists_format_options() {
+        let mut good = ingest_task();
+        good.ingest_files.as_mut().unwrap().format_options = config(&[
+            ("delimiter", ","),
+            ("header", "true"),
+            ("encoding", "UTF-8"),
+            ("multiline", "false"),
+            ("compression", "gzip"),
+        ]);
+        assert_eq!(validate_ingest_files_task(&good), Ok(()));
+
+        let mut unknown = good.clone();
+        unknown
+            .ingest_files
+            .as_mut()
+            .unwrap()
+            .format_options
+            .insert("quote".into(), "\"".into());
+        assert_eq!(
+            validate_ingest_files_task(&unknown).unwrap_err(),
+            "ingestFiles.formatOptions accepts only delimiter, header, encoding, multiline and compression (found `quote`)"
+        );
+
+        let mut too_many = ingest_task();
+        too_many.ingest_files.as_mut().unwrap().format_options =
+            (0..17).map(|i| (format!("k{i}"), "v".into())).collect();
+        assert_eq!(
+            validate_ingest_files_task(&too_many).unwrap_err(),
+            "ingestFiles.formatOptions names at most 16 options"
+        );
+
+        let mut too_long = ingest_task();
+        too_long
+            .ingest_files
+            .as_mut()
+            .unwrap()
+            .format_options
+            .insert("delimiter".into(), "x".repeat(257));
+        assert_eq!(
+            validate_ingest_files_task(&too_long).unwrap_err(),
+            "ingestFiles.formatOptions values are at most 256 characters"
+        );
+
+        for value in ["has\\backslash", "line\nbreak"] {
+            let mut bad = ingest_task();
+            bad.ingest_files
+                .as_mut()
+                .unwrap()
+                .format_options
+                .insert("delimiter".into(), value.into());
+            assert_eq!(
+                validate_ingest_files_task(&bad).unwrap_err(),
+                "ingestFiles.formatOptions values must not contain backslash or control characters"
+            );
+        }
     }
 }

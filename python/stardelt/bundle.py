@@ -52,6 +52,13 @@ DELTA_SNAPSHOT_ONLY_KEYS = "a delta-snapshot task accepts only config.source, co
 DELTA_SNAPSHOT_BAD_LOCATION = "delta-snapshot config.source and config.targetLocation must be s3://<bucket>/<prefix> locations"
 DELTA_SNAPSHOT_BAD_TARGET = "delta-snapshot config.target must be <catalog>.<namespace>.<table>"
 DELTA_SNAPSHOT_SHARED_LOCATION = "delta-snapshot config.targetLocation must be a separate empty location, not the source, inside it or above it"
+INGEST_KEYS = ("volume", "prefix", "glob", "format", "target", "mode", "mergeKeys", "schemaEvolution", "quarantineTable", "checkpointTable", "formatOptions")
+INGEST_FORMATS = ("csv", "json", "parquet")
+INGEST_MODES = ("append", "merge")
+INGEST_SCHEMA_EVOLUTIONS = ("addColumns", "rescue", "fail")
+INGEST_FORMAT_OPTION_KEYS = ("delimiter", "header", "encoding", "multiline", "compression")
+INGEST_VOLUME = re.compile(r"^[a-z]([-a-z0-9]*[a-z0-9])?$")
+INGEST_TABLE = re.compile(r"^[^\s.]+\.[^\s.]+\.[^\s.]+$")
 QUALITY_KEYS = ("name", "sql", "severity")
 QUALITY_SEVERITIES = ("error", "warn")
 CHECK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
@@ -576,6 +583,122 @@ def _delta_copy_problems(where, task):
     return _delta_problems(where, task, "delta-copy")
 
 
+def _ingest_control_or_backslash(value):
+    return "\\" in value or any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value)
+
+
+def _ingest_table_ok(table):
+    return (
+        isinstance(table, str)
+        and len(table) <= 400
+        and INGEST_TABLE.match(table) is not None
+        and not _ingest_control_or_backslash(table)
+    )
+
+
+def _ingest_path_problems(where, field, value):
+    relative = f"ingest-files {field} must be a relative path without .., // or a leading /"
+    characters = f"ingest-files {field} must not contain backslash or control characters"
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= 512
+        or ".." in value
+        or "//" in value
+        or value.startswith("/")
+    ):
+        return [(where, relative)]
+    if _ingest_control_or_backslash(value):
+        return [(where, characters)]
+    return []
+
+
+def _ingest_files_problems(where, task):
+    """What an ``ingest-files`` task must say, offline — the CRD's ingestFiles rules."""
+    if "ingest-files" not in task:
+        return []
+    values = task["ingest-files"]
+    if not isinstance(values, dict):
+        return [(where, "ingest-files must be a mapping with format, target, mode and schemaEvolution")]
+    problems = []
+    if task.get("config"):
+        problems.append((where, "an ingest-files task cannot set config: its parameters belong in ingestFiles"))
+    has_volume = "volume" in values
+    has_connection = "connection" in task
+    if has_volume == has_connection:
+        problems.append((where, "an ingest-files task needs exactly one of ingestFiles.volume and connection"))
+    if has_volume:
+        volume = values.get("volume")
+        if (
+            not isinstance(volume, str)
+            or not 1 <= len(volume) <= 40
+            or INGEST_VOLUME.match(volume) is None
+        ):
+            problems.append((where, "ingestFiles.volume must be a volume name (1 to 40 lower-case letters, digits and dashes, starting with a letter)"))
+    fmt = values.get("format")
+    if fmt not in INGEST_FORMATS:
+        problems.append((where, "ingest-files format must be csv, json or parquet"))
+    mode = values.get("mode", "append")
+    if mode not in INGEST_MODES:
+        problems.append((where, "ingest-files mode must be append or merge"))
+    evolution = values.get("schemaEvolution", "addColumns")
+    if evolution not in INGEST_SCHEMA_EVOLUTIONS:
+        problems.append((where, "ingest-files schemaEvolution must be addColumns, rescue or fail"))
+    merge_keys = values.get("mergeKeys", [])
+    if not isinstance(merge_keys, list) or not all(isinstance(key, str) for key in merge_keys):
+        problems.append((where, "ingest-files mergeKeys must be a list of column names"))
+        merge_keys = []
+    else:
+        if len(merge_keys) > 16:
+            problems.append((where, "ingest-files mergeKeys names at most 16 columns"))
+        if any(not key or len(key) > 128 or _ingest_control_or_backslash(key) for key in merge_keys):
+            problems.append((where, "ingest-files mergeKeys must name non-empty columns"))
+        if len(set(merge_keys)) != len(merge_keys):
+            problems.append((where, "ingest-files mergeKeys must name each column once"))
+    if mode == "merge" and not merge_keys:
+        problems.append((where, "an ingest-files task in merge mode needs at least one mergeKeys entry"))
+    if mode == "append" and merge_keys:
+        problems.append((where, "an ingest-files task names mergeKeys only in merge mode"))
+    for field in ("prefix", "glob"):
+        if field in values:
+            problems.extend(_ingest_path_problems(where, field, values[field]))
+    target = values.get("target")
+    if not _ingest_table_ok(target):
+        problems.append((where, "ingestFiles.target must be catalog.schema.table"))
+    for field in ("quarantineTable", "checkpointTable"):
+        if field in values and not _ingest_table_ok(values[field]):
+            problems.append((where, f"ingestFiles.{field} must be catalog.schema.table"))
+    present_tables = [target]
+    if "quarantineTable" in values:
+        present_tables.append(values["quarantineTable"])
+    if "checkpointTable" in values:
+        present_tables.append(values["checkpointTable"])
+    named_tables = [table for table in present_tables if isinstance(table, str)]
+    if len(set(named_tables)) != len(named_tables):
+        problems.append((where, "ingestFiles target, quarantineTable and checkpointTable must name different tables"))
+    options = values.get("formatOptions", {})
+    if not isinstance(options, dict):
+        problems.append((where, "ingestFiles.formatOptions must be a mapping of option names to strings"))
+    else:
+        if len(options) > 16:
+            problems.append((where, "ingestFiles.formatOptions names at most 16 options"))
+        for option, value in options.items():
+            if not isinstance(value, str) or len(value) > 256:
+                problems.append((where, "ingestFiles.formatOptions values are at most 256 characters"))
+                break
+            if _ingest_control_or_backslash(value):
+                problems.append((where, "ingestFiles.formatOptions values must not contain backslash or control characters"))
+                break
+        for option in options:
+            if option not in INGEST_FORMAT_OPTION_KEYS:
+                problems.append((where, f"ingestFiles.formatOptions accepts only delimiter, header, encoding, multiline and compression (found `{option}`)"))
+                break
+    for key in values:
+        if key not in INGEST_KEYS:
+            problems.append((where, f"ingest-files accepts only volume, prefix, glob, format, target, mode, mergeKeys, schemaEvolution, quarantineTable, checkpointTable and formatOptions (found `{key}`)"))
+            break
+    return problems
+
+
 def _quality_problems(where, quality):
     """What a ``quality`` task's checks must say, offline — the loader's own rules and sentences."""
     if quality is None:
@@ -809,7 +932,7 @@ def _statement_count_problem(at, text):
 
 def _task_problems(where, tasks, files, root):
     """What a ``tasks`` list must say, offline: names, one source each (``sql``, ``sqlFile``, ``notebook``,
-    ``python``, ``dbt``, ``quality``, ``spark-pipeline``, ``delta-snapshot`` or ``delta-copy``), and the dependency graph."""
+    ``python``, ``dbt``, ``quality``, ``spark-pipeline``, ``delta-snapshot``, ``delta-copy`` or ``ingest-files``), and the dependency graph."""
     problems = []
     if not isinstance(tasks, list) or not tasks:
         return [(where, "tasks must be a non-empty list")]
@@ -828,14 +951,15 @@ def _task_problems(where, tasks, files, root):
         if name in names:
             problems.append((at, "the name is used twice"))
         names.append(name)
-        given = [k for k in ("sql", "sqlFile", "notebook", "python", "dbt", "quality", "spark-pipeline", "delta-snapshot", "delta-copy") if k in task]
+        given = [k for k in ("sql", "sqlFile", "notebook", "python", "dbt", "quality", "spark-pipeline", "delta-snapshot", "delta-copy", "ingest-files") if k in task]
         if len(given) != 1:
-            problems.append((at, "give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot or delta-copy"))
+            problems.append((at, "give exactly one of sql, sqlFile, notebook, dbt, quality, python, spark-pipeline, delta-snapshot, delta-copy or ingest-files"))
         problems.extend(_dbt_problems(at, task.get("dbt"), root))
         problems.extend(_quality_problems(at, task.get("quality")))
         problems.extend(_spark_pipeline_problems(at, task, root))
         problems.extend(_delta_snapshot_problems(at, task))
         problems.extend(_delta_copy_problems(at, task))
+        problems.extend(_ingest_files_problems(at, task))
         if "sqlFile" in task and task["sqlFile"] not in files:
             problems.append((at, f"sqlFile {task['sqlFile']!r} is not among the bundle's files"))
         if isinstance(task.get("sql"), str):

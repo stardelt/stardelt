@@ -319,6 +319,109 @@
                 "maxItems": 32,
                 "type": "array"
               },
+              "ingestFiles": {
+                "description": "An `ingest-files` task's ingestion contract (`#4127`). Present only on a\n`kind: ingest-files` task.",
+                "nullable": true,
+                "properties": {
+                  "checkpointTable": {
+                    "description": "Table that records the Iceberg checkpoint, as `catalog.schema.table`.",
+                    "maxLength": 400,
+                    "minLength": 1,
+                    "nullable": true,
+                    "pattern": "^[^\\s.]+\\.[^\\s.]+\\.[^\\s.]+$",
+                    "type": "string"
+                  },
+                  "format": {
+                    "description": "Input file format: `csv`, `json` or `parquet`.",
+                    "enum": [
+                      "csv",
+                      "json",
+                      "parquet"
+                    ],
+                    "type": "string"
+                  },
+                  "formatOptions": {
+                    "additionalProperties": {
+                      "maxLength": 256,
+                      "type": "string"
+                    },
+                    "description": "Reader options for the input format; only the five allowed keys are accepted.",
+                    "maxProperties": 16,
+                    "type": "object"
+                  },
+                  "glob": {
+                    "description": "Relative glob inside the source, for example `events/*.json`.",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "mergeKeys": {
+                    "description": "Columns that identify a row in `merge` mode; required there and refused otherwise.",
+                    "items": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  },
+                  "mode": {
+                    "default": "append",
+                    "description": "`append` (the default) or `merge`.",
+                    "enum": [
+                      "append",
+                      "merge"
+                    ],
+                    "type": "string"
+                  },
+                  "prefix": {
+                    "description": "Relative key prefix inside the source; absent means the source root.",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "quarantineTable": {
+                    "description": "Table that receives malformed rows, as `catalog.schema.table`.",
+                    "maxLength": 400,
+                    "minLength": 1,
+                    "nullable": true,
+                    "pattern": "^[^\\s.]+\\.[^\\s.]+\\.[^\\s.]+$",
+                    "type": "string"
+                  },
+                  "schemaEvolution": {
+                    "default": "addColumns",
+                    "description": "How new columns are handled: `addColumns` (the default), `rescue` or `fail`.",
+                    "enum": [
+                      "addColumns",
+                      "rescue",
+                      "fail"
+                    ],
+                    "type": "string"
+                  },
+                  "target": {
+                    "description": "Destination Iceberg table as `catalog.schema.table`.",
+                    "maxLength": 400,
+                    "minLength": 1,
+                    "pattern": "^[^\\s.]+\\.[^\\s.]+\\.[^\\s.]+$",
+                    "type": "string"
+                  },
+                  "volume": {
+                    "description": "Name of the `Volume` files are read from. Exactly one of `volume` and the task's\n`connection` is required.",
+                    "maxLength": 40,
+                    "minLength": 1,
+                    "nullable": true,
+                    "pattern": "^[a-z]([-a-z0-9]*[a-z0-9])?$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "format",
+                  "target"
+                ],
+                "type": "object"
+              },
               "kind": {
                 "description": "What a pipeline task does — the task contract behind `Pipeline`\n(master spec §5, plugs 6, 7 and 12). `sql`, `notebook` (scheduled jobs\nphases J0 and J1), `python` (a published `.py` file, #14), `dbt`, `quality`,\n`spark-pipeline` run today; `agent` (#26), `delta-snapshot` (#81, slice 3) and `delta-copy`\n(#81, slice 3b) declare their contracts here.",
                 "enum": [
@@ -330,7 +433,8 @@
                   "spark-pipeline",
                   "agent",
                   "delta-snapshot",
-                  "delta-copy"
+                  "delta-copy",
+                  "ingest-files"
                 ],
                 "type": "string"
               },
@@ -483,6 +587,46 @@
               {
                 "message": "an agent task cannot name a connection: its pod reaches only Nova",
                 "rule": "self.kind != 'agent' || !has(self.connection)"
+              },
+              {
+                "message": "an ingest-files task needs an ingestFiles block",
+                "rule": "self.kind != 'ingest-files' || has(self.ingestFiles)"
+              },
+              {
+                "message": "only an ingest-files task has an ingestFiles block",
+                "rule": "self.kind == 'ingest-files' || !has(self.ingestFiles)"
+              },
+              {
+                "message": "an ingest-files task cannot set config: its parameters belong in ingestFiles",
+                "rule": "self.kind != 'ingest-files' || !has(self.config) || size(self.config) == 0"
+              },
+              {
+                "message": "an ingest-files task needs exactly one of ingestFiles.volume and connection",
+                "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || has(self.ingestFiles.volume) != has(self.connection)"
+              },
+              {
+                "message": "an ingest-files task in merge mode needs at least one mergeKeys entry",
+                "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || self.ingestFiles.mode != 'merge' || (has(self.ingestFiles.mergeKeys) && size(self.ingestFiles.mergeKeys) > 0)"
+              },
+              {
+                "message": "an ingest-files task names mergeKeys only in merge mode",
+                "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || self.ingestFiles.mode == 'merge' || !has(self.ingestFiles.mergeKeys) || size(self.ingestFiles.mergeKeys) == 0"
+              },
+              {
+                "message": "ingest-files mergeKeys must name each column once",
+                "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.mergeKeys) || self.ingestFiles.mergeKeys.all(k, self.ingestFiles.mergeKeys.exists_one(x, x == k))"
+              },
+              {
+                "message": "ingest-files prefix must be a relative path without .., // or a leading /",
+                "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.prefix) || (!self.ingestFiles.prefix.contains('..') && !self.ingestFiles.prefix.contains('//') && !self.ingestFiles.prefix.startsWith('/'))"
+              },
+              {
+                "message": "ingest-files glob must be a relative path without .., // or a leading /",
+                "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || !has(self.ingestFiles.glob) || (!self.ingestFiles.glob.contains('..') && !self.ingestFiles.glob.contains('//') && !self.ingestFiles.glob.startsWith('/'))"
+              },
+              {
+                "message": "ingestFiles target, quarantineTable and checkpointTable must name different tables",
+                "rule": "self.kind != 'ingest-files' || !has(self.ingestFiles) || ((!has(self.ingestFiles.quarantineTable) || self.ingestFiles.quarantineTable != self.ingestFiles.target) && (!has(self.ingestFiles.checkpointTable) || self.ingestFiles.checkpointTable != self.ingestFiles.target) && (!has(self.ingestFiles.quarantineTable) || !has(self.ingestFiles.checkpointTable) || self.ingestFiles.quarantineTable != self.ingestFiles.checkpointTable))"
               }
             ]
           },

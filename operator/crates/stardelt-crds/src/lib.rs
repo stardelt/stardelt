@@ -8,6 +8,8 @@ pub mod connection_key_ref;
 pub mod deploy_stage;
 pub mod model_endpoint;
 pub mod pipeline;
+
+pub use pipeline::{IngestFormat, IngestMode, PipelineIngestFiles, SchemaEvolution};
 pub mod recipient;
 pub mod service_principal;
 pub mod share;
