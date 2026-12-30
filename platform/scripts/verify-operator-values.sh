@@ -111,7 +111,10 @@ total_pass=0
 total_fail=0
 
 check_contains() { # label, haystack, needle
-  if printf '%s' "$2" | grep -qF -- "$3"; then
+  # A here-string/pattern match, not `printf | grep -q`: under `set -o pipefail` grep exits
+  # as soon as it matches and printf's remaining write can fail with SIGPIPE (141), turning
+  # a match found early in a long document into a spurious miss on a busy runner.
+  if [[ "$2" == *"$3"* ]]; then
     PASS_LINES+=("✓ $1")
     pass=$((pass + 1))
   else

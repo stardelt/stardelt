@@ -138,12 +138,12 @@ jobs:
       - name: The operator's source carries this repository's Nova pin
         run: python3 scripts/check_golden_image.py --source
 
-      # A pull request cannot prove a build that does not exist yet: the pinned operator image is
-      # the build of an earlier commit. `main` is where the shipped half is knowable, and the
-      # merge -> operator / Image -> pin rollup cycle brings it level within minutes.
-      - name: The pinned operator image ships this repository's Nova pin
-        if: github.event_name == 'push'
-        run: python3 scripts/check_golden_image.py
+      # A pull request cannot prove a build that does not exist yet, and since #4257 the pins
+      # move only on the weekly checkpoint: the rollup squash commit pins the operator build of
+      # the previous commit, so the pinned image trails this repository's Nova pin until the
+      # next rollup. The pinned-image half is a release gate (`scripts/release/cut.sh`) and
+      # runs in the manual `platform-pin-freshness` dispatch after the second rollup has
+      # landed; `--source` above keeps the operator source honest on every push.
 
   # ---------------------------------------------------------------------------
   # helm template each chart with its values file

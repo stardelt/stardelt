@@ -1,12 +1,20 @@
 name: "operator / Golden pins"
 
 # The golden image constants live in this repository; the pins they must equal live in
-# stardelt-platform. Once a day, file one ready ticket when the Nova golden lags
-# (operator#545). No cross-repository secret: an issue needs none, and a pull request
-# opened with GITHUB_TOKEN would get no CI run (GitHub suppresses those events).
+# platform/. A push to `main` that moves either file (the weekly rollup's squash merge or a
+# release cut) checks the golden, with the Sunday schedule as a backstop, and files one
+# ready ticket when the Nova golden lags (operator#545). Daily checks filed stale issues
+# against `:dev` builds between weekly rollups (#4257). No cross-repository secret: an
+# issue needs none, and a pull request opened with GITHUB_TOKEN would get no CI run
+# (GitHub suppresses those events).
 
 on:
-  schedule: [{ cron: "17 5 * * *" }]
+  push:
+    branches: [main]
+    paths:
+      - platform/manifests/nova-deployment.yaml
+      - operator/crates/stardelt-operator/src/provision.rs
+  schedule: [{cron: "17 6 * * 0"}]  # Sunday 06:17 UTC, backstop if the rollup did not run
   workflow_dispatch:
 
 permissions:

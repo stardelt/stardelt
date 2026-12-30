@@ -45,9 +45,11 @@ Outside this repository, next to it in the workspace: `stardelt-docs/` (public d
   carries the same tag on the released digest.
 - **The notebook library installs from here:** `stardelt @ git+https://github.com/stardelt/stardelt@<commit or v0.0.N>#subdirectory=python`
   or the wheel of a release (#128). Nothing builds from the archived repositories; they are private.
-- **Pin rollup.** `platform-pin-rollup.yml` refreshes the pins in one branch (`chore/pin-rollup`) after each
-  push to main that rebuilds a pinned image — `platform / Image`, `operator / Image`, `nova / Image` and
-  `demos / CI`. Without `PIN_TOKEN` the branch gets no PR checks and still needs a person to merge it
+- **Pin rollup.** `platform-pin-rollup.yml` refreshes the pins in one branch (`chore/pin-rollup`) on a
+  weekly schedule (Sunday 03:00 UTC) and on `workflow_dispatch` — run it before a release cut. Between
+  checkpoints the dev lab follows new builds of the cluster-deployed images with `make dev-refresh`
+  (`WRITE_MANIFEST=0`, cluster only); `jupyter-singleuser` and the demo tool images wait for the rollup.
+  Without `PIN_TOKEN` the branch gets no PR checks and still needs a person to merge it
   (stardelt/stardelt#72).
 
 ## Licence

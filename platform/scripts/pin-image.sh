@@ -113,7 +113,7 @@ if [ "${PRINT_DIGEST:-0}" = "1" ]; then
   exit 0
 fi
 
-# `WRITE_MANIFEST_ONLY=1` rewrites the pinned files and exits without a cluster: the daily
+# `WRITE_MANIFEST_ONLY=1` rewrites the pinned files and exits without a cluster: the weekly
 # pin rollup (scripts/pin-rollup.sh) runs on a GitHub runner with no kubeconfig and needs
 # the airflow writer below, which needs only the digest (platform#739).
 CRDS_DIR=""
@@ -403,9 +403,28 @@ fi
 # Render it exactly as `make install-spark` does (Makefile:619-621).
 if [ "$APP" = "spark" ] && [ "${WRITE_MANIFEST_ONLY:-0}" != "1" ] \
    && kubectl -n "$NS" get configmap stardelt-spark-runtimes >/dev/null 2>&1; then
-  python3 - chart/files/spark-runtimes.json <<'PYEOF' | kubectl -n "$NS" apply -f - >/dev/null
-import json, sys
+  # The resolved digest is written into the applied ConfigMap even when WRITE_MANIFEST=0
+  # leaves the tracked catalogue untouched (`make dev-refresh`): applying the on-disk file
+  # would put the previous digest back on the cluster.
+  rendered="$(python3 - chart/files/spark-runtimes.json "$digest" <<'PYEOF'
+import json, re, sys
 data = json.load(open(sys.argv[1]))
+digest = sys.argv[2]
+count = 0
+for entry in data.values():
+    if isinstance(entry, dict) and isinstance(entry.get("image"), str):
+        image, n = re.subn(
+            r"^(ghcr\.io/stardelt/spark:[^\s@]+)@sha256:[0-9a-f]{64}$",
+            lambda m: f"{m.group(1)}@{digest}",
+            entry["image"],
+        )
+        if n:
+            entry["image"] = image
+            count += n
+if count != 1:
+    sys.exit(
+        f"expected exactly one ghcr.io/stardelt/spark image in {sys.argv[1]}, found {count}"
+    )
 print(json.dumps({
     "apiVersion": "v1",
     "kind": "ConfigMap",
@@ -413,6 +432,8 @@ print(json.dumps({
     "data": {key: json.dumps(value) for key, value in data.items()},
 }))
 PYEOF
+)"
+  kubectl -n "$NS" apply -f - >/dev/null <<<"$rendered"
   echo "› $NS/configmap stardelt-spark-runtimes: image set to …@${digest:0:19}…"
 fi
 

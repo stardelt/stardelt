@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -291,6 +291,88 @@ class ChangedPinMovedTest(unittest.TestCase):
         code, out = self.run_main("sha256:" + "a" * 64)
         self.assertEqual(code, 1)
         self.assertIn("✗ nova pinned 00000000…", out)
+
+
+class SkipAppTest(unittest.TestCase):
+    """The scheduled run leaves the operator out: its pin trails the rollup's own rebuild."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        (self.dir / "operator.yaml").write_text("tag: dev@sha256:" + "a" * 64 + "\n")
+        (self.dir / "nova.yaml").write_text("tag: dev@sha256:" + "a" * 64 + "\n")
+        for args in (
+            ["init", "-q"],
+            ["add", "nova.yaml", "operator.yaml"],
+            ["-c", "user.name=t", "-c", "user.email=t@example.com",
+             "commit", "-q", "-m", "pins"],
+        ):
+            subprocess.run(["git", "-C", str(self.dir), *args], capture_output=True, check=True)
+
+    def run_main(self, argv):
+        out = io.StringIO()
+        with patch.object(check_pin_freshness, "REPO", self.dir), patch.object(
+            check_pin_freshness,
+            "APPS",
+            [
+                ("nova", "nova.yaml", "tag", "dev"),
+                ("stardelt-operator", "operator.yaml", "tag", "dev"),
+            ],
+        ), patch.object(
+            check_pin_freshness, "resolve_digest", lambda app, tag: ("sha256:" + "b" * 64, "")
+        ), redirect_stdout(out):
+            return main(argv), out.getvalue()
+
+    def test_the_skipped_app_is_neither_resolved_nor_reported(self):
+        code, out = self.run_main(["--skip-app", "stardelt-operator", "--rev", "HEAD"])
+        self.assertEqual(code, 1)
+        self.assertIn("✗ nova", out)
+        self.assertNotIn("stardelt-operator", out)
+
+    def test_the_default_origin_main_path_also_skips_the_operator(self):
+        # The scheduled/push workflow names no --rev: pin_text reads origin/main when it exists.
+        subprocess.run(
+            ["git", "-C", str(self.dir), "branch", "origin/main", "HEAD"],
+            capture_output=True, check=True,
+        )
+        code, out = self.run_main(["--skip-app", "stardelt-operator"])
+        self.assertEqual(code, 1)
+        self.assertIn("✗ nova", out)
+        self.assertNotIn("stardelt-operator", out)
+
+    def test_skipping_every_app_is_green(self):
+        code, out = self.run_main(
+            ["--skip-app", "stardelt-operator", "--skip-app", "nova", "--rev", "HEAD"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "")
+
+    def test_an_unknown_app_is_refused(self):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as raised, redirect_stderr(err):
+            self.run_main(["--skip-app", "stardelt-operatr", "--rev", "HEAD"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("unknown --skip-app: stardelt-operatr", err.getvalue())
+        self.assertIn("valid:", err.getvalue())
+
+    def test_skip_app_also_filters_the_changed_run(self):
+        (self.dir / "nova.yaml").write_text("tag: dev@sha256:" + "c" * 64 + "\n")
+        subprocess.run(
+            ["git", "-C", str(self.dir), "add", "nova.yaml"], capture_output=True, check=True
+        )
+        subprocess.run(
+            ["git", "-C", str(self.dir), "-c", "user.name=t", "-c", "user.email=t@example.com",
+             "commit", "-q", "-m", "move nova pin"],
+            capture_output=True, check=True,
+        )
+        code, out = self.run_main(
+            ["--changed", "--base", "HEAD~1", "--rev", "HEAD", "--skip-app", "nova"]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("no pin file changed", out)
+        code, out = self.run_main(["--changed", "--base", "HEAD~1", "--rev", "HEAD"])
+        self.assertEqual(code, 1)
+        self.assertIn("✗ nova", out)
 
 
 if __name__ == "__main__":

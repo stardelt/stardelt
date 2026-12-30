@@ -1,10 +1,10 @@
 """The pin script: which deployment it targets and which image form it writes.
 
-``scripts/pin-image.sh`` resolves a tag to a digest and pins the deployment that runs
-it. Two things about it are easy to get wrong and expensive when they are: the
-deployment an app actually runs in (Spark runs in ``spark-connect``, not ``spark``), and
-the form of the reference it writes — the manifests carry ``repo:dev@sha256:…``, and a
-live Deployment written as ``repo@sha256:…`` disagrees with them, so the next
+``scripts/pin-image.sh`` resolves a tag to a digest and pins the object that runs it
+(a Deployment for most apps, the Spark runtime ConfigMap for Spark). Two things about it
+are easy to get wrong and expensive when they are: the object an app actually runs in,
+and the form of the reference it writes — the manifests carry ``repo:dev@sha256:…``, and
+a live Deployment written as ``repo@sha256:…`` disagrees with them, so the next
 ``kubectl apply`` flips the pod spec and rolls the pods for nothing (platform#414).
 
 The script is exercised against a fake ``kubectl`` and a fake ``curl``, the pattern the
@@ -102,6 +102,13 @@ else:
     print('{"token": "fake-token"}')
 '''
 
+# The operator pin asks helm for the release status when `helm` exists; a fake that reports
+# no release keeps the test off a real kubeconfig and lets the chart-sync step skip.
+FAKE_HELM = '''#!/usr/bin/env python3
+import sys
+sys.exit(1)
+'''
+
 
 class PinImageTest(unittest.TestCase):
     def setUp(self):
@@ -109,7 +116,7 @@ class PinImageTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        for name, body in (("kubectl", FAKE_KUBECTL), ("curl", FAKE_CURL)):
+        for name, body in (("kubectl", FAKE_KUBECTL), ("curl", FAKE_CURL), ("helm", FAKE_HELM)):
             path = self.bin / name
             path.write_text(body)
             path.chmod(0o755)
@@ -122,6 +129,10 @@ class PinImageTest(unittest.TestCase):
         self.scripts = self.work / "scripts"
         self.scripts.mkdir()
         shutil.copy(SCRIPT, self.scripts / SCRIPT.name)
+        shutil.copy(
+            REPO / "scripts" / "sync-operator-chart.sh",
+            self.scripts / "sync-operator-chart.sh",
+        )
         self.script = self.scripts / SCRIPT.name
         self.manifest = self.work / "manifests" / "nova-deployment.yaml"
         self.manifest.write_text(
@@ -271,6 +282,70 @@ class PinImageTest(unittest.TestCase):
         self.assertEqual(self.calls().count("get configmap"), 0, self.calls())
         self.assertIn(DIGEST, catalogue.read_text())
 
+    def test_dev_refresh_spark_applies_the_resolved_digest_and_leaves_files_alone(self):
+        """`make dev-refresh APP=spark` moves the live ConfigMap, not the tracked pins.
+
+        The cluster ConfigMap must get the resolved digest even though WRITE_MANIFEST=0
+        leaves `chart/files/spark-runtimes.json` untouched; rendering the on-disk file would
+        apply the previous digest and undo the refresh.
+        """
+        catalogue, fixture, loader = self.spark_fixtures()
+        before = (catalogue.read_text(), fixture.read_text(), loader.read_text())
+        proc = self.run_pin("spark", env={"WRITE_MANIFEST": "0"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payloads = self.apply_payloads()
+        self.assertEqual(len(payloads), 1, self.calls())
+        document = json.loads(payloads[0])
+        image = json.loads(document["data"]["spark-4.1-py3.13"])["image"]
+        self.assertTrue(image.endswith("@" + DIGEST), image)
+        self.assertNotIn("00" * 32, image)
+        self.assertEqual(
+            (catalogue.read_text(), fixture.read_text(), loader.read_text()), before
+        )
+
+    def test_dev_refresh_spark_refuses_an_ambiguous_or_digestless_catalogue(self):
+        """The live ConfigMap rewrite must move exactly one spark image, not guess."""
+        zero = "00" * 32
+        cases = {
+            "second runtime entry": (
+                '{"spark-4.1-py3.13": {"image": "ghcr.io/stardelt/spark:dev@sha256:' + zero + '"},'
+                ' "spark-4.2": {"image": "ghcr.io/stardelt/spark:dev@sha256:' + zero + '"}}\n'
+            ),
+            "digestless image": (
+                '{"spark-4.1-py3.13": {"image": "ghcr.io/stardelt/spark:dev"}}\n'
+            ),
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                if self.log.exists():
+                    self.log.unlink()
+                catalogue, _, _ = self.spark_fixtures()
+                catalogue.write_text(text)
+                proc = self.run_pin("spark", env={"WRITE_MANIFEST": "0"})
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                self.assertIn("expected exactly one ghcr.io/stardelt/spark image", proc.stderr)
+                self.assertEqual(self.apply_payloads(), [], self.calls())
+                self.assertNotIn("image set to", proc.stdout)
+                self.assertEqual(catalogue.read_text(), text)
+
+    def test_dev_refresh_spark_leaves_a_foreign_image_untouched(self):
+        zero = "00" * 32
+        catalogue, _, _ = self.spark_fixtures()
+        catalogue.write_text(
+            '{"spark-4.1-py3.13": {"image": "ghcr.io/stardelt/spark:dev@sha256:' + zero + '"},'
+            ' "other": {"image": "ghcr.io/example/spark:dev@sha256:' + zero + '"}}\n'
+        )
+        proc = self.run_pin("spark", env={"WRITE_MANIFEST": "0"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        document = json.loads(self.apply_payloads()[0])
+        self.assertTrue(
+            json.loads(document["data"]["spark-4.1-py3.13"])["image"].endswith("@" + DIGEST)
+        )
+        self.assertEqual(
+            json.loads(document["data"]["other"])["image"],
+            "ghcr.io/example/spark:dev@sha256:" + zero,
+        )
+
     def airflow_fixtures(self):
         """The two files an airflow pin writes: helm-values/airflow.yaml and the group-roles CronJob."""
         zero = "00" * 32
@@ -411,6 +486,107 @@ class PinImageTest(unittest.TestCase):
                 )
             self.assertIn("digest: sha256:" + loader_digest, text)
             self.assertEqual(self.calls(), "")
+
+    def test_dev_refresh_moves_the_cluster_without_touching_tracked_files(self):
+        """`make dev-refresh` (WRITE_MANIFEST=0) must leave every committed pin alone."""
+        zero = "00" * 32
+        self.fixture(
+            "manifests/nova-deployment.yaml",
+            "    containers:\n"
+            "      - name: app\n"
+            "        image: ghcr.io/stardelt/nova:dev@sha256:" + zero + "\n",
+        )
+        values, roles = self.airflow_fixtures()
+        operator = self.fixture(
+            "helm-values/operator.yaml",
+            "image:\n"
+            "  repository: ghcr.io/stardelt/stardelt-operator\n"
+            "  tag: dev@sha256:" + zero + "\n",
+        )
+        before = {
+            "nova": (self.work / "manifests" / "nova-deployment.yaml").read_text(),
+            "airflow": values.read_text(),
+            "roles": roles.read_text(),
+            "operator": operator.read_text(),
+        }
+
+        for app, current in (
+            ("nova", "ghcr.io/stardelt/nova:dev@sha256:" + zero),
+            ("airflow", "ghcr.io/stardelt/airflow:demo@sha256:" + zero),
+            ("stardelt-operator", "ghcr.io/stardelt/stardelt-operator:dev@sha256:" + zero),
+        ):
+            with self.subTest(app=app):
+                proc = self.run_pin(
+                    app, current=current, env={"WRITE_MANIFEST": "0"}, container="app"
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        self.assertEqual(
+            (self.work / "manifests" / "nova-deployment.yaml").read_text(), before["nova"]
+        )
+        self.assertEqual(values.read_text(), before["airflow"])
+        self.assertEqual(roles.read_text(), before["roles"])
+        self.assertEqual(operator.read_text(), before["operator"])
+        calls = self.calls()
+        self.assertIn("set image deploy/nova", calls)
+        self.assertIn("set image deploy/airflow-api-server", calls)
+        self.assertIn("set image deploy/stardelt-operator", calls)
+
+    def test_make_dev_refresh_includes_the_demo_loader_with_its_own_tag(self):
+        env = dict(os.environ)
+        env.pop("APP", None)
+        env.pop("TAG", None)
+        all_apps = subprocess.run(
+            ["make", "-n", "dev-refresh"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(all_apps.returncode, 0, all_apps.stderr)
+        self.assertIn("get deploy airflow-api-server", all_apps.stdout)
+        self.assertIn("APP=airflow", all_apps.stdout)
+
+        loader = subprocess.run(
+            ["make", "-n", "dev-refresh", "APP=airflow"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(loader.returncode, 0, loader.stderr)
+        self.assertIn("APP=airflow", loader.stdout)
+        self.assertIn("TAG= ", loader.stdout, "airflow must resolve :demo, not the global dev tag")
+        self.assertNotIn("DEPLOY=airflow", loader.stdout, "airflow's Deployment is airflow-api-server")
+
+        pinned = subprocess.run(
+            ["make", "-n", "dev-refresh", "APP=airflow", "TAG=sha-1234567"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertIn("TAG=sha-1234567", pinned.stdout)
+
+    def test_make_dev_refresh_uses_the_spark_configmap_and_operator_chart_sync(self):
+        env = dict(os.environ)
+        env.pop("APP", None)
+        env.pop("TAG", None)
+        all_apps = subprocess.run(
+            ["make", "-n", "dev-refresh"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(all_apps.returncode, 0, all_apps.stderr)
+        self.assertIn("get configmap stardelt-spark-runtimes", all_apps.stdout)
+        self.assertNotIn("deploy spark-connect", all_apps.stdout,
+                         "spark runs from the runtime catalogue ConfigMap, not spark-connect (#1829)")
+        self.assertIn("for app in nova stardelt-operator", all_apps.stdout)
+        self.assertIn("get deploy superset", all_apps.stdout)
+        self.assertIn("APP=superset", all_apps.stdout)
+        self.assertIn("no live object", all_apps.stdout,
+                      "the claim must name which images need the weekly rollup / helm upgrade")
+
+        spark = subprocess.run(
+            ["make", "-n", "dev-refresh", "APP=spark"], cwd=REPO, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(spark.returncode, 0, spark.stderr)
+        self.assertIn("APP=spark", spark.stdout)
+        self.assertIn("WRITE_MANIFEST=0", spark.stdout)
+        self.assertNotIn("DEPLOY=spark-connect", spark.stdout)
+        self.assertNotIn("DEPLOY=", spark.stdout)
 
     def test_superset_moves_the_worker_and_the_group_roles_job(self):
         zero = "00" * 32

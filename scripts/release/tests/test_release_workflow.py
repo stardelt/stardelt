@@ -44,6 +44,40 @@ class ReleaseWorkflowGateTest(unittest.TestCase):
         self.assertIn("installs that install.yaml before the real cut", self.text)
 
 
+class ReleaseFreshPinsTest(unittest.TestCase):
+    """A release is a pin checkpoint, so the cut refuses stale pins (#4257)."""
+
+    def setUp(self) -> None:
+        self.cut = CUT.read_text(encoding="utf-8")
+
+    def test_the_cut_checks_every_pin_against_the_registry(self) -> None:
+        self.assertIn("python3 scripts/check_pin_freshness.py --rev", self.cut)
+
+    def test_the_freshness_check_runs_before_the_release_is_generated(self) -> None:
+        self.assertLess(
+            self.cut.index("check_pin_freshness.py"),
+            self.cut.index("scripts/release/generate.py"),
+            "fresh pins are verified before releases/v0.0.N is written",
+        )
+
+    def test_the_freshness_check_cannot_be_skipped_or_weakened(self) -> None:
+        self.assertIn(
+            '(cd platform && python3 scripts/check_pin_freshness.py --rev "$commit")',
+            self.cut,
+            "the check is unconditional, not inside NO_STAMP_CHECK/NO_FRESH_NODE_CHECK",
+        )
+        self.assertNotIn("--allow-offline", self.cut)
+
+    def test_publish_retags_the_recorded_digests_without_rechecking_moving_tags(self) -> None:
+        # The freshness gate runs at cut time. Re-checking the live `dev`/`demo` tags at
+        # publish time fails whenever any image was rebuilt between the cut and the release
+        # PR merge — including by the release PR's own merge — and the release commit's pins
+        # cannot change, so a release would become permanently unpublishable.
+        publish = PUBLISH.read_text(encoding="utf-8")
+        self.assertNotIn("check_pin_freshness.py", publish)
+        self.assertIn("Tag every image v0.0.N on its digest (no rebuild)", publish)
+
+
 class ReleaseArchitectureMapTest(unittest.TestCase):
     """Every release carries Nova's architecture map of its own commit (#1619)."""
 

@@ -24,6 +24,14 @@ echo "› every pin is the build of a commit at or before this one (#1703); the 
 (cd platform && OPERATOR_DIR=../operator python3 scripts/check_golden_image.py)
 (cd operator && bash scripts/check-cli-image.sh)
 
+echo "› every checked-in pin is fresh in the registry before v$version is cut (#4257)"
+# A release is a checkpoint: the pins it records must be the current builds, not whatever the
+# last weekly rollup left behind. Fails the cut when a tag moved ahead; run
+# `gh workflow run platform-pin-rollup.yml --ref main` and cut from the merged roll first.
+# If that rollup moved operator goldens, wait for `operator / Image` on main and run the
+# rollup once more so the operator pin catches the new build before cutting.
+(cd platform && python3 scripts/check_pin_freshness.py --rev "$commit")
+
 echo "› a fresh node passed at this commit (#2)"
 if [[ "${NO_FRESH_NODE_CHECK:-0}" != 1 ]]; then
   python3 scripts/release/check_fresh_node.py "$(git rev-parse HEAD)"
