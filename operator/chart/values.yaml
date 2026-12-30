@@ -13,6 +13,15 @@ replicaCount: 1
 # RUST_LOG filter for the operator.
 logLevel: info
 
+# Optional runtime image overrides (dev lab only; empty by default so a release
+# runs the digest-pinned images embedded in the operator). Set a component to a
+# reference pinned by an explicit @sha256: digest; the operator ignores any other
+# value with a warning and keeps its embedded image.
+#   nova: ghcr.io/stardelt/nova:dev@sha256:<64 hex>
+#   airflow: ghcr.io/stardelt/airflow:demo@sha256:<64 hex>
+#   cli: ghcr.io/stardelt/stardelt-cli:v0.0.N@sha256:<64 hex>
+imageOverrides: {}
+
 resources:
   requests:
     cpu: 50m

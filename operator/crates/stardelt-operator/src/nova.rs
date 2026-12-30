@@ -788,6 +788,15 @@ pub const VOLUME_KEYS_PATH: &str = "/var/run/stardelt/volume-keys";
 /// Name of the projected volume for external volume credentials.
 const VOLUME_KEYS_VOLUME: &str = "volume-keys";
 
+/// The Nova image the operator installs: [`crate::provision::NOVA_IMAGE`] unless
+/// `STARDELT_OVERRIDE_NOVA_IMAGE` names a digest-pinned override.
+pub fn image() -> String {
+    crate::provision::image_override(
+        crate::provision::NOVA_IMAGE_OVERRIDE_ENV,
+        crate::provision::NOVA_IMAGE,
+    )
+}
+
 /// The Nova Deployment: one replica, running as ServiceAccount `nova` without root and with a
 /// read-only filesystem. `image` is the reference to run (pinned by digest in a real install);
 /// `base_domain` is the domain the applications are served under, used for the links Nova shows
@@ -1175,6 +1184,38 @@ mod tests {
     }
 
     const IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    #[test]
+    fn the_nova_image_override_requires_a_pinned_digest() {
+        let embedded = crate::provision::NOVA_IMAGE;
+        let pinned = "ghcr.io/stardelt/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let env = crate::provision::NOVA_IMAGE_OVERRIDE_ENV;
+        assert_eq!(
+            crate::provision::image_with_override(env, None, embedded),
+            embedded
+        );
+        assert_eq!(
+            crate::provision::image_with_override(env, Some(""), embedded),
+            embedded
+        );
+        assert_eq!(
+            crate::provision::image_with_override(env, Some(pinned), embedded),
+            pinned
+        );
+        for rejected in [
+            "ghcr.io/stardelt/nova:latest",
+            "ghcr.io/stardelt/nova:dev",
+            "ghcr.io/stardelt/nova:dev@sha256:1234",
+            "ghcr.io/stardelt/nova:dev@sha256:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+        ] {
+            assert_eq!(
+                crate::provision::image_with_override(env, Some(rejected), embedded),
+                embedded,
+                "{rejected} must be rejected"
+            );
+        }
+        assert!(image().contains("@sha256:"));
+    }
 
     fn container_of(deployment: &Deployment) -> Container {
         let pod = deployment.spec.clone().template.spec.expect("pod");

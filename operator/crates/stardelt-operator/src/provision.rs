@@ -3177,6 +3177,51 @@ pub async fn ensure_access_sync(
 /// (stardelt-platform#759).
 pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:7821f14e5682d8360d1df7f8267f8f0bb8589dd4463f022f334f9709b039308c";
 
+/// Environment variable that overrides the embedded Nova image at runtime.
+pub const NOVA_IMAGE_OVERRIDE_ENV: &str = "STARDELT_OVERRIDE_NOVA_IMAGE";
+
+/// Resolves a runtime image override against the embedded release image.
+///
+/// The dev lab can point the operator at a freshly built image through a
+/// `STARDELT_OVERRIDE_*` environment variable. An unset or empty value keeps
+/// the embedded default. A non-empty value is accepted only when it is pinned
+/// by an explicit `@sha256:<64 lowercase hex>` digest; anything else (such as
+/// `:latest`) is ignored with a warning, so a release cannot silently run a
+/// floating tag.
+pub fn image_with_override(env_var: &str, candidate: Option<&str>, embedded: &str) -> String {
+    let Some(candidate) = candidate.map(str::trim).filter(|value| !value.is_empty()) else {
+        return embedded.to_string();
+    };
+    if digest_pinned(candidate) {
+        candidate.to_string()
+    } else {
+        tracing::warn!(
+            env = env_var,
+            "ignoring image override that is not pinned by an @sha256 digest; keeping embedded image"
+        );
+        embedded.to_string()
+    }
+}
+
+/// [`image_with_override`] reading `env_var` from the process environment.
+pub fn image_override(env_var: &str, embedded: &str) -> String {
+    image_with_override(env_var, std::env::var(env_var).ok().as_deref(), embedded)
+}
+
+/// True when `image` is a reference pinned by an explicit `@sha256:` digest.
+pub fn digest_pinned(image: &str) -> bool {
+    let Some((repository, digest)) = image.rsplit_once("@sha256:") else {
+        return false;
+    };
+    !repository.is_empty()
+        && !repository.contains('@')
+        && !repository.chars().any(char::is_whitespace)
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Secrets the Nova Deployment reads and cannot start without: the state store's URL
 /// (created by CloudNative-PG), the object-store keys (created with the Lakehouse) and the
 /// session key ([`ensure_nova_session`]). The workload waits for them instead of applying.
@@ -3287,7 +3332,7 @@ pub async fn ensure_nova(
     let volume_keys = volume_keys(client, namespace).await;
     let deployment = nova::deployment(
         namespace,
-        NOVA_IMAGE,
+        &nova::image(),
         spec.base_domain.as_deref(),
         spec.pillars.pipelines,
         &spec.mcp,
@@ -4314,6 +4359,28 @@ mod tests {
             "data": { "tokenEndpointCidrs": value }
         }))
         .expect("a ConfigMap")
+    }
+
+    #[test]
+    fn image_overrides_accept_only_digest_pinned_references() {
+        let env = NOVA_IMAGE_OVERRIDE_ENV;
+        let pinned = "ghcr.io/stardelt/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        assert_eq!(image_with_override(env, None, NOVA_IMAGE), NOVA_IMAGE);
+        assert_eq!(image_with_override(env, Some(pinned), NOVA_IMAGE), pinned);
+        for rejected in [
+            "ghcr.io/stardelt/nova:latest",
+            "ghcr.io/stardelt/nova:dev",
+            "ghcr.io/stardelt/nova@sha256:1111",
+            "ghcr.io/stardelt/nova:dev@sha256:111111111111111111111111111111111111111111111111111111111111111g",
+            "ghcr.io/stardelt/nova:dev@sha256:11111111111111111111111111111111111111111111111111111111111111111",
+        ] {
+            assert_eq!(
+                image_with_override(env, Some(rejected), NOVA_IMAGE),
+                NOVA_IMAGE,
+                "{rejected} must be rejected"
+            );
+        }
+        assert!(digest_pinned(NOVA_IMAGE));
     }
 
     #[test]

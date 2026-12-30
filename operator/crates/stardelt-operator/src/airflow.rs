@@ -143,9 +143,17 @@ pub fn spark_submitter_binding_in(target: &str, namespace: &str) -> RoleBinding 
 /// Name of the ServiceAccount, ConfigMap, RoleBinding and CronJob that create the FAB roles.
 pub const GROUP_ROLES_JOB: &str = "airflow-group-roles";
 
+/// Environment variable that overrides the embedded Airflow image at runtime.
+pub const IMAGE_OVERRIDE_ENV: &str = "STARDELT_OVERRIDE_AIRFLOW_IMAGE";
+
 /// The image the Job runs: the same Airflow build the chart runs (`images.airflow` in the
-/// golden values), by digest.
+/// golden values), by digest, unless `STARDELT_OVERRIDE_AIRFLOW_IMAGE` is a digest-pinned
+/// override.
 pub fn image() -> String {
+    crate::provision::image_override(IMAGE_OVERRIDE_ENV, &embedded_image())
+}
+
+fn embedded_image() -> String {
     let values = crate::values::golden_values("airflow");
     let repository = values["images"]["airflow"]["repository"]
         .as_str()
@@ -383,6 +391,40 @@ pub const SECRETS: [IdentitySecret; 5] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_airflow_image_override_requires_a_pinned_digest() {
+        let embedded = embedded_image();
+        let pinned = "ghcr.io/stardelt/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        assert_eq!(
+            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, None, &embedded),
+            embedded
+        );
+        assert_eq!(
+            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(""), &embedded),
+            embedded
+        );
+        assert_eq!(
+            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(pinned), &embedded),
+            pinned
+        );
+        for rejected in [
+            "ghcr.io/stardelt/airflow:latest",
+            "ghcr.io/stardelt/airflow:demo",
+            "ghcr.io/stardelt/airflow:demo@sha256:1234",
+        ] {
+            assert_eq!(
+                crate::provision::image_with_override(
+                    IMAGE_OVERRIDE_ENV,
+                    Some(rejected),
+                    &embedded
+                ),
+                embedded,
+                "{rejected} must be rejected"
+            );
+        }
+        assert!(image().contains("@sha256:"));
+    }
 
     #[test]
     fn the_group_roles_job_runs_every_five_minutes_on_the_pinned_image() {

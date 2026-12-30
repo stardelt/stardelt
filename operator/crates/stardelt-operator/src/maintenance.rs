@@ -41,6 +41,15 @@ pub const JOB_PREFIX: &str = "maint-";
 /// nothing else does.
 pub const IMAGE: &str = "ghcr.io/stardelt/stardelt-cli:v0.0.4@sha256:47e12f49fdf810042fdc74d77a813a186941861c3e00ea4faa97c792c98fb81e";
 
+/// Environment variable that overrides the embedded CLI image at runtime.
+pub const IMAGE_OVERRIDE_ENV: &str = "STARDELT_OVERRIDE_CLI_IMAGE";
+
+/// The CLI image the maintenance Job runs: [`IMAGE`] unless `STARDELT_OVERRIDE_CLI_IMAGE`
+/// names a digest-pinned override.
+pub fn image() -> String {
+    crate::provision::image_override(IMAGE_OVERRIDE_ENV, IMAGE)
+}
+
 pub fn job_name(catalog: &str) -> String {
     format!("{JOB_PREFIX}{catalog}")
 }
@@ -116,7 +125,7 @@ pub fn cron_job(
 
     let container = Container {
         name: "maintenance".to_string(),
-        image: Some(IMAGE.to_string()),
+        image: Some(image()),
         command: Some(vec![
             "stardelt".to_string(),
             "maintenance".to_string(),
@@ -1406,6 +1415,35 @@ mod tests {
             container_security.seccomp_profile.as_ref().unwrap().type_,
             "RuntimeDefault"
         );
+    }
+
+    #[test]
+    fn the_cli_image_override_requires_a_pinned_digest() {
+        let pinned = "ghcr.io/stardelt/stardelt-cli:v0.0.5@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        assert_eq!(
+            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, None, IMAGE),
+            IMAGE
+        );
+        assert_eq!(
+            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(""), IMAGE),
+            IMAGE
+        );
+        assert_eq!(
+            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(pinned), IMAGE),
+            pinned
+        );
+        for rejected in [
+            "ghcr.io/stardelt/stardelt-cli:latest",
+            "ghcr.io/stardelt/stardelt-cli:v0.0.5",
+            "ghcr.io/stardelt/stardelt-cli:v0.0.5@sha256:1234",
+        ] {
+            assert_eq!(
+                crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(rejected), IMAGE),
+                IMAGE,
+                "{rejected} must be rejected"
+            );
+        }
+        assert!(image().contains("@sha256:"));
     }
 
     #[test]
