@@ -106,6 +106,7 @@ mod agent_jobs;
 mod agent_pods;
 mod agent_prompt;
 mod agent_routes;
+mod agent_skills;
 mod agent_tools;
 mod airflow;
 mod api_json;
@@ -1075,6 +1076,17 @@ fn api_router() -> Router<Arc<AppState>> {
         .route(
             "/saved-queries/{id}/share/{group}",
             delete(saved_queries::unshare),
+        )
+        // Agent Skills (state store; 503 while it is not configured).
+        .route(
+            "/agent/skills",
+            get(agent_skills::list).post(agent_skills::create),
+        )
+        .route(
+            "/agent/skills/{id}",
+            get(agent_skills::get)
+                .put(agent_skills::update)
+                .delete(agent_skills::remove),
         )
         // The caller's groups' notification destinations (state store; 503 while it is not set).
         .route(

@@ -1957,6 +1957,349 @@
         }
       }
     },
+    "/api/agent/skills": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/agent/skills` — every skill visible to the caller.",
+        "description": "Every Agent Skill visible to the caller: their own personal skills, the skills of groups they belong to and every platform skill, most recently changed first.",
+        "operationId": "agent_skills_list",
+        "responses": {
+          "200": {
+            "description": "The caller's visible skills",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentSkill"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The state store is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`POST /api/agent/skills` — `201` with the stored skill.",
+        "description": "Create an Agent Skill. A personal skill belongs to the caller, a group skill needs membership of the owner group or an administrator, and a platform skill needs an administrator. At most 100 personal skills per person.",
+        "operationId": "agent_skills_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAgentSkill"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The stored skill",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSkill"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The skill is invalid, or the personal limit is reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not create a skill in this scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A skill with this slug already exists in this scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The state store is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/skills/{id}": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`GET /api/agent/skills/{id}` — one visible skill; a missing or invisible id is `404`.",
+        "description": "One Agent Skill visible to the caller. Another person's personal skill or a group skill of a group the caller is not in answers 404.",
+        "operationId": "agent_skills_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The skill's UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The skill",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSkill"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No visible skill with this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The state store is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`PUT /api/agent/skills/{id}` — replace the editable fields of one skill.",
+        "description": "Change an Agent Skill's name, description, body and default mode. Only the owner, a member of the owner group or an administrator may change it.",
+        "operationId": "agent_skills_update",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The skill's UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAgentSkill"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed skill",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSkill"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The skill is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not change this skill",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No skill with this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The state store is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "public"
+        ],
+        "summary": "`DELETE /api/agent/skills/{id}` — `204`, `403` when the caller may not change it.",
+        "description": "Delete an Agent Skill. Only the owner, a member of the owner group or an administrator may delete it.",
+        "operationId": "agent_skills_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The skill's UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not change this skill",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No skill with this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The state store is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/apps": {
       "get": {
         "tags": [
@@ -19173,6 +19516,84 @@
         },
         "additionalProperties": false
       },
+      "AgentSkill": {
+        "type": "object",
+        "description": "One skill as the API and MCP return it.",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "body",
+          "scope",
+          "createdBy",
+          "updatedBy",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "The Markdown instructions, 1 to 16 000 characters."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "When it was created, RFC 3339."
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "The `sub` of the person who created it."
+          },
+          "defaultMode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The mode the skill suggests: `sql`, `ask`, `agent` or `null`."
+          },
+          "description": {
+            "type": "string",
+            "description": "One sentence saying when the skill applies, at most 240 characters."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, 1 to 80 characters."
+          },
+          "ownerGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group that owns a group skill; `null` for personal and platform skills."
+          },
+          "ownerSub": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `sub` that owns a personal skill; `null` for group and platform skills."
+          },
+          "scope": {
+            "type": "string",
+            "description": "`personal`, `group` or `platform`."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Short identifier, unique within its scope: `[a-z0-9-]`, 2 to 64 characters."
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "When it last changed, RFC 3339."
+          },
+          "updatedBy": {
+            "type": "string",
+            "description": "The `sub` of the person who last changed it."
+          }
+        }
+      },
       "AgentToolEntry": {
         "type": "object",
         "description": "One managed MCP tool as the administrator's page shows it.",
@@ -19827,6 +20248,13 @@
               "null"
             ],
             "description": "Where the job came from: `autonomous` (the default) or `mcp`. Caller-declared attribution, not verified by Nova."
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Agent Skills selected for this job, at most 5, each an id or a slug. Only skills\nvisible to the caller are loaded."
           }
         }
       },
@@ -19906,6 +20334,13 @@
           "question": {
             "type": "string",
             "description": "The question, in words, 1 to 2000 characters."
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Agent Skills selected for this turn, at most 5, each an id or a slug. Only skills\nvisible to the caller are loaded, and their instructions are added to the turn prompt."
           },
           "thread": {
             "type": "array",
@@ -24646,6 +25081,53 @@
                 "type": "string"
               }
             }
+          }
+        }
+      },
+      "NewAgentSkill": {
+        "type": "object",
+        "description": "`POST /api/agent/skills` body.",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "body",
+          "scope"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "The Markdown instructions, 1 to 16 000 characters."
+          },
+          "defaultMode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Suggested mode: `sql`, `ask`, `agent` or `null`."
+          },
+          "description": {
+            "type": "string",
+            "description": "One sentence saying when the skill applies, 1 to 240 characters."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, 1 to 80 characters."
+          },
+          "ownerGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The owner group of a `group` skill; ignored for the other scopes."
+          },
+          "scope": {
+            "type": "string",
+            "description": "`personal`, `group` or `platform`."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Short identifier, `[a-z0-9-]`, 2 to 64 characters, unique within its scope."
           }
         }
       },
@@ -29649,6 +30131,36 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "UpdateAgentSkill": {
+        "type": "object",
+        "description": "`PUT /api/agent/skills/{id}` body.",
+        "required": [
+          "name",
+          "description",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "The Markdown instructions, 1 to 16 000 characters."
+          },
+          "defaultMode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Suggested mode: `sql`, `ask`, `agent` or `null`."
+          },
+          "description": {
+            "type": "string",
+            "description": "One sentence saying when the skill applies, 1 to 240 characters."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, 1 to 80 characters."
           }
         }
       },

@@ -74,16 +74,19 @@ pub(crate) const PLAN_OPERATIONS: &[(&str, &str)] = &[
     ("saved_queries_remove", "destructive"),
     ("saved_queries_unshare", "destructive"),
     ("verified_queries_delete", "destructive"),
+    ("agent_skills_delete", "metadata"),
     ("warehouses_start", "execute"),
     ("workspace_start", "execute"),
     ("workspace_stop", "execute"),
 ];
 
 /// The plan operations that take a JSON request body (#3100 slice 5b, slice 5c, slice 5d): the
-/// six metadata writes of the person's own annotations, refused in production, and the eleven data
-/// and execute writes, planned in production as `pipeline_start` is. A step for one carries
-/// `body`, checked against the operation's request schema before it is proposed.
+/// eight metadata writes (the person's own annotations and Agent Skills), refused in production,
+/// and the eleven data and execute writes, planned in production as `pipeline_start` is. A step
+/// for one carries `body`, checked against the operation's request schema before it is proposed.
 pub(crate) const PLAN_BODY_OPERATIONS: &[(&str, &str)] = &[
+    ("agent_skills_create", "metadata"),
+    ("agent_skills_update", "metadata"),
     ("column_description_update", "metadata"),
     ("metric_definitions_create", "metadata"),
     ("saved_queries_create", "metadata"),

@@ -4,6 +4,12 @@
     "access_requests_list": [
       "access_requests_list"
     ],
+    "agent_skill_read": [
+      "agent_skills_get"
+    ],
+    "agent_skills_list": [
+      "agent_skills_list"
+    ],
     "catalog_describe": [
       "table_metadata"
     ],

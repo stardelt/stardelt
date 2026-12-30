@@ -97,6 +97,26 @@
       "class": "execute",
       "exposed": false
     },
+    "agent_skills_create": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "agent_skills_delete": {
+      "class": "metadata",
+      "exposed": true
+    },
+    "agent_skills_get": {
+      "class": "read",
+      "exposed": true
+    },
+    "agent_skills_list": {
+      "class": "read",
+      "exposed": true
+    },
+    "agent_skills_update": {
+      "class": "metadata",
+      "exposed": true
+    },
     "apps_detail": {
       "class": "read",
       "exposed": true

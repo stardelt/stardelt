@@ -190,6 +190,20 @@ pub(crate) fn agent_prompt_for(tools_value: &serde_json::Value) -> String {
     )
 }
 
+/// [`agent_prompt_for`] with the compact list of visible Agent Skills appended when there
+/// is at least one, so the Agent can load a matching skill with `agent_skill_read`.
+pub(crate) fn agent_prompt_for_with_skills(
+    tools_value: &serde_json::Value,
+    available_skills: &str,
+) -> String {
+    let base = agent_prompt_for(tools_value);
+    if available_skills.trim().is_empty() {
+        base
+    } else {
+        format!("{base}\n\n{available_skills}")
+    }
+}
+
 /// The Agent-mode system prompt under the built-in defaults: the capability card, a blank
 /// line, then the worked examples.
 #[cfg(test)]
