@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, errorMessage, type QueryLogItem, type QueryProfileOperator } from '../api'
 import { EmptyState } from '../components/EmptyState'
+import PageHeader from '../components/PageHeader'
 import { formatBytes, formatCount, formatDurationMs, formatTime, relativeTime, rowsLabel, sourceLabel } from '../format'
 import { isAdmin } from '../roles'
 import { QueryUsage } from './QueryUsage'
@@ -145,49 +146,49 @@ export default function QueryLog() {
 
   return (
     <div className="max-w-6xl space-y-5">
-      <header className="flex items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Query log</h1>
-          <p className="text-text-dim text-sm mt-1">
-            {view === 'usage'
-              ? effectiveScope === 'all'
-                ? 'How much compute everyone used.'
-                : effectiveScope === 'team'
-                  ? "How much compute your team's service principals used."
-                  : 'How much compute your queries used.'
-              : effectiveScope === 'all'
-                ? 'Queries of everyone, newest first.'
-                : effectiveScope === 'team'
-                  ? 'Queries run by the service principals your groups own, newest first.'
-                  : 'The queries you ran, newest first.'}
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <div role="group" aria-label="View" className="flex rounded-[10px] border border-border overflow-hidden text-sm">
-            {(['queries', 'usage'] as const).map(v => (
-              <button
-                key={v}
-                type="button"
-                aria-pressed={view === v}
-                onClick={() => {
-                  const next = new URLSearchParams(params)
-                  if (v === 'usage') next.set('view', 'usage')
-                  else next.delete('view')
-                  setParams(next, { replace: true })
-                }}
-                className={`px-3 py-1.5 ${view === v ? 'bg-accent-solid text-white' : 'bg-bg-elev/60 text-text-dim hover:text-text'}`}
-              >
-                {v === 'queries' ? 'Queries' : 'Usage'}
-              </button>
-            ))}
+      <PageHeader
+        title="Query log"
+        description={
+          view === 'usage'
+            ? effectiveScope === 'all'
+              ? 'How much compute everyone used.'
+              : effectiveScope === 'team'
+                ? "How much compute your team's service principals used."
+                : 'How much compute your queries used.'
+            : effectiveScope === 'all'
+              ? 'Queries of everyone, newest first.'
+              : effectiveScope === 'team'
+                ? 'Queries run by the service principals your groups own, newest first.'
+                : 'The queries you ran, newest first.'
+        }
+        actions={(
+          <div className="flex items-center gap-3">
+            <div role="group" aria-label="View" className="flex rounded-[10px] border border-border overflow-hidden text-sm">
+              {(['queries', 'usage'] as const).map(v => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={view === v}
+                  onClick={() => {
+                    const next = new URLSearchParams(params)
+                    if (v === 'usage') next.set('view', 'usage')
+                    else next.delete('view')
+                    setParams(next, { replace: true })
+                  }}
+                  className={`px-3 py-1.5 ${view === v ? 'bg-accent-solid text-white' : 'bg-bg-elev/60 text-text-dim hover:text-text'}`}
+                >
+                  {v === 'queries' ? 'Queries' : 'Usage'}
+                </button>
+              ))}
+            </div>
+            {/* A status, so the change to "Updating…" is announced; the words say what "live" meant (#3109). */}
+            <div role="status" className="text-xs text-text-mute flex items-center gap-2">
+              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
+              {view === 'queries' && log.isFetching && !log.isLoading ? 'Updating…' : 'Refreshes on its own'}
+            </div>
           </div>
-          {/* A status, so the change to "Updating…" is announced; the words say what "live" meant (#3109). */}
-          <div role="status" className="text-xs text-text-mute flex items-center gap-2">
-            <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-            {view === 'queries' && log.isFetching && !log.isLoading ? 'Updating…' : 'Refreshes on its own'}
-          </div>
-        </div>
-      </header>
+        )}
+      />
 
       <div className="flex flex-wrap items-center gap-3">
         <div role="group" aria-label="Whose queries" className="flex rounded-[10px] border border-border overflow-hidden text-sm">

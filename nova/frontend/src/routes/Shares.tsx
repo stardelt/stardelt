@@ -12,6 +12,7 @@ import { useMe } from '../hooks'
 import { isAdmin } from '../roles'
 import { EmptyState } from '../components/EmptyState'
 import ErrorBox from '../components/ErrorBox'
+import PageHeader from '../components/PageHeader'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -190,14 +191,10 @@ export default function Shares() {
 
   return (
     <div className="max-w-5xl space-y-5">
-      <header className="min-w-0">
-        <h1 className="text-2xl font-bold tracking-tight">Shares</h1>
-        <p className="text-text-dim text-sm mt-1">
-          Tables shared outside your account and the people who may read them. An administrator
-          or a member of a recipient's owner group can issue a recipient's Delta Sharing
-          profile, shown once and never stored.
-        </p>
-      </header>
+      <PageHeader
+        title="Shares"
+        description="Tables shared outside your account and the people who may read them. An administrator or a member of a recipient's owner group can issue a recipient's Delta Sharing profile, shown once and never stored."
+      />
 
       {shares.isLoading && <p className="text-sm text-text-mute">Loading…</p>}
       {shares.isError && <ErrorBox error={shares.error} onRetry={() => void shares.refetch()} />}

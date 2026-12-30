@@ -12,7 +12,6 @@
     "components/PublishedNotebooks.tsx": 1,
     "components/RequireAdmin.tsx": 1,
     "components/SchemaOverview.tsx": 1,
-    "components/StageCard.tsx": 1,
     "components/StorageByCatalog.tsx": 1,
     "components/TableAbout.tsx": 1,
     "components/TableFreshness.tsx": 1,
@@ -209,8 +208,7 @@
     "routes/VolumeFiles.tsx": 1
   },
   "text-[10px]": {
-    "components/PulseCharts.tsx": 4,
-    "components/StageCard.tsx": 1
+    "components/PulseCharts.tsx": 4
   },
   "odd radius": {
     "components/PulseCharts.tsx": 2,

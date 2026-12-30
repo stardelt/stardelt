@@ -3,7 +3,7 @@ import { useId, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError, api, errorMessage, volumeFileUrl, type VolumeEntry } from '../api'
 import { EmptyState } from '../components/EmptyState'
-import Breadcrumb from '../components/Breadcrumb'
+import PageHeader from '../components/PageHeader'
 import ErrorBox from '../components/ErrorBox'
 import { Icon } from '../components/Icon'
 import { Badge } from '@/components/ui/badge'
@@ -99,59 +99,57 @@ export default function VolumeFiles() {
 
   return (
     <div className="max-w-5xl space-y-5">
-      <header className="min-w-0 space-y-2">
-        <Breadcrumb items={[{ label: 'Volumes', to: '/volumes' }, ...crumbs]} />
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight break-all">{leaf(prefix) || name}</h1>
-            {volume?.storage === 'external' && (
-              <Badge variant="outline" className="h-auto font-sans text-text-mute" title="Files in a customer's own bucket">
-                External
-              </Badge>
-            )}
-          </div>
-          {canWrite && (
-            <>
-              <input
-                ref={chooser}
-                type="file"
-                className="sr-only"
-                aria-label="Choose files to upload"
-                multiple
-                onChange={(event) => {
-                  const files = [...(event.target.files ?? [])]
-                  if (files.length > 0) upload.mutate(files)
-                  event.target.value = ''
+      <PageHeader
+        breadcrumbs={[{ label: 'Volumes', to: '/volumes' }, ...crumbs]}
+        title={leaf(prefix) || name}
+        badges={volume?.storage === 'external' ? (
+          <Badge variant="outline" className="h-auto font-sans text-text-mute" title="Files in a customer's own bucket">
+            External
+          </Badge>
+        ) : undefined}
+        actions={canWrite ? (
+          <>
+            <input
+              ref={chooser}
+              type="file"
+              className="sr-only"
+              aria-label="Choose files to upload"
+              multiple
+              onChange={(event) => {
+                const files = [...(event.target.files ?? [])]
+                if (files.length > 0) upload.mutate(files)
+                event.target.value = ''
+              }}
+            />
+            <Button variant="outline" onClick={() => setNewFolder('')}>
+              <Icon name="folder" />
+              New folder
+            </Button>
+            <Button variant="outline" disabled={upload.isPending} onClick={() => chooser.current?.click()}>
+              <Icon name="upload" />
+              {progress ? `Uploading ${progress.done + 1} of ${progress.total}…` : 'Upload'}
+            </Button>
+          </>
+        ) : undefined}
+        meta={(newFolder !== null || upload.isError) ? (
+          <>
+            {newFolder !== null && (
+              <NewFolderForm
+                value={newFolder}
+                onChange={setNewFolder}
+                onCancel={() => setNewFolder(null)}
+                onCreate={(folder) => {
+                  setNewFolder(null)
+                  navigate(folderHref(name, `${prefix}${folder}/`))
                 }}
               />
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" onClick={() => setNewFolder('')}>
-                  <Icon name="folder" />
-                  New folder
-                </Button>
-                <Button variant="outline" disabled={upload.isPending} onClick={() => chooser.current?.click()}>
-                  <Icon name="upload" />
-                  {progress ? `Uploading ${progress.done + 1} of ${progress.total}…` : 'Upload'}
-                </Button>
-              </div>
-            </>
-          )}
-        </div>
-        {newFolder !== null && (
-          <NewFolderForm
-            value={newFolder}
-            onChange={setNewFolder}
-            onCancel={() => setNewFolder(null)}
-            onCreate={(folder) => {
-              setNewFolder(null)
-              navigate(folderHref(name, `${prefix}${folder}/`))
-            }}
-          />
-        )}
-        {upload.isError && (
-          <p role="alert" className="text-sm text-destructive">{errorMessage(upload.error)}</p>
-        )}
-      </header>
+            )}
+            {upload.isError && (
+              <p role="alert" className="text-sm text-destructive">{errorMessage(upload.error)}</p>
+            )}
+          </>
+        ) : undefined}
+      />
 
       {/* A writer may drop files anywhere on the listing; they go into the open folder. */}
       <section
