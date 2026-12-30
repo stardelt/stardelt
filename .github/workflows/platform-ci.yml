@@ -396,83 +396,69 @@ jobs:
       - name: helm lint + template — umbrella chart
         run: |
           helm lint chart
-          helm template stardelt chart -n stardelt > /dev/null
+          # Render the default umbrella chart once and reuse it across all default assertions (#4317).
+          helm template stardelt chart -n stardelt > /tmp/umbrella-default.yaml
           # The Spark runtime catalogue reaches the operator path (platform#809 slice 4a).
-          helm template stardelt chart -n stardelt | grep -q 'name: stardelt-spark-runtimes'
+          grep -q 'name: stardelt-spark-runtimes' /tmp/umbrella-default.yaml
           helm template stardelt chart -n stardelt --set superset.enabled=true > /dev/null
           helm template stardelt chart -n stardelt -f chart/values-slim.yaml > /dev/null
           # The MCP row cap and timeout reach the Deployment (platform#1370), and the
           # per-person call limit does too (platform#1384). Unset stays
           # unset, so Nova's own default applies.
+          helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
+            --set identity.mode=platform --set platform.baseDomain=example.com \
+            --set nova.mcp.enabled=true > /tmp/umbrella-mcp-base.yaml
           test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
                     --set identity.mode=platform --set platform.baseDomain=example.com \
                     --set nova.mcp.enabled=true --set nova.mcp.maxRows=500 \
                     --set nova.mcp.queryTimeoutSeconds=120 \
                     | grep -c -e 'name: NOVA_MCP_MAX_ROWS' -e 'name: NOVA_MCP_QUERY_TIMEOUT_SECS' || true)" = 2
-          test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
-                    --set identity.mode=platform --set platform.baseDomain=example.com \
-                    --set nova.mcp.enabled=true \
-                    | grep -c -e 'name: NOVA_MCP_MAX_ROWS' -e 'name: NOVA_MCP_QUERY_TIMEOUT_SECS' || true)" = 0
+          test "$(grep -c -e 'name: NOVA_MCP_MAX_ROWS' -e 'name: NOVA_MCP_QUERY_TIMEOUT_SECS' /tmp/umbrella-mcp-base.yaml || true)" = 0
           test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
                     --set identity.mode=platform --set platform.baseDomain=example.com \
                     --set nova.mcp.enabled=true --set 'nova.mcp.allowedClients={stardelt-mcp,stardelt-cli}' \
                     | grep -c 'name: NOVA_MCP_ALLOWED_CLIENTS' || true)" = 1
-          test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
-                    --set identity.mode=platform --set platform.baseDomain=example.com \
-                    --set nova.mcp.enabled=true \
-                    | grep -c 'name: NOVA_MCP_ALLOWED_CLIENTS' || true)" = 0
+          test "$(grep -c 'name: NOVA_MCP_ALLOWED_CLIENTS' /tmp/umbrella-mcp-base.yaml || true)" = 0
           test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
                     --set identity.mode=platform --set platform.baseDomain=example.com \
                     --set nova.mcp.enabled=true --set 'nova.mcp.allowedGroups={agents,data-eng}' \
                     | grep -c 'name: NOVA_MCP_ALLOWED_GROUPS' || true)" = 1
-          test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
-                    --set identity.mode=platform --set platform.baseDomain=example.com \
-                    --set nova.mcp.enabled=true \
-                    | grep -c 'name: NOVA_MCP_ALLOWED_GROUPS' || true)" = 0
+          test "$(grep -c 'name: NOVA_MCP_ALLOWED_GROUPS' /tmp/umbrella-mcp-base.yaml || true)" = 0
           test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
                     --set identity.mode=platform --set platform.baseDomain=example.com \
                     --set nova.mcp.enabled=true --set nova.mcp.callsPerMinute=120 \
                     | grep -c 'name: NOVA_MCP_CALLS_PER_MINUTE' || true)" = 1
-          test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
-                    --set identity.mode=platform --set platform.baseDomain=example.com \
-                    --set nova.mcp.enabled=true \
-                    | grep -c 'name: NOVA_MCP_CALLS_PER_MINUTE' || true)" = 0
+          test "$(grep -c 'name: NOVA_MCP_CALLS_PER_MINUTE' /tmp/umbrella-mcp-base.yaml || true)" = 0
           test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
                     --set identity.mode=platform --set platform.baseDomain=example.com \
                     --set nova.mcp.enabled=true --set nova.mcp.auditRetentionDays=90 \
                     | grep -c 'name: NOVA_MCP_AUDIT_RETENTION_DAYS' || true)" = 1
-          test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
-                    --set identity.mode=platform --set platform.baseDomain=example.com \
-                    --set nova.mcp.enabled=true \
-                    | grep -c 'name: NOVA_MCP_AUDIT_RETENTION_DAYS' || true)" = 0
-          test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
-                    --set identity.mode=platform --set platform.baseDomain=example.com \
-                    --set nova.mcp.enabled=true --set nova.mcp.auditRetentionDays=0 \
-                    | grep -c 'name: NOVA_MCP_AUDIT_RETENTION_DAYS' || true)" = 1
-          test "$(helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
-                    --set identity.mode=platform --set platform.baseDomain=example.com \
-                    --set nova.mcp.enabled=true --set nova.mcp.auditRetentionDays=0 \
-                    | grep -A1 'name: NOVA_MCP_AUDIT_RETENTION_DAYS' | grep -c 'value: "0"' || true)" = 1
+          test "$(grep -c 'name: NOVA_MCP_AUDIT_RETENTION_DAYS' /tmp/umbrella-mcp-base.yaml || true)" = 0
+          helm template stardelt chart -n stardelt --set nova.auth.mode=oidc \
+            --set identity.mode=platform --set platform.baseDomain=example.com \
+            --set nova.mcp.enabled=true --set nova.mcp.auditRetentionDays=0 > /tmp/umbrella-mcp-ret0.yaml
+          test "$(grep -c 'name: NOVA_MCP_AUDIT_RETENTION_DAYS' /tmp/umbrella-mcp-ret0.yaml || true)" = 1
+          test "$(grep -A1 'name: NOVA_MCP_AUDIT_RETENTION_DAYS' /tmp/umbrella-mcp-ret0.yaml | grep -c 'value: "0"' || true)" = 1
           # chart-path catalog backups (#51): the Cluster declares the
           # barmanObjectStore config, exactly one ScheduledBackup renders, and
           # both follow the configured bucket and the enabled switch.
           # (Count `destinationPath: s3://` rather than `barmanObjectStore`:
           # the CNPG sub-chart renders CRD schemas that mention the latter.)
-          helm template stardelt chart -n stardelt | grep -q 'destinationPath: s3://backups/'
+          grep -q 'destinationPath: s3://backups/' /tmp/umbrella-default.yaml
           # (two: lakekeeper-pg-daily and, since Nova's state store, nova-pg-daily)
-          test "$(helm template stardelt chart -n stardelt | grep -c '^kind: ScheduledBackup' || true)" = 2
+          test "$(grep -c '^kind: ScheduledBackup' /tmp/umbrella-default.yaml || true)" = 2
           test "$(helm template stardelt chart -n stardelt --set postgres.backup.enabled=false \
                     | grep -c -e '^kind: ScheduledBackup' -e 'destinationPath: s3://' || true)" = 0
           helm template stardelt chart -n stardelt --set postgres.backup.bucket=my-backups \
             | grep -q 'destinationPath: s3://my-backups/'
           # Nova's state store (stardelt-nova#103): its own Cluster, the URL from the generated
           # Secret, and `nova.database.enabled=false` removes all of it.
-          helm template stardelt chart -n stardelt | grep -q 'secretKeyRef: { name: nova-pg-app, key: uri }'
-          helm template stardelt chart -n stardelt | grep -q '^  name: nova-pg$'
+          grep -q 'secretKeyRef: { name: nova-pg-app, key: uri }' /tmp/umbrella-default.yaml
+          grep -q '^  name: nova-pg$' /tmp/umbrella-default.yaml
           test "$(helm template stardelt chart -n stardelt --set nova.database.enabled=false | grep -c 'nova-pg' || true)" = 0
           # Query-log feed (stardelt-nova#116): Nova's internal collector port, not in any Ingress.
-          helm template stardelt chart -n stardelt | grep -q 'name: internal'
-          helm template stardelt chart -n stardelt | grep -q 'name: NOVA_EVENTS_TOKEN'
+          grep -q 'name: internal' /tmp/umbrella-default.yaml
+          grep -q 'name: NOVA_EVENTS_TOKEN' /tmp/umbrella-default.yaml
           # identity.mode: none (default above), platform (Keycloak), external (issuer only)
           helm template stardelt chart -n stardelt -f chart/values-slim.yaml \
             --set identity.mode=platform --set platform.baseDomain=example.com --set ingress.enabled=true > /dev/null
@@ -513,11 +499,11 @@ jobs:
           # ingress.exposeUnauthenticated (#49): unauthenticated UIs render only when asked.
           n=$(helm template stardelt chart -n stardelt --set ingress.enabled=true --set platform.baseDomain=example.com | grep -c '^kind: Ingress')
           [ "$n" = 1 ] || { echo "expected only the nova Ingress, got $n" >&2; exit 1; }
-          n=$(helm template stardelt chart -n stardelt --set ingress.enabled=true --set platform.baseDomain=example.com --set 'ingress.exposeUnauthenticated={trino}' | grep -c '^kind: Ingress')
-          [ "$n" = 2 ] || { echo "expected nova + trino Ingresses, got $n" >&2; exit 1; }
           # Trino Ingress (#181): only the SQL-client paths, never "/" (nova's Ingress is the one "/").
           helm template stardelt chart -n stardelt --set ingress.enabled=true --set platform.baseDomain=example.com \
             --set 'ingress.exposeUnauthenticated={trino}' > /tmp/umbrella-trino-ingress.yaml
+          n=$(grep -c '^kind: Ingress' /tmp/umbrella-trino-ingress.yaml)
+          [ "$n" = 2 ] || { echo "expected nova + trino Ingresses, got $n" >&2; exit 1; }
           test "$(grep -c 'path: "/"$' /tmp/umbrella-trino-ingress.yaml)" = 1
           grep -q 'path: "/v1/statement"' /tmp/umbrella-trino-ingress.yaml
           grep -q 'path: "/oauth2"' /tmp/umbrella-trino-ingress.yaml
@@ -535,16 +521,15 @@ jobs:
           fi
           # S3 credentials (#100): one generated key pair in both Secrets, and SeaweedFS
           # reads it instead of generating a secret of its own.
-          helm template stardelt chart -n stardelt > /tmp/umbrella.yaml
           python3 - <<'PY'
           import json, yaml
-          docs = [d for d in yaml.safe_load_all(open('/tmp/umbrella.yaml')) if d]
+          docs = [d for d in yaml.safe_load_all(open('/tmp/umbrella-default.yaml')) if d]
           sec = {d['metadata']['name']: d for d in docs if d.get('kind') == 'Secret'}
           c = sec['stardelt-s3-creds']['stringData']
           k = json.loads(sec['seaweedfs-s3-config']['stringData']['seaweedfs_s3_config'])['identities'][0]['credentials'][0]
           assert (c['access-key'], c['secret-key']) == (k['accessKey'], k['secretKey']) and len(c['access-key']) >= 16, 'S3 key pairs differ or are too short'
           PY
-          ! grep -q 'name: seaweedfs-s3-secret' /tmp/umbrella.yaml || { echo "SeaweedFS must read seaweedfs-s3-config, not generate its own secret" >&2; exit 1; }
+          ! grep -q 'name: seaweedfs-s3-secret' /tmp/umbrella-default.yaml || { echo "SeaweedFS must read seaweedfs-s3-config, not generate its own secret" >&2; exit 1; }
       - name: Ingress allow-list renders on every public ingress (platform#427)
         run: python3 -m unittest scripts.tests.test_ingress_allowlist -v
       - name: Notebook pod egress policy renders with Airflow (platform#1166)
