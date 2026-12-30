@@ -436,12 +436,61 @@ OPABridge:
       	input.context.identity.user in object.get(rule, "users", [])
       }
 
+      # Dynamic policies come from `data.stardelt.policies`, the base document access-sync
+      # writes (`policy_table`). `data.stardelt.policy` is the static, backwards-compatible
+      # fallback used before the catalog fields carried policies.
+      _has_dynamic_row_rules if {
+      	_ := data.stardelt.policies.row_filters[_table_name]
+      }
+
+      _dynamic_row_rules := rules if {
+      	rules := data.stardelt.policies.row_filters[_table_name]
+      }
+
+      _has_dynamic_column_masks if {
+      	_ := data.stardelt.policies.column_masks[_column_table_name][input.action.resource.column.columnName]
+      }
+
+      _dynamic_column_rules := rules if {
+      	rules := data.stardelt.policies.column_masks[_column_table_name][input.action.resource.column.columnName]
+      }
+
+      _dynamic_rule_exempt(rule) if {
+      	some group in object.get(rule, "exemptGroups", ["stardelt-admins"])
+      	group in input.context.identity.groups
+      }
+
+      _dynamic_rule_applies(rule) if {
+      	not _dynamic_rule_exempt(rule)
+      	count(object.get(rule, "groups", [])) == 0
+      }
+
+      _dynamic_rule_applies(rule) if {
+      	not _dynamic_rule_exempt(rule)
+      	some group in object.get(rule, "groups", [])
+      	group in input.context.identity.groups
+      }
+
       row_filters contains {"expression": rule.expression} if {
+      	_has_dynamic_row_rules
+      	some rule in _dynamic_row_rules
+      	_dynamic_rule_applies(rule)
+      }
+
+      row_filters contains {"expression": rule.expression} if {
+      	not _has_dynamic_row_rules
       	rule := data.stardelt.policy.row_filters[_table_name]
       	_rule_applies(rule)
       }
 
+      column_masks := {"expression": matching[0].expression} if {
+      	_has_dynamic_column_masks
+      	matching := [rule | some rule in _dynamic_column_rules; _dynamic_rule_applies(rule)]
+      	count(matching) > 0
+      }
+
       column_masks := {"expression": rule.expression} if {
+      	not _has_dynamic_column_masks
       	rule := data.stardelt.policy.column_masks[_column_table_name][input.action.resource.column.columnName]
       	_rule_applies(rule)
       }

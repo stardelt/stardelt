@@ -26,6 +26,12 @@ BRIDGE_BATCH_PATH="${BRIDGE_BATCH_PATH:-/v1/data/stardelt/batch}"
 # catalog-level questions from the decision table and hands everything else to
 # the chart's `allow` (platform#359).
 BRIDGE_ALLOW_PATH="${BRIDGE_ALLOW_PATH:-/v1/data/stardelt/allow}"
+# The row-filter and column-mask entry points Trino calls
+# (`opa.policy.row-filters-uri` / `opa.policy.column-masking-uri`). They answer
+# from the dynamic `data.stardelt.policies` document with the static
+# `data.stardelt.policy` as a fallback.
+BRIDGE_ROW_FILTERS_PATH="${BRIDGE_ROW_FILTERS_PATH:-/v1/data/stardelt/row_filters}"
+BRIDGE_COLUMN_MASKS_PATH="${BRIDGE_COLUMN_MASKS_PATH:-/v1/data/stardelt/column_masks}"
 # The chart's own rules, asked by nobody but the differential test: they are the
 # oracle `--differential` compares the front entry points against.
 BRIDGE_UPSTREAM_ALLOW_PATH="${BRIDGE_UPSTREAM_ALLOW_PATH:-/v1/data/trino/allow}"

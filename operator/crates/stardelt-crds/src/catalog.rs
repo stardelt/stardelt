@@ -270,6 +270,472 @@ impl CatalogSupervision {
     }
 }
 
+/// The groups exempt from a row filter or column mask unless a policy names its own.
+pub fn default_policy_exempt_groups() -> Vec<String> {
+    vec!["stardelt-admins".to_string()]
+}
+
+fn policy_group_list_ok(groups: &[String]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for group in groups {
+        let bytes = group.as_bytes();
+        let ok = (1..=64).contains(&bytes.len())
+            && bytes[0].is_ascii_alphanumeric()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'.' | b'_' | b'-'));
+        if !ok {
+            return Err(format!(
+                "group `{group}` must be 1 to 64 letters, digits and `.`, `_`, `-`, starting with a letter or digit"
+            ));
+        }
+        if !seen.insert(group.as_str()) {
+            return Err(format!("group `{group}` is listed twice"));
+        }
+    }
+    Ok(())
+}
+
+fn policy_common_ok(
+    schema: &str,
+    table: &str,
+    expression: &str,
+    groups: &[String],
+    exempt_groups: &[String],
+    description: Option<&str>,
+) -> Result<(), String> {
+    let name_ok = |value: &str| {
+        !value.trim().is_empty()
+            && value.chars().count() <= 255
+            && value.chars().all(|c| !c.is_control())
+    };
+    if !name_ok(schema) {
+        return Err("policy schema must be 1 to 255 non-control characters".to_string());
+    }
+    if !name_ok(table) {
+        return Err("policy table must be 1 to 255 non-control characters".to_string());
+    }
+    if let Some(description) = description
+        && (description.chars().count() > 500 || description.chars().any(|c| c.is_control()))
+    {
+        return Err("policy description must be at most 500 non-control characters".to_string());
+    }
+    validate_policy_expression(expression)?;
+    policy_group_list_ok(groups)?;
+    policy_group_list_ok(exempt_groups)?;
+    if groups
+        .iter()
+        .any(|group| exempt_groups.iter().any(|exempt| exempt == group))
+    {
+        return Err("a policy group cannot also be an exempt group".to_string());
+    }
+    Ok(())
+}
+
+/// A SQL predicate applied to every query reading `schema.table` for the listed groups.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RowFilterPolicy {
+    #[schemars(length(min = 1, max = 255))]
+    pub schema: String,
+    #[schemars(length(min = 1, max = 255))]
+    pub table: String,
+    #[schemars(length(max = 512))]
+    pub expression: String,
+    pub groups: Vec<String>,
+    #[serde(default = "default_policy_exempt_groups")]
+    pub exempt_groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 500))]
+    pub description: Option<String>,
+}
+
+impl RowFilterPolicy {
+    /// The rules the schema enforces, repeated for the controller and the tests.
+    pub fn validate(&self) -> Result<(), String> {
+        policy_common_ok(
+            &self.schema,
+            &self.table,
+            &self.expression,
+            &self.groups,
+            &self.exempt_groups,
+            self.description.as_deref(),
+        )
+    }
+}
+
+/// A replacement expression for one column of `schema.table` for the listed groups.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnMaskPolicy {
+    #[schemars(length(min = 1, max = 255))]
+    pub schema: String,
+    #[schemars(length(min = 1, max = 255))]
+    pub table: String,
+    #[schemars(length(min = 1, max = 255))]
+    pub column: String,
+    #[schemars(length(max = 512))]
+    pub expression: String,
+    pub groups: Vec<String>,
+    #[serde(default = "default_policy_exempt_groups")]
+    pub exempt_groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 500))]
+    pub description: Option<String>,
+}
+
+impl ColumnMaskPolicy {
+    /// The rules the schema enforces, repeated for the controller and the tests.
+    pub fn validate(&self) -> Result<(), String> {
+        let column_ok = !self.column.trim().is_empty()
+            && self.column.chars().count() <= 255
+            && self.column.chars().all(|c| !c.is_control());
+        if !column_ok {
+            return Err("policy column must be 1 to 255 non-control characters".to_string());
+        }
+        policy_common_ok(
+            &self.schema,
+            &self.table,
+            &self.expression,
+            &self.groups,
+            &self.exempt_groups,
+            self.description.as_deref(),
+        )
+    }
+}
+
+/// SQL keywords that may not appear in a policy expression.
+const FORBIDDEN_POLICY_KEYWORDS: &[&str] = &[
+    "SELECT",
+    "FROM",
+    "WITH",
+    "UNION",
+    "INTERSECT",
+    "EXCEPT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "MERGE",
+    "DROP",
+    "CREATE",
+    "ALTER",
+    "GRANT",
+    "REVOKE",
+    "CALL",
+    "EXECUTE",
+    "TABLE",
+    "VALUES",
+    "JOIN",
+    "LATERAL",
+    "UNNEST",
+    "INTO",
+    "SET",
+    "SHOW",
+    "DESCRIBE",
+    "EXPLAIN",
+    "USE",
+    "PREPARE",
+    "DEALLOCATE",
+];
+
+/// Keywords that may stand before a parenthesized expression without being a function call.
+const POLICY_SYNTAX_BEFORE_PAREN: &[&str] = &[
+    "IN", "NOT", "AND", "OR", "CASE", "WHEN", "THEN", "ELSE", "END", "IS", "BETWEEN", "LIKE",
+    "ILIKE", "ESCAPE", "DISTINCT", "AS", "TRUE", "FALSE", "NULL", "EXISTS", "ANY", "ALL", "SOME",
+];
+
+/// Safe scalar and cast functions a policy expression may call.
+const ALLOWED_POLICY_FUNCTIONS: &[&str] = &[
+    "abs",
+    "acos",
+    "asin",
+    "atan",
+    "atan2",
+    "bit_count",
+    "bitwise_and",
+    "bitwise_not",
+    "bitwise_or",
+    "bitwise_xor",
+    "cbrt",
+    "ceil",
+    "ceiling",
+    "char_length",
+    "character_length",
+    "chr",
+    "coalesce",
+    "concat",
+    "concat_ws",
+    "contains",
+    "cos",
+    "cosh",
+    "crc32",
+    "date",
+    "date_add",
+    "date_diff",
+    "date_format",
+    "date_parse",
+    "date_trunc",
+    "day",
+    "day_of_month",
+    "day_of_week",
+    "day_of_year",
+    "degrees",
+    "dow",
+    "doy",
+    "element_at",
+    "ends_with",
+    "exp",
+    "extract",
+    "floor",
+    "format",
+    "format_datetime",
+    "from_base64",
+    "from_base64url",
+    "from_hex",
+    "from_iso8601_date",
+    "from_iso8601_timestamp",
+    "from_unixtime",
+    "from_utf8",
+    "greatest",
+    "hex",
+    "hour",
+    "hypot",
+    "if",
+    "ifnull",
+    "initcap",
+    "is_finite",
+    "is_infinite",
+    "is_json_scalar",
+    "is_nan",
+    "json_array",
+    "json_exists",
+    "json_extract",
+    "json_extract_scalar",
+    "json_format",
+    "json_parse",
+    "json_query",
+    "json_size",
+    "json_value",
+    "least",
+    "left",
+    "length",
+    "ln",
+    "log",
+    "log10",
+    "log2",
+    "lower",
+    "lpad",
+    "ltrim",
+    "md5",
+    "millisecond",
+    "minute",
+    "mod",
+    "month",
+    "nanosecond",
+    "now",
+    "nullif",
+    "octet_length",
+    "parse_datetime",
+    "parse_duration",
+    "position",
+    "pow",
+    "power",
+    "quarter",
+    "radians",
+    "regexp_count",
+    "regexp_extract",
+    "regexp_extract_all",
+    "regexp_like",
+    "regexp_position",
+    "regexp_replace",
+    "regexp_split",
+    "replace",
+    "reverse",
+    "right",
+    "round",
+    "rpad",
+    "rtrim",
+    "second",
+    "sha1",
+    "sha256",
+    "sha512",
+    "sign",
+    "sin",
+    "sinh",
+    "split",
+    "split_part",
+    "sqrt",
+    "starts_with",
+    "strpos",
+    "substr",
+    "substring",
+    "tan",
+    "tanh",
+    "timezone_hour",
+    "timezone_minute",
+    "timestamp",
+    "timestamp_object",
+    "to_base64",
+    "to_base64url",
+    "to_char",
+    "to_date",
+    "to_hex",
+    "to_iso8601",
+    "to_timestamp",
+    "to_unixtime",
+    "to_utf8",
+    "translate",
+    "trim",
+    "trunc",
+    "truncate",
+    "try",
+    "try_cast",
+    "typeof",
+    "ucase",
+    "upper",
+    "url_decode",
+    "url_encode",
+    "uuid",
+    "week",
+    "week_of_year",
+    "year",
+    "cast",
+];
+
+/// Check a row-filter predicate or column-mask expression before it reaches Trino.
+///
+/// The expression must be printable ASCII up to 512 characters, may not carry statement
+/// separators or comments, must have balanced parentheses and closed quotes, may not name
+/// a data-modifying or query keyword, and may only call allowlisted scalar/cast functions.
+pub fn validate_policy_expression(expr: &str) -> Result<(), String> {
+    if expr.is_empty() || expr.trim().is_empty() {
+        return Err("policy expression must not be empty".to_string());
+    }
+    if expr.len() > 512 {
+        return Err("policy expression must be at most 512 characters".to_string());
+    }
+    if !expr.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err("policy expression must be printable ASCII".to_string());
+    }
+    for (bad, label) in [
+        (";", "semicolon"),
+        ("--", "SQL comment"),
+        ("/*", "block comment"),
+        ("*/", "block comment"),
+        ("\\", "backslash"),
+        ("$", "dollar sign"),
+        ("`", "backtick"),
+    ] {
+        if expr.contains(bad) {
+            return Err(format!("policy expression must not contain {label}"));
+        }
+    }
+
+    let bytes = expr.as_bytes();
+    // Match the CRD CEL rule: forbidden keywords are refused anywhere in the
+    // expression, including inside quoted literals.
+    let mut word_i = 0;
+    while word_i < bytes.len() {
+        if bytes[word_i].is_ascii_alphanumeric() || bytes[word_i] == b'_' {
+            let start = word_i;
+            word_i += 1;
+            while word_i < bytes.len()
+                && (bytes[word_i].is_ascii_alphanumeric() || bytes[word_i] == b'_')
+            {
+                word_i += 1;
+            }
+            let upper = expr[start..word_i].to_ascii_uppercase();
+            if FORBIDDEN_POLICY_KEYWORDS.contains(&upper.as_str()) {
+                return Err(format!("policy expression must not use `{upper}`"));
+            }
+        } else {
+            word_i += 1;
+        }
+    }
+    let mut i = 0;
+    let mut depth: i32 = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte == b'\'' || byte == b'"' {
+            let quote = byte;
+            let start = i;
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == quote {
+                    if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err(format!(
+                    "policy expression has an unclosed quote at character {}",
+                    start + 1
+                ));
+            }
+            continue;
+        }
+        if byte == b'(' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if byte == b')' {
+            depth -= 1;
+            if depth < 0 {
+                return Err("policy expression has unbalanced parentheses".to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &expr[start..i];
+            let upper = word.to_ascii_uppercase();
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' {
+                let lower = word.to_ascii_lowercase();
+                if !ALLOWED_POLICY_FUNCTIONS.contains(&lower.as_str())
+                    && !POLICY_SYNTAX_BEFORE_PAREN.contains(&upper.as_str())
+                {
+                    return Err(format!(
+                        "function `{word}` is not allowed in a policy expression"
+                    ));
+                }
+                let mut k = start;
+                while k > 0 && bytes[k - 1] == b' ' {
+                    k -= 1;
+                }
+                if k > 0 && bytes[k - 1] == b'.' {
+                    return Err(
+                        "qualified function calls are not allowed in a policy expression"
+                            .to_string(),
+                    );
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    if depth != 0 {
+        return Err("policy expression has unbalanced parentheses".to_string());
+    }
+    Ok(())
+}
+
 /// One data domain inside the catalog software of a `Lakehouse`: its storage, its owner and its
 /// grants. `metadata.name` is the name users type (`finance.orders`) and the name of the
 /// catalog's warehouse; there is no alias.
@@ -311,6 +777,54 @@ impl CatalogSupervision {
     {
         "rule": "self.source != 'external' || self.grants.all(g, g.verb != 'write' && g.verb != 'create')",
         "message": "external read-only catalogs cannot grant write or create"
+    },
+    {
+        "rule": "!has(self.rowFilters) || self.rowFilters.all(r, r.groups.all(g, r.groups.exists_one(h, h == g)))",
+        "message": "rowFilters groups must not contain duplicates"
+    },
+    {
+        "rule": "!has(self.rowFilters) || self.rowFilters.all(r, r.exemptGroups.all(g, r.exemptGroups.exists_one(h, h == g)))",
+        "message": "rowFilters exemptGroups must not contain duplicates"
+    },
+    {
+        "rule": "!has(self.rowFilters) || self.rowFilters.all(r, r.groups.all(g, !(g in r.exemptGroups)))",
+        "message": "rowFilters groups and exemptGroups must be disjoint"
+    },
+    {
+        "rule": "!has(self.rowFilters) || self.rowFilters.all(r, r.expression.size() <= 512 && r.expression.size() > 0)",
+        "message": "rowFilters expression must be 1 to 512 characters"
+    },
+    {
+        "rule": "!has(self.rowFilters) || self.rowFilters.all(r, !r.expression.contains(';') && !r.expression.contains('--') && !r.expression.contains('/*') && !r.expression.contains('*/') && !r.expression.contains('\\\\') && !r.expression.contains('$') && !r.expression.contains('`'))",
+        "message": "rowFilters expression must not contain SQL comments, statement separators or forbidden characters"
+    },
+    {
+        "rule": "!has(self.rowFilters) || self.rowFilters.all(r, !r.expression.matches('(?i).*(^|[^A-Za-z0-9_])(SELECT|FROM|WITH|UNION|INTERSECT|EXCEPT|INSERT|UPDATE|DELETE|MERGE|DROP|CREATE|ALTER|GRANT|REVOKE|CALL|EXECUTE|TABLE|VALUES|JOIN|LATERAL|UNNEST|INTO|SET|SHOW|DESCRIBE|EXPLAIN|USE|PREPARE|DEALLOCATE)([^A-Za-z0-9_]|$).*'))",
+        "message": "rowFilters expression must not contain forbidden SQL keywords"
+    },
+    {
+        "rule": "!has(self.columnMasks) || self.columnMasks.all(m, m.groups.all(g, m.groups.exists_one(h, h == g)))",
+        "message": "columnMasks groups must not contain duplicates"
+    },
+    {
+        "rule": "!has(self.columnMasks) || self.columnMasks.all(m, m.exemptGroups.all(g, m.exemptGroups.exists_one(h, h == g)))",
+        "message": "columnMasks exemptGroups must not contain duplicates"
+    },
+    {
+        "rule": "!has(self.columnMasks) || self.columnMasks.all(m, m.groups.all(g, !(g in m.exemptGroups)))",
+        "message": "columnMasks groups and exemptGroups must be disjoint"
+    },
+    {
+        "rule": "!has(self.columnMasks) || self.columnMasks.all(m, m.expression.size() <= 512 && m.expression.size() > 0)",
+        "message": "columnMasks expression must be 1 to 512 characters"
+    },
+    {
+        "rule": "!has(self.columnMasks) || self.columnMasks.all(m, !m.expression.contains(';') && !m.expression.contains('--') && !m.expression.contains('/*') && !m.expression.contains('*/') && !m.expression.contains('\\\\') && !m.expression.contains('$') && !m.expression.contains('`'))",
+        "message": "columnMasks expression must not contain SQL comments, statement separators or forbidden characters"
+    },
+    {
+        "rule": "!has(self.columnMasks) || self.columnMasks.all(m, !m.expression.matches('(?i).*(^|[^A-Za-z0-9_])(SELECT|FROM|WITH|UNION|INTERSECT|EXCEPT|INSERT|UPDATE|DELETE|MERGE|DROP|CREATE|ALTER|GRANT|REVOKE|CALL|EXECUTE|TABLE|VALUES|JOIN|LATERAL|UNNEST|INTO|SET|SHOW|DESCRIBE|EXPLAIN|USE|PREPARE|DEALLOCATE)([^A-Za-z0-9_]|$).*'))",
+        "message": "columnMasks expression must not contain forbidden SQL keywords"
     }
 ]))]
 pub struct CatalogDomainSpec {
@@ -362,6 +876,14 @@ pub struct CatalogDomainSpec {
     /// orphan-file removal, daily at 02:00 unless changed. On by default.
     #[serde(default)]
     pub maintenance: MaintenanceSpec,
+    /// Row-level filters applied by Trino to queries on the listed tables.
+    #[serde(default, rename = "rowFilters", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 50))]
+    pub row_filters: Vec<RowFilterPolicy>,
+    /// Column masks applied by Trino to the listed columns.
+    #[serde(default, rename = "columnMasks", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 100))]
+    pub column_masks: Vec<ColumnMaskPolicy>,
     /// Write-governance tier; omitted means `sandbox` (or `production` where the legacy
     /// `stardelt.io/environment: production` label is set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -505,6 +1027,18 @@ impl CatalogDomainSpec {
         } else if self.external.is_some() {
             return Err("spec.external is only valid when spec.source is external".to_string());
         }
+        if self.row_filters.len() > 50 {
+            return Err("at most 50 rowFilters".to_string());
+        }
+        for policy in &self.row_filters {
+            policy.validate().map_err(|e| format!("rowFilters: {e}"))?;
+        }
+        if self.column_masks.len() > 100 {
+            return Err("at most 100 columnMasks".to_string());
+        }
+        for policy in &self.column_masks {
+            policy.validate().map_err(|e| format!("columnMasks: {e}"))?;
+        }
         self.maintenance.validate()?;
         Ok(())
     }
@@ -561,4 +1095,83 @@ pub struct MaintenanceStatus {
     /// The summary line's `tablesFailed`; absent when the log held no summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tables_failed: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_expression_validator_accepts_scalars_and_casts() {
+        for expression in [
+            "country = 'de'",
+            "region IN ('eu', 'uk') AND amount > 10",
+            "lower(name) LIKE 'a%'",
+            "CAST(amount AS VARCHAR) = '1'",
+            "CASE WHEN active THEN id ELSE 0 END > 0",
+        ] {
+            assert!(
+                validate_policy_expression(expression).is_ok(),
+                "{expression:?} should be valid"
+            );
+        }
+    }
+
+    #[test]
+    fn policy_expression_validator_refuses_injection_and_unknown_functions() {
+        for expression in [
+            "a; DROP TABLE x",
+            "a -- comment",
+            "a /* comment */",
+            "a \\ b",
+            "a $ b",
+            "a ` b",
+            "(a = 1",
+            "a = 1)",
+            "name = 'unclosed",
+            "SELECT * FROM t",
+            "status = 'set'",
+            "name LIKE '%update%'",
+            "unknown_fn(amount)",
+            "system.read_file('/etc/passwd')",
+        ] {
+            assert!(
+                validate_policy_expression(expression).is_err(),
+                "{expression:?} should be refused"
+            );
+        }
+        assert!(validate_policy_expression(&"a".repeat(513)).is_err());
+        assert!(validate_policy_expression("caf\u{e9}").is_err());
+    }
+
+    #[test]
+    fn row_filter_and_column_mask_policies_default_exempt_groups() {
+        let filter: RowFilterPolicy = serde_json::from_value(serde_json::json!({
+            "schema": "shop", "table": "customers",
+            "expression": "country = 'de'", "groups": ["finops"]
+        }))
+        .unwrap();
+        assert_eq!(filter.exempt_groups, vec!["stardelt-admins".to_string()]);
+        assert!(filter.validate().is_ok());
+
+        let mask: ColumnMaskPolicy = serde_json::from_value(serde_json::json!({
+            "schema": "shop", "table": "customers", "column": "email",
+            "expression": "'redacted'", "groups": ["finops"],
+            "exemptGroups": ["stardelt-admins", "auditors"]
+        }))
+        .unwrap();
+        assert_eq!(
+            mask.exempt_groups,
+            vec!["stardelt-admins".to_string(), "auditors".to_string()]
+        );
+        assert!(mask.validate().is_ok());
+
+        let overlap: RowFilterPolicy = serde_json::from_value(serde_json::json!({
+            "schema": "shop", "table": "customers",
+            "expression": "country = 'de'", "groups": ["finops"],
+            "exemptGroups": ["finops"]
+        }))
+        .unwrap();
+        assert!(overlap.validate().unwrap_err().contains("exempt"));
+    }
 }

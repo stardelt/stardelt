@@ -260,6 +260,8 @@ spec:
                 # contain it even though no user row exists.
                 - name: STATIC_ASSIGNEES
                   value: '{"stardelt-users":["superset"]}'
+                - name: OPA_POLICY_URL
+                  value: "http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/policies"
               volumeMounts:
                 - { name: job-script, mountPath: /opt/job, readOnly: true }
               resources:

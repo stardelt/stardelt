@@ -1157,8 +1157,9 @@ pub fn connection_env_prefix(name: &str) -> String {
 pub use stardelt_crds::agent_pod::{AgentPod, AgentPodSpec, AgentPodStatus};
 pub use stardelt_crds::catalog::{
     Catalog, CatalogDomainSpec, CatalogDomainStatus, CatalogGrant, CatalogSource, CatalogStorage,
-    CatalogSupervision, DataVerb, ExpireSnapshotsSpec, ExternalCatalogSpec, MaintenanceSpec,
-    MaintenanceStatus, OptimizeSpec, RemoveOrphanFilesSpec, SecretKeySelector,
+    CatalogSupervision, ColumnMaskPolicy, DataVerb, ExpireSnapshotsSpec, ExternalCatalogSpec,
+    MaintenanceSpec, MaintenanceStatus, OptimizeSpec, RemoveOrphanFilesSpec, RowFilterPolicy,
+    SecretKeySelector, default_policy_exempt_groups, validate_policy_expression,
 };
 pub use stardelt_crds::condition::Condition;
 pub use stardelt_crds::connection::{
@@ -5230,6 +5231,216 @@ spec:
         m.remove_orphan_files.retention = "30d".to_string();
 
         assert!(m.validate().is_ok());
+    }
+
+    #[test]
+    fn catalog_parses_row_filters_and_column_masks_with_default_exempt_groups() {
+        let c = catalog(finance(serde_json::json!({
+            "rowFilters": [
+                { "schema": "shop", "table": "customers",
+                  "expression": "country = 'de'", "groups": ["finops"],
+                  "description": "regional only" }
+            ],
+            "columnMasks": [
+                { "schema": "shop", "table": "customers", "column": "email",
+                  "expression": "'redacted'", "groups": ["finops"],
+                  "exemptGroups": ["stardelt-admins", "auditors"] }
+            ]
+        })));
+        assert!(c.spec.validate("finance").is_ok());
+        let filter = &c.spec.row_filters[0];
+        assert_eq!(filter.schema, "shop");
+        assert_eq!(filter.table, "customers");
+        assert_eq!(filter.expression, "country = 'de'");
+        assert_eq!(filter.groups, vec!["finops".to_string()]);
+        assert_eq!(filter.exempt_groups, vec!["stardelt-admins".to_string()]);
+        assert_eq!(filter.description.as_deref(), Some("regional only"));
+        let mask = &c.spec.column_masks[0];
+        assert_eq!(mask.column, "email");
+        assert_eq!(mask.exempt_groups, vec!["stardelt-admins", "auditors"]);
+        let value = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            value["spec"]["rowFilters"][0]["exemptGroups"],
+            serde_json::json!(["stardelt-admins"])
+        );
+        assert_eq!(value["spec"]["columnMasks"][0]["column"], "email");
+    }
+
+    #[test]
+    fn policy_expressions_accept_safe_predicates_and_masks() {
+        for expression in [
+            "country = 'de'",
+            "region IN ('eu', 'uk') AND amount > 10",
+            "lower(name) LIKE 'a%'",
+            "CAST(amount AS VARCHAR) = '1'",
+            "CASE WHEN active THEN id ELSE 0 END > 0",
+            "date > DATE '2026-01-01'",
+            "id IN (1, 2)",
+            "name IS NOT NULL",
+            "regexp_like(email, '@example.com')",
+            "'O''Brien' = name",
+        ] {
+            assert!(
+                validate_policy_expression(expression).is_ok(),
+                "expected {expression:?} to be valid: {:?}",
+                validate_policy_expression(expression)
+            );
+        }
+    }
+
+    #[test]
+    fn policy_expressions_refuse_injection_and_unknown_functions() {
+        let long = "a".repeat(513);
+        for (expression, needle) in [
+            ("", "empty"),
+            ("   ", "empty"),
+            ("a; DROP TABLE x", "semicolon"),
+            ("a -- comment", "SQL comment"),
+            ("a /* comment */", "block comment"),
+            ("a */", "block comment"),
+            ("a \\ b", "backslash"),
+            ("a $ b", "dollar sign"),
+            ("a ` b", "backtick"),
+            ("(a = 1", "unbalanced"),
+            ("a = 1)", "unbalanced"),
+            ("name = 'unclosed", "unclosed quote"),
+            ("SELECT * FROM t", "SELECT"),
+            ("delete from t", "DELETE"),
+            ("current_user = 'x' OR EXECUTE('x')", "EXECUTE"),
+            ("system.read_file('/etc/passwd')", "function"),
+            ("unknown_fn(amount)", "not allowed"),
+            ("caf\u{e9}", "ASCII"),
+            (long.as_str(), "512"),
+        ] {
+            let problem = validate_policy_expression(expression)
+                .expect_err(&format!("expected {expression:?} to be refused"));
+            assert!(
+                problem.to_lowercase().contains(&needle.to_lowercase()),
+                "{expression:?}: {problem:?} should mention {needle:?}"
+            );
+        }
+        // A qualified call must be refused even when its final name is allowlisted.
+        assert!(
+            validate_policy_expression("hive.lower(name)")
+                .unwrap_err()
+                .contains("qualified")
+        );
+    }
+
+    #[test]
+    fn catalog_policy_validation_refuses_bad_groups_and_limits() {
+        let policy = |patch: serde_json::Value| {
+            let mut value = serde_json::json!({
+                "schema": "shop", "table": "customers",
+                "expression": "country = 'de'", "groups": ["finops"]
+            });
+            for (k, v) in patch.as_object().unwrap() {
+                if v.is_null() {
+                    value.as_object_mut().unwrap().remove(k);
+                } else {
+                    value[k] = v.clone();
+                }
+            }
+            catalog(finance(serde_json::json!({ "rowFilters": [value] })))
+        };
+        let cases = [
+            (
+                serde_json::json!({ "groups": ["finops", "finops"] }),
+                "listed twice",
+            ),
+            (
+                serde_json::json!({ "exemptGroups": ["stardelt-admins", "stardelt-admins"] }),
+                "listed twice",
+            ),
+            (
+                serde_json::json!({ "groups": ["finops"], "exemptGroups": ["finops"] }),
+                "cannot also be an exempt group",
+            ),
+            (serde_json::json!({ "groups": ["-bad"] }), "group"),
+            (serde_json::json!({ "schema": "" }), "schema"),
+            (serde_json::json!({ "table": "" }), "table"),
+            (serde_json::json!({ "expression": "a; b" }), "semicolon"),
+            (
+                serde_json::json!({ "description": "x".repeat(501) }),
+                "description",
+            ),
+        ];
+        for (patch, needle) in cases {
+            let error = policy(patch).spec.validate("finance").unwrap_err();
+            assert!(error.contains(needle), "{error} should contain {needle}");
+        }
+        let mask = catalog(finance(serde_json::json!({
+            "columnMasks": [{
+                "schema": "shop", "table": "customers", "column": "",
+                "expression": "'x'", "groups": []
+            }]
+        })));
+        assert!(
+            mask.spec
+                .validate("finance")
+                .unwrap_err()
+                .contains("column")
+        );
+        let too_many_filters = catalog(finance(serde_json::json!({
+            "rowFilters": (0..51).map(|_| serde_json::json!({
+                "schema": "s", "table": "t", "expression": "a = 1", "groups": []
+            })).collect::<Vec<_>>()
+        })));
+        assert!(
+            too_many_filters
+                .spec
+                .validate("finance")
+                .unwrap_err()
+                .contains("50")
+        );
+        let too_many_masks = catalog(finance(serde_json::json!({
+            "columnMasks": (0..101).map(|_| serde_json::json!({
+                "schema": "s", "table": "t", "column": "c",
+                "expression": "'x'", "groups": []
+            })).collect::<Vec<_>>()
+        })));
+        assert!(
+            too_many_masks
+                .spec
+                .validate("finance")
+                .unwrap_err()
+                .contains("100")
+        );
+        // An empty groups list is allowed: the rule reaches every non-exempt caller.
+        assert!(
+            policy(serde_json::json!({ "groups": [] }))
+                .spec
+                .validate("finance")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn catalog_crd_publishes_policy_fields_and_cel_rules() {
+        let yaml = serde_yaml::to_string(&Catalog::crd()).unwrap();
+        for key in [
+            "rowFilters",
+            "columnMasks",
+            "exemptGroups",
+            "stardelt-admins",
+            "groups and exemptGroups must be disjoint",
+            "must not contain SQL comments",
+            "must not contain forbidden SQL keywords",
+        ] {
+            assert!(yaml.contains(key), "the catalog CRD is missing {key}");
+        }
+        assert!(
+            !yaml.contains("#50"),
+            "CRD doc comments carry no issue number"
+        );
+        let crd: serde_json::Value = serde_yaml::from_str(&yaml).unwrap();
+        let spec = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"];
+        assert_eq!(spec["rowFilters"]["maxItems"], 50);
+        assert_eq!(spec["columnMasks"]["maxItems"], 100);
+        assert_eq!(
+            spec["rowFilters"]["items"]["properties"]["expression"]["maxLength"],
+            512
+        );
     }
 
     #[test]
