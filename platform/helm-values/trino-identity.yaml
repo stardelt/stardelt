@@ -398,10 +398,18 @@ coordinator:
     # a person may see, the ImpersonateUser row, the session-property and
     # function rules) live in helm-values/lakekeeper.yaml under `OPABridge`, not
     # here.
+    #
+    # Row filters and column masks: Trino also asks the bridge for the filter
+    # predicate of a table and the replacement expression of a column. The
+    # front rule answers from the dynamic document access-sync publishes at
+    # `data.stardelt.policies`, with the static `data.stardelt.policy` as a
+    # fallback; no rule is `[]` for a filter and undefined for a mask.
     access-control-opa.properties: |
       access-control.name=opa
       opa.policy.uri=http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/allow
       opa.policy.batched-uri=http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/batch
+      opa.policy.row-filters-uri=http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/row_filters
+      opa.policy.column-masking-uri=http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/column_masks
   additionalVolumes:
     - name: trino-groups
       configMap: { name: trino-group-file }

@@ -15,7 +15,10 @@
 #
 # Deliberately NOT here: the OPA bridge (`access-control.config-files`) — it needs the catalog
 # service identity the operator cannot create yet (stardelt-operator#194). A listed but missing
-# config file stops Trino from starting, so the bridge's file arrives with the bridge.
+# config file stops Trino from starting, so the bridge's file arrives with the bridge. When it
+# does, its `access-control-opa.properties` carries the platform's four policy URIs, including
+#   opa.policy.row-filters-uri=http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/row_filters
+#   opa.policy.column-masking-uri=http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/column_masks
 # The Iceberg catalog signs in as the catalog principal (Secret sp-catalog-trino): each Trino
 # JVM does its own client-credentials exchange, exactly like
 # stardelt-platform/helm-values/trino-identity.yaml. This block is a FULL COPY of the base

@@ -336,12 +336,27 @@ class FakeOpa:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d/v1/data/stardelt/access" % self.server.server_address[1]
+        self.policy_url = (
+            "http://127.0.0.1:%d/v1/data/stardelt/policies" % self.server.server_address[1]
+        )
         # A short poll interval: `shutdown()` waits for one, and every test starts
         # three of these servers.
         self.thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
         )
         self.thread.start()
+
+    def access_bodies(self):
+        return [
+            body for path, body in zip(self.paths, self.bodies)
+            if path == "/v1/data/stardelt/access"
+        ]
+
+    def policy_bodies(self):
+        return [
+            body for path, body in zip(self.paths, self.bodies)
+            if path == "/v1/data/stardelt/policies"
+        ]
 
     def stop(self):
         self.server.shutdown()
@@ -658,6 +673,7 @@ class JobTestCase(unittest.TestCase):
             access_sync.PLATFORM_BUCKET,
             access_sync.STATIC_ASSIGNEES,
             access_sync.OPA_DATA_URL,
+            access_sync.OPA_POLICY_URL,
             access_sync.s3_credentials,
             access_sync.list_catalogs,
             access_sync.list_warehouses,
@@ -671,6 +687,7 @@ class JobTestCase(unittest.TestCase):
         access_sync.PLATFORM_BUCKET = S3["bucket"]
         access_sync.STATIC_ASSIGNEES = "{}"
         access_sync.OPA_DATA_URL = self.opa.url
+        access_sync.OPA_POLICY_URL = self.opa.policy_url
         access_sync.s3_credentials = lambda: dict(S3)
         access_sync._TABLE_DROPPED = False
         # The warehouse half (platform#312) has its own fakes: a test that does not
@@ -693,6 +710,7 @@ class JobTestCase(unittest.TestCase):
             access_sync.PLATFORM_BUCKET,
             access_sync.STATIC_ASSIGNEES,
             access_sync.OPA_DATA_URL,
+            access_sync.OPA_POLICY_URL,
             access_sync.s3_credentials,
             access_sync.list_catalogs,
             access_sync.list_warehouses,
@@ -1267,6 +1285,37 @@ class PatchStatusTest(JobTestCase):
         self.assertIn("three consecutive conflicts", stderr.getvalue())
 
 
+    def test_writes_policies_ready_after_drift_and_leaves_foreign_conditions(self):
+        live = json.loads(json.dumps(self.LIVE))
+        live["status"]["conditions"].append(
+            {"type": "SomeoneElse", "status": "True", "reason": "Kept"}
+        )
+        calls = self._stub_k8s(live)
+        changed = access_sync.patch_status(
+            "finance",
+            "Ready",
+            "warehouse-1",
+            "Ready",
+            "Lakekeeper warehouse warehouse-1",
+            grants=(True, "Ready", "1 declared grant(s) on the warehouse", 0),
+            policies=(False, "InvalidPolicy", "rowFilters[0]: semicolon"),
+        )
+        self.assertTrue(changed)
+        conditions = [c for c in calls if c[0] == "PATCH"][0][2]["status"]["conditions"]
+        self.assertEqual(
+            [condition["type"] for condition in conditions],
+            ["CatalogReady", "GrantsReady", "Drift", "PoliciesReady", "SomeoneElse"],
+        )
+        self.assertEqual(
+            (
+                conditions[3]["status"],
+                conditions[3]["reason"],
+                conditions[3]["message"],
+            ),
+            ("False", "InvalidPolicy", "rowFilters[0]: semicolon"),
+        )
+
+
 class DesiredRelationsTest(JobTestCase):
     def test_maps_the_five_verbs_to_lakekeeper_relations(self):
         spec = {
@@ -1701,7 +1750,7 @@ class PublishAccessTableTest(JobTestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertTrue(access_sync.publish_access_table(table))
-        self.assertEqual(self.opa.bodies, [table])
+        self.assertEqual(self.opa.access_bodies(), [table])
         self.assertEqual(self.opa.paths, ["/v1/data/stardelt/access"])
         logged = out.getvalue() + err.getvalue()
         self.assertIn("opa data: published 1 catalogs", logged)
@@ -1722,6 +1771,165 @@ class PublishAccessTableTest(JobTestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertFalse(access_sync.publish_access_table({"generatedAt": 0, "catalogs": {}}))
         self.assertIn("opa data: not published", err.getvalue())
+
+
+class PolicyValidationTest(JobTestCase):
+    def test_accepts_safe_expressions(self):
+        for expression in (
+            "country = 'de'",
+            "region IN ('eu', 'uk') AND amount > 10",
+            "lower(name) LIKE 'a%'",
+            "CAST(amount AS VARCHAR) = '1'",
+            "CASE WHEN active THEN id ELSE 0 END > 0",
+            "date > DATE '2026-01-01'",
+            "id IN (1, 2)",
+            "name IS NOT NULL",
+            "'O''Brien' = name",
+        ):
+            with self.subTest(expression=expression):
+                self.assertIsNone(access_sync.validate_policy_expression(expression))
+
+    def test_refuses_injection_and_unknown_functions(self):
+        for expression, needle in (
+            ("", "empty"),
+            ("   ", "empty"),
+            ("a; DROP TABLE x", "semicolon"),
+            ("a -- comment", "SQL comment"),
+            ("a /* comment */", "block comment"),
+            ("a */", "block comment"),
+            ("a \\ b", "backslash"),
+            ("a $ b", "dollar sign"),
+            ("a ` b", "backtick"),
+            ("(a = 1", "unbalanced"),
+            ("a = 1)", "unbalanced"),
+            ("name = 'unclosed", "unclosed quote"),
+            ("SELECT * FROM t", "SELECT"),
+            ("delete from t", "DELETE"),
+            ("current_user = 'x' OR EXECUTE('x')", "EXECUTE"),
+            ("system.read_file('/etc/passwd')", "function"),
+            ("unknown_fn(amount)", "not allowed"),
+            ("caf\u00e9", "ASCII"),
+            ("a" * 513, "512"),
+        ):
+            with self.subTest(expression=expression):
+                problem = access_sync.validate_policy_expression(expression)
+                self.assertIsNotNone(problem)
+                self.assertIn(needle.lower(), problem.lower())
+
+    def test_policy_table_orders_rules_and_omits_invalid_ones(self):
+        catalogs = [
+            {
+                "metadata": {"name": "finance"},
+                "spec": {
+                    "rowFilters": [
+                        {"schema": "shop", "table": "orders",
+                         "expression": "country = 'de'", "groups": ["finops"]},
+                        {"schema": "shop", "table": "orders",
+                         "expression": "a; DROP TABLE x", "groups": ["finops"]},
+                        {"schema": "shop", "table": "orders",
+                         "expression": "region = 'eu'", "groups": []},
+                    ],
+                    "columnMasks": [
+                        {"schema": "shop", "table": "orders", "column": "email",
+                         "expression": "'first'", "groups": ["finops"]},
+                        {"schema": "shop", "table": "orders", "column": "email",
+                         "expression": "'second'", "groups": ["analysts"]},
+                    ],
+                },
+            }
+        ]
+        table = access_sync.policy_table(catalogs)
+        rules = table["row_filters"]["finance.shop.orders"]
+        self.assertEqual(
+            [rule["expression"] for rule in rules],
+            ["country = 'de'", "region = 'eu'"],
+        )
+        self.assertEqual(rules[0]["exemptGroups"], ["stardelt-admins"])
+        self.assertEqual(rules[1]["groups"], [])
+        masks = table["column_masks"]["finance.shop.orders"]["email"]
+        self.assertEqual([rule["expression"] for rule in masks], ["'first'", "'second'"])
+
+    def test_policy_table_accepts_tuples_and_can_omit_unknown_groups(self):
+        catalog = (
+            "finance",
+            {
+                "rowFilters": [
+                    {"schema": "shop", "table": "orders",
+                     "expression": "owner = current_user", "groups": ["ghost"]},
+                    {"schema": "shop", "table": "orders",
+                     "expression": "country = 'de'", "groups": ["known"]},
+                ]
+            },
+            0,
+        )
+        table = access_sync.policy_table([catalog], unknown={"ghost"})
+        rules = table["row_filters"]["finance.shop.orders"]
+        self.assertEqual([rule["groups"] for rule in rules], [["known"]])
+
+    def test_catalog_policy_status_reports_invalid_and_unknown_groups(self):
+        valid = {
+            "rowFilters": [
+                {"schema": "shop", "table": "orders",
+                 "expression": "country = 'de'", "groups": ["known"]}
+            ]
+        }
+        self.assertEqual(
+            access_sync.catalog_policy_status(valid, unknown=set()),
+            (True, "Ready", "1 row filter(s), 0 column mask(s)"),
+        )
+        ready, reason, message = access_sync.catalog_policy_status(
+            valid, unknown={"known"}
+        )
+        self.assertEqual((ready, reason), (False, "UnknownGroup"))
+        self.assertIn("known", message)
+        invalid = {
+            "columnMasks": [
+                {"schema": "shop", "table": "orders", "column": "email",
+                 "expression": "a; b", "groups": ["known"]}
+            ]
+        }
+        ready, reason, message = access_sync.catalog_policy_status(invalid)
+        self.assertEqual((ready, reason), (False, "InvalidPolicy"))
+        self.assertIn("columnMasks[0]", message)
+
+
+class PublishPolicyTableTest(JobTestCase):
+    def test_puts_the_policy_document_and_logs_counts_only(self):
+        table = {
+            "row_filters": {
+                "finance.shop.orders": [
+                    {"expression": "country = 'secret-de'", "groups": ["finops"],
+                     "exemptGroups": ["stardelt-admins"]}
+                ]
+            },
+            "column_masks": {},
+        }
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertTrue(access_sync.publish_policy_table(table))
+        self.assertEqual(self.opa.policy_bodies(), [table])
+        self.assertEqual(self.opa.access_bodies(), [])
+        logged = out.getvalue() + err.getvalue()
+        self.assertIn("opa policies: published 1 row filter(s), 0 column mask(s)", logged)
+        self.assertNotIn("secret-de", logged, "expressions never reach a log line")
+
+    def test_a_refused_policy_push_is_logged_and_not_raised(self):
+        self.opa.status = 500
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertFalse(
+                access_sync.publish_policy_table({"row_filters": {}, "column_masks": {}})
+            )
+        self.assertIn("opa policies: not published (500)", err.getvalue())
+
+    def test_an_unreachable_opa_policy_endpoint_is_logged_and_not_raised(self):
+        access_sync.OPA_POLICY_URL = "http://127.0.0.1:1/v1/data/stardelt/policies"
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertFalse(
+                access_sync.publish_policy_table({"row_filters": {}, "column_masks": {}})
+            )
+        self.assertIn("opa policies: not published", err.getvalue())
 
 
 CATALOG = {
@@ -2010,8 +2218,8 @@ class MainTest(JobTestCase):
     def test_publishes_the_catalog_table_the_bridge_reads(self):
         """The document at `data.stardelt.access`: verbs as grants, `all` = admins."""
         self.assertEqual(access_sync.main(), 0)
-        self.assertEqual(len(self.opa.bodies), 1)
-        table = self.opa.bodies[0]
+        self.assertEqual(len(self.opa.access_bodies()), 1)
+        table = self.opa.access_bodies()[0]
         entry = table["catalogs"]["warehouse"]
         self.assertEqual(entry["browse"], ["sub-1", "sub-2"])
         self.assertEqual(entry["select"], ["sub-1", "sub-2"])
@@ -2027,8 +2235,8 @@ class MainTest(JobTestCase):
         catalog["spec"]["grants"].append({"group": "ghost", "verb": "select"})
         self.kubernetes = self.use_catalogs(catalog)
         self.assertEqual(access_sync.main(), 0)
-        self.assertEqual(len(self.opa.bodies), 1)
-        self.assertEqual(self.opa.bodies[0]["catalogs"], {})
+        self.assertEqual(len(self.opa.access_bodies()), 1)
+        self.assertEqual(self.opa.access_bodies()[0]["catalogs"], {})
 
     def test_a_drifted_catalog_is_published_with_drift_true(self):
         """The sync cannot enumerate a foreign grant, so the bridge must not answer."""
@@ -2036,7 +2244,7 @@ class MainTest(JobTestCase):
             {"type": "describe", "role": "role-zz-foreign"}
         ]
         self.assertEqual(access_sync.main(), 0)
-        entry = self.opa.bodies[0]["catalogs"]["warehouse"]
+        entry = self.opa.access_bodies()[0]["catalogs"]["warehouse"]
         self.assertTrue(entry["drift"])
 
     def test_a_refused_push_does_not_fail_the_tick(self):
@@ -2077,7 +2285,7 @@ class MainTest(JobTestCase):
         self.assertEqual(self.kubernetes.condition("GrantsReady")["status"], "True")
         self.assertNotIn("mobility", self.fake.warehouses)
         self.assertNotIn("readers", self.fake.roles)
-        entry = self.opa.bodies[-1]["catalogs"]["mobility"]
+        entry = self.opa.access_bodies()[-1]["catalogs"]["mobility"]
         self.assertEqual(entry["browse"], ["sub-3"])
         self.assertEqual(entry["select"], ["sub-3"])
         self.assertEqual(entry["write"], [])
@@ -2100,7 +2308,73 @@ class MainTest(JobTestCase):
         status = self.kubernetes.catalog["status"]
         self.assertEqual(status["phase"], "Invalid")
         self.assertEqual(self.kubernetes.condition("CatalogReady")["reason"], "InvalidConnection")
-        self.assertEqual(self.opa.bodies[-1]["catalogs"], {})
+        self.assertEqual(self.opa.access_bodies()[-1]["catalogs"], {})
+
+    def test_publishes_valid_policies_and_marks_policies_ready(self):
+        catalog = json.loads(json.dumps(CATALOG))
+        catalog["spec"]["rowFilters"] = [
+            {"schema": "shop", "table": "orders",
+             "expression": "country = 'de'", "groups": ["stardelt-users"]}
+        ]
+        catalog["spec"]["columnMasks"] = [
+            {"schema": "shop", "table": "orders", "column": "email",
+             "expression": "'redacted'", "groups": ["stardelt-users"]}
+        ]
+        self.kubernetes = self.use_catalogs(catalog)
+        self.assertEqual(access_sync.main(), 0)
+        condition = self.kubernetes.condition("PoliciesReady")
+        self.assertEqual(
+            (condition["status"], condition["reason"]),
+            ("True", "Ready"),
+        )
+        bodies = self.opa.policy_bodies()
+        self.assertEqual(len(bodies), 1)
+        rules = bodies[0]["row_filters"]["warehouse.shop.orders"]
+        self.assertEqual(rules[0]["expression"], "country = 'de'")
+        masks = bodies[0]["column_masks"]["warehouse.shop.orders"]["email"]
+        self.assertEqual(masks[0]["expression"], "'redacted'")
+
+    def test_an_invalid_policy_marks_policies_not_ready_and_is_omitted(self):
+        catalog = json.loads(json.dumps(CATALOG))
+        catalog["spec"]["rowFilters"] = [
+            {"schema": "shop", "table": "orders",
+             "expression": "country = 'secret-de'; DROP TABLE x",
+             "groups": ["stardelt-users"]}
+        ]
+        self.kubernetes = self.use_catalogs(catalog)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(access_sync.main(), 0)
+        condition = self.kubernetes.condition("PoliciesReady")
+        self.assertEqual(
+            (condition["status"], condition["reason"]),
+            ("False", "InvalidPolicy"),
+        )
+        self.assertIn("rowFilters[0]", condition["message"])
+        self.assertNotIn("secret-de", condition["message"], "no raw expression")
+        self.assertEqual(self.opa.policy_bodies()[-1]["row_filters"], {})
+        self.assertNotIn("secret-de", out.getvalue() + err.getvalue())
+
+    def test_an_unknown_policy_group_marks_policies_not_ready(self):
+        catalog = json.loads(json.dumps(CATALOG))
+        catalog["spec"]["rowFilters"] = [
+            {"schema": "shop", "table": "orders",
+             "expression": "country = 'de'", "groups": ["ghost"]}
+        ]
+        self.kubernetes = self.use_catalogs(catalog)
+        self.assertEqual(access_sync.main(), 0)
+        condition = self.kubernetes.condition("PoliciesReady")
+        self.assertEqual(
+            (condition["status"], condition["reason"]),
+            ("False", "UnknownGroup"),
+        )
+        self.assertIn("ghost", condition["message"])
+        self.assertEqual(self.opa.policy_bodies()[-1]["row_filters"], {})
+
+    def test_a_failed_policy_push_does_not_fail_the_tick(self):
+        self.opa.status = 503
+        self.assertEqual(access_sync.main(), 0, "a push failure must not fail the tick")
+        self.assertEqual(self.kubernetes.condition("PoliciesReady")["status"], "True")
 
     def test_the_published_table_never_reaches_a_log_line(self):
         out, err = io.StringIO(), io.StringIO()
@@ -2152,8 +2426,8 @@ class InvalidateAccessTableTest(JobTestCase):
         self.assertEqual(self.opa.deleted, 1)
         self.assertEqual(self.opa.delete_paths, ["/v1/data/stardelt/access"])
         self.assertIn("opa data: dropped before a removal", out.getvalue())
-        self.assertEqual(len(self.opa.bodies), 2, "the table is still published at the end")
-        self.assertEqual(self.opa.bodies[-1]["catalogs"]["warehouse"]["select"], ["sub-2"])
+        self.assertEqual(len(self.opa.access_bodies()), 2, "the table is still published at the end")
+        self.assertEqual(self.opa.access_bodies()[-1]["catalogs"]["warehouse"]["select"], ["sub-2"])
         self.assertEqual(self.fake.assignees(self.fake.roles["stardelt-users"]["id"]), {"oidc~sub-2"})
 
     def test_removal_of_a_grant_drops_the_table_once(self):
@@ -2165,13 +2439,13 @@ class InvalidateAccessTableTest(JobTestCase):
             {"type": "modify", "role": users_role},
             self.fake.warehouse_assignments[self.warehouse()],
         )
-        self.assertEqual(len(self.opa.bodies), 2, "the table is still published at the end")
+        self.assertEqual(len(self.opa.access_bodies()), 2, "the table is still published at the end")
 
     def test_tick_without_removals_never_deletes(self):
         self.assertEqual(access_sync.main(), 0)
         self.assertEqual(self.opa.deleted, 0)
         self.assertEqual(self.opa.delete_paths, [])
-        self.assertEqual(len(self.opa.bodies), 1, "the table is still published")
+        self.assertEqual(len(self.opa.access_bodies()), 1, "the table is still published")
 
     def test_two_removals_in_one_tick_delete_once(self):
         self.assertEqual(access_sync.main(), 0)

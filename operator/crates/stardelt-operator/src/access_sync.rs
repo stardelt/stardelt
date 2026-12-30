@@ -227,6 +227,13 @@ pub fn cron_job(namespace: &str, admin_group: &str) -> CronJob {
                 ..Default::default()
             },
             EnvVar {
+                name: "OPA_POLICY_URL".into(),
+                value: Some(format!(
+                    "http://lakekeeper-opa.{namespace}.svc.cluster.local:8282/v1/data/stardelt/policies"
+                )),
+                ..Default::default()
+            },
+            EnvVar {
                 name: "CLIENT_SECRET_NAME".into(),
                 value: Some(CLIENT_SECRET.into()),
                 ..Default::default()
@@ -570,6 +577,17 @@ mod tests {
         assert_eq!(
             opa,
             "http://lakekeeper-opa.data.svc.cluster.local:8282/v1/data/stardelt/access"
+        );
+        let policies = env
+            .iter()
+            .find(|e| e.name == "OPA_POLICY_URL")
+            .unwrap()
+            .value
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            policies,
+            "http://lakekeeper-opa.data.svc.cluster.local:8282/v1/data/stardelt/policies"
         );
     }
 

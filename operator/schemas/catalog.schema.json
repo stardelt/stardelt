@@ -5,6 +5,63 @@
     "spec": {
       "description": "One data domain inside the catalog software of a `Lakehouse`: its storage, its owner and its\ngrants. `metadata.name` is the name users type (`finance.orders`) and the name of the\ncatalog's warehouse; there is no alias.",
       "properties": {
+        "columnMasks": {
+          "description": "Column masks applied by Trino to the listed columns.",
+          "items": {
+            "description": "A replacement expression for one column of `schema.table` for the listed groups.",
+            "properties": {
+              "column": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              "description": {
+                "maxLength": 500,
+                "nullable": true,
+                "type": "string"
+              },
+              "exemptGroups": {
+                "default": [
+                  "stardelt-admins"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "expression": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "groups": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schema": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              "table": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "column",
+              "expression",
+              "groups",
+              "schema",
+              "table"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
         "description": {
           "maxLength": 500,
           "nullable": true,
@@ -188,6 +245,57 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
           "type": "string"
         },
+        "rowFilters": {
+          "description": "Row-level filters applied by Trino to queries on the listed tables.",
+          "items": {
+            "description": "A SQL predicate applied to every query reading `schema.table` for the listed groups.",
+            "properties": {
+              "description": {
+                "maxLength": 500,
+                "nullable": true,
+                "type": "string"
+              },
+              "exemptGroups": {
+                "default": [
+                  "stardelt-admins"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "expression": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "groups": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schema": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              "table": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "expression",
+              "groups",
+              "schema",
+              "table"
+            ],
+            "type": "object"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
         "source": {
           "default": "internal",
           "description": "Where the catalog's data comes from: `internal` (the default) or `external`.",
@@ -297,6 +405,54 @@
         {
           "message": "external read-only catalogs cannot grant write or create",
           "rule": "self.source != 'external' || self.grants.all(g, g.verb != 'write' && g.verb != 'create')"
+        },
+        {
+          "message": "rowFilters groups must not contain duplicates",
+          "rule": "!has(self.rowFilters) || self.rowFilters.all(r, r.groups.all(g, r.groups.exists_one(h, h == g)))"
+        },
+        {
+          "message": "rowFilters exemptGroups must not contain duplicates",
+          "rule": "!has(self.rowFilters) || self.rowFilters.all(r, r.exemptGroups.all(g, r.exemptGroups.exists_one(h, h == g)))"
+        },
+        {
+          "message": "rowFilters groups and exemptGroups must be disjoint",
+          "rule": "!has(self.rowFilters) || self.rowFilters.all(r, r.groups.all(g, !(g in r.exemptGroups)))"
+        },
+        {
+          "message": "rowFilters expression must be 1 to 512 characters",
+          "rule": "!has(self.rowFilters) || self.rowFilters.all(r, r.expression.size() <= 512 && r.expression.size() > 0)"
+        },
+        {
+          "message": "rowFilters expression must not contain SQL comments, statement separators or forbidden characters",
+          "rule": "!has(self.rowFilters) || self.rowFilters.all(r, !r.expression.contains(';') && !r.expression.contains('--') && !r.expression.contains('/*') && !r.expression.contains('*/') && !r.expression.contains('\\\\') && !r.expression.contains('$') && !r.expression.contains('`'))"
+        },
+        {
+          "message": "rowFilters expression must not contain forbidden SQL keywords",
+          "rule": "!has(self.rowFilters) || self.rowFilters.all(r, !r.expression.matches('(?i).*(^|[^A-Za-z0-9_])(SELECT|FROM|WITH|UNION|INTERSECT|EXCEPT|INSERT|UPDATE|DELETE|MERGE|DROP|CREATE|ALTER|GRANT|REVOKE|CALL|EXECUTE|TABLE|VALUES|JOIN|LATERAL|UNNEST|INTO|SET|SHOW|DESCRIBE|EXPLAIN|USE|PREPARE|DEALLOCATE)([^A-Za-z0-9_]|$).*'))"
+        },
+        {
+          "message": "columnMasks groups must not contain duplicates",
+          "rule": "!has(self.columnMasks) || self.columnMasks.all(m, m.groups.all(g, m.groups.exists_one(h, h == g)))"
+        },
+        {
+          "message": "columnMasks exemptGroups must not contain duplicates",
+          "rule": "!has(self.columnMasks) || self.columnMasks.all(m, m.exemptGroups.all(g, m.exemptGroups.exists_one(h, h == g)))"
+        },
+        {
+          "message": "columnMasks groups and exemptGroups must be disjoint",
+          "rule": "!has(self.columnMasks) || self.columnMasks.all(m, m.groups.all(g, !(g in m.exemptGroups)))"
+        },
+        {
+          "message": "columnMasks expression must be 1 to 512 characters",
+          "rule": "!has(self.columnMasks) || self.columnMasks.all(m, m.expression.size() <= 512 && m.expression.size() > 0)"
+        },
+        {
+          "message": "columnMasks expression must not contain SQL comments, statement separators or forbidden characters",
+          "rule": "!has(self.columnMasks) || self.columnMasks.all(m, !m.expression.contains(';') && !m.expression.contains('--') && !m.expression.contains('/*') && !m.expression.contains('*/') && !m.expression.contains('\\\\') && !m.expression.contains('$') && !m.expression.contains('`'))"
+        },
+        {
+          "message": "columnMasks expression must not contain forbidden SQL keywords",
+          "rule": "!has(self.columnMasks) || self.columnMasks.all(m, !m.expression.matches('(?i).*(^|[^A-Za-z0-9_])(SELECT|FROM|WITH|UNION|INTERSECT|EXCEPT|INSERT|UPDATE|DELETE|MERGE|DROP|CREATE|ALTER|GRANT|REVOKE|CALL|EXECUTE|TABLE|VALUES|JOIN|LATERAL|UNNEST|INTO|SET|SHOW|DESCRIBE|EXPLAIN|USE|PREPARE|DEALLOCATE)([^A-Za-z0-9_]|$).*'))"
         }
       ]
     },

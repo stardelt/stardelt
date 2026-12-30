@@ -421,10 +421,12 @@ class BridgePolicyTest(unittest.TestCase):
         path.write_text(json.dumps(payload), encoding="utf-8")
         return str(path)
 
-    def _eval(self, query, body, table, policy_dir=None):
+    def _eval(self, query, body, table, policy_dir=None, policies=None):
         args = [OPA, "eval", "--format=json", "-d", policy_dir or POLICY_DIR]
         if table is not None:
             args += ["-d", self._file({"stardelt": {"access": table}})]
+        if policies is not None:
+            args += ["-d", self._file({"stardelt": {"policies": policies}})]
         args += ["-i", self._file(body), query]
         completed = subprocess.run(args, capture_output=True, text=True, timeout=120,
                                    env=self.env)
@@ -749,6 +751,136 @@ class BridgePolicyTest(unittest.TestCase):
         body = row_filter_body("sub-demo", ["wh-demo"], "bronze", "shop", "customers")
         self.assertEqual(
             self._eval("data.stardelt.row_filters", body, None, policy_dir=policy), []
+        )
+
+    # -- dynamic policies from `data.stardelt.policies` -------------------
+
+    def _dynamic(self, policies, query, body):
+        """Evaluate against `policies` with the static policy document emptied."""
+        static = self._policy_dir({}, {})
+        return self._eval(query, body, None, policy_dir=static, policies=policies)
+
+    def test_dynamic_row_filters_apply_every_matching_rule(self):
+        policies = {
+            "row_filters": {
+                "bronze.shop.customers": [
+                    {"expression": "country = 'de'", "groups": ["wh-demo"],
+                     "exemptGroups": ["stardelt-admins"]},
+                    {"expression": "region = 'eu'", "groups": ["analysts"],
+                     "exemptGroups": ["stardelt-admins"]},
+                    {"expression": "1 = 0", "groups": ["other"],
+                     "exemptGroups": ["stardelt-admins"]},
+                ]
+            },
+            "column_masks": {},
+        }
+        body = row_filter_body("sub-demo", ["wh-demo", "analysts"], "bronze", "shop",
+                               "customers")
+        self.assertEqual(
+            sorted(
+                rule["expression"]
+                for rule in self._dynamic(policies, "data.stardelt.row_filters", body)
+            ),
+            ["country = 'de'", "region = 'eu'"],
+        )
+
+    def test_dynamic_row_filter_with_no_groups_applies_to_everyone_but_admins(self):
+        policies = {
+            "row_filters": {
+                "bronze.shop.customers": [
+                    {"expression": "country = 'de'", "groups": [],
+                     "exemptGroups": ["stardelt-admins"]}
+                ]
+            },
+            "column_masks": {},
+        }
+        body = row_filter_body("sub-demo", [], "bronze", "shop", "customers")
+        self.assertEqual(
+            self._dynamic(policies, "data.stardelt.row_filters", body),
+            [{"expression": "country = 'de'"}],
+        )
+        admin = row_filter_body("sub-admin", ["stardelt-admins"], "bronze", "shop",
+                                "customers")
+        self.assertEqual(
+            self._dynamic(policies, "data.stardelt.row_filters", admin), []
+        )
+
+    def test_dynamic_column_mask_takes_the_first_matching_rule(self):
+        policies = {
+            "row_filters": {},
+            "column_masks": {
+                "bronze.shop.customers": {
+                    "email": [
+                        {"expression": "'redacted'", "groups": ["wh-demo"],
+                         "exemptGroups": ["stardelt-admins"]},
+                        {"expression": "'lower-redacted'", "groups": ["analysts"],
+                         "exemptGroups": ["stardelt-admins"]},
+                    ]
+                }
+            },
+        }
+        # A user in both groups must still get one mask (no eval_conflict_error).
+        body = column_mask_body("sub-both", ["wh-demo", "analysts"], "bronze", "shop",
+                                "customers", "email")
+        self.assertEqual(
+            self._dynamic(policies, "data.stardelt.column_masks", body),
+            {"expression": "'redacted'"},
+        )
+        second = column_mask_body("sub-ana", ["analysts"], "bronze", "shop",
+                                  "customers", "email")
+        self.assertEqual(
+            self._dynamic(policies, "data.stardelt.column_masks", second),
+            {"expression": "'lower-redacted'"},
+        )
+
+    def test_dynamic_column_mask_is_undefined_for_exempt_and_unmatched_callers(self):
+        policies = {
+            "row_filters": {},
+            "column_masks": {
+                "bronze.shop.customers": {
+                    "email": [
+                        {"expression": "'redacted'", "groups": ["wh-demo"],
+                         "exemptGroups": ["stardelt-admins"]}
+                    ]
+                }
+            },
+        }
+        exempt = column_mask_body("sub-admin", ["stardelt-admins", "wh-demo"], "bronze",
+                                  "shop", "customers", "email")
+        # Undefined is what `_eval` reports as no result (`{}` here); it must never
+        # be an array, which Trino's plugin cannot deserialize.
+        self.assertEqual(
+            self._dynamic(policies, "data.stardelt.column_masks", exempt), {}
+        )
+        unmatched = column_mask_body("sub-other", ["other"], "bronze", "shop",
+                                     "customers", "email")
+        self.assertEqual(
+            self._dynamic(policies, "data.stardelt.column_masks", unmatched), {}
+        )
+
+    def test_a_dynamic_table_key_suppresses_the_static_fallback(self):
+        policies = {
+            "row_filters": {"bronze.shop.customers": []},
+            "column_masks": {"bronze.shop.customers": {"email": []}},
+        }
+        static = self._policy_dir(
+            {"bronze.shop.customers": {"groups": ["wh-demo"],
+                                       "expression": "static = 1"}},
+            {"bronze.shop.customers": {"email": {"groups": ["wh-demo"],
+                                                  "expression": "'static'"}}},
+        )
+        body = row_filter_body("sub-demo", ["wh-demo"], "bronze", "shop", "customers")
+        self.assertEqual(
+            self._eval("data.stardelt.row_filters", body, None, policy_dir=static,
+                       policies=policies),
+            [],
+        )
+        mask = column_mask_body("sub-demo", ["wh-demo"], "bronze", "shop",
+                                "customers", "email")
+        self.assertEqual(
+            self._eval("data.stardelt.column_masks", mask, None, policy_dir=static,
+                       policies=policies),
+            {},
         )
 
     # -- the differential --------------------------------------------------

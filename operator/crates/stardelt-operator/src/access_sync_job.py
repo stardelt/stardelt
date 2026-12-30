@@ -54,7 +54,8 @@ have no Keycloak user — tonight the PASSWORD account `superset` — as
 Status is written through the `status` subresource as a merge-patch, and only when it
 differs from the live status — a converged tick must not bump `resourceVersion`
 (`make access-sync-now` twice leaves it alone). The job owns the `CatalogReady`,
-`GrantsReady` and `Drift` conditions and leaves any other condition untouched.
+`GrantsReady`, `PoliciesReady` and `Drift` conditions and leaves any other condition
+untouched.
 
 The Keycloak side is read-only and always happens before the first write, so a realm
 that refuses this client (401/403) fails the tick with nothing written. A declared
@@ -171,6 +172,12 @@ KEYCLOAK_URL = os.environ.get("KEYCLOAK_URL", "http://keycloak:8080").rstrip("/"
 OPA_DATA_URL = os.environ.get(
     "OPA_DATA_URL",
     "http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/access",
+)
+# Where the row-filter and column-mask document goes: a separate base
+# document, so its PUT never collides with the static `stardelt.policy` package.
+OPA_POLICY_URL = os.environ.get(
+    "OPA_POLICY_URL",
+    "http://lakekeeper-opa.stardelt.svc.cluster.local:8282/v1/data/stardelt/policies",
 )
 REALM = os.environ.get("REALM", "stardelt")
 ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "stardelt-admins")
@@ -291,7 +298,7 @@ ROLE_PREFIX = "stardelt group "
 MEMBER_PAGE = 100
 ROLE_PAGE = 100
 # The conditions this job writes; anything else in the status is preserved.
-OWNED_CONDITIONS = ("CatalogReady", "GrantsReady", "Drift")
+OWNED_CONDITIONS = ("CatalogReady", "GrantsReady", "PoliciesReady", "Drift")
 # The one condition a SqlWarehouse status gets (platform#312).
 WAREHOUSE_OWNED_CONDITIONS = ("Rendered",)
 
@@ -908,6 +915,357 @@ def invalidate_access_table():
         print("opa data: not dropped (%s)" % status, file=sys.stderr)
         return False
     print("opa data: dropped before a removal")
+    return True
+
+
+# Policy expressions (Catalog rowFilters / columnMasks) mirror the operator's
+# `validate_policy_expression`: printable ASCII, no statement separator/comment/
+# escape characters, balanced parentheses and quotes, no query or data-modifying
+# keyword, and only allowlisted scalar/cast functions before `(`.
+FORBIDDEN_POLICY_KEYWORDS = (
+    "SELECT", "FROM", "WITH", "UNION", "INTERSECT", "EXCEPT", "INSERT", "UPDATE",
+    "DELETE", "MERGE", "DROP", "CREATE", "ALTER", "GRANT", "REVOKE", "CALL",
+    "EXECUTE", "TABLE", "VALUES", "JOIN", "LATERAL", "UNNEST", "INTO", "SET",
+    "SHOW", "DESCRIBE", "EXPLAIN", "USE", "PREPARE", "DEALLOCATE",
+)
+POLICY_SYNTAX_BEFORE_PAREN = (
+    "IN", "NOT", "AND", "OR", "CASE", "WHEN", "THEN", "ELSE", "END", "IS",
+    "BETWEEN", "LIKE", "ILIKE", "ESCAPE", "DISTINCT", "AS", "TRUE", "FALSE",
+    "NULL", "EXISTS", "ANY", "ALL", "SOME",
+)
+ALLOWED_POLICY_FUNCTIONS = (
+    "abs", "acos", "asin", "atan", "atan2", "bit_count", "bitwise_and",
+    "bitwise_not", "bitwise_or", "bitwise_xor", "cbrt", "ceil", "ceiling",
+    "char_length", "character_length", "chr", "coalesce", "concat", "concat_ws",
+    "contains", "cos", "cosh", "crc32", "date", "date_add", "date_diff",
+    "date_format", "date_parse", "date_trunc", "day", "day_of_month",
+    "day_of_week", "day_of_year", "degrees", "dow", "doy", "element_at",
+    "ends_with", "exp", "extract", "floor", "format", "format_datetime",
+    "from_base64", "from_base64url", "from_hex", "from_iso8601_date",
+    "from_iso8601_timestamp", "from_unixtime", "from_utf8", "greatest", "hex",
+    "hour", "hypot", "if", "ifnull", "initcap", "is_finite", "is_infinite",
+    "is_json_scalar", "is_nan", "json_array", "json_exists", "json_extract",
+    "json_extract_scalar", "json_format", "json_parse", "json_query",
+    "json_size", "json_value", "least", "left", "length", "ln", "log", "log10",
+    "log2", "lower", "lpad", "ltrim", "md5", "millisecond", "minute", "mod",
+    "month", "nanosecond", "now", "nullif", "octet_length", "parse_datetime",
+    "parse_duration", "position", "pow", "power", "quarter", "radians",
+    "regexp_count", "regexp_extract", "regexp_extract_all", "regexp_like",
+    "regexp_position", "regexp_replace", "regexp_split", "replace", "reverse",
+    "right", "round", "rpad", "rtrim", "second", "sha1", "sha256", "sha512",
+    "sign", "sin", "sinh", "split", "split_part", "sqrt", "starts_with",
+    "strpos", "substr", "substring", "tan", "tanh", "timezone_hour",
+    "timezone_minute", "timestamp", "timestamp_object", "to_base64",
+    "to_base64url", "to_char", "to_date", "to_hex", "to_iso8601", "to_timestamp",
+    "to_unixtime", "to_utf8", "translate", "trim", "trunc", "truncate", "try",
+    "try_cast", "typeof", "ucase", "upper", "url_decode", "url_encode", "uuid",
+    "week", "week_of_year", "year", "cast",
+)
+DEFAULT_POLICY_EXEMPT_GROUPS = ["stardelt-admins"]
+POLICY_GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validate_policy_expression(expression):
+    """Why a policy expression is refused, or None when it is valid.
+
+    Mirrors the operator's Rust validator, so a policy the API server accepted is
+    accepted here and one it refused is not pushed to OPA either.
+    """
+    if not isinstance(expression, str):
+        return "policy expression must be a string"
+    if not expression.strip():
+        return "policy expression must not be empty"
+    if len(expression) > 512:
+        return "policy expression must be at most 512 characters"
+    if any(not (0x20 <= ord(ch) <= 0x7E) for ch in expression):
+        return "policy expression must be printable ASCII"
+    for bad, label in (
+        (";", "semicolon"),
+        ("--", "SQL comment"),
+        ("/*", "block comment"),
+        ("*/", "block comment"),
+        ("\\", "backslash"),
+        ("$", "dollar sign"),
+        ("`", "backtick"),
+    ):
+        if bad in expression:
+            return "policy expression must not contain %s" % label
+    i, depth = 0, 0
+    size = len(expression)
+    while i < size:
+        ch = expression[i]
+        if ch in ("'", '"'):
+            quote, start = ch, i
+            i += 1
+            closed = False
+            while i < size:
+                if expression[i] == quote:
+                    if i + 1 < size and expression[i + 1] == quote:
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return "policy expression has an unclosed quote at character %d" % (start + 1)
+            continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth -= 1
+            if depth < 0:
+                return "policy expression has unbalanced parentheses"
+            i += 1
+            continue
+        if ch.isascii() and (ch.isalpha() or ch == "_"):
+            start = i
+            i += 1
+            while i < size and expression[i].isascii() and (
+                expression[i].isalnum() or expression[i] == "_"
+            ):
+                i += 1
+            word = expression[start:i]
+            upper = word.upper()
+            if upper in FORBIDDEN_POLICY_KEYWORDS:
+                return "policy expression must not use `%s`" % upper
+            j = i
+            while j < size and expression[j] == " ":
+                j += 1
+            if j < size and expression[j] == "(":
+                lower = word.lower()
+                if lower not in ALLOWED_POLICY_FUNCTIONS and upper not in POLICY_SYNTAX_BEFORE_PAREN:
+                    return "function `%s` is not allowed in a policy expression" % word
+                k = start
+                while k > 0 and expression[k - 1] == " ":
+                    k -= 1
+                if k > 0 and expression[k - 1] == ".":
+                    return "qualified function calls are not allowed in a policy expression"
+            continue
+        i += 1
+    if depth != 0:
+        return "policy expression has unbalanced parentheses"
+    return None
+
+
+def _valid_policy_text(value, limit=255):
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and len(value) <= limit
+        and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    )
+
+
+def _policy_group_list(value, field):
+    """The first problem with a policy group list, or None."""
+    if not isinstance(value, list):
+        return "%s must be a list" % field
+    seen = set()
+    for group in value:
+        if not isinstance(group, str) or not POLICY_GROUP_RE.match(group):
+            return (
+                "%s group `%s` must be 1 to 64 letters, digits and `.`, `_`, `-`, "
+                "starting with a letter or digit" % (field, group)
+            )
+        if group in seen:
+            return "%s group `%s` is listed twice" % (field, group)
+        seen.add(group)
+    return None
+
+
+def _policy_exempt_groups(policy):
+    if "exemptGroups" in policy:
+        return policy.get("exemptGroups")
+    return list(DEFAULT_POLICY_EXEMPT_GROUPS)
+
+
+def _policy_problem(policy, column=False):
+    """The first structural problem with one policy, as a message, or None."""
+    if not isinstance(policy, dict):
+        return "policy must be an object"
+    fields = ["schema", "table"] + (["column"] if column else [])
+    for field in fields:
+        if not _valid_policy_text(policy.get(field)):
+            return "policy %s must be 1 to 255 non-control characters" % field
+    description = policy.get("description")
+    if description is not None and (
+        not isinstance(description, str)
+        or len(description) > 500
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in description)
+    ):
+        return "policy description must be at most 500 non-control characters"
+    problem = validate_policy_expression(policy.get("expression"))
+    if problem:
+        return problem
+    groups = policy.get("groups")
+    problem = _policy_group_list(groups, "groups")
+    if problem:
+        return problem
+    exempt = _policy_exempt_groups(policy)
+    problem = _policy_group_list(exempt, "exemptGroups")
+    if problem:
+        return problem
+    if any(group in exempt for group in groups):
+        return "a policy group cannot also be an exempt group"
+    return None
+
+
+def _policy_unknown_problem(policy, unknown):
+    """The first policy group absent from the realm, as `(group, message)`, or None."""
+    groups = list(policy.get("groups") or []) + list(_policy_exempt_groups(policy) or [])
+    for group in sorted(set(groups)):
+        if group in unknown:
+            return group, "the realm has no group `%s`" % group
+    return None
+
+
+def policy_groups(catalogs):
+    """Every group any Catalog's row filters and column masks name."""
+    groups = set()
+    for item in catalogs:
+        _, spec = _catalog_name_spec(item)
+        spec = spec or {}
+        for field, is_column in (("rowFilters", False), ("columnMasks", True)):
+            policies = spec.get(field) or []
+            if not isinstance(policies, list):
+                continue
+            for policy in policies:
+                if not isinstance(policy, dict):
+                    continue
+                if isinstance(policy.get("groups"), list):
+                    groups.update(g for g in policy["groups"] if isinstance(g, str))
+                exempt = _policy_exempt_groups(policy)
+                if isinstance(exempt, list):
+                    groups.update(g for g in exempt if isinstance(g, str))
+    return groups
+
+
+def _catalog_name_spec(item):
+    """`(name, spec)` from a Catalog object or a `(name, spec, …)` tuple."""
+    if isinstance(item, dict):
+        name = (item.get("metadata") or {}).get("name") or item.get("name") or ""
+        return name, item.get("spec") or {}
+    name = item[0] if len(item) > 0 else ""
+    spec = item[1] if len(item) > 1 else {}
+    return name, spec or {}
+
+
+def catalog_policy_status(spec, unknown=None):
+    """`(ready, reason, message)` for a Catalog's row filters and column masks."""
+    unknown = unknown or set()
+    spec = spec or {}
+    problems = []
+    counts = {}
+    for field, limit, is_column in (
+        ("rowFilters", 50, False),
+        ("columnMasks", 100, True),
+    ):
+        policies = spec.get(field) or []
+        if not isinstance(policies, list):
+            problems.append(("InvalidPolicy", "%s must be a list" % field))
+            counts[field] = 0
+            continue
+        counts[field] = len(policies)
+        if len(policies) > limit:
+            problems.append(("InvalidPolicy", "at most %d %s" % (limit, field)))
+        for index, policy in enumerate(policies):
+            where = "%s[%d]" % (field, index)
+            problem = _policy_problem(policy, column=is_column)
+            if problem:
+                problems.append(("InvalidPolicy", "%s: %s" % (where, problem)))
+                continue
+            unknown_problem = _policy_unknown_problem(policy, unknown)
+            if unknown_problem:
+                _, message = unknown_problem
+                problems.append(("UnknownGroup", "%s: %s" % (where, message)))
+    if problems:
+        return False, problems[0][0], problems[0][1]
+    return (
+        True,
+        "Ready",
+        "%d row filter(s), %d column mask(s)"
+        % (counts.get("rowFilters", 0), counts.get("columnMasks", 0)),
+    )
+
+
+def policy_table(catalogs, unknown=None):
+    """The document published as `data.stardelt.policies`.
+
+    Row filters map `"<catalog>.<schema>.<table>"` to an ordered list of matching
+    rules; column masks map the same table key to `{column: [rules]}` where the
+    first matching rule wins. Rules with an invalid expression or unknown group are
+    omitted. `unknown` is the set of groups absent from the realm; omitted, only
+    the structural rules are checked.
+    """
+    unknown = unknown or set()
+    row_filters = {}
+    column_masks = {}
+    for item in catalogs:
+        name, spec = _catalog_name_spec(item)
+        if not name:
+            continue
+        spec = spec or {}
+        for field, is_column in (("rowFilters", False), ("columnMasks", True)):
+            policies = spec.get(field) or []
+            if not isinstance(policies, list):
+                continue
+            for policy in policies:
+                if _policy_problem(policy, column=is_column):
+                    continue
+                if _policy_unknown_problem(policy, unknown):
+                    continue
+                table_key = "%s.%s.%s" % (name, policy["schema"], policy["table"])
+                rule = {
+                    "expression": policy["expression"],
+                    "groups": list(policy.get("groups") or []),
+                    "exemptGroups": list(_policy_exempt_groups(policy)),
+                }
+                if not is_column:
+                    row_filters.setdefault(table_key, []).append(rule)
+                else:
+                    column_masks.setdefault(table_key, {}).setdefault(
+                        policy["column"], []
+                    ).append(rule)
+    return {"row_filters": row_filters, "column_masks": column_masks}
+
+
+def publish_policy_table(table):
+    """PUT the policy table at `OPA_POLICY_URL`; True when OPA took it.
+
+    Never fails the tick. Logs counts and HTTP status only, never expressions.
+    """
+    body = json.dumps(table, sort_keys=True).encode("utf-8")
+    request = urllib.request.Request(
+        OPA_POLICY_URL,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="PUT",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=OPA_TIMEOUT) as response:
+            status = response.status
+    except urllib.error.HTTPError as e:
+        e.close()
+        status = e.code
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        print("opa policies: not published (%s)" % e, file=sys.stderr)
+        return False
+    if status not in (200, 204):
+        print("opa policies: not published (%s)" % status, file=sys.stderr)
+        return False
+    rows = sum(len(rules) for rules in table.get("row_filters", {}).values())
+    masks = sum(
+        len(rules)
+        for columns in table.get("column_masks", {}).values()
+        for rules in columns.values()
+    )
+    print(
+        "opa policies: published %d row filter(s), %d column mask(s) (HTTP %d)"
+        % (rows, masks, status)
+    )
     return True
 
 
@@ -1796,11 +2154,12 @@ def _status_body(current, phase, warehouse_id, generation, desired, resource_ver
     return body, foreign
 
 
-def patch_status(name, phase, warehouse_id, reason, message, grants=None):
+def patch_status(name, phase, warehouse_id, reason, message, grants=None, policies=None):
     """Write the Catalog status as a merge-patch, only when it differs from the live one.
 
     `grants` is `(ready, reason, message, drift)` and adds the `GrantsReady` and
-    `Drift` conditions; `None` writes only `CatalogReady` (the Invalid verdict).
+    `Drift` conditions; `policies` is `(ready, reason, message)` and adds
+    `PoliciesReady`; both `None` write only `CatalogReady` (the Invalid verdict).
     `lastTransitionTime` is set only on a write, so an unchanged tick leaves both the
     status and the object's `resourceVersion` alone (the ticket's idempotence check).
     `warehouseId: null` clears a stale id when a Catalog turns Invalid. Conditions
@@ -1853,6 +2212,17 @@ def patch_status(name, phase, warehouse_id, reason, message, grants=None):
                     generation,
                 )
             )
+    if policies is not None:
+        policies_ready, policies_reason, policies_message = policies
+        desired.append(
+            _condition(
+                "PoliciesReady",
+                "True" if policies_ready else "False",
+                policies_reason,
+                policies_message,
+                generation,
+            )
+        )
 
     for attempt in range(3):
         if attempt:
@@ -2204,7 +2574,8 @@ def main(argv=None):
     role_groups = managed_groups(catalogs) | warehouse_groups(warehouses)
     # External catalogs' declared groups are read from Keycloak for the OPA table, but no
     # Lakekeeper roles are created for groups only an external Catalog declares (#71).
-    groups = role_groups | external_groups(catalogs)
+    # Policy groups are read too so an unknown group becomes PoliciesReady=False.
+    groups = role_groups | external_groups(catalogs) | policy_groups(catalogs)
 
     # 1. Keycloak, read-only, before any write: a realm that refuses this client
     #    fails the tick with nothing written. A group that is not there at all is a
@@ -2312,6 +2683,7 @@ def main(argv=None):
             if grants_ready:
                 published.append((name, spec, 0))
             connection_ref = (spec.get("external") or {}).get("connectionRef") or ""
+            policy_status = catalog_policy_status(spec, unknown)
             patch_status(
                 name,
                 "Ready",
@@ -2319,6 +2691,7 @@ def main(argv=None):
                 "Ready",
                 "external read-only catalog via connection `%s`" % connection_ref,
                 grants=(grants_ready, grants_reason, grants_message, 0),
+                policies=policy_status,
             )
             print(
                 "catalog %s: external read-only via connection %s, %d declared grant(s)"
@@ -2364,6 +2737,7 @@ def main(argv=None):
         # A stable reason and message across ticks: `created` vs `exists` is a
         # property of this run, and putting it in the status would make the second
         # tick rewrite the first one's result (the ticket's idempotence check).
+        policy_status = catalog_policy_status(spec, unknown)
         patch_status(
             name,
             "Ready",
@@ -2371,6 +2745,7 @@ def main(argv=None):
             "Ready",
             "Lakekeeper warehouse %s" % warehouse_id,
             grants=(grants_ready, reason, message, drift),
+            policies=policy_status,
         )
         print(
             "catalog %s: %s grants %d declared, %d written, %d removed, %d foreign"
@@ -2397,6 +2772,7 @@ def main(argv=None):
     #    the bridge never answers from a table that lists a removed grant
     #    (platform#384), and it is published again here.
     publish_access_table(access_table(published, members, static))
+    publish_policy_table(policy_table(catalogs, unknown))
 
     # Deleted Catalogs leave their warehouses and data behind (design §2.5): report,
     # never delete.
