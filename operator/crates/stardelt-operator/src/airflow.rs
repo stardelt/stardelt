@@ -195,35 +195,48 @@ pub fn apply_image_override(values: &mut serde_json::Value, candidate: Option<&s
     let Some((name, digest)) = image.rsplit_once('@') else {
         return;
     };
-    let (repository, tag) = match name.rsplit_once(':') {
-        Some((repo, tag)) if !tag.is_empty() && !tag.contains('/') => {
-            (repo.to_string(), Some(tag.to_string()))
-        }
-        _ => (name.to_string(), None),
-    };
     let default_tag = values["images"]["airflow"]["tag"]
         .as_str()
         .unwrap_or("demo")
         .to_string();
-    let tag = tag.unwrap_or(default_tag);
-    values["images"]["airflow"]["repository"] = serde_json::json!(repository);
+    let tag = name
+        .strip_prefix(IMAGE_REPOSITORY)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .map(str::to_string)
+        .unwrap_or(default_tag);
+    values["images"]["airflow"]["repository"] = serde_json::json!(IMAGE_REPOSITORY);
     values["images"]["airflow"]["tag"] = serde_json::json!(tag);
     values["images"]["airflow"]["digest"] = serde_json::json!(digest);
-    if let Some(env) = values
-        .get_mut("env")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for entry in env {
-            match entry["name"].as_str() {
-                Some("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY") => {
-                    entry["value"] = serde_json::json!(repository);
-                }
-                Some("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG") => {
-                    entry["value"] = serde_json::json!(format!("{tag}@{digest}"));
-                }
-                _ => {}
+    if !values.get("env").is_some_and(serde_json::Value::is_array) {
+        values["env"] = serde_json::json!([]);
+    }
+    let env = values["env"].as_array_mut().expect("env is an array");
+    let mut repository_set = false;
+    let mut tag_set = false;
+    for entry in env.iter_mut() {
+        match entry["name"].as_str() {
+            Some("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY") => {
+                entry["value"] = serde_json::json!(IMAGE_REPOSITORY);
+                repository_set = true;
             }
+            Some("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG") => {
+                entry["value"] = serde_json::json!(format!("{tag}@{digest}"));
+                tag_set = true;
+            }
+            _ => {}
         }
+    }
+    if !repository_set {
+        env.push(serde_json::json!({
+            "name": "AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY",
+            "value": IMAGE_REPOSITORY,
+        }));
+    }
+    if !tag_set {
+        env.push(serde_json::json!({
+            "name": "AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG",
+            "value": format!("{tag}@{digest}"),
+        }));
     }
 }
 
@@ -493,6 +506,8 @@ mod tests {
             "ghcr.io/stardelt/airflow:demo",
             "ghcr.io/stardelt/airflow:demo@sha256:1234",
             "docker.io/attacker/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/airflow:dev:x@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/airflow://evil@sha256:1111111111111111111111111111111111111111111111111111111111111111",
         ] {
             assert_eq!(
                 crate::provision::image_with_override(
@@ -552,6 +567,32 @@ mod tests {
             apply_image_override(&mut untouched, Some(rejected));
             assert_eq!(untouched, golden, "{rejected} must leave values untouched");
         }
+    }
+
+    #[test]
+    fn an_airflow_override_inserts_missing_worker_image_env_entries() {
+        let pinned = "ghcr.io/stardelt/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let mut values = crate::values::golden_values("airflow");
+        values["env"] = serde_json::json!([{ "name": "OTHER", "value": "kept" }]);
+        apply_image_override(&mut values, Some(pinned));
+        let env = values["env"].as_array().expect("env");
+        let value = |name: &str| {
+            env.iter()
+                .find(|entry| entry["name"] == name)
+                .unwrap_or_else(|| panic!("missing env {name}"))["value"]
+                .clone()
+        };
+        assert_eq!(value("OTHER"), serde_json::json!("kept"));
+        assert_eq!(
+            value("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY"),
+            serde_json::json!("ghcr.io/stardelt/airflow")
+        );
+        assert_eq!(
+            value("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG"),
+            serde_json::json!(
+                "dev@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            )
+        );
     }
 
     #[test]

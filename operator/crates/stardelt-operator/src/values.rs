@@ -1857,7 +1857,6 @@ mod tests {
         );
     }
 
-    /// platform#1594 pinned the chart's statsd exporter; the bundled PostgreSQL block is off and
     #[test]
     fn a_pinned_airflow_image_override_changes_the_chart_and_worker_images() {
         let pinned = "ghcr.io/stardelt/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -1897,6 +1896,34 @@ mod tests {
             )
         );
 
+        let inline = serde_json::json!({ "env": [{ "name": "OTHER", "value": "kept" }] });
+        let merged = effective_values_with_airflow_override(
+            "airflow",
+            Profile::Full,
+            None,
+            Some(&inline),
+            Some(pinned),
+        );
+        let merged_env = merged["env"].as_array().expect("env");
+        assert_eq!(
+            merged_env
+                .iter()
+                .find(|entry| entry["name"] == "OTHER")
+                .expect("the inline entry survives")["value"],
+            serde_json::json!("kept")
+        );
+        assert_eq!(
+            merged_env
+                .iter()
+                .find(|entry| {
+                    entry["name"] == "AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG"
+                })
+                .expect("the worker tag is inserted")["value"],
+            serde_json::json!(
+                "dev@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            )
+        );
+
         let golden = golden_values("airflow");
         for rejected in [
             None,
@@ -1925,6 +1952,7 @@ mod tests {
         }
     }
 
+    /// platform#1594 pinned the chart's statsd exporter; the bundled PostgreSQL block is off and
     /// unpinned (platform#3275 slice c). The operator installs the same chart version, so it must
     /// not fall back to `v0.30.0`.
     #[test]

@@ -2718,12 +2718,35 @@ pub async fn ensure_airflow_group_roles(
     spec: &PlatformInstanceSpec,
     owner: &OwnerReference,
 ) -> Option<ComponentStatus> {
+    ensure_airflow_group_roles_with_lookup(ctx, spec, owner, |name| std::env::var(name).ok()).await
+}
+
+/// [`ensure_airflow_group_roles`] with an injected environment lookup, so tests can prove
+/// a digest-pinned override reaches the CronJob without mutating the process environment.
+pub(crate) async fn ensure_airflow_group_roles_with_lookup<F>(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    owner: &OwnerReference,
+    lookup: F,
+) -> Option<ComponentStatus>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let image = airflow::image_with(lookup);
+    ensure_airflow_group_roles_with_image(ctx, spec, owner, &image).await
+}
+
+async fn ensure_airflow_group_roles_with_image(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    owner: &OwnerReference,
+    image: &str,
+) -> Option<ComponentStatus> {
     const NAME: &str = "airflow-group-roles";
     if !spec.pillars.pipelines {
         return None;
     }
     let namespace = &spec.namespace;
-    let image = airflow::image();
     if let Err(e) = apply_owned::<ServiceAccount>(
         &ctx.client,
         namespace,
@@ -2761,7 +2784,7 @@ pub async fn ensure_airflow_group_roles(
         &ctx.client,
         namespace,
         owner,
-        &airflow::group_roles_cron_job(namespace, &image),
+        &airflow::group_roles_cron_job(namespace, image),
         spec.dry_run,
     )
     .await
@@ -3269,14 +3292,20 @@ fn belongs_to_repository(image: &str, expected_repository: &str) -> bool {
     };
     match name.strip_prefix(expected_repository) {
         Some("") => true,
-        Some(rest) => {
-            rest.starts_with(':')
-                && rest.len() > 1
-                && !rest.contains('@')
-                && !rest.chars().any(char::is_whitespace)
-        }
+        Some(rest) => rest.strip_prefix(':').is_some_and(valid_tag),
         None => false,
     }
+}
+
+/// A container tag as the OCI image reference grammar allows it: up to 128 characters
+/// starting with a letter, digit or underscore, then letters, digits, `_`, `.` and `-`.
+fn valid_tag(tag: &str) -> bool {
+    let mut chars = tag.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphanumeric() || first == '_' => {}
+        _ => return false,
+    }
+    tag.len() <= 128 && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 /// Secrets the Nova Deployment reads and cannot start without: the state store's URL
@@ -3294,6 +3323,30 @@ pub async fn ensure_nova(
     ctx: &Context,
     spec: &PlatformInstanceSpec,
     owner: &OwnerReference,
+) -> Option<ComponentStatus> {
+    ensure_nova_with_lookup(ctx, spec, owner, |name| std::env::var(name).ok()).await
+}
+
+/// [`ensure_nova`] with an injected environment lookup, so tests can prove a
+/// digest-pinned override reaches the Deployment without mutating the process environment.
+pub(crate) async fn ensure_nova_with_lookup<F>(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    owner: &OwnerReference,
+    lookup: F,
+) -> Option<ComponentStatus>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let image = nova::image_with(lookup);
+    ensure_nova_with_image(ctx, spec, owner, &image).await
+}
+
+async fn ensure_nova_with_image(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    owner: &OwnerReference,
+    image: &str,
 ) -> Option<ComponentStatus> {
     const NAME: &str = "nova";
     if !spec.pillars.lakehouse {
@@ -3389,7 +3442,7 @@ pub async fn ensure_nova(
     let volume_keys = volume_keys(client, namespace).await;
     let deployment = nova::deployment(
         namespace,
-        &nova::image(),
+        image,
         spec.base_domain.as_deref(),
         spec.pillars.pipelines,
         &spec.mcp,
@@ -4463,6 +4516,9 @@ mod tests {
             "ghcr.io/stardelt/nova:dev@sha256:11111111111111111111111111111111111111111111111111111111111111111",
             "docker.io/attacker/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
             "ghcr.io/stardelt/nova-evil:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/nova:dev:x@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/nova://evil@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/nova:-bad@sha256:1111111111111111111111111111111111111111111111111111111111111111",
         ] {
             assert_eq!(
                 image_with_override(env, Some(rejected), NOVA_IMAGE, NOVA_IMAGE_REPOSITORY),
@@ -6432,10 +6488,38 @@ mod tests {
         let image = body["spec"]["template"]["spec"]["containers"][0]["image"]
             .as_str()
             .expect("an image");
-        assert_eq!(image, NOVA_IMAGE);
+        assert!(
+            image.starts_with("ghcr.io/stardelt/nova"),
+            "the Nova image: {image}"
+        );
         assert!(
             image.contains("@sha256:"),
             "the image is pinned by digest: {image}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pinned_nova_override_reaches_the_nova_deployment() {
+        let pinned = "ghcr.io/stardelt/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let (client, requests) = keycloak_client(&[], Some(1));
+        let status = ensure_nova_with_lookup(
+            &context(client),
+            &platform_with_lakehouse(true, false),
+            &owner(),
+            |_| Some(pinned.to_string()),
+        )
+        .await
+        .expect("a status");
+        assert!(status.ready, "{status:?}");
+        let requests = requests.lock().expect("requests poisoned");
+        let deployment = requests
+            .iter()
+            .find(|(_, path, _)| path.ends_with("/deployments/nova"))
+            .expect("the Deployment");
+        let body: serde_json::Value = serde_json::from_str(&deployment.2).expect("JSON body");
+        assert_eq!(
+            body["spec"]["template"]["spec"]["containers"][0]["image"],
+            serde_json::json!(pinned)
         );
     }
 
@@ -7431,6 +7515,31 @@ mod tests {
                 "/apis/rbac.authorization.k8s.io/v1/namespaces/stardelt/rolebindings/airflow-group-roles",
                 "/apis/batch/v1/namespaces/stardelt/cronjobs/airflow-group-roles",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pinned_airflow_override_reaches_the_group_roles_cron_job() {
+        let pinned = "ghcr.io/stardelt/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let (client, requests) = keycloak_client(&[], None);
+        let status = ensure_airflow_group_roles_with_lookup(
+            &context(client),
+            &platform_with_pipelines(true, false),
+            &owner(),
+            |_| Some(pinned.to_string()),
+        )
+        .await
+        .expect("a status");
+        assert!(status.ready, "{status:?}");
+        let requests = requests.lock().expect("requests poisoned");
+        let cron_job = requests
+            .iter()
+            .find(|(_, path, _)| path.ends_with("/cronjobs/airflow-group-roles"))
+            .expect("the CronJob");
+        let body: serde_json::Value = serde_json::from_str(&cron_job.2).expect("JSON body");
+        assert_eq!(
+            body["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["image"],
+            serde_json::json!(pinned)
         );
     }
 

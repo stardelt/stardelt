@@ -477,6 +477,20 @@ pub async fn reconcile_catalog(
     catalog: Arc<Catalog>,
     ctx: Arc<Context>,
 ) -> Result<Action, kube::Error> {
+    reconcile_catalog_with_lookup(catalog, ctx, |name| std::env::var(name).ok()).await
+}
+
+/// [`reconcile_catalog`] with an injected environment lookup, so tests can prove a
+/// digest-pinned CLI override reaches the CronJob without mutating the process environment.
+pub(crate) async fn reconcile_catalog_with_lookup<F>(
+    catalog: Arc<Catalog>,
+    ctx: Arc<Context>,
+    lookup: F,
+) -> Result<Action, kube::Error>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let image = image_with(lookup);
     let namespace = catalog.namespace().unwrap_or_default();
     let name = catalog.name_any();
     let owner = catalog.spec.owner.clone();
@@ -542,7 +556,7 @@ pub async fn reconcile_catalog(
                     &catalog.spec.maintenance,
                     &token_endpoint(identity.as_ref()),
                     &catalog_owner(&catalog),
-                    &image(),
+                    &image,
                 );
                 crate::objects::apply(&ctx.client, &namespace, &job, false).await?;
                 set_condition(
@@ -780,6 +794,65 @@ mod tests {
         assert!(status.contains("\"MaintenanceReady\""), "{status}");
         assert!(status.contains("\"CatalogReady\""), "{status}");
         assert!(status.contains("\"observedGeneration\":3"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn a_pinned_cli_override_reaches_the_maintenance_cron_job() {
+        let pinned = "ghcr.io/stardelt/stardelt-cli:v0.0.5@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let (client, requests) = mock_client(|method, path, _body| {
+            if method == "GET" && path.ends_with("/configmaps/stardelt-identity") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"stardelt-identity","namespace":"data"},"data":{"issuerUrl":"https://id.example.com/realms/stardelt"}}"#.into(),
+                );
+            }
+            if method == "GET" && path.ends_with("/serviceprincipals/pipeline-analytics") {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"ServicePrincipal","metadata":{"name":"pipeline-analytics","namespace":"data"},"spec":{"ownerGroup":"analytics"},"status":{"ready":true}}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/cronjobs/maint-mobility") {
+                return (
+                    200,
+                    r#"{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"maint-mobility","namespace":"data"}}"#.into(),
+                );
+            }
+            if method == "GET" && path.ends_with("/jobs") {
+                return (
+                    200,
+                    r#"{"apiVersion":"batch/v1","kind":"JobList","items":[]}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.ends_with("/status") {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"Catalog","metadata":{"name":"mobility","namespace":"data"},"spec":{"lakehouseRef":{"name":"main"},"owner":"analytics"},"status":{"conditions":[{"type":"CatalogReady","status":"True"},{"type":"MaintenanceReady","status":"True"}]}}"#.into(),
+                );
+            }
+            (
+                200,
+                r#"{"kind":"Status","apiVersion":"v1","status":"Success"}"#.into(),
+            )
+        });
+        reconcile_catalog_with_lookup(Arc::new(catalog()), ctx(client), |_| {
+            Some(pinned.to_string())
+        })
+        .await
+        .expect("reconcile");
+        let log = requests.lock().expect("requests").join("\n");
+        let applied = log
+            .lines()
+            .find(|line| {
+                line.starts_with("PATCH /apis/batch/v1/namespaces/data/cronjobs/maint-mobility")
+            })
+            .unwrap_or_else(|| panic!("no CronJob patch\n{log}"));
+        let body = applied.splitn(3, ' ').nth(2).expect("the patch body");
+        let document: serde_json::Value = serde_json::from_str(body).expect("JSON body");
+        assert_eq!(
+            document["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["image"],
+            serde_json::json!(pinned)
+        );
     }
 
     /// Without `pipeline-<owner>` the condition says so and the CronJob it left is removed.
