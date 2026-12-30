@@ -41,8 +41,8 @@ pub fn is_shared(accounts: &[String], display_name: &str) -> bool {
 }
 
 /// Remove the shared accounts' saved queries (with their `query_share` rows), Ask history,
-/// Agent proposals, personal settings and query-log rows in one transaction; returns how many
-/// rows that removed.
+/// Agent proposals, Agent Skills, personal settings and query-log rows in one transaction;
+/// returns how many rows that removed.
 pub async fn purge(pool: &PgPool, accounts: &[String]) -> sqlx::Result<u64> {
     let mut tx = pool.begin().await?;
     let saved = sqlx::query(
@@ -84,6 +84,16 @@ pub async fn purge(pool: &PgPool, accounts: &[String]) -> sqlx::Result<u64> {
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    // Personal Agent Skills (stardelt/stardelt#4218): the playbooks a visitor wrote. Group and
+    // platform skills belong to the installation, not the person.
+    let skills = sqlx::query(
+        "DELETE FROM agent_skill WHERE owner_sub IN \
+            (SELECT sub FROM person WHERE lower(username) = ANY($1))",
+    )
+    .bind(accounts)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     let settings = sqlx::query(
         "DELETE FROM user_setting WHERE owner_sub IN \
             (SELECT sub FROM person WHERE lower(username) = ANY($1))",
@@ -104,7 +114,7 @@ pub async fn purge(pool: &PgPool, accounts: &[String]) -> sqlx::Result<u64> {
     .await?
     .rows_affected();
     tx.commit().await?;
-    Ok(saved + asked + proposed + jobs + settings + history)
+    Ok(saved + asked + proposed + jobs + skills + settings + history)
 }
 
 /// Reset the shared accounts once a night for as long as Nova runs. Without a configured
@@ -222,6 +232,16 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO agent_skill (slug, name, description, body, scope, owner_sub, created_by, updated_by) \
+             VALUES ($1, $2, 'A personal skill.', 'Do the thing.', 'personal', $3, $3, $3)",
+        )
+        .bind(format!("{name}-skill"))
+        .bind(format!("{name} skill"))
+        .bind(sub)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -232,7 +252,7 @@ mod tests {
         seed(&pool, "sub-ada", "ada").await;
         // The person is named `demo` in the directory, whatever case `NOVA_SHARED_ACCOUNTS`
         // carries; the comparison is lower on both sides.
-        assert_eq!(purge(&pool, &parse(" Demo ")).await.unwrap(), 6);
+        assert_eq!(purge(&pool, &parse(" Demo ")).await.unwrap(), 7);
 
         let owners: Vec<String> = sqlx::query_scalar("SELECT owner_sub FROM saved_query")
             .fetch_all(&pool)
@@ -264,6 +284,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(jobs, ["sub-ada"]);
+        let skills: Vec<String> = sqlx::query_scalar("SELECT owner_sub FROM agent_skill")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(skills, ["sub-ada"]);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM person")
                 .fetch_one(&pool)
@@ -298,6 +323,7 @@ mod tests {
             [
                 "agent_action",
                 "agent_job",
+                "agent_skill",
                 "ask_conversation",
                 "mcp_call",
                 "model_call",
