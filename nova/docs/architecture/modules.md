@@ -2,9 +2,9 @@
 | module | area | production lines | test lines | routes | talks to |
 |---|---|---:|---:|---:|---|
 | `pipelines.rs` ⚠ | Pipelines & delivery | 10547 | 16122 | 31 | Airflow REST, Kubernetes API (CRDs), PostgreSQL state store, S3 (SeaweedFS), Trino |
-| `ask.rs` ⚠ | AI (Ask, MCP, models) | 4483 | 2953 | 12 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
-| `mcp.rs` ⚠ | AI (Ask, MCP, models) | 3207 | 3385 | 4 | Airflow REST, Superset, Trino |
-| `auth.rs` ⚠ | Core & identity | 2891 | 2815 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
+| `ask.rs` ⚠ | AI (Ask, MCP, models) | 4486 | 2932 | 12 | Kubernetes API (CRDs), Model endpoints (external), PostgreSQL state store |
+| `mcp.rs` ⚠ | AI (Ask, MCP, models) | 3210 | 3377 | 4 | Airflow REST, Superset, Trino |
+| `auth.rs` ⚠ | Core & identity | 2894 | 2807 | 4 | OIDC provider, Kubernetes API (CRDs), PostgreSQL state store |
 | `catalog_docs.rs` ⚠ | Catalog | 2864 | 2372 | 6 | Kubernetes API (CRDs), Lakekeeper (Iceberg REST), PostgreSQL state store, Trino |
 | `notebooks.rs` ⚠ | Notebooks & compute | 2744 | 2767 | 8 | S3 (SeaweedFS) |
 | `agent_evals.rs` ⚠ | AI (Ask, MCP, models) | 1979 | 1520 | 2 | Kubernetes API (CRDs), PostgreSQL state store, Trino |
@@ -95,4 +95,4 @@
 | `version.rs` | Core & identity | 67 | 37 | 1 | - |
 | `error.rs` | Core & identity | 47 | 19 | 0 | - |
 | `rfc3339.rs` | Core & identity | 32 | 35 | 0 | - |
-| **total (94 files)** | | **81181** | **78950** | **241** | |
+| **total (94 files)** | | **81190** | **78913** | **241** | |

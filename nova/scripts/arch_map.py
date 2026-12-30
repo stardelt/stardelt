@@ -193,8 +193,13 @@ def routes_of(src: str, own_module: str, marker: str, prefix: str, gate: str):
 def scan_backend(src_dir: Path):
     modules = {}
     for path in sorted(src_dir.glob("*.rs")):
+        if path.stem.endswith("_tests"):
+            continue
         text = path.read_text(encoding="utf-8")
         prod, tests = split_tests(text)
+        sibling_tests = src_dir / f"{path.stem}_tests.rs"
+        if sibling_tests.is_file():
+            tests += sibling_tests.read_text(encoding="utf-8")
         code = strip_comments(prod)
         # openapi.rs only lists other modules' handlers and main.rs only builds the clients
         # (wiring); neither is where a system is used, so they draw no edge.

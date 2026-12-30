@@ -226,7 +226,7 @@ def scan(root: Path) -> list[str]:
     root = root.resolve()
     hits: list[tuple[str, int, int, str]] = []
     for path in sorted(root.rglob("*.rs")):
-        if path.name == "tests.rs":
+        if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
             continue
         text = path.read_text(encoding="utf-8")
         no_comments, code_only = _masks(text)
