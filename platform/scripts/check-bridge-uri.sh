@@ -3,7 +3,7 @@
 #
 #   make lint
 #
-# `scripts/lib/bridge.sh` holds the two paths Trino is configured with. The
+# `scripts/lib/bridge.sh` holds the paths Trino is configured with. The
 # replay, the latency probe and the capture read them from there; this check
 # makes sure `helm-values/trino-identity.yaml` — the file that configures Trino
 # — agrees. Without it the replay could keep passing while the engine asks a
@@ -11,7 +11,8 @@
 #
 # The values file may not carry the OPA authorizer at all (an install without
 # the switch): then there is nothing to compare and the check says so. Once the
-# file names `opa.policy.batched-uri` or `opa.policy.uri`, both must match.
+# file names an OPA policy path, all four (allow, batch, row filters, column
+# masks) must match.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

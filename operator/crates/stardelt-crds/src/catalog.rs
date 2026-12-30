@@ -305,7 +305,9 @@ fn policy_common_ok(
     description: Option<&str>,
 ) -> Result<(), String> {
     let name_ok = |value: &str| {
-        !value.trim().is_empty() && value.len() <= 255 && value.chars().all(|c| !c.is_control())
+        !value.trim().is_empty()
+            && value.chars().count() <= 255
+            && value.chars().all(|c| !c.is_control())
     };
     if !name_ok(schema) {
         return Err("policy schema must be 1 to 255 non-control characters".to_string());
@@ -314,7 +316,7 @@ fn policy_common_ok(
         return Err("policy table must be 1 to 255 non-control characters".to_string());
     }
     if let Some(description) = description
-        && (description.len() > 500 || description.chars().any(|c| c.is_control()))
+        && (description.chars().count() > 500 || description.chars().any(|c| c.is_control()))
     {
         return Err("policy description must be at most 500 non-control characters".to_string());
     }
@@ -386,7 +388,7 @@ impl ColumnMaskPolicy {
     /// The rules the schema enforces, repeated for the controller and the tests.
     pub fn validate(&self) -> Result<(), String> {
         let column_ok = !self.column.trim().is_empty()
-            && self.column.len() <= 255
+            && self.column.chars().count() <= 255
             && self.column.chars().all(|c| !c.is_control());
         if !column_ok {
             return Err("policy column must be 1 to 255 non-control characters".to_string());
@@ -630,6 +632,26 @@ pub fn validate_policy_expression(expr: &str) -> Result<(), String> {
     }
 
     let bytes = expr.as_bytes();
+    // Match the CRD CEL rule: forbidden keywords are refused anywhere in the
+    // expression, including inside quoted literals.
+    let mut word_i = 0;
+    while word_i < bytes.len() {
+        if bytes[word_i].is_ascii_alphanumeric() || bytes[word_i] == b'_' {
+            let start = word_i;
+            word_i += 1;
+            while word_i < bytes.len()
+                && (bytes[word_i].is_ascii_alphanumeric() || bytes[word_i] == b'_')
+            {
+                word_i += 1;
+            }
+            let upper = expr[start..word_i].to_ascii_uppercase();
+            if FORBIDDEN_POLICY_KEYWORDS.contains(&upper.as_str()) {
+                return Err(format!("policy expression must not use `{upper}`"));
+            }
+        } else {
+            word_i += 1;
+        }
+    }
     let mut i = 0;
     let mut depth: i32 = 0;
     while i < bytes.len() {
@@ -680,9 +702,6 @@ pub fn validate_policy_expression(expr: &str) -> Result<(), String> {
             }
             let word = &expr[start..i];
             let upper = word.to_ascii_uppercase();
-            if FORBIDDEN_POLICY_KEYWORDS.contains(&upper.as_str()) {
-                return Err(format!("policy expression must not use `{upper}`"));
-            }
             let mut j = i;
             while j < bytes.len() && bytes[j] == b' ' {
                 j += 1;
@@ -1111,6 +1130,8 @@ mod tests {
             "a = 1)",
             "name = 'unclosed",
             "SELECT * FROM t",
+            "status = 'set'",
+            "name LIKE '%update%'",
             "unknown_fn(amount)",
             "system.read_file('/etc/passwd')",
         ] {

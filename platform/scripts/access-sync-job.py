@@ -990,8 +990,24 @@ def validate_policy_expression(expression):
     ):
         if bad in expression:
             return "policy expression must not contain %s" % label
-    i, depth = 0, 0
+    # Match the CRD CEL rule: forbidden keywords are refused anywhere in the
+    # expression, including inside quoted literals.
+    i = 0
     size = len(expression)
+    while i < size:
+        if expression[i].isascii() and (expression[i].isalnum() or expression[i] == "_"):
+            start = i
+            i += 1
+            while i < size and expression[i].isascii() and (
+                expression[i].isalnum() or expression[i] == "_"
+            ):
+                i += 1
+            upper = expression[start:i].upper()
+            if upper in FORBIDDEN_POLICY_KEYWORDS:
+                return "policy expression must not use `%s`" % upper
+        else:
+            i += 1
+    i, depth = 0, 0
     while i < size:
         ch = expression[i]
         if ch in ("'", '"'):
@@ -1029,8 +1045,6 @@ def validate_policy_expression(expression):
                 i += 1
             word = expression[start:i]
             upper = word.upper()
-            if upper in FORBIDDEN_POLICY_KEYWORDS:
-                return "policy expression must not use `%s`" % upper
             j = i
             while j < size and expression[j] == " ":
                 j += 1

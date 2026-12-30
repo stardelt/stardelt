@@ -1805,6 +1805,8 @@ class PolicyValidationTest(JobTestCase):
             ("name = 'unclosed", "unclosed quote"),
             ("SELECT * FROM t", "SELECT"),
             ("delete from t", "DELETE"),
+            ("status = 'set'", "SET"),
+            ("name LIKE '%update%'", "UPDATE"),
             ("current_user = 'x' OR EXECUTE('x')", "EXECUTE"),
             ("system.read_file('/etc/passwd')", "function"),
             ("unknown_fn(amount)", "not allowed"),
