@@ -2718,12 +2718,35 @@ pub async fn ensure_airflow_group_roles(
     spec: &PlatformInstanceSpec,
     owner: &OwnerReference,
 ) -> Option<ComponentStatus> {
+    ensure_airflow_group_roles_with_lookup(ctx, spec, owner, |name| std::env::var(name).ok()).await
+}
+
+/// [`ensure_airflow_group_roles`] with an injected environment lookup, so tests can prove
+/// a digest-pinned override reaches the CronJob without mutating the process environment.
+pub(crate) async fn ensure_airflow_group_roles_with_lookup<F>(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    owner: &OwnerReference,
+    lookup: F,
+) -> Option<ComponentStatus>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let image = airflow::image_with(lookup);
+    ensure_airflow_group_roles_with_image(ctx, spec, owner, &image).await
+}
+
+async fn ensure_airflow_group_roles_with_image(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    owner: &OwnerReference,
+    image: &str,
+) -> Option<ComponentStatus> {
     const NAME: &str = "airflow-group-roles";
     if !spec.pillars.pipelines {
         return None;
     }
     let namespace = &spec.namespace;
-    let image = airflow::image();
     if let Err(e) = apply_owned::<ServiceAccount>(
         &ctx.client,
         namespace,
@@ -2761,7 +2784,7 @@ pub async fn ensure_airflow_group_roles(
         &ctx.client,
         namespace,
         owner,
-        &airflow::group_roles_cron_job(namespace, &image),
+        &airflow::group_roles_cron_job(namespace, image),
         spec.dry_run,
     )
     .await
@@ -3177,6 +3200,114 @@ pub async fn ensure_access_sync(
 /// (stardelt-platform#759).
 pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:114abe92029379449ddaf9d6333c9b4b23b95cb1a32f3418910922be4ecc4da1";
 
+/// Environment variable that overrides the embedded Nova image at runtime.
+pub const NOVA_IMAGE_OVERRIDE_ENV: &str = "STARDELT_OVERRIDE_NOVA_IMAGE";
+
+/// Repository every Nova image override must belong to.
+pub const NOVA_IMAGE_REPOSITORY: &str = "ghcr.io/stardelt/nova";
+
+/// Returns the candidate override when it is pinned by an explicit `@sha256:<64 lowercase hex>`
+/// digest and belongs to `expected_repository`. An unset or empty value returns `None` quietly;
+/// any other rejected value logs a warning, so the caller keeps the embedded image.
+pub fn accepted_override(
+    env_var: &str,
+    candidate: Option<&str>,
+    expected_repository: &str,
+) -> Option<String> {
+    let candidate = candidate.map(str::trim).filter(|value| !value.is_empty())?;
+    if digest_pinned(candidate) && belongs_to_repository(candidate, expected_repository) {
+        Some(candidate.to_string())
+    } else {
+        tracing::warn!(
+            env = env_var,
+            expected_repository,
+            "ignoring image override that is not a digest-pinned image of the expected repository; keeping embedded image"
+        );
+        None
+    }
+}
+
+/// Resolves a runtime image override against the embedded release image.
+///
+/// The dev lab can point the operator at a freshly built image through a
+/// `STARDELT_OVERRIDE_*` environment variable. An unset or empty value keeps
+/// the embedded default. A non-empty value is accepted only when it is pinned
+/// by an explicit `@sha256:<64 lowercase hex>` digest and belongs to
+/// `expected_repository`; anything else (such as `:latest` or a foreign
+/// registry) is ignored with a warning, so a release cannot silently run a
+/// floating or foreign tag.
+pub fn image_with_override(
+    env_var: &str,
+    candidate: Option<&str>,
+    embedded: &str,
+    expected_repository: &str,
+) -> String {
+    accepted_override(env_var, candidate, expected_repository)
+        .unwrap_or_else(|| embedded.to_string())
+}
+
+/// [`image_with_override`] with an injected environment lookup, so tests can exercise the
+/// wiring without mutating the process environment.
+pub fn image_override_with<F>(
+    env_var: &str,
+    embedded: &str,
+    expected_repository: &str,
+    lookup: F,
+) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    image_with_override(
+        env_var,
+        lookup(env_var).as_deref(),
+        embedded,
+        expected_repository,
+    )
+}
+
+/// [`image_with_override`] reading `env_var` from the process environment.
+pub fn image_override(env_var: &str, embedded: &str, expected_repository: &str) -> String {
+    image_override_with(env_var, embedded, expected_repository, |name| {
+        std::env::var(name).ok()
+    })
+}
+
+/// True when `image` is a reference pinned by an explicit `@sha256:` digest.
+pub fn digest_pinned(image: &str) -> bool {
+    let Some((repository, digest)) = image.rsplit_once("@sha256:") else {
+        return false;
+    };
+    !repository.is_empty()
+        && !repository.contains('@')
+        && !repository.chars().any(char::is_whitespace)
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn belongs_to_repository(image: &str, expected_repository: &str) -> bool {
+    let Some((name, _)) = image.rsplit_once("@sha256:") else {
+        return false;
+    };
+    match name.strip_prefix(expected_repository) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix(':').is_some_and(valid_tag),
+        None => false,
+    }
+}
+
+/// A container tag as the OCI image reference grammar allows it: up to 128 characters
+/// starting with a letter, digit or underscore, then letters, digits, `_`, `.` and `-`.
+fn valid_tag(tag: &str) -> bool {
+    let mut chars = tag.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphanumeric() || first == '_' => {}
+        _ => return false,
+    }
+    tag.len() <= 128 && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
 /// Secrets the Nova Deployment reads and cannot start without: the state store's URL
 /// (created by CloudNative-PG), the object-store keys (created with the Lakehouse) and the
 /// session key ([`ensure_nova_session`]). The workload waits for them instead of applying.
@@ -3192,6 +3323,30 @@ pub async fn ensure_nova(
     ctx: &Context,
     spec: &PlatformInstanceSpec,
     owner: &OwnerReference,
+) -> Option<ComponentStatus> {
+    ensure_nova_with_lookup(ctx, spec, owner, |name| std::env::var(name).ok()).await
+}
+
+/// [`ensure_nova`] with an injected environment lookup, so tests can prove a
+/// digest-pinned override reaches the Deployment without mutating the process environment.
+pub(crate) async fn ensure_nova_with_lookup<F>(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    owner: &OwnerReference,
+    lookup: F,
+) -> Option<ComponentStatus>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let image = nova::image_with(lookup);
+    ensure_nova_with_image(ctx, spec, owner, &image).await
+}
+
+async fn ensure_nova_with_image(
+    ctx: &Context,
+    spec: &PlatformInstanceSpec,
+    owner: &OwnerReference,
+    image: &str,
 ) -> Option<ComponentStatus> {
     const NAME: &str = "nova";
     if !spec.pillars.lakehouse {
@@ -3287,7 +3442,7 @@ pub async fn ensure_nova(
     let volume_keys = volume_keys(client, namespace).await;
     let deployment = nova::deployment(
         namespace,
-        NOVA_IMAGE,
+        image,
         spec.base_domain.as_deref(),
         spec.pillars.pipelines,
         &spec.mcp,
@@ -4314,6 +4469,64 @@ mod tests {
             "data": { "tokenEndpointCidrs": value }
         }))
         .expect("a ConfigMap")
+    }
+
+    #[test]
+    fn the_chart_exposes_every_image_override_environment_variable() {
+        let template = include_str!("../../../chart/templates/operator.yaml");
+        for env in [
+            NOVA_IMAGE_OVERRIDE_ENV,
+            crate::airflow::IMAGE_OVERRIDE_ENV,
+            crate::maintenance::IMAGE_OVERRIDE_ENV,
+        ] {
+            assert!(
+                template.contains(env),
+                "chart/templates/operator.yaml must render {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn image_overrides_accept_only_digest_pinned_references_of_the_expected_repository() {
+        let env = NOVA_IMAGE_OVERRIDE_ENV;
+        let pinned = "ghcr.io/stardelt/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        assert_eq!(
+            image_with_override(env, None, NOVA_IMAGE, NOVA_IMAGE_REPOSITORY),
+            NOVA_IMAGE
+        );
+        assert_eq!(
+            image_with_override(env, Some(pinned), NOVA_IMAGE, NOVA_IMAGE_REPOSITORY),
+            pinned
+        );
+        assert_eq!(
+            image_override_with(env, NOVA_IMAGE, NOVA_IMAGE_REPOSITORY, |_| Some(
+                pinned.to_string()
+            )),
+            pinned
+        );
+        assert_eq!(
+            image_override_with(env, NOVA_IMAGE, NOVA_IMAGE_REPOSITORY, |_| None),
+            NOVA_IMAGE
+        );
+        for rejected in [
+            "ghcr.io/stardelt/nova:latest",
+            "ghcr.io/stardelt/nova:dev",
+            "ghcr.io/stardelt/nova@sha256:1111",
+            "ghcr.io/stardelt/nova:dev@sha256:111111111111111111111111111111111111111111111111111111111111111g",
+            "ghcr.io/stardelt/nova:dev@sha256:11111111111111111111111111111111111111111111111111111111111111111",
+            "docker.io/attacker/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/nova-evil:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/nova:dev:x@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/nova://evil@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/nova:-bad@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        ] {
+            assert_eq!(
+                image_with_override(env, Some(rejected), NOVA_IMAGE, NOVA_IMAGE_REPOSITORY),
+                NOVA_IMAGE,
+                "{rejected} must be rejected"
+            );
+        }
+        assert!(digest_pinned(NOVA_IMAGE));
     }
 
     #[test]
@@ -6275,10 +6488,38 @@ mod tests {
         let image = body["spec"]["template"]["spec"]["containers"][0]["image"]
             .as_str()
             .expect("an image");
-        assert_eq!(image, NOVA_IMAGE);
+        assert!(
+            image.starts_with("ghcr.io/stardelt/nova"),
+            "the Nova image: {image}"
+        );
         assert!(
             image.contains("@sha256:"),
             "the image is pinned by digest: {image}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pinned_nova_override_reaches_the_nova_deployment() {
+        let pinned = "ghcr.io/stardelt/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let (client, requests) = keycloak_client(&[], Some(1));
+        let status = ensure_nova_with_lookup(
+            &context(client),
+            &platform_with_lakehouse(true, false),
+            &owner(),
+            |_| Some(pinned.to_string()),
+        )
+        .await
+        .expect("a status");
+        assert!(status.ready, "{status:?}");
+        let requests = requests.lock().expect("requests poisoned");
+        let deployment = requests
+            .iter()
+            .find(|(_, path, _)| path.ends_with("/deployments/nova"))
+            .expect("the Deployment");
+        let body: serde_json::Value = serde_json::from_str(&deployment.2).expect("JSON body");
+        assert_eq!(
+            body["spec"]["template"]["spec"]["containers"][0]["image"],
+            serde_json::json!(pinned)
         );
     }
 
@@ -7274,6 +7515,31 @@ mod tests {
                 "/apis/rbac.authorization.k8s.io/v1/namespaces/stardelt/rolebindings/airflow-group-roles",
                 "/apis/batch/v1/namespaces/stardelt/cronjobs/airflow-group-roles",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pinned_airflow_override_reaches_the_group_roles_cron_job() {
+        let pinned = "ghcr.io/stardelt/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let (client, requests) = keycloak_client(&[], None);
+        let status = ensure_airflow_group_roles_with_lookup(
+            &context(client),
+            &platform_with_pipelines(true, false),
+            &owner(),
+            |_| Some(pinned.to_string()),
+        )
+        .await
+        .expect("a status");
+        assert!(status.ready, "{status:?}");
+        let requests = requests.lock().expect("requests poisoned");
+        let cron_job = requests
+            .iter()
+            .find(|(_, path, _)| path.ends_with("/cronjobs/airflow-group-roles"))
+            .expect("the CronJob");
+        let body: serde_json::Value = serde_json::from_str(&cron_job.2).expect("JSON body");
+        assert_eq!(
+            body["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["image"],
+            serde_json::json!(pinned)
         );
     }
 

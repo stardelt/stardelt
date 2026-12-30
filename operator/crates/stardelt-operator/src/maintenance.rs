@@ -41,6 +41,27 @@ pub const JOB_PREFIX: &str = "maint-";
 /// nothing else does.
 pub const IMAGE: &str = "ghcr.io/stardelt/stardelt-cli:v0.0.4@sha256:47e12f49fdf810042fdc74d77a813a186941861c3e00ea4faa97c792c98fb81e";
 
+/// Environment variable that overrides the embedded CLI image at runtime.
+pub const IMAGE_OVERRIDE_ENV: &str = "STARDELT_OVERRIDE_CLI_IMAGE";
+
+/// Repository every CLI image override must belong to.
+pub const IMAGE_REPOSITORY: &str = "ghcr.io/stardelt/stardelt-cli";
+
+/// The CLI image the maintenance Job runs: [`IMAGE`] unless `STARDELT_OVERRIDE_CLI_IMAGE`
+/// names a digest-pinned override of the CLI repository.
+pub fn image() -> String {
+    image_with(|name| std::env::var(name).ok())
+}
+
+/// [`image`] with an injected environment lookup, so tests can exercise the wiring
+/// without mutating the process environment.
+pub fn image_with<F>(lookup: F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    crate::provision::image_override_with(IMAGE_OVERRIDE_ENV, IMAGE, IMAGE_REPOSITORY, lookup)
+}
+
 pub fn job_name(catalog: &str) -> String {
     format!("{JOB_PREFIX}{catalog}")
 }
@@ -109,6 +130,7 @@ pub fn cron_job(
     spec: &MaintenanceSpec,
     token_url: &str,
     owner: &OwnerReference,
+    image: &str,
 ) -> CronJob {
     let principal = format!("pipeline-{owner_group}");
     let secret = format!("sp-{principal}");
@@ -116,7 +138,7 @@ pub fn cron_job(
 
     let container = Container {
         name: "maintenance".to_string(),
-        image: Some(IMAGE.to_string()),
+        image: Some(image.to_string()),
         command: Some(vec![
             "stardelt".to_string(),
             "maintenance".to_string(),
@@ -455,6 +477,20 @@ pub async fn reconcile_catalog(
     catalog: Arc<Catalog>,
     ctx: Arc<Context>,
 ) -> Result<Action, kube::Error> {
+    reconcile_catalog_with_lookup(catalog, ctx, |name| std::env::var(name).ok()).await
+}
+
+/// [`reconcile_catalog`] with an injected environment lookup, so tests can prove a
+/// digest-pinned CLI override reaches the CronJob without mutating the process environment.
+pub(crate) async fn reconcile_catalog_with_lookup<F>(
+    catalog: Arc<Catalog>,
+    ctx: Arc<Context>,
+    lookup: F,
+) -> Result<Action, kube::Error>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let image = image_with(lookup);
     let namespace = catalog.namespace().unwrap_or_default();
     let name = catalog.name_any();
     let owner = catalog.spec.owner.clone();
@@ -520,6 +556,7 @@ pub async fn reconcile_catalog(
                     &catalog.spec.maintenance,
                     &token_endpoint(identity.as_ref()),
                     &catalog_owner(&catalog),
+                    &image,
                 );
                 crate::objects::apply(&ctx.client, &namespace, &job, false).await?;
                 set_condition(
@@ -757,6 +794,65 @@ mod tests {
         assert!(status.contains("\"MaintenanceReady\""), "{status}");
         assert!(status.contains("\"CatalogReady\""), "{status}");
         assert!(status.contains("\"observedGeneration\":3"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn a_pinned_cli_override_reaches_the_maintenance_cron_job() {
+        let pinned = "ghcr.io/stardelt/stardelt-cli:v0.0.5@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let (client, requests) = mock_client(|method, path, _body| {
+            if method == "GET" && path.ends_with("/configmaps/stardelt-identity") {
+                return (
+                    200,
+                    r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"stardelt-identity","namespace":"data"},"data":{"issuerUrl":"https://id.example.com/realms/stardelt"}}"#.into(),
+                );
+            }
+            if method == "GET" && path.ends_with("/serviceprincipals/pipeline-analytics") {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"ServicePrincipal","metadata":{"name":"pipeline-analytics","namespace":"data"},"spec":{"ownerGroup":"analytics"},"status":{"ready":true}}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.contains("/cronjobs/maint-mobility") {
+                return (
+                    200,
+                    r#"{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"maint-mobility","namespace":"data"}}"#.into(),
+                );
+            }
+            if method == "GET" && path.ends_with("/jobs") {
+                return (
+                    200,
+                    r#"{"apiVersion":"batch/v1","kind":"JobList","items":[]}"#.into(),
+                );
+            }
+            if method == "PATCH" && path.ends_with("/status") {
+                return (
+                    200,
+                    r#"{"apiVersion":"stardelt.io/v1alpha1","kind":"Catalog","metadata":{"name":"mobility","namespace":"data"},"spec":{"lakehouseRef":{"name":"main"},"owner":"analytics"},"status":{"conditions":[{"type":"CatalogReady","status":"True"},{"type":"MaintenanceReady","status":"True"}]}}"#.into(),
+                );
+            }
+            (
+                200,
+                r#"{"kind":"Status","apiVersion":"v1","status":"Success"}"#.into(),
+            )
+        });
+        reconcile_catalog_with_lookup(Arc::new(catalog()), ctx(client), |_| {
+            Some(pinned.to_string())
+        })
+        .await
+        .expect("reconcile");
+        let log = requests.lock().expect("requests").join("\n");
+        let applied = log
+            .lines()
+            .find(|line| {
+                line.starts_with("PATCH /apis/batch/v1/namespaces/data/cronjobs/maint-mobility")
+            })
+            .unwrap_or_else(|| panic!("no CronJob patch\n{log}"));
+        let body = applied.splitn(3, ' ').nth(2).expect("the patch body");
+        let document: serde_json::Value = serde_json::from_str(body).expect("JSON body");
+        assert_eq!(
+            document["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["image"],
+            serde_json::json!(pinned)
+        );
     }
 
     /// Without `pipeline-<owner>` the condition says so and the CronJob it left is removed.
@@ -1312,6 +1408,7 @@ mod tests {
             &MaintenanceSpec::default(),
             &token_url(None),
             &owner(),
+            IMAGE,
         );
         assert_eq!(job.metadata.name.as_deref(), Some("maint-mobility"));
         let spec = job.spec;
@@ -1378,6 +1475,7 @@ mod tests {
             &MaintenanceSpec::default(),
             &token_url(None),
             &owner(),
+            IMAGE,
         );
         let pod = job.spec.job_template.spec.unwrap().template.spec.unwrap();
         let pod_security = pod.security_context.expect("a pod-level securityContext");
@@ -1406,6 +1504,58 @@ mod tests {
             container_security.seccomp_profile.as_ref().unwrap().type_,
             "RuntimeDefault"
         );
+    }
+
+    #[test]
+    fn the_cli_image_override_requires_a_pinned_digest_of_the_cli_repository() {
+        let pinned = "ghcr.io/stardelt/stardelt-cli:v0.0.5@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        assert_eq!(
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                None,
+                IMAGE,
+                IMAGE_REPOSITORY
+            ),
+            IMAGE
+        );
+        assert_eq!(
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                Some(""),
+                IMAGE,
+                IMAGE_REPOSITORY
+            ),
+            IMAGE
+        );
+        assert_eq!(
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                Some(pinned),
+                IMAGE,
+                IMAGE_REPOSITORY
+            ),
+            pinned
+        );
+        assert_eq!(image_with(|_| Some(pinned.to_string())), pinned);
+        assert_eq!(image_with(|_| None), IMAGE);
+        for rejected in [
+            "ghcr.io/stardelt/stardelt-cli:latest",
+            "ghcr.io/stardelt/stardelt-cli:v0.0.5",
+            "ghcr.io/stardelt/stardelt-cli:v0.0.5@sha256:1234",
+            "docker.io/attacker/stardelt-cli:v0.0.5@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        ] {
+            assert_eq!(
+                crate::provision::image_with_override(
+                    IMAGE_OVERRIDE_ENV,
+                    Some(rejected),
+                    IMAGE,
+                    IMAGE_REPOSITORY
+                ),
+                IMAGE,
+                "{rejected} must be rejected"
+            );
+        }
+        assert!(IMAGE.contains("@sha256:"));
     }
 
     #[test]

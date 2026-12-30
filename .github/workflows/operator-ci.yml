@@ -1,6 +1,7 @@
+---
 name: "operator / CI"
 
-on:
+"on":
   push:
     branches: [main]
     paths: ["operator/**", ".github/workflows/operator-ci.yml", "platform/**"]
@@ -16,19 +17,85 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The sibling component's files, read from this checkout instead of raw.githubusercontent.com.
+  # The sibling component's files, read from this checkout instead of
+  # raw.githubusercontent.com.
   PLATFORM_MAKEFILE: ../platform/Makefile
   PLATFORM_JOB: ../platform/scripts/access-sync-job.py
   PLATFORM_NOVA_FILE: ../platform/manifests/nova-deployment.yaml
 
-defaults:
-  run:
-    working-directory: operator
-
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      operator: ${{ steps.diff.outputs.operator }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Did operator sources change?
+        id: diff
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+            if [ "$base" = "0000000000000000000000000000000000000000" ]; then
+              # A new branch (or a force-push whose "before" is gone)
+              # has no base; run the operator checks rather than skip them.
+              echo "operator=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          # Fail closed: if the base is unreachable or the diff cannot be
+          # computed, run the operator checks instead of skipping them.
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "operator=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed="$(git diff --name-only "$base"...HEAD)"; then
+            echo "operator=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pattern='^(operator/|\.github/workflows/operator-ci\.yml$)'
+          if grep -qE "$pattern" <<< "$changed"; then
+            echo "operator=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "operator=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Cross-repo shell checks run on platform-only changes too. Platform-only PRs
+  # intentionally skip the Rust `check` job: operator cargo tests do not read
+  # platform files, and platform-ci.yml owns the platform build.
+  platform-checks:
+    name: platform checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: operator
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Chart pins agree with stardelt-platform
+        run: bash scripts/check-platform-pins.sh
+
+      - name: Access-sync job matches stardelt-platform
+        run: bash scripts/check-access-sync-script.sh
+
+      - name: Every platform install step has a parity row
+        run: bash scripts/check-parity.sh
+
   check:
     name: check
+    needs: changes
+    # Fail closed: if `changes` breaks, run the checks rather than skip them.
+    if: ${{ always() && needs.changes.outputs.operator != 'false' }}
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: operator
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,19 +130,12 @@ jobs:
       - name: README lists every served CRD
         run: bash scripts/check-readme-crds.sh
 
-      - name: CRDs stay compatible with the last release, or CHANGELOG.md names the change (#23)
+      - name: >-
+          CRDs stay compatible with the last release, or CHANGELOG.md names
+          the change (#23)
         run: |
           python3 -m pip install --quiet pyyaml
           python3 scripts/check_crd_compat.py
 
-      - name: Chart pins agree with stardelt-platform
-        run: bash scripts/check-platform-pins.sh
-
-      - name: Access-sync job matches stardelt-platform
-        run: bash scripts/check-access-sync-script.sh
-
       - name: Maintenance CLI image matches the published build
         run: bash scripts/check-cli-image.sh
-
-      - name: Every platform install step has a parity row
-        run: bash scripts/check-parity.sh

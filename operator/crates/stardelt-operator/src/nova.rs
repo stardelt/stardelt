@@ -788,6 +788,26 @@ pub const VOLUME_KEYS_PATH: &str = "/var/run/stardelt/volume-keys";
 /// Name of the projected volume for external volume credentials.
 const VOLUME_KEYS_VOLUME: &str = "volume-keys";
 
+/// The Nova image the operator installs: [`crate::provision::NOVA_IMAGE`] unless
+/// `STARDELT_OVERRIDE_NOVA_IMAGE` names a digest-pinned override of the Nova repository.
+pub fn image() -> String {
+    image_with(|name| std::env::var(name).ok())
+}
+
+/// [`image`] with an injected environment lookup, so tests can exercise the wiring
+/// without mutating the process environment.
+pub fn image_with<F>(lookup: F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    crate::provision::image_override_with(
+        crate::provision::NOVA_IMAGE_OVERRIDE_ENV,
+        crate::provision::NOVA_IMAGE,
+        crate::provision::NOVA_IMAGE_REPOSITORY,
+        lookup,
+    )
+}
+
 /// The Nova Deployment: one replica, running as ServiceAccount `nova` without root and with a
 /// read-only filesystem. `image` is the reference to run (pinned by digest in a real install);
 /// `base_domain` is the domain the applications are served under, used for the links Nova shows
@@ -1175,6 +1195,42 @@ mod tests {
     }
 
     const IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    #[test]
+    fn the_nova_image_override_requires_a_pinned_digest_of_the_nova_repository() {
+        let embedded = crate::provision::NOVA_IMAGE;
+        let repo = crate::provision::NOVA_IMAGE_REPOSITORY;
+        let pinned = "ghcr.io/stardelt/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let env = crate::provision::NOVA_IMAGE_OVERRIDE_ENV;
+        assert_eq!(
+            crate::provision::image_with_override(env, None, embedded, repo),
+            embedded
+        );
+        assert_eq!(
+            crate::provision::image_with_override(env, Some(""), embedded, repo),
+            embedded
+        );
+        assert_eq!(
+            crate::provision::image_with_override(env, Some(pinned), embedded, repo),
+            pinned
+        );
+        assert_eq!(image_with(|_| Some(pinned.to_string())), pinned);
+        assert_eq!(image_with(|_| None), embedded);
+        for rejected in [
+            "ghcr.io/stardelt/nova:latest",
+            "ghcr.io/stardelt/nova:dev",
+            "ghcr.io/stardelt/nova:dev@sha256:1234",
+            "ghcr.io/stardelt/nova:dev@sha256:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+            "docker.io/attacker/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        ] {
+            assert_eq!(
+                crate::provision::image_with_override(env, Some(rejected), embedded, repo),
+                embedded,
+                "{rejected} must be rejected"
+            );
+        }
+        assert!(embedded.contains("@sha256:"));
+    }
 
     fn container_of(deployment: &Deployment) -> Container {
         let pod = deployment.spec.clone().template.spec.expect("pod");

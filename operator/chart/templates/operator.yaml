@@ -157,6 +157,18 @@ spec:
           env:
             - name: RUST_LOG
               value: {{ .Values.logLevel | quote }}
+            {{- with ((.Values.imageOverrides) | default dict).nova }}
+            - name: STARDELT_OVERRIDE_NOVA_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with ((.Values.imageOverrides) | default dict).airflow }}
+            - name: STARDELT_OVERRIDE_AIRFLOW_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with ((.Values.imageOverrides) | default dict).cli }}
+            - name: STARDELT_OVERRIDE_CLI_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
             # Leader election (#75): the Lease stardelt-operator-leader names this pod.
             - name: POD_NAME
               valueFrom:
