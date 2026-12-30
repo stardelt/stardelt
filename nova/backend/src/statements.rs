@@ -461,6 +461,7 @@ async fn advance(
         (status = 200, description = "The statement ended within the wait", body = StatementView),
         (status = 202, description = "The statement is still running; poll it", body = StatementView),
         (status = 400, description = "The statement is empty", body = crate::openapi::ErrorResponse),
+        (status = 403, description = "A read-only agent pod submitted a write, or a direct destructive or schema-breaking statement targets a production catalog", body = crate::openapi::ErrorResponse),
         (status = 429, description = "The caller already holds ten statements; read or cancel one", body = crate::openapi::ErrorResponse),
         (status = 502, description = "The query engine is not reachable", body = crate::openapi::ErrorResponse),
         (status = 401, description = "Not signed in", body = crate::openapi::ErrorResponse),
@@ -487,6 +488,9 @@ async fn submit(
     if caller.is_some_and(|principal| principal.via == "agent")
         && let Err(sentence) = crate::mcp::classify(&req.sql, false)
     {
+        return fail(StatusCode::FORBIDDEN, sentence);
+    }
+    if let Some(sentence) = crate::catalog::direct_sql_refusal(&s, &req.sql).await {
         return fail(StatusCode::FORBIDDEN, sentence);
     }
     let owner = owner_of(&s, caller);
@@ -1556,5 +1560,45 @@ mod tests {
         assert!(store.find("a", "alice").is_some());
         store.sweep(Instant::now() + KEEP + Duration::from_secs(1));
         assert!(store.find("a", "alice").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_direct_schema_breaking_statement_on_production_is_403_and_never_submitted() {
+        let fake = serve(vec![("FINISHED", true, rows(0))], false).await;
+        let kube = crate::router_tests::fake_catalogs(vec![json!({
+            "apiVersion": "stardelt.io/v1alpha1",
+            "kind": "Catalog",
+            "metadata": { "name": "gold" },
+            "spec": { "supervision": "production" }
+        })])
+        .await;
+        let mut state = crate::router_tests::test_state_with_trino(&fake.base);
+        Arc::get_mut(&mut state).expect("a fresh state").kube = Some(kube);
+        let app = app(state, "alice");
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/statements",
+            Some(json!({ "sql": "DROP TABLE gold.shop.orders" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body["error"],
+            "catalog supervision: a destructive or schema-breaking statement on the production catalog gold must be approved as a proposal"
+        );
+        assert!(
+            fake.sources.lock().unwrap().is_empty(),
+            "the statement never reached the engine"
+        );
+
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/statements",
+            Some(json!({ "sql": "SELECT * FROM gold.shop.orders" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
     }
 }

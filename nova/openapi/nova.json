@@ -14363,6 +14363,16 @@
               }
             }
           },
+          "403": {
+            "description": "A destructive or schema-breaking statement on a production catalog must be approved as a proposal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The query engine is not reachable",
             "content": {
@@ -16004,6 +16014,16 @@
           },
           "401": {
             "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A read-only agent pod submitted a write, or a direct destructive or schema-breaking statement targets a production catalog",
             "content": {
               "application/json": {
                 "schema": {
@@ -18736,6 +18756,13 @@
             "type": "string",
             "description": "`spec.source`: `internal` (the default) or `external` (#71)."
           },
+          "supervision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The effective write-governance tier (#4225): `sandbox`, `curated` or `production`,\nfrom `spec.supervision`, else the legacy production environment label, else `sandbox`."
+          },
           "tags": {
             "type": "array",
             "items": {
@@ -20581,6 +20608,13 @@
             "type": "string",
             "description": "`metadata.resourceVersion` from the row the page holds."
           },
+          "supervision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`spec.supervision`: `sandbox`, `curated` or `production`. Omitted leaves it unchanged."
+          },
           "tags": {
             "type": "array",
             "items": {
@@ -20902,6 +20936,13 @@
           "source": {
             "type": "string",
             "description": "Where the catalog's data comes from: `internal` (the default) or `external` (#71)."
+          },
+          "supervision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The catalog's effective supervision tier (#4225): `spec.supervision` when set, else\n`production` for a catalog with the legacy `stardelt.io/environment: production`\nlabel, else `sandbox`."
           },
           "tags": {
             "type": "array",

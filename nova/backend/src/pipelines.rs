@@ -146,6 +146,7 @@ pub enum PipelineResources {
 pub struct ClusterResources {
     pipelines: Api<DynamicObject>,
     principals: Api<ServicePrincipal>,
+    catalogs: Api<DynamicObject>,
 }
 
 /// What the test double holds: the `Pipeline` resources and the `ServicePrincipal` resources of
@@ -155,6 +156,8 @@ pub struct ClusterResources {
 pub struct MemoryStore {
     pub pipelines: BTreeMap<String, Value>,
     pub principals: BTreeMap<String, Value>,
+    /// `Catalog` objects by name, for the supervision rules (#4225); empty means sandbox.
+    pub catalogs: BTreeMap<String, Value>,
 }
 
 #[derive(Debug)]
@@ -177,11 +180,44 @@ impl PipelineResources {
         );
         // The principal of a group, `pipeline-<group>` by convention, is another resource of the
         // same namespace: Nova reads it, never writes it (an administrator creates it).
-        let principals = Api::namespaced(client, &crate::cluster::namespace());
+        let principals = Api::namespaced(client.clone(), &crate::cluster::namespace());
+        let catalogs = crate::admin_catalogs::catalogs_api(client);
         Self::Kube(Box::new(ClusterResources {
             pipelines,
             principals,
+            catalogs,
         }))
+    }
+
+    /// The effective supervision tier and owner group of one catalog (#4225). A test store
+    /// without the catalog answers sandbox, like a cluster without that `Catalog` resource.
+    async fn catalog_supervision_and_owner(
+        &self,
+        name: &str,
+    ) -> (crate::catalog::CatalogSupervision, Option<String>) {
+        let value = match self {
+            Self::Kube(resources) => match resources.catalogs.get_opt(name).await {
+                Ok(Some(object)) => serde_json::to_value(&object).ok(),
+                _ => None,
+            },
+            #[cfg(test)]
+            Self::Memory(items) => items
+                .lock()
+                .expect("memory pipeline resources poisoned")
+                .catalogs
+                .get(name)
+                .cloned(),
+        };
+        match value {
+            Some(value) => {
+                let owner = value
+                    .pointer("/spec/owner")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                (crate::catalog::effective_supervision(&value), owner)
+            }
+            None => (crate::catalog::CatalogSupervision::Sandbox, None),
+        }
     }
 
     /// Every `Pipeline` of the namespace, unfiltered; the caller applies [`visible`].
@@ -1409,6 +1445,101 @@ async fn checked_tasks(
     }
     check_task_cycles(&checked).map_err(|message| refused("task-cycle", message))?;
     Ok(checked)
+}
+
+/// The catalogs a pipeline's writes target: declared `writes` (`catalog.schema.table`) and
+/// the target catalog of a write SQL statement in a task or at the top level (#4225).
+fn pipeline_target_catalogs(sql: &str, tasks: Option<&[PipelineTaskRequest]>) -> BTreeSet<String> {
+    fn sql_catalog(statement: &str) -> Option<String> {
+        let (class, _, target) = crate::sql_class::statement_class(statement).ok()?;
+        if class == crate::sql_class::Class::Read {
+            return None;
+        }
+        target.and_then(|target| target.catalog)
+    }
+    let mut catalogs = BTreeSet::new();
+    if !sql.trim().is_empty()
+        && let Some(catalog) = sql_catalog(sql)
+    {
+        catalogs.insert(catalog);
+    }
+    for task in tasks.unwrap_or_default() {
+        for table in &task.writes {
+            if let Some(catalog) = table.split('.').next().filter(|name| !name.is_empty()) {
+                catalogs.insert(catalog.to_string());
+            }
+        }
+        if !task.sql.trim().is_empty()
+            && let Some(catalog) = sql_catalog(&task.sql)
+        {
+            catalogs.insert(catalog);
+        }
+    }
+    catalogs
+}
+
+/// Whether a task list has the quality gate and writing notebook or spark-pipeline task that
+/// `publish: proposal` (and `wap`) needs.
+fn proposal_eligible(tasks: Option<&[PipelineTaskRequest]>) -> bool {
+    tasks.is_some_and(|tasks| {
+        tasks.iter().any(|task| {
+            task.quality
+                .as_ref()
+                .is_some_and(|quality| !quality.checks.is_empty())
+        }) && tasks.iter().any(|task| {
+            (task.spark_pipeline.is_some() || task.notebook.is_some()) && !task.writes.is_empty()
+        })
+    })
+}
+
+/// Apply catalog supervision to a pipeline write (#4225): an omitted `publish` defaults to
+/// `proposal` for an eligible writer targeting a `curated` or `production` catalog, and a
+/// `direct` publish to a `production` catalog is refused for a caller who is neither an
+/// administrator nor the catalog's owner. `stored` is the publish the pipeline already says
+/// (an update keeps it when the body omits `publish`; a create has none).
+async fn supervised_publish(
+    resources: &PipelineResources,
+    who: &Identity,
+    publish: Option<Publish>,
+    stored: Option<Publish>,
+    sql: &str,
+    tasks: Option<&[PipelineTaskRequest]>,
+) -> Result<Option<Publish>, ActionError> {
+    let targets = pipeline_target_catalogs(sql, tasks);
+    let mut supervision = Vec::with_capacity(targets.len());
+    for catalog in &targets {
+        let (tier, owner) = resources.catalog_supervision_and_owner(catalog).await;
+        supervision.push((catalog.clone(), tier, owner));
+    }
+    if publish.is_none()
+        && stored.is_none()
+        && proposal_eligible(tasks)
+        && supervision
+            .iter()
+            .any(|(_, tier, _)| *tier != crate::catalog::CatalogSupervision::Sandbox)
+    {
+        return Ok(Some(Publish::Proposal));
+    }
+    let effective = publish.or(stored);
+    if effective == Some(Publish::Direct) || (publish.is_none() && stored.is_none()) {
+        for (catalog, tier, owner) in &supervision {
+            if *tier == crate::catalog::CatalogSupervision::Production
+                && !who.is_admin
+                && !crate::catalog::caller_is_owner(who, owner.as_deref())
+            {
+                return Err(ActionError::refused(
+                    "publish",
+                    Fail::new(
+                        StatusCode::FORBIDDEN,
+                        format!(
+                            "publishing directly to the production catalog {catalog} is allowed only by an administrator or the catalog owner; use publish: proposal"
+                        ),
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(publish)
 }
 
 /// `publish: wap` moves `main` only after a `quality` task's checks passed, and only for the
@@ -7956,6 +8087,16 @@ async fn create_pipeline_inner(
         ActionError::refused("description", Fail::new(StatusCode::BAD_REQUEST, message))
     })?;
 
+    let publish = supervised_publish(
+        resources,
+        who,
+        body.publish,
+        None,
+        &body.sql,
+        body.tasks.as_deref(),
+    )
+    .await?;
+
     let Planned {
         statement,
         schedule,
@@ -7964,7 +8105,7 @@ async fn create_pipeline_inner(
     } = plan_pipeline(resources, db, notebooks_store, who, &body).await?;
 
     // A `wap` pipeline must have a quality gate and a table to publish (#114).
-    check_publish(body.publish, body.tasks.as_deref())?;
+    check_publish(publish, body.tasks.as_deref())?;
 
     // 7. The name is free.
     if resources
@@ -7993,7 +8134,7 @@ async fn create_pipeline_inner(
         body.notify.as_ref(),
         body.viewers.as_deref().unwrap_or_default(),
         description.as_deref(),
-        body.publish,
+        publish,
     )
     .map_err(|message| ActionError::error(Fail::new(StatusCode::INTERNAL_SERVER_ERROR, message)))?;
     if let Some(provenance) = &body.provenance {
@@ -8540,6 +8681,21 @@ async fn update_pipeline_inner(
         .await
         .map_err(|fail| ActionError::refused("notify", fail))?;
 
+    let stored_publish = match spec_of(&resource).get("publish").and_then(Value::as_str) {
+        Some("wap") => Some(Publish::Wap),
+        Some("proposal") => Some(Publish::Proposal),
+        _ => None,
+    };
+    let publish = supervised_publish(
+        resources,
+        who,
+        body.publish,
+        stored_publish,
+        &body.sql,
+        body.tasks.as_deref(),
+    )
+    .await?;
+
     // A body names exactly one of a statement, a notebook and a task list (#237, #905), and an
     // update never changes the shape the pipeline has: a task list stays a task list and a `run`
     // pipeline stays one. `UpdatePipelineRequest` carries no `dbt` on purpose (#112): a dbt task
@@ -8552,7 +8708,7 @@ async fn update_pipeline_inner(
         &body.params,
         notebooks_store,
         &group,
-        body.publish,
+        publish,
     )
     .await?;
     match (stored_shape(&resource), &requested) {
@@ -8585,7 +8741,7 @@ async fn update_pipeline_inner(
 
     // Asking for `wap` with a task list is the same rule as on create (#114).
     if body.tasks.is_some() {
-        check_publish(body.publish, body.tasks.as_deref())?;
+        check_publish(publish, body.tasks.as_deref())?;
     }
 
     let options = body
@@ -8635,7 +8791,7 @@ async fn update_pipeline_inner(
         body.notify.as_ref(),
         body.viewers.as_deref(),
         description.as_deref(),
-        body.publish,
+        publish,
     );
     if let Some(provenance) = &body.provenance {
         stamp_provenance(&mut updated, provenance, &who.display_name);

@@ -11,6 +11,7 @@ import EnvironmentBadge from './EnvironmentBadge'
 import ExternalBadge from './ExternalBadge'
 import LayerBadge from './LayerBadge'
 import ObjectIcon from './ObjectIcon'
+import SupervisionBadge from './SupervisionBadge'
 import { formatCount, relativeTime } from '../format'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -120,6 +121,7 @@ export default function CatalogOverview({ catalog }: { catalog: Catalog }) {
           <span className="font-mono break-words">{catalog.name}</span>
           <LayerBadge layer={catalog.layer} />
           <EnvironmentBadge environment={catalog.environment} />
+          <SupervisionBadge supervision={catalog.supervision} />
           <ExternalBadge external={catalog.external} />
         </h1>
         {description ? (

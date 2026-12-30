@@ -242,6 +242,17 @@
           },
           "type": "object"
         },
+        "supervision": {
+          "description": "Write-governance tier; omitted means `sandbox` (or `production` where the legacy\n`stardelt.io/environment: production` label is set).",
+          "enum": [
+            "sandbox",
+            "curated",
+            "production",
+            null
+          ],
+          "nullable": true,
+          "type": "string"
+        },
         "tags": {
           "description": "Free tags, each `key` or `key=value` (lower-case letters, digits, dashes and\nunderscores, each part 1 to 32, starting with a letter or digit), at most 20 and\nunique.",
           "items": {

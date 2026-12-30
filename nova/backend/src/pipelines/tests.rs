@@ -121,7 +121,39 @@ fn memory_with(items: &[(&str, Value)], principals: &[(&str, Value)]) -> Pipelin
     PipelineResources::Memory(Arc::new(Mutex::new(MemoryStore {
         pipelines,
         principals,
+        catalogs: BTreeMap::new(),
     })))
+}
+
+/// The same in-memory resources with `Catalog` objects for the supervision rules (#4225).
+fn with_catalogs(resources: PipelineResources, catalogs: &[(&str, Value)]) -> PipelineResources {
+    if let PipelineResources::Memory(store) = &resources {
+        let mut store = store.lock().expect("memory pipeline resources poisoned");
+        for (name, value) in catalogs {
+            store.catalogs.insert((*name).to_string(), value.clone());
+        }
+    }
+    resources
+}
+
+fn catalog_with_supervision(name: &str, supervision: &str, owner: &str) -> Value {
+    json!({
+        "apiVersion": "stardelt.io/v1alpha1",
+        "kind": "Catalog",
+        "metadata": { "name": name },
+        "spec": { "supervision": supervision, "owner": owner }
+    })
+}
+
+fn curated_writer_body(name: &str, group: &str) -> CreatePipelineRequest {
+    let mut load = spark_pipeline_task("load", "graphs/shop", None, None, &[]);
+    load.writes = vec!["gold.shop.t".into()];
+    let mut body = create_body(name, group, "");
+    body.tasks = Some(vec![
+        load,
+        quality_task("check", vec![check("rows", "select 1", None)], &["load"]),
+    ]);
+    body
 }
 
 fn dag(dag_id: &str) -> Value {
@@ -9565,6 +9597,183 @@ fn an_update_with_publish_direct_removes_it_and_none_keeps_it() {
     assert_eq!(
         spec_of(&update(Some(Publish::Wap)))["publish"],
         json!("wap")
+    );
+}
+
+/// An omitted `publish` on a writer targeting a `curated` or `production` catalog becomes
+/// `proposal`; on a sandbox catalog the pipeline still writes directly (#4225).
+#[tokio::test]
+async fn an_omitted_publish_targeting_curated_or_production_defaults_to_proposal() {
+    let ada = who("sub-ada", &["analytics"], false);
+    for tier in ["curated", "production"] {
+        let resources = with_catalogs(
+            analytics_ready(),
+            &[("gold", catalog_with_supervision("gold", tier, "analytics"))],
+        );
+        let body = curated_writer_body(&format!("shop-{tier}"), "analytics");
+        create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+            .await
+            .expect("a supervised pipeline");
+        let stored = stored_pipeline(&resources, &format!("shop-{tier}"))
+            .await
+            .expect("written");
+        assert_eq!(
+            stored["spec"]["publish"],
+            json!("proposal"),
+            "an omitted publish on {tier} defaults to proposal"
+        );
+    }
+
+    let resources = analytics_ready();
+    let body = curated_writer_body("shop-sandbox", "analytics");
+    create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect("a sandbox pipeline");
+    let stored = stored_pipeline(&resources, "shop-sandbox")
+        .await
+        .expect("written");
+    assert!(
+        stored["spec"].get("publish").is_none(),
+        "a sandbox writer stays direct: {stored}"
+    );
+}
+
+/// An update that omits `publish` defaults a writer targeting a supervised catalog to
+/// `proposal` as well (#4225).
+#[tokio::test]
+async fn an_update_with_an_omitted_publish_targeting_curated_defaults_to_proposal() {
+    let resources = analytics_ready();
+    let ada = who("sub-ada", &["analytics"], false);
+    let body = curated_writer_body("shop-curated", "analytics");
+    create_pipeline(Some(&resources), None, None, &create_limiter(), &ada, body)
+        .await
+        .expect("a sandbox pipeline");
+    let stored = stored_pipeline(&resources, "shop-curated")
+        .await
+        .expect("written");
+    assert!(stored["spec"].get("publish").is_none());
+
+    let resources = with_catalogs(
+        resources,
+        &[(
+            "gold",
+            catalog_with_supervision("gold", "curated", "analytics"),
+        )],
+    );
+    let mut update = update_body("");
+    update.tasks = Some(vec![
+        {
+            let mut load = spark_pipeline_task("load", "graphs/shop", None, None, &[]);
+            load.writes = vec!["gold.shop.t".into()];
+            load
+        },
+        quality_task("check", vec![check("rows", "select 1", None)], &["load"]),
+    ]);
+    update_pipeline(
+        Some(&resources),
+        None,
+        None,
+        None,
+        &ada,
+        &crate::cluster::namespace(),
+        "shop-curated",
+        update,
+    )
+    .await
+    .expect("the update defaults publish to proposal");
+    let stored = stored_pipeline(&resources, "shop-curated")
+        .await
+        .expect("written");
+    assert_eq!(stored["spec"]["publish"], json!("proposal"));
+}
+
+/// A caller who is neither an administrator nor the catalog owner cannot publish directly to
+/// a `production` catalog; the owner and an administrator can (#4225).
+#[tokio::test]
+async fn direct_publish_to_a_production_catalog_is_refused_for_non_owners() {
+    let ada = who("sub-ada", &["analytics"], false);
+    let sql = "create or replace table gold.shop.t as select 1";
+    let refused_resources = with_catalogs(
+        analytics_ready(),
+        &[(
+            "gold",
+            catalog_with_supervision("gold", "production", "stardelt-finops"),
+        )],
+    );
+    let mut body = create_body("shop-direct", "analytics", sql);
+    body.publish = Some(Publish::Direct);
+    let error = create_pipeline(
+        Some(&refused_resources),
+        None,
+        None,
+        &create_limiter(),
+        &ada,
+        body,
+    )
+    .await
+    .expect_err("a non-owner cannot publish directly to production");
+    assert_eq!(error.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        error.message(),
+        "publishing directly to the production catalog gold is allowed only by an administrator or the catalog owner; use publish: proposal"
+    );
+    assert!(
+        stored_pipeline(&refused_resources, "shop-direct")
+            .await
+            .is_none()
+    );
+
+    let owner_resources = with_catalogs(
+        analytics_ready(),
+        &[(
+            "gold",
+            catalog_with_supervision("gold", "production", "analytics"),
+        )],
+    );
+    let mut body = create_body("shop-owner", "analytics", sql);
+    body.publish = Some(Publish::Direct);
+    create_pipeline(
+        Some(&owner_resources),
+        None,
+        None,
+        &create_limiter(),
+        &ada,
+        body,
+    )
+    .await
+    .expect("the catalog owner publishes directly");
+    let stored = stored_pipeline(&owner_resources, "shop-owner")
+        .await
+        .expect("written");
+    assert!(
+        stored["spec"].get("publish").is_none(),
+        "direct carries no publish key: {stored}"
+    );
+
+    let admin_resources = with_catalogs(
+        analytics_ready(),
+        &[(
+            "gold",
+            catalog_with_supervision("gold", "production", "stardelt-finops"),
+        )],
+    );
+    let mut body = create_body("shop-admin", "analytics", sql);
+    body.publish = Some(Publish::Direct);
+    let root = who("sub-root", &["analytics"], true);
+    create_pipeline(
+        Some(&admin_resources),
+        None,
+        None,
+        &create_limiter(),
+        &root,
+        body,
+    )
+    .await
+    .expect("an administrator publishes directly");
+    assert!(
+        stored_pipeline(&admin_resources, "shop-admin")
+            .await
+            .is_some()
     );
 }
 

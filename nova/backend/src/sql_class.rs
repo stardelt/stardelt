@@ -396,27 +396,121 @@ fn has_top_level_word(text: &str, needle: &str) -> bool {
     word.eq_ignore_ascii_case(needle) && depth == 0
 }
 
-/// The production guard for a `destructive` step: a non-administrator must name a catalog
-/// and the catalog must not carry `stardelt.io/environment: production`. `change` steps and
-/// administrators are never refused here.
+/// Whether `sql` destroys data or changes the shape of a table or view: every
+/// [`Class::Destructive`] statement (`DROP`, `TRUNCATE`, unguarded `DELETE`, `CREATE OR
+/// REPLACE`, `ALTER … DROP`), plus `ALTER TABLE/VIEW … RENAME` and `ALTER TABLE … SET DATA
+/// TYPE` (#4225). A statement that `statement_class` refuses is still checked for those two
+/// `ALTER` forms, because `SET DATA TYPE` is not proposable yet but is still direct SQL.
+pub(crate) fn is_schema_breaking(sql: &str) -> bool {
+    match statement_class(sql) {
+        Ok((Class::Destructive, _, _)) => true,
+        Ok(_) => alter_changes_shape(sql),
+        Err(refusal) if refusal.class == Class::Destructive => true,
+        Err(_) => alter_changes_shape(sql),
+    }
+}
+
+/// The target of a schema-breaking statement, including an `ALTER TABLE … SET DATA TYPE`
+/// that `statement_class` refuses. `None` when `sql` is not schema-breaking or names no
+/// target the parser can read.
+pub(crate) fn schema_breaking_target(sql: &str) -> Option<Target> {
+    if !is_schema_breaking(sql) {
+        return None;
+    }
+    match statement_class(sql) {
+        Ok((_, _, target)) if target.is_some() => target,
+        _ => alter_target(sql),
+    }
+}
+
+/// The words of one SQL statement, lower-cased, with comments and a trailing `;` removed.
+/// `None` when the input holds more than one statement or no statement.
+fn statement_words(sql: &str) -> Option<Vec<String>> {
+    let (text, another) = crate::mcp::strip_comments(sql);
+    if another {
+        return None;
+    }
+    let statement = text.trim().trim_end_matches(';').trim();
+    if statement.is_empty() {
+        return None;
+    }
+    Some(
+        statement
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect(),
+    )
+}
+
+fn word_key(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+}
+
+/// Whether an `ALTER TABLE`/`ALTER VIEW` statement renames the object or changes a column's
+/// data type.
+fn alter_changes_shape(sql: &str) -> bool {
+    let Some(words) = statement_words(sql) else {
+        return false;
+    };
+    if words.first().map(String::as_str) != Some("alter") {
+        return false;
+    }
+    let at = match (
+        words.get(1).map(String::as_str),
+        words.get(2).map(String::as_str),
+    ) {
+        (Some("table") | Some("view"), _) => 2,
+        (Some("materialized"), Some("view")) => 3,
+        _ => return false,
+    };
+    let rename = words.iter().skip(at).any(|word| word_key(word) == "rename");
+    let retype = words.windows(3).skip(at).any(|window| {
+        word_key(&window[0]) == "set"
+            && word_key(&window[1]) == "data"
+            && word_key(&window[2]) == "type"
+    });
+    rename || retype
+}
+
+/// The target of an `ALTER TABLE`/`ALTER VIEW`/`ALTER MATERIALIZED VIEW` statement.
+fn alter_target(sql: &str) -> Option<Target> {
+    let words = statement_words(sql)?;
+    if words.first().map(String::as_str) != Some("alter") {
+        return None;
+    }
+    match (
+        words.get(1).map(String::as_str),
+        words.get(2).map(String::as_str),
+    ) {
+        (Some("table") | Some("view"), _) => target_after(&words, 2, false),
+        (Some("materialized"), Some("view")) => target_after(&words, 3, false),
+        _ => None,
+    }
+}
+
+/// The production guard for a destructive or schema-breaking step: a caller who is neither
+/// administrator nor catalog owner must name its catalog, and may not propose such a step
+/// on a `production` catalog. Other statements, administrators and catalog owners are never
+/// refused here.
 pub(crate) fn destructive_refusal(
-    class: Class,
+    schema_breaking: bool,
     target: Option<&Target>,
     is_admin: bool,
+    is_owner: bool,
     catalog_environment: Option<&str>,
 ) -> Option<String> {
-    if class != Class::Destructive || is_admin {
+    if !schema_breaking || is_admin || is_owner {
         return None;
     }
     let Some(catalog) = target.and_then(|target| target.catalog.as_deref()) else {
         return Some(
-            "a destructive statement must name its catalog; the production check cannot be made"
+            "a destructive or schema-breaking statement must name its catalog; the production check cannot be made"
                 .to_string(),
         );
     };
     if catalog_environment == Some("production") {
         return Some(format!(
-            "a destructive statement on the production catalog {catalog} is proposed only by an administrator"
+            "a destructive or schema-breaking statement on the production catalog {catalog} is proposed only by an administrator or the catalog owner"
         ));
     }
     None
@@ -682,6 +776,62 @@ mod tests {
     }
 
     #[test]
+    fn schema_breaking_covers_destructive_rename_and_retype() {
+        for sql in [
+            "DROP TABLE gold.orders",
+            "TRUNCATE TABLE gold.orders",
+            "DELETE FROM gold.orders",
+            "ALTER TABLE gold.orders DROP COLUMN x",
+            "CREATE OR REPLACE TABLE gold.copy AS SELECT 1",
+            "ALTER TABLE gold.orders RENAME TO gold.old_orders",
+            "ALTER VIEW gold.v RENAME TO gold.w",
+            "ALTER MATERIALIZED VIEW gold.mv RENAME TO gold.old_mv",
+            "ALTER TABLE gold.orders ALTER COLUMN total SET DATA TYPE decimal(10, 2)",
+            "ALTER TABLE gold.orders ALTER COLUMN total SET DATA TYPE varchar",
+            "/* note */ ALTER TABLE gold.orders RENAME TO gold.old_orders;",
+        ] {
+            assert!(is_schema_breaking(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM gold.orders",
+            "INSERT INTO gold.orders VALUES (1)",
+            "UPDATE gold.orders SET total = 0",
+            "DELETE FROM gold.orders WHERE id = 1",
+            "CREATE TABLE gold.empty (id bigint)",
+            "ALTER TABLE gold.orders ADD COLUMN x int",
+            "ALTER TABLE gold.orders SET PROPERTIES format_version = 2",
+            "ALTER SCHEMA gold RENAME TO old_gold",
+            "COMMENT ON TABLE gold.orders IS 'note'",
+            "VACUUM gold.orders",
+        ] {
+            assert!(!is_schema_breaking(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn schema_breaking_target_reads_refused_alters_and_ignores_unqualified_and_other_sql() {
+        assert_eq!(
+            schema_breaking_target(
+                "ALTER TABLE gold.shop.orders ALTER COLUMN total SET DATA TYPE decimal(10, 2)"
+            ),
+            Some(Target {
+                catalog: Some("gold".into()),
+                schema: Some("shop".into()),
+                object: Some("orders".into()),
+            })
+        );
+        assert_eq!(
+            schema_breaking_target("ALTER TABLE orders RENAME TO old"),
+            Some(Target {
+                catalog: None,
+                schema: None,
+                object: Some("orders".into()),
+            })
+        );
+        assert_eq!(schema_breaking_target("SELECT 1"), None);
+    }
+
+    #[test]
     fn destructive_refusal_table() {
         let production = Target {
             catalog: Some("gold".into()),
@@ -693,47 +843,47 @@ mod tests {
             schema: Some("shop".into()),
             object: Some("orders".into()),
         };
-        // destructive + production + non-administrator: refused.
+        // destructive/schema-breaking + production + neither admin nor owner: refused.
         assert_eq!(
-            destructive_refusal(Class::Destructive, Some(&production), false, Some("production")),
+            destructive_refusal(true, Some(&production), false, false, Some("production")),
             Some(
-                "a destructive statement on the production catalog gold is proposed only by an administrator"
+                "a destructive or schema-breaking statement on the production catalog gold is proposed only by an administrator or the catalog owner"
                     .to_string()
             )
         );
-        // destructive + production + administrator: allowed.
+        // + administrator: allowed.
         assert_eq!(
-            destructive_refusal(
-                Class::Destructive,
-                Some(&production),
-                true,
-                Some("production")
-            ),
+            destructive_refusal(true, Some(&production), true, false, Some("production")),
             None
         );
-        // destructive + no environment + non-administrator: allowed.
+        // + catalog owner: allowed.
         assert_eq!(
-            destructive_refusal(Class::Destructive, Some(&production), false, None),
+            destructive_refusal(true, Some(&production), false, true, Some("production")),
             None
         );
-        // destructive + no catalog + non-administrator: refused.
+        // + no environment + neither admin nor owner: allowed.
         assert_eq!(
-            destructive_refusal(Class::Destructive, Some(&no_catalog), false, None),
+            destructive_refusal(true, Some(&production), false, false, None),
+            None
+        );
+        // + no catalog + neither admin nor owner: refused.
+        assert_eq!(
+            destructive_refusal(true, Some(&no_catalog), false, false, None),
             Some(
-                "a destructive statement must name its catalog; the production check cannot be made"
+                "a destructive or schema-breaking statement must name its catalog; the production check cannot be made"
                     .to_string()
             )
         );
         assert_eq!(
-            destructive_refusal(Class::Destructive, None, false, None),
+            destructive_refusal(true, None, false, false, None),
             Some(
-                "a destructive statement must name its catalog; the production check cannot be made"
+                "a destructive or schema-breaking statement must name its catalog; the production check cannot be made"
                     .to_string()
             )
         );
-        // change + production + non-administrator: allowed.
+        // non-schema-breaking change + production + neither admin nor owner: allowed.
         assert_eq!(
-            destructive_refusal(Class::Change, Some(&production), false, Some("production")),
+            destructive_refusal(false, Some(&production), false, false, Some("production")),
             None
         );
     }
