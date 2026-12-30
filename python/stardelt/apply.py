@@ -19,7 +19,7 @@ CREATE_ONLY = ("name", "ownerGroup")
 SUFFIXES = (".json", ".yaml", ".yml")
 
 # The task keys Nova's body spells in camelCase; a bundle file spells them as the CRD does (#780).
-API_TASK_KEYS = {"spark-pipeline": "sparkPipeline", "delta-snapshot": "deltaSnapshot", "delta-copy": "deltaCopy"}
+API_TASK_KEYS = {"spark-pipeline": "sparkPipeline", "delta-snapshot": "deltaSnapshot", "delta-copy": "deltaCopy", "ingest-files": "ingestFiles"}
 
 
 def api_tasks(spec):

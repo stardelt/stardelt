@@ -304,6 +304,7 @@ mod tests {
             refresh: None,
             full_refresh: Vec::new(),
             agent: None,
+            ingest_files: None,
         }
     }
 
