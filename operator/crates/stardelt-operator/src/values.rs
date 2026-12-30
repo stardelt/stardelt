@@ -252,9 +252,29 @@ pub fn effective_values(
     external: Option<&Value>,
     inline: Option<&Value>,
 ) -> Value {
+    let airflow_override = std::env::var(crate::airflow::IMAGE_OVERRIDE_ENV).ok();
+    effective_values_with_airflow_override(
+        component,
+        profile,
+        external,
+        inline,
+        airflow_override.as_deref(),
+    )
+}
+
+fn effective_values_with_airflow_override(
+    component: &str,
+    profile: Profile,
+    external: Option<&Value>,
+    inline: Option<&Value>,
+    airflow_override: Option<&str>,
+) -> Value {
     let mut values = deep_merge(golden_values(component), profile_values(component, profile));
     for over in [external, inline].into_iter().flatten() {
         values = deep_merge(values, over.clone());
+    }
+    if component == "airflow" {
+        crate::airflow::apply_image_override(&mut values, airflow_override);
     }
     values
 }
@@ -1728,7 +1748,8 @@ mod tests {
 
     #[test]
     fn airflow_golden_values_declare_the_restricted_pod_fields() {
-        let values = effective_values("airflow", Profile::Full, None, None);
+        let values =
+            effective_values_with_airflow_override("airflow", Profile::Full, None, None, None);
         assert_eq!(
             values["securityContexts"]["pod"],
             serde_json::json!({
@@ -1837,6 +1858,73 @@ mod tests {
     }
 
     /// platform#1594 pinned the chart's statsd exporter; the bundled PostgreSQL block is off and
+    #[test]
+    fn a_pinned_airflow_image_override_changes_the_chart_and_worker_images() {
+        let pinned = "ghcr.io/stardelt/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let values = effective_values_with_airflow_override(
+            "airflow",
+            Profile::Full,
+            None,
+            None,
+            Some(pinned),
+        );
+        assert_eq!(
+            values["images"]["airflow"]["repository"],
+            serde_json::json!("ghcr.io/stardelt/airflow")
+        );
+        assert_eq!(values["images"]["airflow"]["tag"], serde_json::json!("dev"));
+        assert_eq!(
+            values["images"]["airflow"]["digest"],
+            serde_json::json!(
+                "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            )
+        );
+        let env = values["env"].as_array().expect("env");
+        let entry = |name: &str| {
+            env.iter()
+                .find(|entry| entry["name"] == name)
+                .unwrap_or_else(|| panic!("missing env {name}"))["value"]
+                .clone()
+        };
+        assert_eq!(
+            entry("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY"),
+            serde_json::json!("ghcr.io/stardelt/airflow")
+        );
+        assert_eq!(
+            entry("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG"),
+            serde_json::json!(
+                "dev@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            )
+        );
+
+        let golden = golden_values("airflow");
+        for rejected in [
+            None,
+            Some(""),
+            Some("ghcr.io/stardelt/airflow:latest"),
+            Some("ghcr.io/stardelt/airflow:dev@sha256:1234"),
+            Some(
+                "docker.io/attacker/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            ),
+        ] {
+            let untouched = effective_values_with_airflow_override(
+                "airflow",
+                Profile::Full,
+                None,
+                None,
+                rejected,
+            );
+            assert_eq!(
+                untouched["images"]["airflow"], golden["images"]["airflow"],
+                "{rejected:?} must leave the chart image untouched"
+            );
+            assert_eq!(
+                untouched["env"], golden["env"],
+                "{rejected:?} must leave the worker image untouched"
+            );
+        }
+    }
+
     /// unpinned (platform#3275 slice c). The operator installs the same chart version, so it must
     /// not fall back to `v0.30.0`.
     #[test]

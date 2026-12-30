@@ -43,17 +43,23 @@ jobs:
           else
             base="${{ github.event.before }}"
             if [ "$base" = "0000000000000000000000000000000000000000" ]; then
-              base="$(git rev-list --max-count=1 HEAD^)"
+              # A new branch (or a force-push whose "before" is gone)
+              # has no base; run the operator checks rather than skip them.
+              echo "operator=true" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
           fi
           changed="$(git diff --name-only "$base"...HEAD)"
           pattern='^(operator/|\.github/workflows/operator-ci\.yml$)'
-          if printf '%s\n' "$changed" | grep -qE "$pattern"; then
+          if grep -qE "$pattern" <<< "$changed"; then
             echo "operator=true" >> "$GITHUB_OUTPUT"
           else
             echo "operator=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Cross-repo shell checks run on platform-only changes too. Platform-only PRs
+  # intentionally skip the Rust `check` job: operator cargo tests do not read
+  # platform files, and platform-ci.yml owns the platform build.
   platform-checks:
     name: platform checks
     runs-on: ubuntu-latest

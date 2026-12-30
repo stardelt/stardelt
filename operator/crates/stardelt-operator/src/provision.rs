@@ -3180,32 +3180,73 @@ pub const NOVA_IMAGE: &str = "ghcr.io/stardelt/nova:dev@sha256:7821f14e5682d8360
 /// Environment variable that overrides the embedded Nova image at runtime.
 pub const NOVA_IMAGE_OVERRIDE_ENV: &str = "STARDELT_OVERRIDE_NOVA_IMAGE";
 
+/// Repository every Nova image override must belong to.
+pub const NOVA_IMAGE_REPOSITORY: &str = "ghcr.io/stardelt/nova";
+
+/// Returns the candidate override when it is pinned by an explicit `@sha256:<64 lowercase hex>`
+/// digest and belongs to `expected_repository`. An unset or empty value returns `None` quietly;
+/// any other rejected value logs a warning, so the caller keeps the embedded image.
+pub fn accepted_override(
+    env_var: &str,
+    candidate: Option<&str>,
+    expected_repository: &str,
+) -> Option<String> {
+    let candidate = candidate.map(str::trim).filter(|value| !value.is_empty())?;
+    if digest_pinned(candidate) && belongs_to_repository(candidate, expected_repository) {
+        Some(candidate.to_string())
+    } else {
+        tracing::warn!(
+            env = env_var,
+            expected_repository,
+            "ignoring image override that is not a digest-pinned image of the expected repository; keeping embedded image"
+        );
+        None
+    }
+}
+
 /// Resolves a runtime image override against the embedded release image.
 ///
 /// The dev lab can point the operator at a freshly built image through a
 /// `STARDELT_OVERRIDE_*` environment variable. An unset or empty value keeps
 /// the embedded default. A non-empty value is accepted only when it is pinned
-/// by an explicit `@sha256:<64 lowercase hex>` digest; anything else (such as
-/// `:latest`) is ignored with a warning, so a release cannot silently run a
-/// floating tag.
-pub fn image_with_override(env_var: &str, candidate: Option<&str>, embedded: &str) -> String {
-    let Some(candidate) = candidate.map(str::trim).filter(|value| !value.is_empty()) else {
-        return embedded.to_string();
-    };
-    if digest_pinned(candidate) {
-        candidate.to_string()
-    } else {
-        tracing::warn!(
-            env = env_var,
-            "ignoring image override that is not pinned by an @sha256 digest; keeping embedded image"
-        );
-        embedded.to_string()
-    }
+/// by an explicit `@sha256:<64 lowercase hex>` digest and belongs to
+/// `expected_repository`; anything else (such as `:latest` or a foreign
+/// registry) is ignored with a warning, so a release cannot silently run a
+/// floating or foreign tag.
+pub fn image_with_override(
+    env_var: &str,
+    candidate: Option<&str>,
+    embedded: &str,
+    expected_repository: &str,
+) -> String {
+    accepted_override(env_var, candidate, expected_repository)
+        .unwrap_or_else(|| embedded.to_string())
+}
+
+/// [`image_with_override`] with an injected environment lookup, so tests can exercise the
+/// wiring without mutating the process environment.
+pub fn image_override_with<F>(
+    env_var: &str,
+    embedded: &str,
+    expected_repository: &str,
+    lookup: F,
+) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    image_with_override(
+        env_var,
+        lookup(env_var).as_deref(),
+        embedded,
+        expected_repository,
+    )
 }
 
 /// [`image_with_override`] reading `env_var` from the process environment.
-pub fn image_override(env_var: &str, embedded: &str) -> String {
-    image_with_override(env_var, std::env::var(env_var).ok().as_deref(), embedded)
+pub fn image_override(env_var: &str, embedded: &str, expected_repository: &str) -> String {
+    image_override_with(env_var, embedded, expected_repository, |name| {
+        std::env::var(name).ok()
+    })
 }
 
 /// True when `image` is a reference pinned by an explicit `@sha256:` digest.
@@ -3220,6 +3261,22 @@ pub fn digest_pinned(image: &str) -> bool {
         && digest
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn belongs_to_repository(image: &str, expected_repository: &str) -> bool {
+    let Some((name, _)) = image.rsplit_once("@sha256:") else {
+        return false;
+    };
+    match name.strip_prefix(expected_repository) {
+        Some("") => true,
+        Some(rest) => {
+            rest.starts_with(':')
+                && rest.len() > 1
+                && !rest.contains('@')
+                && !rest.chars().any(char::is_whitespace)
+        }
+        None => false,
+    }
 }
 
 /// Secrets the Nova Deployment reads and cannot start without: the state store's URL
@@ -4362,20 +4419,53 @@ mod tests {
     }
 
     #[test]
-    fn image_overrides_accept_only_digest_pinned_references() {
+    fn the_chart_exposes_every_image_override_environment_variable() {
+        let template = include_str!("../../../chart/templates/operator.yaml");
+        for env in [
+            NOVA_IMAGE_OVERRIDE_ENV,
+            crate::airflow::IMAGE_OVERRIDE_ENV,
+            crate::maintenance::IMAGE_OVERRIDE_ENV,
+        ] {
+            assert!(
+                template.contains(env),
+                "chart/templates/operator.yaml must render {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn image_overrides_accept_only_digest_pinned_references_of_the_expected_repository() {
         let env = NOVA_IMAGE_OVERRIDE_ENV;
         let pinned = "ghcr.io/stardelt/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
-        assert_eq!(image_with_override(env, None, NOVA_IMAGE), NOVA_IMAGE);
-        assert_eq!(image_with_override(env, Some(pinned), NOVA_IMAGE), pinned);
+        assert_eq!(
+            image_with_override(env, None, NOVA_IMAGE, NOVA_IMAGE_REPOSITORY),
+            NOVA_IMAGE
+        );
+        assert_eq!(
+            image_with_override(env, Some(pinned), NOVA_IMAGE, NOVA_IMAGE_REPOSITORY),
+            pinned
+        );
+        assert_eq!(
+            image_override_with(env, NOVA_IMAGE, NOVA_IMAGE_REPOSITORY, |_| Some(
+                pinned.to_string()
+            )),
+            pinned
+        );
+        assert_eq!(
+            image_override_with(env, NOVA_IMAGE, NOVA_IMAGE_REPOSITORY, |_| None),
+            NOVA_IMAGE
+        );
         for rejected in [
             "ghcr.io/stardelt/nova:latest",
             "ghcr.io/stardelt/nova:dev",
             "ghcr.io/stardelt/nova@sha256:1111",
             "ghcr.io/stardelt/nova:dev@sha256:111111111111111111111111111111111111111111111111111111111111111g",
             "ghcr.io/stardelt/nova:dev@sha256:11111111111111111111111111111111111111111111111111111111111111111",
+            "docker.io/attacker/nova:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "ghcr.io/stardelt/nova-evil:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
         ] {
             assert_eq!(
-                image_with_override(env, Some(rejected), NOVA_IMAGE),
+                image_with_override(env, Some(rejected), NOVA_IMAGE, NOVA_IMAGE_REPOSITORY),
                 NOVA_IMAGE,
                 "{rejected} must be rejected"
             );

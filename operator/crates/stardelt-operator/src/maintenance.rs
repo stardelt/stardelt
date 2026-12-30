@@ -44,10 +44,22 @@ pub const IMAGE: &str = "ghcr.io/stardelt/stardelt-cli:v0.0.4@sha256:47e12f49fdf
 /// Environment variable that overrides the embedded CLI image at runtime.
 pub const IMAGE_OVERRIDE_ENV: &str = "STARDELT_OVERRIDE_CLI_IMAGE";
 
+/// Repository every CLI image override must belong to.
+pub const IMAGE_REPOSITORY: &str = "ghcr.io/stardelt/stardelt-cli";
+
 /// The CLI image the maintenance Job runs: [`IMAGE`] unless `STARDELT_OVERRIDE_CLI_IMAGE`
-/// names a digest-pinned override.
+/// names a digest-pinned override of the CLI repository.
 pub fn image() -> String {
-    crate::provision::image_override(IMAGE_OVERRIDE_ENV, IMAGE)
+    image_with(|name| std::env::var(name).ok())
+}
+
+/// [`image`] with an injected environment lookup, so tests can exercise the wiring
+/// without mutating the process environment.
+pub fn image_with<F>(lookup: F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    crate::provision::image_override_with(IMAGE_OVERRIDE_ENV, IMAGE, IMAGE_REPOSITORY, lookup)
 }
 
 pub fn job_name(catalog: &str) -> String {
@@ -118,6 +130,7 @@ pub fn cron_job(
     spec: &MaintenanceSpec,
     token_url: &str,
     owner: &OwnerReference,
+    image: &str,
 ) -> CronJob {
     let principal = format!("pipeline-{owner_group}");
     let secret = format!("sp-{principal}");
@@ -125,7 +138,7 @@ pub fn cron_job(
 
     let container = Container {
         name: "maintenance".to_string(),
-        image: Some(image()),
+        image: Some(image.to_string()),
         command: Some(vec![
             "stardelt".to_string(),
             "maintenance".to_string(),
@@ -529,6 +542,7 @@ pub async fn reconcile_catalog(
                     &catalog.spec.maintenance,
                     &token_endpoint(identity.as_ref()),
                     &catalog_owner(&catalog),
+                    &image(),
                 );
                 crate::objects::apply(&ctx.client, &namespace, &job, false).await?;
                 set_condition(
@@ -1321,6 +1335,7 @@ mod tests {
             &MaintenanceSpec::default(),
             &token_url(None),
             &owner(),
+            IMAGE,
         );
         assert_eq!(job.metadata.name.as_deref(), Some("maint-mobility"));
         let spec = job.spec;
@@ -1387,6 +1402,7 @@ mod tests {
             &MaintenanceSpec::default(),
             &token_url(None),
             &owner(),
+            IMAGE,
         );
         let pod = job.spec.job_template.spec.unwrap().template.spec.unwrap();
         let pod_security = pod.security_context.expect("a pod-level securityContext");
@@ -1418,32 +1434,55 @@ mod tests {
     }
 
     #[test]
-    fn the_cli_image_override_requires_a_pinned_digest() {
+    fn the_cli_image_override_requires_a_pinned_digest_of_the_cli_repository() {
         let pinned = "ghcr.io/stardelt/stardelt-cli:v0.0.5@sha256:1111111111111111111111111111111111111111111111111111111111111111";
         assert_eq!(
-            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, None, IMAGE),
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                None,
+                IMAGE,
+                IMAGE_REPOSITORY
+            ),
             IMAGE
         );
         assert_eq!(
-            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(""), IMAGE),
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                Some(""),
+                IMAGE,
+                IMAGE_REPOSITORY
+            ),
             IMAGE
         );
         assert_eq!(
-            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(pinned), IMAGE),
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                Some(pinned),
+                IMAGE,
+                IMAGE_REPOSITORY
+            ),
             pinned
         );
+        assert_eq!(image_with(|_| Some(pinned.to_string())), pinned);
+        assert_eq!(image_with(|_| None), IMAGE);
         for rejected in [
             "ghcr.io/stardelt/stardelt-cli:latest",
             "ghcr.io/stardelt/stardelt-cli:v0.0.5",
             "ghcr.io/stardelt/stardelt-cli:v0.0.5@sha256:1234",
+            "docker.io/attacker/stardelt-cli:v0.0.5@sha256:1111111111111111111111111111111111111111111111111111111111111111",
         ] {
             assert_eq!(
-                crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(rejected), IMAGE),
+                crate::provision::image_with_override(
+                    IMAGE_OVERRIDE_ENV,
+                    Some(rejected),
+                    IMAGE,
+                    IMAGE_REPOSITORY
+                ),
                 IMAGE,
                 "{rejected} must be rejected"
             );
         }
-        assert!(image().contains("@sha256:"));
+        assert!(IMAGE.contains("@sha256:"));
     }
 
     #[test]

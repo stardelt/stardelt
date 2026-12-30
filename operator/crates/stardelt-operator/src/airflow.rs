@@ -146,11 +146,28 @@ pub const GROUP_ROLES_JOB: &str = "airflow-group-roles";
 /// Environment variable that overrides the embedded Airflow image at runtime.
 pub const IMAGE_OVERRIDE_ENV: &str = "STARDELT_OVERRIDE_AIRFLOW_IMAGE";
 
+/// Repository every Airflow image override must belong to.
+pub const IMAGE_REPOSITORY: &str = "ghcr.io/stardelt/airflow";
+
 /// The image the Job runs: the same Airflow build the chart runs (`images.airflow` in the
 /// golden values), by digest, unless `STARDELT_OVERRIDE_AIRFLOW_IMAGE` is a digest-pinned
-/// override.
+/// override of the Airflow repository.
 pub fn image() -> String {
-    crate::provision::image_override(IMAGE_OVERRIDE_ENV, &embedded_image())
+    image_with(|name| std::env::var(name).ok())
+}
+
+/// [`image`] with an injected environment lookup, so tests can exercise the wiring
+/// without mutating the process environment.
+pub fn image_with<F>(lookup: F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    crate::provision::image_override_with(
+        IMAGE_OVERRIDE_ENV,
+        &embedded_image(),
+        IMAGE_REPOSITORY,
+        lookup,
+    )
 }
 
 fn embedded_image() -> String {
@@ -162,6 +179,52 @@ fn embedded_image() -> String {
         .as_str()
         .expect("values/airflow.yaml has images.airflow.digest");
     format!("{repository}@{digest}")
+}
+
+/// Applies a valid, digest-pinned Airflow override to the chart values handed to Helm:
+/// `images.airflow` is what the scheduler and workers run, and the Kubernetes executor's
+/// `WORKER_CONTAINER_REPOSITORY` / `WORKER_CONTAINER_TAG` env entries are the second place
+/// that names the same image (see `values/airflow.yaml`). An unset, empty, unpinned or
+/// foreign-repository value leaves the values untouched.
+pub fn apply_image_override(values: &mut serde_json::Value, candidate: Option<&str>) {
+    let Some(image) =
+        crate::provision::accepted_override(IMAGE_OVERRIDE_ENV, candidate, IMAGE_REPOSITORY)
+    else {
+        return;
+    };
+    let Some((name, digest)) = image.rsplit_once('@') else {
+        return;
+    };
+    let (repository, tag) = match name.rsplit_once(':') {
+        Some((repo, tag)) if !tag.is_empty() && !tag.contains('/') => {
+            (repo.to_string(), Some(tag.to_string()))
+        }
+        _ => (name.to_string(), None),
+    };
+    let default_tag = values["images"]["airflow"]["tag"]
+        .as_str()
+        .unwrap_or("demo")
+        .to_string();
+    let tag = tag.unwrap_or(default_tag);
+    values["images"]["airflow"]["repository"] = serde_json::json!(repository);
+    values["images"]["airflow"]["tag"] = serde_json::json!(tag);
+    values["images"]["airflow"]["digest"] = serde_json::json!(digest);
+    if let Some(env) = values
+        .get_mut("env")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for entry in env {
+            match entry["name"].as_str() {
+                Some("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY") => {
+                    entry["value"] = serde_json::json!(repository);
+                }
+                Some("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG") => {
+                    entry["value"] = serde_json::json!(format!("{tag}@{digest}"));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 pub fn group_roles_service_account(namespace: &str) -> ServiceAccount {
@@ -393,42 +456,107 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_airflow_image_override_requires_a_pinned_digest() {
+    fn the_airflow_image_override_requires_a_pinned_digest_of_the_airflow_repository() {
         let embedded = embedded_image();
         let pinned = "ghcr.io/stardelt/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
         assert_eq!(
-            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, None, &embedded),
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                None,
+                &embedded,
+                IMAGE_REPOSITORY
+            ),
             embedded
         );
         assert_eq!(
-            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(""), &embedded),
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                Some(""),
+                &embedded,
+                IMAGE_REPOSITORY
+            ),
             embedded
         );
         assert_eq!(
-            crate::provision::image_with_override(IMAGE_OVERRIDE_ENV, Some(pinned), &embedded),
+            crate::provision::image_with_override(
+                IMAGE_OVERRIDE_ENV,
+                Some(pinned),
+                &embedded,
+                IMAGE_REPOSITORY
+            ),
             pinned
         );
+        assert_eq!(image_with(|_| Some(pinned.to_string())), pinned);
+        assert_eq!(image_with(|_| None), embedded);
         for rejected in [
             "ghcr.io/stardelt/airflow:latest",
             "ghcr.io/stardelt/airflow:demo",
             "ghcr.io/stardelt/airflow:demo@sha256:1234",
+            "docker.io/attacker/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
         ] {
             assert_eq!(
                 crate::provision::image_with_override(
                     IMAGE_OVERRIDE_ENV,
                     Some(rejected),
-                    &embedded
+                    &embedded,
+                    IMAGE_REPOSITORY
                 ),
                 embedded,
                 "{rejected} must be rejected"
             );
         }
-        assert!(image().contains("@sha256:"));
+        assert!(embedded.contains("@sha256:"));
+    }
+
+    #[test]
+    fn a_pinned_airflow_image_override_updates_both_chart_and_worker_images() {
+        let pinned = "ghcr.io/stardelt/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let mut values = crate::values::golden_values("airflow");
+        apply_image_override(&mut values, Some(pinned));
+        assert_eq!(
+            values["images"]["airflow"]["repository"],
+            serde_json::json!("ghcr.io/stardelt/airflow")
+        );
+        assert_eq!(values["images"]["airflow"]["tag"], serde_json::json!("dev"));
+        assert_eq!(
+            values["images"]["airflow"]["digest"],
+            serde_json::json!(
+                "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            )
+        );
+        let env = values["env"].as_array().expect("env");
+        let entry = |name: &str| {
+            env.iter()
+                .find(|entry| entry["name"] == name)
+                .unwrap_or_else(|| panic!("missing env {name}"))["value"]
+                .clone()
+        };
+        assert_eq!(
+            entry("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_REPOSITORY"),
+            serde_json::json!("ghcr.io/stardelt/airflow")
+        );
+        assert_eq!(
+            entry("AIRFLOW__KUBERNETES_EXECUTOR__WORKER_CONTAINER_TAG"),
+            serde_json::json!(
+                "dev@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            )
+        );
+
+        let golden = crate::values::golden_values("airflow");
+        let mut untouched = golden.clone();
+        for rejected in [
+            "ghcr.io/stardelt/airflow:latest",
+            "ghcr.io/stardelt/airflow:dev@sha256:1234",
+            "docker.io/attacker/airflow:dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        ] {
+            apply_image_override(&mut untouched, Some(rejected));
+            assert_eq!(untouched, golden, "{rejected} must leave values untouched");
+        }
     }
 
     #[test]
     fn the_group_roles_job_runs_every_five_minutes_on_the_pinned_image() {
-        let job = group_roles_cron_job("stardelt", &image());
+        let job = group_roles_cron_job("stardelt", &embedded_image());
         let spec = &job.spec;
         assert_eq!(spec.schedule, "*/5 * * * *");
         assert_eq!(spec.concurrency_policy.as_deref(), Some("Forbid"));
@@ -449,12 +577,12 @@ mod tests {
             )
         };
         assert_eq!(container.image.as_deref(), Some(expected.as_str()));
-        assert_eq!(image(), expected);
+        assert_eq!(embedded_image(), expected);
     }
 
     #[test]
     fn the_group_roles_job_declares_the_restricted_pod_fields() {
-        let job = group_roles_cron_job("stardelt", &image());
+        let job = group_roles_cron_job("stardelt", &embedded_image());
         let pod = job
             .spec
             .job_template
@@ -490,7 +618,7 @@ mod tests {
         assert!(script.contains("stardelt-group-"));
         assert!(script.contains("Task Instances"));
         assert!(script.contains("Task Logs"));
-        let job = group_roles_cron_job("stardelt", &image());
+        let job = group_roles_cron_job("stardelt", &embedded_image());
         let env = job
             .spec
             .job_template
