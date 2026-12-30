@@ -25,8 +25,11 @@
                   "stardelt-admins"
                 ],
                 "items": {
+                  "maxLength": 64,
+                  "minLength": 1,
                   "type": "string"
                 },
+                "maxItems": 32,
                 "type": "array"
               },
               "expression": {
@@ -35,8 +38,11 @@
               },
               "groups": {
                 "items": {
+                  "maxLength": 64,
+                  "minLength": 1,
                   "type": "string"
                 },
+                "maxItems": 32,
                 "type": "array"
               },
               "schema": {
@@ -260,8 +266,11 @@
                   "stardelt-admins"
                 ],
                 "items": {
+                  "maxLength": 64,
+                  "minLength": 1,
                   "type": "string"
                 },
+                "maxItems": 32,
                 "type": "array"
               },
               "expression": {
@@ -270,8 +279,11 @@
               },
               "groups": {
                 "items": {
+                  "maxLength": 64,
+                  "minLength": 1,
                   "type": "string"
                 },
+                "maxItems": 32,
                 "type": "array"
               },
               "schema": {

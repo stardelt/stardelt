@@ -40,14 +40,20 @@ spec:
                       default:
                       - stardelt-admins
                       items:
+                        maxLength: 64
+                        minLength: 1
                         type: string
+                      maxItems: 32
                       type: array
                     expression:
                       maxLength: 512
                       type: string
                     groups:
                       items:
+                        maxLength: 64
+                        minLength: 1
                         type: string
+                      maxItems: 32
                       type: array
                     schema:
                       maxLength: 255
@@ -235,14 +241,20 @@ spec:
                       default:
                       - stardelt-admins
                       items:
+                        maxLength: 64
+                        minLength: 1
                         type: string
+                      maxItems: 32
                       type: array
                     expression:
                       maxLength: 512
                       type: string
                     groups:
                       items:
+                        maxLength: 64
+                        minLength: 1
                         type: string
+                      maxItems: 32
                       type: array
                     schema:
                       maxLength: 255

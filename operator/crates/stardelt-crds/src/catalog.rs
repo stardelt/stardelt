@@ -342,8 +342,10 @@ pub struct RowFilterPolicy {
     pub table: String,
     #[schemars(length(max = 512))]
     pub expression: String,
+    #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
     pub groups: Vec<String>,
     #[serde(default = "default_policy_exempt_groups")]
+    #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
     pub exempt_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 500))]
@@ -376,8 +378,10 @@ pub struct ColumnMaskPolicy {
     pub column: String,
     #[schemars(length(max = 512))]
     pub expression: String,
+    #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
     pub groups: Vec<String>,
     #[serde(default = "default_policy_exempt_groups")]
+    #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
     pub exempt_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 500))]
