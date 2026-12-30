@@ -118,9 +118,6 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: cargo check
-        run: cargo check --all-targets
-
       - name: cargo test
         run: cargo test
 
